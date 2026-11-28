@@ -234,6 +234,58 @@ rep('/usr/libexec/banana/ra-secrets scrub; rm -f $RA', r'''if [ -n "$AZ_GPU_LOG"
     printf 'exit=%s\n' "$S" >> "$AZ_GPU_LOG"
 fi
 /usr/libexec/banana/ra-secrets scrub; rm -f $RA''')
+# The performance config is appended LAST on both lease and standalone paths.
+# Keep the user's unrelated core overrides, but prevent saved latency settings
+# from defeating throughput at the next launch.
+rep('MON=$(sed -n', r'''# Azeez sustained-throughput session
+AZ_FAST=/run/banana/retroarch-performance.cfg
+mkdir -p /run/banana
+cat > "$AZ_FAST" <<'AZ_FAST_CFG'
+video_threaded = "true"
+video_max_swapchain_images = "3"
+video_hard_sync = "false"
+video_frame_delay = "0"
+video_frame_delay_auto = "false"
+run_ahead_enabled = "false"
+preemptive_frames_enable = "false"
+rewind_enable = "false"
+crt_switch_resolution = "0"
+AZ_FAST_CFG
+az_fast_keys='^(video_threaded|video_max_swapchain_images|video_hard_sync|video_frame_delay|video_frame_delay_auto|run_ahead_enabled|preemptive_frames_enable|rewind_enable|crt_switch_resolution)[[:space:]]*='
+if [ -d /data/retroarch/config ]; then
+    find /data/retroarch/config -type f -name '*.cfg' | while IFS= read -r az_cfg; do
+        if grep -Eq "$az_fast_keys" "$az_cfg"; then
+            # Replace only explicitly present performance keys; retain every other override.
+            while IFS= read -r az_line; do
+                az_key=${az_line%% *}
+                if grep -Eq "^[[:space:]]*$az_key[[:space:]]*=" "$az_cfg"; then
+                    sed -i -E "/^[[:space:]]*$az_key[[:space:]]*=/d" "$az_cfg"
+                    printf '%s\n' "$az_line" >> "$az_cfg"
+                fi
+            done < "$AZ_FAST"
+        fi
+    done
+fi
+if [ "${CORE##*/}" = mupen64plus_next_libretro.so ]; then
+    AZ_OPT=/data/retroarch/config/Mupen64Plus-Next
+    mkdir -p "$AZ_OPT"
+    az_n64_thread() {
+        [ -f "$1" ] || touch "$1"
+        if ! grep -qxF 'mupen64plus-ThreadedRenderer = "True"' "$1"; then
+            sed -i '/^[[:space:]]*mupen64plus-ThreadedRenderer[[:space:]]*=/d' "$1"
+            printf '%s\n' 'mupen64plus-ThreadedRenderer = "True"' >> "$1"
+        fi
+    }
+    az_n64_thread "$AZ_OPT/Mupen64Plus-Next.opt"
+    find "$AZ_OPT" -type f -name '*.opt' | while IFS= read -r az_opt; do az_n64_thread "$az_opt"; done
+fi
+/usr/bin/banana-perf performance
+/usr/libexec/banana/azeez-perf-snapshot "$BANANA_SYSTEM" "$CORE"
+MON=$(sed -n''')
+s=s.replace('--appendconfig "$L|$RA$RBA$BA"', '--appendconfig "$L|$RA$RBA$BA|$AZ_FAST"')
+# Also support the leased path if the baseline uses the original order.
+s=s.replace('--appendconfig "$L|$RA$BA$RBA"', '--appendconfig "$L|$RA$BA$RBA|$AZ_FAST"')
+assert s.count('|$AZ_FAST"') >= 2
 p.write_text(s)
 # On each installed OTA version, select the bundled revised DS/GBA emulators
 # once before the UI reads settings. Subsequent user choices are respected.
@@ -307,4 +359,47 @@ bd.write_text(ds)
 subprocess.run(["sh","-n",str(bd)],check=True)
 subprocess.run(["sh","-n",str(bf)],check=True)
 subprocess.run(["sh","-n",str(p)],check=True)
+# Apply the same stock clock profile immediately before each emulator launch.
+# Read back actual clocks and thermal caps without overriding thermal protection.
+snapshot=root/"usr/libexec/banana/azeez-perf-snapshot"
+snapshot.write_text(r'''#!/bin/sh
+mkdir -p /data/banana/launch-logs
+case "$1" in ''|*[!a-zA-Z0-9_-]*) S=unknown ;; *) S=$1 ;; esac
+{
+    printf 'system=%s\ncore=%s\n' "$S" "$2"
+    for p in /sys/devices/system/cpu/cpufreq/policy* /sys/class/devfreq/*.gpu; do
+        [ -d "$p" ] || continue
+        for k in scaling_governor scaling_min_freq scaling_max_freq scaling_cur_freq cpuinfo_max_freq governor min_freq max_freq cur_freq; do
+            [ -r "$p/$k" ] && printf '%s/%s=%s\n' "$p" "$k" "$(cat "$p/$k")"
+        done
+    done
+    for p in /sys/class/thermal/thermal_zone*; do
+        [ -r "$p/temp" ] && printf '%s=%s\n' "$(cat "$p/type")" "$(cat "$p/temp")"
+    done
+} > "/data/banana/launch-logs/$S-performance.log" 2>/dev/null
+exit 0
+''')
+snapshot.chmod(0o755)
+ds=bd.read_text()
+a='exec /usr/bin/bananads "$ROM"'
+assert ds.count(a)==1
+ds=ds.replace(a,'''# Throughput-first DS settings; preserve the chosen 3D resolution and texture filter.
+export BANANADS_CPUGOV=off BANANADS_JIT=on BANANADS_RENDER_2D_THREAD=on
+export BANANADS_RENDER_2D_FAST=on BANANADS_RENDER_2D_FENCE_WAIT=block
+export BANANADS_KMS_LOWLAT=off BANANADS_RUNAHEAD=0
+/usr/bin/banana-perf performance
+/usr/libexec/banana/azeez-perf-snapshot nds /usr/bin/bananads
+'''+a,1)
+bd.write_text(ds)
+# BananaFront is not RetroArch: retain its existing renderer, clocks and sharpness.
+bs=bf.read_text()
+a='set -- --system "${BANANA_SYSTEM:-}" --config /data/retroarch/config "$CORE" "$ROM"'
+assert bs.count(a)==1
+bs=bs.replace(a,'''/usr/bin/banana-perf performance
+/usr/libexec/banana/azeez-perf-snapshot "$BANANA_SYSTEM" "$CORE"
+'''+a,1)
+bf.write_text(bs)
+for x in (snapshot,bd,bf,p):
+    subprocess.run(["sh","-n",str(x)],check=True)
+print("PASS: sustained-throughput launch policy and clock snapshots")
 print("PASS: Saturn and PSP GPU launcher isolation, packaged core and menu checks")
