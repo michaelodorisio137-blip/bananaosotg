@@ -39,7 +39,9 @@ sub("settings_gamepanel.cpp","if(gModPending && gModJob){",'''if(gDevPending&&gD
         if(gModPending && gModJob){''')
 sub("settings_gamepanel.cpp","if(gModOpen && !gKeysOpen){",'''if(gDevOpen&&!gKeysOpen){
             if(down)return G_NONE;
-            if(ly>=14&&ly<68&&lx>=440&&!gDevPending&&!gAiPrompt.empty()){
+            if(ly>=14&&ly<68&&lx>=260&&lx<440&&!gDevPending){
+                gDevConfirm=false;gDevReply.clear();gDevJob=azdev::chat(gAiPrompt.empty()?"Diagnose the current device snapshot.":gAiPrompt,gDevConversation,true);gDevPending=true;gDevNote="Capturing one snapshot for AI...";
+            }else if(ly>=14&&ly<68&&lx>=440&&!gDevPending&&!gAiPrompt.empty()){
                 gDevConfirm=false;gDevReply.clear();gDevJob=azdev::chat(gAiPrompt,gDevConversation);gDevPending=true;gDevNote="Asking AI...";
             }else if(ly>=340&&ly<368&&!gDevPending&&!gDevBase.empty()){
                 gDevContinue=!gDevContinue;gDevConfirm=false;
@@ -68,9 +70,10 @@ sub("settings_gamepanel.cpp","if (lx < 215) { gAiPanel=true; gAiReset=false; }\n
 sub("settings_gamepanel.cpp",'text(gModOpen ? "Mods" : gAiPanel ? "AI Cheats" : "Keyboard"','text(gDevOpen ? "AI Dev" : gModOpen ? "Mods" : gAiPanel ? "AI Cheats" : "Keyboard"')
 sub("settings_gamepanel.cpp","if(gModOpen){\n            box",'''if(gDevOpen){
             box("bubble",false,18,14,604,54);text("AI Dev Chat",true,24,30,25,p.accent);
+            box("slot",false,260,20,174,40);text("Observe",true,18,280,29,p.accent);
             box("slot",false,440,20,174,40);text("Ask AI",true,18,465,29,p.accent);
             wrapped(gAiPrompt.empty()?"Type a firmware feature request":gAiPrompt,19,24,83,590,4,p.ink);
-            wrapped(gDevReply.empty()?(gDevNote.empty()?"Type a request, then Ask AI to discuss or Build to compile.":gDevNote):gDevReply,19,24,170,590,5,p.ink);
+            wrapped(gDevReply.empty()?(gDevNote.empty()?"Observe sends one available game frame and live clocks to AI. Ask AI for text only.":gDevNote):gDevReply,19,24,170,590,5,p.ink);
             if(!gDevReply.empty())text(fit(gDevNote,true,15,590),true,15,24,280,p.accent);
             if(!gDevId.empty())text("Request: "+gDevId,true,15,24,295,p.muted);
             if(!gDevUrl.empty())text(fit(gDevUrl,true,14,590),true,14,24,325,p.ink);

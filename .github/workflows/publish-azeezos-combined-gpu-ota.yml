@@ -7,6 +7,7 @@ on:
       - '.github/workflows/publish-azeezos-combined-gpu-ota.yml'
       - 'tools/azeezos-2-idle-reflection.py'
       - 'tools/azeezos-reflection-producer.py'
+      - 'tools/ai-dev/**'
       - 'tools/gpu-launch-session.py'
       - 'tools/azeezos-2-native-integer.py'
       - 'tools/azeezos-2-region.py'
@@ -143,6 +144,7 @@ jobs:
           cmp ui-component/usr/bin/bananafront rootfs/usr/bin/bananafront
           strings rootfs/usr/bin/bananafront > /tmp/front-strings
           grep -Fq /run/banana/az-reflect-frame /tmp/front-strings
+          grep -Fq /run/banana/az-observe-frame /tmp/front-strings
           install -m 0644 gba-component/mgba_gles_preview_libretro.so rootfs/usr/lib/libretro/mgba_gles_preview_libretro.so
           install -m 0644 nes-component/usr/lib/libretro/fceumm_libretro.so rootfs/usr/lib/libretro/fceumm_libretro.so
           install -m 0644 vb-component/vboycolor_libretro.so rootfs/usr/lib/libretro/vboycolor_libretro.so
@@ -207,6 +209,8 @@ jobs:
           sh -n rootfs/usr/libexec/banana/azeez-updated-core-defaults
           grep -Fq 'azeez-updated-core-defaults' rootfs/usr/bin/banana-ui-session
           grep -Fq 'Azeez reflection: capture active' /tmp/ui-strings
+          grep -Fq 'Read-only live diagnostic snapshot' /tmp/ui-strings
+          grep -Fq 'Observe sends one available game frame' /tmp/ui-strings
           grep -Fq 'Expanded 3D camera' /tmp/ui-strings
           grep -Fxq '3D resolution' /tmp/ui-strings
           grep -Fq 'render.expanded_scale' /tmp/ui-strings

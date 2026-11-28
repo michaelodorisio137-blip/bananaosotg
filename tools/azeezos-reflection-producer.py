@@ -15,9 +15,26 @@ static void az_reflect_publish(void)
     double now=bf_now_ms();
     if(now<next)return;
     next=now+200;
-    if(!K.leased || access("/run/banana/az-reflect-request",F_OK)!=0 || K.shown<0)return;
+    if(!K.leased || K.shown<0)return;
     const buf_t* b=&K.b[K.shown];
     if(!b->map || !b->w || !b->h || (b->fmt!=DRM_FORMAT_RGB565 && b->fmt!=DRM_FORMAT_XRGB8888))return;
+    if(access("/run/banana/az-observe-request",F_OK)==0){
+        static uint8_t rgb[320*240*3];
+        for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
+            unsigned sx=(2*x+1)*b->w/640, sy=(2*y+1)*b->h/480;
+            const uint8_t* row=(const uint8_t*)b->map+(size_t)sy*b->pitch;
+            unsigned r,g,bl;
+            if(b->fmt==DRM_FORMAT_RGB565){unsigned p=((const uint16_t*)row)[sx];r=(p>>11)*255/31;g=((p>>5)&63)*255/63;bl=(p&31)*255/31;}
+            else {uint32_t p=((const uint32_t*)row)[sx];r=(p>>16)&255;g=(p>>8)&255;bl=p&255;}
+            size_t k=(y*320+x)*3;rgb[k]=r;rgb[k+1]=g;rgb[k+2]=bl;
+        }
+        FILE* shot=fopen("/run/banana/az-observe-frame.tmp","wb");
+        if(shot){size_t n=fwrite(rgb,1,sizeof rgb,shot);int rc=fclose(shot);
+            if(n==sizeof rgb && !rc && access("/run/banana/az-observe-request",F_OK)==0 && !rename("/run/banana/az-observe-frame.tmp","/run/banana/az-observe-frame"))unlink("/run/banana/az-observe-request");
+            else unlink("/run/banana/az-observe-frame.tmp");
+        }
+    }
+    if(access("/run/banana/az-reflect-request",F_OK)!=0)return;
     uint32_t out[40*30];
     for(unsigned y=0;y<30;y++)for(unsigned x=0;x<40;x++){
         unsigned sx=(2*x+1)*b->w/80, sy=(59-2*y)*b->h/60;

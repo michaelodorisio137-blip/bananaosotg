@@ -5,6 +5,11 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <cerrno>
+#include <glob.h>
+#include <fcntl.h>
+#include <chrono>
+#include <cstdint>
+#include <vector>
 extern char** environ;
 namespace banana::azdev {
 inline constexpr const char* base="https://api.github.com/repos/michaelodorisio137-blip/bananaosotg";
@@ -53,9 +58,76 @@ inline std::string tail(std::string s,size_t n){
     while(start<s.size()&&(static_cast<unsigned char>(s[start])&0xc0)==0x80)++start;
     return s.substr(start);
 }
-inline std::shared_ptr<Result> chat(std::string prompt,std::string history){
+
+inline std::string observation(){
+    std::string out="Read-only live diagnostic snapshot (not an FPS measurement):\n";
+    auto read=[&](const std::string& label,const std::string& path){
+        std::ifstream f(path);char b[160]={};f.getline(b,sizeof b);
+        if(f.gcount()>0 && out.size()<3800){
+            std::string v(b);for(char& c:v)if(static_cast<unsigned char>(c)<32)c=' ';
+            out+=label+": "+v+"\n";
+        }
+    };
+    read("firmware","/etc/banana/version");read("load","/proc/loadavg");
+    auto group=[&](const char* pattern,const std::vector<std::string>& fields){
+        glob_t g={};if(glob(pattern,0,nullptr,&g)==0){
+            for(size_t i=0;i<g.gl_pathc && i<16;i++){
+                std::string p=g.gl_pathv[i],label=p.substr(p.find_last_of('/')+1);
+                for(const auto& field:fields)read(label+"/"+field,p+"/"+field);
+            }
+        }globfree(&g);
+    };
+    group("/sys/devices/system/cpu/cpufreq/policy*",{"scaling_governor","scaling_cur_freq","scaling_max_freq"});
+    group("/sys/class/devfreq/*",{"governor","cur_freq","max_freq"});
+    group("/sys/class/thermal/thermal_zone*",{"type","temp"});
+    std::ifstream m("/proc/meminfo");std::string l;
+    while(std::getline(m,l))if(l.rfind("MemAvailable:",0)==0||l.rfind("MemTotal:",0)==0)out+=l+"\n";
+    return out;
+}
+inline void png32(std::string& s,uint32_t n){for(int i=24;i>=0;i-=8)s+=char(n>>i);}
+inline void pngchunk(std::string& png,const char* type,const std::string& data){
+    png32(png,static_cast<uint32_t>(data.size()));std::string block=std::string(type,4)+data;png+=block;
+    uint32_t crc=~uint32_t(0);for(unsigned char c:block){crc^=c;for(int i=0;i<8;i++)crc=(crc>>1)^(0xedb88320u & (0u-(crc&1u)));}png32(png,~crc);
+}
+inline std::string screenPng(const std::string& rgb){
+    constexpr unsigned w=320,h=240;if(rgb.size()!=w*h*3)return {};
+    std::string raw;for(unsigned y=0;y<h;y++){raw+='\0';raw.append(rgb,y*w*3,w*3);}
+    std::string z;z+=char(0x78);z+=char(0x01);
+    for(size_t p=0;p<raw.size();){unsigned n=static_cast<unsigned>(std::min<size_t>(65535,raw.size()-p));
+        z+=char(p+n==raw.size()?1:0);z+=char(n);z+=char(n>>8);z+=char(~n);z+=char((~n)>>8);z.append(raw,p,n);p+=n;}
+    uint32_t a=1,b=0;for(unsigned char c:raw){a=(a+c)%65521;b=(b+a)%65521;}png32(z,(b<<16)|a);
+    std::string png="\x89PNG\r\n\x1a\n",ih;png32(ih,w);png32(ih,h);ih+=char(8);ih+=char(2);ih.append(3,'\0');
+    pngchunk(png,"IHDR",ih);pngchunk(png,"IDAT",z);pngchunk(png,"IEND",{});return png;
+}
+inline std::string screen64(const std::string& s){
+    const char* t="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";std::string o;
+    for(size_t i=0;i<s.size();i+=3){unsigned v=static_cast<unsigned char>(s[i])<<16;
+        if(i+1<s.size())v|=static_cast<unsigned char>(s[i+1])<<8;
+        if(i+2<s.size())v|=static_cast<unsigned char>(s[i+2]);
+        o+=t[(v>>18)&63];o+=t[(v>>12)&63];o+=i+1<s.size()?t[(v>>6)&63]:'=';o+=i+2<s.size()?t[v&63]:'=';
+    }return o;
+}
+inline std::string observeImage(){
+    const char* req="/run/banana/az-observe-request",*frame="/run/banana/az-observe-frame";
+    // One explicit capture; no background stream and no GPU readback.
+    int fd=open(req,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(fd<0)return {};
+    close(fd);
+    // Producer atomically publishes the frame then removes the request.
+    std::string rgb;
+    for(int i=0;i<20;i++){
+        std::this_thread::sleep_for(std::chrono::milliseconds(75));
+        if(access(req,F_OK)!=0){
+            std::ifstream f(frame,std::ios::binary);rgb.resize(320*240*3);
+            if(!f.read(&rgb[0],rgb.size())||f.peek()!=std::char_traits<char>::eof())rgb.clear();
+            break;
+        }
+    }
+    unlink(req);unlink(frame);return screen64(screenPng(rgb));
+}
+
+inline std::shared_ptr<Result> chat(std::string prompt,std::string history,bool observe=false){
     auto r=std::make_shared<Result>();
-    std::thread([r,prompt,history]{
+    std::thread([r,prompt,history,observe]{
         bool ok=false;std::string message,conversation;
         try{
             if(prompt.empty()||prompt.size()>800)throw std::runtime_error("Enter a message (1-800 characters).");
@@ -76,7 +148,12 @@ inline std::shared_ptr<Result> chat(std::string prompt,std::string history){
             if(!next){if(headers)freeList(headers);c.cleanup(h);dlclose(lib);throw std::runtime_error("HTTPS header allocation failed");}
             headers=next;
             std::string input="You are AzeezOS's handheld development assistant. Discuss firmware changes concisely. Do not claim a change was built or installed. The separate Build control sends a scoped proposal for compilation and protected review. Reply in at most 65 words.\n\nRecent conversation:\n"+tail(history,6000)+"\nUser: "+prompt;
-            std::string req="{\"model\":"+aicheat::quoted(model&&*model?model:"gpt-5-mini")+",\"store\":false,\"max_output_tokens\":1200,\"input\":"+aicheat::quoted(input)+"}";
+            std::string image;
+            if(observe){input+="\n"+observation();image=observeImage();
+                input+=image.empty()?"\nNo current producer screenshot available. Do not infer visuals.":"\nAttached: one 320x240 producer source frame; not necessarily final GPU scanout. Diagnose only visible evidence.";}
+            std::string content=aicheat::quoted(input);
+            if(!image.empty())content="[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":"+aicheat::quoted(input)+"},{\"type\":\"input_image\",\"image_url\":"+aicheat::quoted("data:image/png;base64,"+image)+"}]}]";
+            std::string req="{\"model\":"+aicheat::quoted(model&&*model?model:"gpt-5-mini")+",\"store\":false,\"max_output_tokens\":1200,\"input\":"+content+"}";
             c.setopt(h,10002,"https://api.openai.com/v1/responses");c.setopt(h,10023,headers);c.setopt(h,10015,req.c_str());
             c.setopt(h,10001,&body);c.setopt(h,20011,aicheat::bounded);
             c.setopt(h,13,90L);c.setopt(h,78,10L);c.setopt(h,99,1L);c.setopt(h,64,1L);c.setopt(h,81,2L);
