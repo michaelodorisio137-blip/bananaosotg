@@ -266,6 +266,28 @@ if [ -d /data/retroarch/config ]; then
         fi
     done
 fi
+if [ "$BANANA_SYSTEM" = saturn ] && [ "${CORE##*/}" = yabasanshiro_libretro.so ]; then
+    # The pinned YabaSanshiro requires a real BIOS even in HLE mode.
+    # Keep other emulators' threaded-video settings untouched.
+    if [ -z "$AZ_SATURN_BIOS" ]; then
+        printf '%s\n' 'Saturn: real 512 KiB BIOS required; select BIOS folder in System settings.' >> "$AZ_GPU_LOG"
+        exit 1
+    fi
+    AZ_SATOPT=/data/retroarch/config/YabaSanshiro
+    mkdir -p "$AZ_SATOPT"
+    az_sat_opt() {
+        [ -f "$1" ] || touch "$1"
+        sed -i '/^[[:space:]]*yabasanshiro_force_hle_bios[[:space:]]*=/d' "$1"
+        printf '%s\n' 'yabasanshiro_force_hle_bios = "disabled"' >> "$1"
+    }
+    az_sat_opt "$AZ_SATOPT/YabaSanshiro.opt"
+    find "$AZ_SATOPT" -type f -name '*.opt' | while IFS= read -r az_opt; do az_sat_opt "$az_opt"; done
+    printf '%s\n' 'savestate_auto_load = "false"' 'video_shared_context = "false"' >> "$AZ_FAST"
+    if [ -f /data/banana/saturn-unthreaded-test.enable ]; then
+        sed -i 's/^video_threaded = "true"/video_threaded = "false"/' "$AZ_FAST"
+    fi
+    printf '%s\n' 'Saturn: GLES hardware context, clean boot, real BIOS' >> "$AZ_GPU_LOG"
+fi
 if [ "${CORE##*/}" = mupen64plus_next_libretro.so ]; then
     AZ_OPT=/data/retroarch/config/Mupen64Plus-Next
     mkdir -p "$AZ_OPT"
@@ -286,6 +308,8 @@ s=s.replace('--appendconfig "$L|$RA$RBA$BA"', '--appendconfig "$L|$RA$RBA$BA|$AZ
 # Also support the leased path if the baseline uses the original order.
 s=s.replace('--appendconfig "$L|$RA$BA$RBA"', '--appendconfig "$L|$RA$BA$RBA|$AZ_FAST"')
 assert s.count('|$AZ_FAST"') >= 2
+# Saturn must see the actual session BIOS directory and GPU error log in both DRM paths.
+s=s.replace('    LD_PRELOAD=/usr/lib/banana/banana-leaseshim.so retroarch', '    [ -z "$AZ_GPU_LOG" ] || printf "%s\\\\n" "DRM leased launch" >> "$AZ_GPU_LOG"\n    LD_PRELOAD=/usr/lib/banana/banana-leaseshim.so retroarch',1)
 p.write_text(s)
 # On each installed OTA version, select the bundled revised DS/GBA emulators
 # once before the UI reads settings. Subsequent user choices are respected.
