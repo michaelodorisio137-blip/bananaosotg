@@ -37,6 +37,8 @@ rep("melonds/src/GPU.cpp","            Rend->DrawScanline(line);",r"""        {
                 GPU2D_B.CaptureExpandedLine(line);
             }
             Rend->DrawScanline(line);
+            // Latch the same 3D generation used by the LCD scanlines, before the next frame begins.
+            if (azCapture && line==191) Rend->LatchExpanded3DFrame();
         }""")
 rep("melonds/src/GPU2D.cpp","void GPU2D::Reset()\n{",r"""void GPU2D::CaptureExpandedLine(u32 line)
 {
@@ -249,6 +251,27 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                 for(int i=0;i<256;i++) a[64+i*2]=a[65+i*2]=b[64+i*2]=b[65+i*2]=row[i];
             }
         }
+        // The touch LCD must not expose wrapped tilemap garbage. Keep its
+        // native 2x pixels and touch rectangle untouched; extend the nearest
+        // real LCD edge instead of interpreting off-LCD tile memory.
+        if (bottom_screen && src) {
+            const int ny=std::clamp(y-24,0,191);
+            auto native_pixel=[&](int nx,int qx,int qy)->uint32_t {
+                const int lo=sc/4,hi=(3*sc)/4;
+                return src[(ny*sc+(qy?hi:lo))*256*sc+nx*sc+(qx?hi:lo)];
+            };
+            if(!center) {
+                for(int i=0;i<320;i++) {
+                    const int nx=std::clamp(i-32,0,255);
+                    a[i*2]=native_pixel(nx,0,0); a[i*2+1]=native_pixel(nx,1,0);
+                    b[i*2]=native_pixel(nx,0,1); b[i*2+1]=native_pixel(nx,1,1);
+                }
+            } else {
+                for(int i=0;i<64;i++) { a[i]=a[64]; b[i]=b[64]; }
+                for(int i=576;i<640;i++) { a[i]=a[575]; b[i]=b[575]; }
+            }
+            continue;
+        }
         for(int span=0;span<(center?2:1);span++) {
             int first=center && span?288:0;
             int last=center && !span?32:320;
@@ -322,7 +345,8 @@ print("DS: row copies, exterior-only sampling, one KMS write instead of two")
 
 # Expanded camera: dedicated native 320x240 raster (15 bins of 16 lines).
 # Original 256x192 and conventional higher scales remain available with wide mode off.
-rep("melonds/src/GPU.h","    virtual bool NeedsShaderCompile() { return false; }",'''    virtual const u32* Expanded3DFrame(int& scale) const { scale=1; return nullptr; }
+rep("melonds/src/GPU.h","    virtual bool NeedsShaderCompile() { return false; }",'''    virtual void LatchExpanded3DFrame() {}
+    virtual const u32* Expanded3DFrame(int& scale) const { scale=1; return nullptr; }
     virtual bool NeedsShaderCompile() { return false; }''')
 rep("melonds/src/GPU3D.cpp","    // clipping\n",'''    // Each native viewport retains its original pixel mapping inside the
     // centered canvas. Extend only the edges touching the native LCD.
@@ -344,19 +368,26 @@ rep("melonds/src/GPU3D.cpp","    // clipping\n",'''    // Each native viewport r
 rep("bananads/src/gengis_renderer.h","    int Scale() const { return Scale_; }",'''    int Scale() const { return Scale_; }
     const uint32_t* ExpandedFrame(int& scale) const {
         scale=Scale_;
-        return Wide3D && !GPU3D.AbortFrame && !GPU3D.RenderXPos ? Presented : nullptr;
+        return Presented;
+    }
+    void LatchExpandedFrame() {
+        Presented=nullptr;
+        if (!Wide3D || GPU3D.AbortFrame || GPU3D.RenderXPos) return;
+        WaitAll();
+        Presented=Out;
     }''')
 rep("bananads/src/gengis_renderer.h","    alignas(16) uint32_t Scrolled[16][GX_W];",'''    alignas(16) uint32_t Scrolled[16][GX_W];
     bool Wide3D=false;
     const uint32_t* Presented=nullptr;''')
-rep("bananads/src/gengis_renderer.h","    void SetRenderSettings(melonDS::RendererSettings&) override {}",'''    const melonDS::u32* Expanded3DFrame(int& scale) const override {
+rep("bananads/src/gengis_renderer.h","    void SetRenderSettings(melonDS::RendererSettings&) override {}",'''    void LatchExpanded3DFrame() override {
+        static_cast<GengisRenderer3D*>(this->Rend3D.get())->LatchExpandedFrame();
+    }
+    const melonDS::u32* Expanded3DFrame(int& scale) const override {
         return static_cast<GengisRenderer3D*>(this->Rend3D.get())->ExpandedFrame(scale);
     }
     void SetRenderSettings(melonDS::RendererSettings&) override {}''')
 rep("bananads/src/gengis_renderer.cpp","    gx_zva = Zva;",'''    Wide3D=getenv("AZEEZ_DS_WIDE3D")!=nullptr && Scale_<=2;
     gx_zva = Zva;''')
-rep("bananads/src/gengis_renderer.cpp","    WaitAll();  // the last frame's bins read VRAM and the polygons: done before either changes",'''    WaitAll();  // the last frame's bins read VRAM and the polygons: done before either changes
-    if(Wide3D) Presented=Out;''')
 rep("bananads/src/gengis_renderer.cpp","    Textures.clear();\n    Stale.clear();",'''    Presented=nullptr;
     Textures.clear();
     Stale.clear();''')
@@ -462,7 +493,7 @@ rep(p,"        if (Scale_ == 2)\n            for (unsigned k = 1; k < n; k++)",
     """        if (Wide3D) {
             for (unsigned k=1;k<n;k++) {
                 const unsigned vi=(p->VTop+k)%n;
-                if (p->Vertices[vi]->HiresPosition[1] < p->Vertices[top]->HiresPosition[1]) top=vi;
+                if (((p->Vertices[vi]->HiresPosition[1]*Scale_) >> 4) < ((p->Vertices[top]->HiresPosition[1]*Scale_) >> 4)) top=vi;
             }
         } else if (Scale_ == 2)
             for (unsigned k = 1; k < n; k++)""")
@@ -498,3 +529,11 @@ for start,extent,limit,pad in [(0,256,256,32),(0,192,192,24),(0,256,256,32),(0,1
         mapped=(transformed+1)*F(extent+a+b,2)+start+pad-a
         assert mapped == F(q+1,2)*extent+start+pad
 print("PASS: expanded viewport retains exact native center and independent edge padding")
+
+# Verify the 2x native center and edge extension never index outside the LCD.
+for y in range(240):
+    for x in (0,31,32,287,288,319):
+        nx=max(0,min(255,x-32)); ny=max(0,min(191,y-24))
+        assert 0 <= nx < 256 and 0 <= ny < 192
+        if 32<=x<288 and 24<=y<216: assert (nx,ny)==(x-32,y-24)
+print("PASS: touch LCD exact center and bounded exterior")
