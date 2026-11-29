@@ -296,11 +296,14 @@ rep("bananads/src/gengis_renderer.h","    int Scale() const { return Scale_; }",
         Presented=nullptr;
         if (!Wide3D || GPU3D.AbortFrame) return;
         WaitAll();
-        Presented=Out;
+        // Keep the latched raster stable even if the next generation reuses Out.
+        PresentedStorage.assign(Out, Out+OutWords());
+        Presented=PresentedStorage.data();
     }''')
 rep("bananads/src/gengis_renderer.h","    alignas(16) uint32_t Scrolled[16][GX_W];",'''    alignas(16) uint32_t Scrolled[16][GX_W];
     bool Wide3D=false;
-    const uint32_t* Presented=nullptr;''')
+    const uint32_t* Presented=nullptr;
+    std::vector<uint32_t> PresentedStorage;''')
 rep("bananads/src/gengis_renderer.h","    void SetRenderSettings(melonDS::RendererSettings&) override {}",'''    void LatchExpanded3DFrame() override {
         static_cast<GengisRenderer3D*>(this->Rend3D.get())->LatchExpandedFrame();
     }
@@ -379,7 +382,7 @@ p=root/"melonds/src/GPU3D.cpp"
 src=p.read_text()
 for old,new in (
     ("    s32 ytop = 192, ybot = 0;\n    s32 xtop = 256, xbot = 0;",
-     "    const bool azBoundsWide=getenv(\"AZEEZ_DS_WIDE3D\")!=nullptr;\n    s32 ytop = azBoundsWide ? 240 : 192, ybot = 0;\n    s32 xtop = azBoundsWide ? 320 : 256, xbot = 0;"),
+     "    constexpr bool azBoundsWide=true;\n    s32 ytop = azBoundsWide ? 240 : 192, ybot = 0;\n    s32 xtop = azBoundsWide ? 320 : 256, xbot = 0;"),
     ("    if (ybot > 192) poly->Degenerate = true;",
      "    if (ybot > (azBoundsWide ? 240 : 192)) poly->Degenerate = true;")
 ):
@@ -448,6 +451,11 @@ for start,extent,limit,pad in [(0,256,256,32),(0,192,192,24),(0,256,256,32),(0,1
         transformed=F(q*extent+a-b,extent+a+b)
         mapped=(transformed+1)*F(extent+a+b,2)+start+pad-a
         assert mapped == F(q+1,2)*extent+start+pad
+# Both polygon finalizers must match the rasterizer, independent of launch settings.
+geometry=(root/"melonds/src/GPU3D.cpp").read_text()
+assert geometry.count("constexpr bool azBoundsWide=true;")==2
+assert 'getenv("AZEEZ_DS_WIDE3D")' not in geometry
+print("PASS: both polygon finalizers are locked to expanded bounds")
 print("PASS: expanded viewport retains exact native center and independent edge padding")
 
 # No edge duplication: verify the expanded raster has independent coordinates
