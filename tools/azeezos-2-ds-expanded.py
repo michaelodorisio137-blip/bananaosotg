@@ -306,6 +306,35 @@ rep("melonds/src/GPU3D.cpp","            vtx->HiresPosition[0] = posX & 0x1FFF;\
                 vtx->HiresPosition[0] = posX & 0x1FFF;
                 vtx->HiresPosition[1] = posY & 0xFFF;
             }""")
+# GeomFast's reciprocal viewport calculation exits with continue before the
+# ordinary transform. Keep the optimized math, but use the same expanded
+# coordinate system in both branches, including partial guest viewports.
+rep("melonds/src/GPU3D.cpp",
+    "                const u64 nx = (u64)ax * Viewport[4], ny = (u64)ay * Viewport[5];",
+    """                const bool azFull = Viewport[0]==0 && Viewport[3]==0 &&
+                                    Viewport[4]==256 && Viewport[5]==192;
+                const u64 nx = (u64)ax * (azFull ? 320 : Viewport[4]);
+                const u64 ny = (u64)ay * (azFull ? 240 : Viewport[5]);""")
+rep("melonds/src/GPU3D.cpp",
+    """                    vtx->FinalPosition[0] = ((u32)(qx >> 4) + Viewport[0]) & 0x1FF;
+                    vtx->FinalPosition[1] = ((u32)(qy >> 4) + Viewport[3]) & 0xFF;
+                    vtx->HiresPosition[0] = (u32)(qx + (Viewport[0] << 4)) & 0x1FFF;
+                    vtx->HiresPosition[1] = (u32)(qy + (Viewport[3] << 4)) & 0xFFF;""",
+    """                    const u32 azX = azFull ? (u32)qx :
+                        (((u32)(qx + (Viewport[0] << 4)) & 0x1FFF) + 32*16);
+                    const u32 azY = azFull ? (u32)qy :
+                        (((u32)(qy + (Viewport[3] << 4)) & 0xFFF) + 24*16);
+                    vtx->HiresPosition[0] = azX;
+                    vtx->HiresPosition[1] = azY;
+                    vtx->FinalPosition[0] = azX >> 4;
+                    vtx->FinalPosition[1] = azY >> 4;""")
+# The pre-clipping shortcut sees unexpanded guest vertices and could
+# reject visible exterior polygons before the widened clip transform.
+# Keep the normal clipper, culling, geometry threading and reciprocal math.
+rep("melonds/src/GPU3D.cpp",
+    "        if (GeomReject && PolygonClippedAway())",
+    "        if (false && GeomReject && PolygonClippedAway())")
+print("PASS: expanded viewport applied to GeomFast and conventional transform; pre-expansion rejection bypassed")
 # Both the synchronous and worker polygon finalizers must accept the full raster.
 p=root/"melonds/src/GPU3D.cpp"
 src=p.read_text()
@@ -387,3 +416,15 @@ for native,expanded,pad in ((256,320,32),(192,240,24)):
     assert (F(-1)*expanded/2+expanded/2)==0
     assert (F(1)*expanded/2+expanded/2)==expanded
 print("PASS: native center, full expanded bounds and fixed offset")
+
+# Verify fast reciprocal and ordinary signed division give identical
+# fixed-point positions for representable full-screen clip coordinates.
+for w in (1,2,3,255,4096,65535):
+    for p in (-w,-w//2,0,w//2,w):
+        for extent in (320,240):
+            n=(p+w)*extent
+            exact=(n*8)//w
+            fast=((n*8)*((2**64-1)//w+1))>>64 if w>=2 else n*8
+            assert fast==exact
+            assert 0<=fast<=extent*16
+print("PASS: fast and conventional expanded vertex transforms agree")
