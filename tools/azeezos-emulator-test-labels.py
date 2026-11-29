@@ -15,7 +15,7 @@ NAMES={
  "mednafen_vb":"T1beetle-vb","vboycolor":"T1vboycolor",
  "mednafen_pce_fast":"T1pce","mednafen_ngp":"T1ngp","yabasanshiro":"T1yabasanshiro",
  "ppsspp_azeez":"T1ppsspp","vice_x64sc":"T1vice","fuse":"T1fuse","fake08":"T1fake08",
- "bananads":"T1melonDS"}
+ "bananads":"T2melonds"}
 if sys.argv[1]=="--rootfs":
     dest=root/"etc/banana/emulator-tests.conf"
     # Explicit install list prevents labeling inherited old binaries as new.
