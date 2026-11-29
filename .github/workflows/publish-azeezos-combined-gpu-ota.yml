@@ -193,7 +193,7 @@ jobs:
           strings rootfs/usr/bin/banana-ui > /tmp/ui-strings
           grep -Fq 'DS 3D requested scale=' /tmp/ds-strings
           grep -Fq 'expanded 3D raster:' /tmp/ds-strings
-          grep -Fq 'render.expanded_scale' /tmp/ds-strings
+          grep -Fq '320x240; locked 640x480 output; 4:3' /tmp/ds-strings
           grep -Fq 'azeez_idle_reflection' /tmp/ui-strings
           grep -Fq 'mGBA Hardware (GLES3 Preview) - Azeez' /tmp/ui-strings
           grep -Fq 'melonDS (Azeez Enhanced)' /tmp/ui-strings
@@ -211,11 +211,6 @@ jobs:
           grep -Fq 'Azeez reflection: capture active' /tmp/ui-strings
           grep -Fq 'Read-only live diagnostic snapshot' /tmp/ui-strings
           grep -Fq 'Observe sends one available game frame' /tmp/ui-strings
-          grep -Fq 'Expanded 3D camera' /tmp/ui-strings
-          grep -Fxq '3D resolution' /tmp/ui-strings
-          grep -Fq 'render.expanded_scale' /tmp/ui-strings
-          grep -Fq '240p (320x240)' /tmp/ui-strings
-          grep -Fq '480p (640x480)' /tmp/ui-strings
           VERSION="2.0.0-dev.$GITHUB_RUN_ID"
           printf '%s\n' "$VERSION" > rootfs/etc/banana/version
           printf '%s\n' "$VERSION" > "$dir/VERSION"
@@ -239,7 +234,7 @@ jobs:
           FILE="banana-rgds-$VERSION.update.tar"
           TAG="v$VERSION"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 combined GPU development preview" --notes "Corrects DS expanded viewport centering and polygon bounds; preserves software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
+            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 combined GPU development preview" --notes "Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; corrects DS expanded viewport centering and polygon bounds; preserves software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
           fi
           mkdir -p verify
           gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify

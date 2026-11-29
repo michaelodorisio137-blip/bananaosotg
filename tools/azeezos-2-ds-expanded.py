@@ -32,7 +32,7 @@ rep("melonds/src/GPU2D.h","    u32 Num;\n    bool Enabled;",r"""    void Capture
     u32 Num;
     bool Enabled;""")
 rep("melonds/src/GPU.cpp","            Rend->DrawScanline(line);",r"""        {
-            static const bool azCapture = getenv("AZEEZ_EXPANDED_VIEWPORT") != nullptr;
+            constexpr bool azCapture = true;
             if (azCapture) {
                 GPU2D_A.CaptureExpandedLine(line);
                 GPU2D_B.CaptureExpandedLine(line);
@@ -211,11 +211,14 @@ void Emu::set_audio_rate(double hz) {""")
 p="bananads/src/frontend_kms.cpp"
 rep(p,"    int fw = 0, fh = 0;", "    bool az_expanded = false;\n    int fw = 0, fh = 0;")
 rep(p,"        fw = 256 * scale;\n        fh = 192 * scale;",
-    """        az_expanded = getenv("AZEEZ_EXPANDED_VIEWPORT") && W == 640 && H == 480;
-        if (getenv("AZEEZ_EXPANDED_VIEWPORT") && !az_expanded)
-            Log(LogLevel::Warn, "[azeez] exact DS canvas requested but panel is %dx%d, not 640x480\\n", W,H);
-        fw = az_expanded ? 640 : 256 * scale;
-        fh = az_expanded ? 480 : 192 * scale;
+    """        if (W != 640 || H != 480 || p[1].mode.hdisplay != 640 || p[1].mode.vdisplay != 480) {
+            Log(LogLevel::Error, "[azeez] locked DS output requires two 640x480 panels\\n");
+            drmModeFreePlaneResources(pres);
+            return false;
+        }
+        az_expanded = true;
+        fw = 640;
+        fh = 480;
         Log(LogLevel::Info, "[azeez] DS presentation: %dx%d, internal 3D %dx, exact canvas=%s\\n",
             W,H,scale,az_expanded ? "on" : "off");""")
 rep(p,"        if (!hw) return false;\n        for (auto& pb : buf)",
@@ -259,10 +262,10 @@ print("DS: row copies, exterior-only sampling, one KMS write instead of two")
 rep("melonds/src/GPU.h","    virtual bool NeedsShaderCompile() { return false; }",'''    virtual void LatchExpanded3DFrame() {}
     virtual const u32* Expanded3DFrame(int& scale) const { scale=1; return nullptr; }
     virtual bool NeedsShaderCompile() { return false; }''')
-rep("melonds/src/GPU3D.cpp","    if (PolygonMode >= 2 && LastStripPolygon)\n",'''    if (PolygonMode >= 2 && LastStripPolygon && !getenv("AZEEZ_DS_WIDE3D"))\n''')
+rep("melonds/src/GPU3D.cpp","    if (PolygonMode >= 2 && LastStripPolygon)\n",'''    if (PolygonMode >= 2 && LastStripPolygon && false)\n''')
 rep("melonds/src/GPU3D.cpp","    // clipping\n",'''    // Each native viewport retains its original pixel mapping inside the
     // centered canvas. Extend only the edges touching the native LCD.
-    static const bool azWide=getenv("AZEEZ_DS_WIDE3D")!=nullptr;
+    static const bool azWide=true;
     const int azL=azWide && Viewport[0]==0 ? 32:0;
     const int azR=azWide && Viewport[0]+Viewport[4]==256 ? 32:0;
     const int azT=azWide && Viewport[3]==0 ? 24:0;
@@ -298,7 +301,7 @@ rep("bananads/src/gengis_renderer.h","    void SetRenderSettings(melonDS::Render
         return static_cast<GengisRenderer3D*>(this->Rend3D.get())->ExpandedFrame(scale);
     }
     void SetRenderSettings(melonDS::RendererSettings&) override {}''')
-rep("bananads/src/gengis_renderer.cpp","    gx_zva = Zva;",'''    Wide3D=getenv("AZEEZ_DS_WIDE3D")!=nullptr && Scale_<=2;
+rep("bananads/src/gengis_renderer.cpp","    gx_zva = Zva;",'''    Wide3D=true;
     gx_zva = Zva;''')
 rep("bananads/src/gengis_renderer.cpp","    Textures.clear();\n    Stale.clear();",'''    Presented=nullptr;
     Textures.clear();
@@ -376,17 +379,15 @@ for old,new in (
     if src.count(old)!=2: raise SystemExit("DS sync/worker bounds anchor mismatch: "+old)
     src=src.replace(old,new)
 p.write_text(src)
-# Expanded mode uses 1x the new canvas, not conventional supersampling.
-rep("bananads/src/emu.cpp","    const int scale = scale_cfg >= 2 && scale_cfg <= 4 ? (int)scale_cfg : 1;",
-    """    const bool native_wide = getenv("AZEEZ_DS_WIDE3D") != nullptr;
-    const bool override_scale = getenv("BANANADS_RENDER_SCALE") != nullptr;
-    const int target = override_scale ? (scale_cfg >= 2 ? 2 : 1) : (cfg_.num("render.expanded_scale",1)==2 ? 2 : 1);
-    const int scale = native_wide ? (banana2d ? target : 1) : (scale_cfg >= 2 && scale_cfg <= 4 ? (int)scale_cfg : 1);
-    if (native_wide) Log(LogLevel::Info, "[azeez] expanded 3D raster: %dx%d\\n",320*scale,240*scale);""")
+# Fixed native raster; no user configuration, environment or per-game override.
+rep("bananads/src/emu.cpp",'    const long scale_cfg = cfg_.num("render.scale", 1);\n    const int scale = scale_cfg >= 2 && scale_cfg <= 4 ? (int)scale_cfg : 1;',
+    """    constexpr int scale = 1;
+    constexpr bool native_wide = true;
+    Log(LogLevel::Info, "[azeez] expanded 3D raster: 320x240; locked 640x480 output; 4:3\\n");""")
 rep("bananads/src/emu.cpp",'    const bool banana2d = cfg_.str("render.2d", "banana") == "banana";',
-    '    const bool banana2d = getenv("AZEEZ_DS_WIDE3D") != nullptr || cfg_.str("render.2d", "banana") == "banana";')
+    '    constexpr bool banana2d = true;')
 rep("bananads/src/emu.cpp",'    if (cfg_.str("render.renderer", "gengis") == "gengis") {',
-    '    if (native_wide || cfg_.str("render.renderer", "gengis") == "gengis") {')
+    '    if (native_wide) {')
 h="bananads/src/gengis_renderer.h"
 p="bananads/src/gengis_renderer.cpp"
 rep(h,"    std::vector<uint8_t> BinKey[GX_NBINS], NewKey[GX_NBINS];\n    bool BinReuse[GX_NBINS] = {};",
