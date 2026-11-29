@@ -262,7 +262,14 @@ print("DS: row copies, exterior-only sampling, one KMS write instead of two")
 rep("melonds/src/GPU.h","    virtual bool NeedsShaderCompile() { return false; }",'''    virtual void LatchExpanded3DFrame() {}
     virtual const u32* Expanded3DFrame(int& scale) const { scale=1; return nullptr; }
     virtual bool NeedsShaderCompile() { return false; }''')
-rep("melonds/src/GPU3D.cpp","    if (PolygonMode >= 2 && LastStripPolygon)\n",'''    if (PolygonMode >= 2 && LastStripPolygon && false)\n''')
+# The pinned BananaDS patches contain multiple strip branches. Disable reuse
+# in every matching path, rather than assuming a single upstream occurrence.
+p=root/"melonds/src/GPU3D.cpp"
+s=p.read_text()
+old="if (PolygonMode >= 2 && LastStripPolygon)"
+new="if (PolygonMode >= 2 && LastStripPolygon && false)"
+if old not in s and new not in s: raise SystemExit("DS strip reuse anchor missing")
+p.write_text(s.replace(old,new))
 rep("melonds/src/GPU3D.cpp","    // clipping\n",'''    // Each native viewport retains its original pixel mapping inside the
     // centered canvas. Extend only the edges touching the native LCD.
     static const bool azWide=true;
