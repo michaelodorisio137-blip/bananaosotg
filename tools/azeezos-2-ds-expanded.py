@@ -79,6 +79,41 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
         layers[layer_count++]={i,bc,((bc&0x1f00)<<3)+(bg.Num?0:((dc&0x38000000)>>11)),
             ((bc&0x003c)<<12)+(bg.Num?0:((dc&0x07000000)>>8))};
     }
+    // Outside the original LCD the game need not initialize its tilemap.
+    // A mapped bank alone does not establish that an entry represents scenery.
+    // Conservative, frame-local evidence: accept exterior tile/palette pairs
+    // used by the same layer within the native visible tilemap rectangle.
+    // Ignore flip bits, which do not change the underlying tile or palette.
+    auto map_address=[](const ExpandedLayer& layer,unsigned xx,unsigned yy) {
+        const unsigned block=(xx>>8)+((yy>>8)*((layer.bc&0x4000)?2:1));
+        return layer.map+block*2048+((yy&255)>>3)*64+((xx&255)>>3)*2;
+    };
+    auto tile_key=[&](unsigned bc,unsigned tile) {
+        const bool paletteRelevant=!(bc&0x80) || (dc&(1u<<30));
+        return (tile&1023u)|(paletteRelevant?((tile>>12)&15u)<<10:0u);
+    };
+    uint64_t nativeKeys[4][256]={};
+    for(unsigned k=0;k<layer_count;++k) {
+        const auto& layer=layers[k];
+        const int i=layer.i;
+        if(i==0 && !bg.Num && (dc&8) && scene) continue;
+        const unsigned xmask=(layer.bc&0x4000)?511u:255u;
+        const unsigned ymask=(layer.bc&0x8000)?511u:255u;
+        // Walk every tile touched by the native rectangle, including partial
+        // tiles at the far edge and scroll wrapping; do not scan native pixels.
+        const unsigned sx=(unsigned)bg.BGXPos[i]&xmask;
+        const unsigned sy=(unsigned)bg.BGYPos[i]&ymask;
+        const unsigned nx=((sx&7u)+255u)/8u+1u;
+        const unsigned ny=((sy&7u)+191u)/8u+1u;
+        for(unsigned ty=0;ty<ny;++ty) for(unsigned tx=0;tx<nx;++tx) {
+            const unsigned xx=((sx&~7u)+tx*8u)&xmask;
+            const unsigned yy=((sy&~7u)+ty*8u)&ymask;
+            const unsigned addr=map_address(layer,xx,yy);
+            if(!gpu.ExpandedBGAddressMapped(bg.Num!=0,addr)) continue;
+            const unsigned key=tile_key(layer.bc,read16(addr));
+            nativeKeys[k][key>>6]|=uint64_t(1)<<(key&63u);
+        }
+    }
     // The emulator is paused at this composition point. Cache only the last
     // tilemap entry and texel byte per layer, scoped to this one screen/frame.
     // A subsequent frame always starts fresh; no persistent VRAM invalidation.
@@ -123,14 +158,19 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             }
             unsigned xx=(unsigned)(x+bg.BGXPos[i]) & ((bc&0x4000)?511:255);
             unsigned yy=(unsigned)(y+bg.BGYPos[i]) & ((bc&0x8000)?511:255);
-            unsigned map=layer.map, chr=layer.chr;
-            unsigned block=(xx>>8)+((yy>>8)*((bc&0x4000)?2:1));
-            const unsigned mapaddr=map+block*2048+((yy&255)>>3)*64+((xx&255)>>3)*2;
+            const unsigned chr=layer.chr;
+            const unsigned mapaddr=map_address(layer,xx,yy);
             auto& entry=cache[k];
             if(entry.mapaddr!=mapaddr) {
                 entry.mapaddr=mapaddr;
                 entry.mapmapped=gpu.ExpandedBGAddressMapped(bg.Num!=0,mapaddr);
-                if(entry.mapmapped) entry.tile=read16(mapaddr);
+                if(entry.mapmapped) {
+                    entry.tile=read16(mapaddr);
+                    const unsigned key=tile_key(bc,entry.tile);
+                    // Unverified exterior cells reveal the next valid layer
+                    // (including expanded 3D) or the hardware backdrop.
+                    entry.mapmapped=(nativeKeys[k][key>>6]>>(key&63u))&1u;
+                }
             }
             if(!entry.mapmapped) continue;
             unsigned tile=entry.tile;
@@ -585,3 +625,18 @@ for w in (1,2,3,4,5,1024,65535,16777215,-1,-2147483648,2147483647):
 for w in (4,64,1024,65536):
     assert mask((w+w//4,0,0),w,True)==(0,0)
 print("PASS: widened clip comparison boundaries including original-exterior geometry")
+
+# Verify native tile coverage including scrolling across map seams and the
+# conservative key's palette/flip behavior. No 3D coordinate changes.
+for extent,mask in ((256,255),(256,511),(192,255),(192,511)):
+    for scroll in range(mask+1):
+        actual={((scroll+i)&mask)//8 for i in range(extent)}
+        n=((scroll&7)+extent-1)//8+1
+        scanned={(((scroll&~7)+i*8)&mask)//8 for i in range(n)}
+        assert scanned==actual
+for relevant in (False,True):
+    key=lambda v:(v&1023)|(((v>>12)&15)<<10 if relevant else 0)
+    for v in (0,1,1023,0x7123,0xffff):
+        assert key(v)==key(v^0x0c00)
+        assert (key(v)==key(v^0x1000)) == (not relevant)
+print("PASS: exterior native tile evidence, scroll wrapping and palette keys")
