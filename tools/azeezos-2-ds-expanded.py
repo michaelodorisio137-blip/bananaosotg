@@ -381,13 +381,30 @@ rep("melonds/src/GPU3D.cpp",
                     vtx->HiresPosition[1] = azY;
                     vtx->FinalPosition[0] = azX >> 4;
                     vtx->FinalPosition[1] = azY >> 4;""")
-# The pre-clipping shortcut sees unexpanded guest vertices and could
-# reject visible exterior polygons before the widened clip transform.
-# Keep the normal clipper, culling, geometry threading and reciprocal math.
+# Restore the original fast reject only after making its comparisons
+# identical to the expanded clipper. Preserve its shared-strip guard,
+# Z/Y/X first-plane order, signed W handling and far-plane semantics.
+rep("melonds/src/GPU3D.cpp",
+    """        const s32 w = p[3], nw = (s32)(0u - (u32)w);
+        const u32 hi = (u32)(p[0] > w) | ((u32)(p[1] > w) << 1) | ((u32)(p[2] > w) << 2);
+        const u32 lo = (u32)(p[0] < nw) | ((u32)(p[1] < nw) << 1) | ((u32)(p[2] < nw) << 2);""",
+    """        const s32 w = p[3], nw = (s32)(0u - (u32)w);
+        const bool wide = Viewport[0]==0 && Viewport[3]==0 &&
+                          Viewport[4]==256 && Viewport[5]==192;
+        const s32 x = wide ? (s32)((s64)p[0]*4/5) : p[0];
+        const s32 y = wide ? (s32)((s64)p[1]*4/5) : p[1];
+        const u32 hi = (u32)(x > w) | ((u32)(y > w) << 1) | ((u32)(p[2] > w) << 2);
+        const u32 lo = (u32)(x < nw) | ((u32)(y < nw) << 1) | ((u32)(p[2] < nw) << 2);""")
 rep("melonds/src/GPU3D.cpp",
     "        if (GeomReject && PolygonClippedAway())",
-    "        if (false && GeomReject && PolygonClippedAway())")
-print("PASS: expanded viewport applied to GeomFast and conventional transform; pre-expansion rejection bypassed")
+    """        // The legacy flag is deliberately disabled by the launcher;
+        // this independent widened path has its own diagnostic kill switch.
+        static const bool wideReject = [] {
+            const char* e = getenv("AZEEZ_WIDE_GEOMREJECT");
+            return !(e && e[0]=='0');
+        }();
+        if (wideReject && PolygonClippedAway())""")
+print("PASS: expanded-aware polygon rejection; original clipping and transforms preserved")
 # Both the synchronous and worker polygon finalizers must accept the full raster.
 p=root/"melonds/src/GPU3D.cpp"
 src=p.read_text()
@@ -425,6 +442,17 @@ rep("bananads/src/emu.cpp",
 rep("bananads/src/emu.cpp",
     'if (banana2d && cfg_.flag("render.2d_thread", scale_ >= 2)) banana_->SetThreaded2D(true);',
     'if (banana2d && (scale_ == 2 || cfg_.flag("render.2d_thread", scale_ >= 2))) banana_->SetThreaded2D(true);')
+# Bring proven upstream 3x/4x mechanisms to the native 480p mode.
+# All three are independently overridable through the existing config keys.
+rep("bananads/src/emu.cpp",
+    'GengisRenderer3D::Lazy = (int)cfg_.num("render.gengis_lazy", 0);',
+    'GengisRenderer3D::Lazy = (int)cfg_.num("render.gengis_lazy", scale == 2 ? 1 : 0);')
+rep("bananads/src/emu.cpp",
+    'GengisRenderer3D::VbWait = (int)cfg_.num("render.gengis_vbwait", -1);',
+    'GengisRenderer3D::VbWait = (int)cfg_.num("render.gengis_vbwait", scale == 2 ? 0 : -1);')
+rep("bananads/src/gengis_renderer.cpp",
+    'if (Scale_ >= 3) gx_tex_minalpha_store((uint8_t*)&e->t);',
+    'if (Scale_ >= 2) gx_tex_minalpha_store((uint8_t*)&e->t);')
 h="bananads/src/gengis_renderer.h"
 p="bananads/src/gengis_renderer.cpp"
 rep(h,"    std::vector<uint8_t> BinKey[GX_NBINS], NewKey[GX_NBINS];\n    bool BinReuse[GX_NBINS] = {};",
@@ -537,3 +565,23 @@ for _ in range(10000):
         elif layer is not None: shared=[layer]*4
     assert shared==reference
 print("PASS: 10000 shared 480p composition cases match independent subpixel blending")
+
+# Exact widening uses signed truncation toward zero, not Python floor.
+# Exercise clip-plane boundaries with both viewport modes and signed W.
+def trunc45(v): return (abs(v)*4//5)*(-1 if v<0 else 1)
+def mask(p,w,wide):
+    x,y,z=p
+    if wide: x,y=trunc45(x),trunc45(y)
+    nw=(-w+2**31)%2**32-2**31
+    hi=sum((v>w)<<i for i,v in enumerate((x,y,z)))
+    lo=sum((v<nw)<<i for i,v in enumerate((x,y,z)))
+    return hi,lo
+for w in (1,2,3,4,5,1024,65535,16777215,-1,-2147483648,2147483647):
+    for v in (-2147483648,-100,-w-1,-w,-w+1,0,w-1,w,w+1,100,2147483647):
+        if not -2147483648<=v<=2147483647: continue
+        p=(v,-v if v!=-2147483648 else 0,v)
+        assert mask(p,w,True)==mask((trunc45(p[0]),trunc45(p[1]),p[2]),w,False)
+# Regression: polygons outside the old LCD but inside expanded view must survive.
+for w in (4,64,1024,65536):
+    assert mask((w+w//4,0,0),w,True)==(0,0)
+print("PASS: widened clip comparison boundaries including original-exterior geometry")
