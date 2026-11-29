@@ -60,16 +60,19 @@ if sys.argv[1]=="--ui":
     s=s.replace('{ "", "SuperDrastic", "melonDS" }','{ "", "SuperDrastic", "melonDS (Azeez Enhanced)" }')
     s=s.replace('global == "bananads" ? "melonDS"','global == "bananads" ? "melonDS (Azeez Enhanced)"')
     s=s.replace('getConfValue("/etc/banana/settings.conf", "nds_emulator", "superdrastic")','getConfValue("/etc/banana/settings.conf", "nds_emulator", "bananads")')
-    # Fixed 320x240 rendering and exact 640x480 output: no UI resolution overrides.
+    # Explicit 240p or 480p 3D, with fixed 640x480 output; no legacy multipliers.
     old_start=s.index('add(BD, "nds", "Shader",')
     old_end=s.index('add(BD, "nds", "Edge marking",',old_start)
-    s=s[:old_start]+s[old_end:]
+    s=s[:old_start]+'''add(BD, "nds", "3D resolution", "240p performance or native 480p 3D. Both retain the same centered 4:3 output. Takes effect when the emulator restarts.",
+                bds, "render.azeez_resolution", { "240p", "480p" }, { "240p", "480p" });
+            items.back().def = "240p";
+            '''+s[old_end:]
     s=s.replace('if (nds) pgRows = { PG_EMU, PG_SHADER, PG_RES, PG_3D, PG_MIC, PG_TIMING, PG_CPU };',
                 'if (nds) pgRows = { PG_EMU, PG_3D, PG_MIC, PG_TIMING, PG_CPU };')
     s=s.replace('put("nds-per-game-res.conf", GAME_RES_VALUES[pgRes]);','/* DS resolution locked; preserve old per-game file without writing it. */')
     s=s.replace('std::string gres = getConfValue("/data/bananads/bananads.conf", "render.scale", "1");',
                 'std::string gres = "1";')
-    s=s.replace('{ "melonDS", { "Shader", "3D resolution",', '{ "melonDS", {')
+    s=s.replace('{ "melonDS", { "Shader", "3D resolution",', '{ "melonDS", { "3D resolution",')
     p.write_text(s)
     p=root/"ui/src/settings_defaults.cpp"
     s=p.read_text().replace('{ "nds_emulator", "superdrastic",','{ "nds_emulator", "bananads",')
