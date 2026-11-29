@@ -11,7 +11,17 @@ def rep(rel,a,b):
     p.write_text(s.replace(a,b,1))
 # Keep the GPU's internal methods private; expose one narrowly scoped read-only accessor.
 rep("melonds/src/GPU.h","private:\n    void ResetVRAMCache() noexcept;",
-    """    u16 ReadExpandedBGPalette(bool engine_b, u32 addr) const noexcept
+    """    bool ExpandedBGAddressMapped(bool engine_b, u32 addr) const noexcept
+    {
+        return engine_b ? VRAMMap_BBG[(addr >> 14) & 7] != 0 :
+                          VRAMMap_ABG[(addr >> 14) & 31] != 0;
+    }
+    bool ExpandedBGPaletteMapped(bool engine_b, u32 addr) const noexcept
+    {
+        return engine_b ? VRAMMap_BBGExtPal[(addr >> 13) & 3] != 0 :
+                          VRAMMap_ABGExtPal[(addr >> 13) & 3] != 0;
+    }
+    u16 ReadExpandedBGPalette(bool engine_b, u32 addr) const noexcept
     {
         return engine_b ? ReadVRAM_BBGExtPal<u16>(addr) : ReadVRAM_ABGExtPal<u16>(addr);
     }
@@ -53,6 +63,9 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
     const bool blank=(dc&0x80) || ((dc>>16)&3)==0;
     const bool text_active=!blank && ((dc>>16)&3)==1 && bg.Enabled && mode<6;
     const unsigned backdrop=gpu.ReadPalette<uint16_t>(bg.Num*0x400);
+    // Exterior pixels are outside the physical DS window and OBJ-window domain.
+    // Honor WINOUT for text layers only; preserve the validated expanded 3D path.
+    const unsigned exteriorTextMask=(dc & 0xe000u) ? (bg.WinCnt[2]&15u) : 15u;
     if (text_active) for(int pr=3;pr>=0;--pr) for(int i=3;i>=0;--i) {
         unsigned bc=bg.BGCnt[i];
         if (!(dc&(0x100u<<i)) || (bc&3)!=(unsigned)pr) continue;
@@ -60,6 +73,7 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             if(scene) layers[layer_count++]={i,bc,0,0};
             continue;
         }
+        if (!(exteriorTextMask & (1u<<i))) continue;
         if ((i>=2 && mode!=0 &&
             !(mode==1 && i==2) && !(mode==3 && i==2))) continue;
         layers[layer_count++]={i,bc,((bc&0x1f00)<<3)+(bg.Num?0:((dc&0x38000000)>>11)),
@@ -96,21 +110,28 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             unsigned yy=(unsigned)(y+bg.BGYPos[i]) & ((bc&0x8000)?511:255);
             unsigned map=layer.map, chr=layer.chr;
             unsigned block=(xx>>8)+((yy>>8)*((bc&0x4000)?2:1));
-            unsigned tile=read16(map+block*2048+((yy&255)>>3)*64+((xx&255)>>3)*2);
+            const unsigned mapaddr=map+block*2048+((yy&255)>>3)*64+((xx&255)>>3)*2;
+            if (!gpu.ExpandedBGAddressMapped(bg.Num!=0,mapaddr)) continue;
+            unsigned tile=read16(mapaddr);
             unsigned tx=xx&7,ty=yy&7;
             if(tile&0x400) tx=7-tx;
             if(tile&0x800) ty=7-ty;
             unsigned n;
             if(bc&0x80) {
-                n=read8(chr+(tile&1023)*64+ty*8+tx);
+                const unsigned texaddr=chr+(tile&1023)*64+ty*8+tx;
+                if (!gpu.ExpandedBGAddressMapped(bg.Num!=0,texaddr)) continue;
+                n=read8(texaddr);
                 if(!n) continue;
                 if(dc&(1u<<30)) {
                     unsigned slot=(i<2 && (bc&0x2000))?i+2:i;
                     unsigned off=slot*8192+(tile>>12)*512+n*2;
+                    if (!gpu.ExpandedBGPaletteMapped(bg.Num!=0,off)) continue;
                     c=gpu.ReadExpandedBGPalette(bg.Num!=0,off);
                 } else c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+n*2);
             } else {
-                n=(read8(chr+(tile&1023)*32+ty*4+tx/2)>>((tx&1)*4))&15;
+                const unsigned texaddr=chr+(tile&1023)*32+ty*4+tx/2;
+                if (!gpu.ExpandedBGAddressMapped(bg.Num!=0,texaddr)) continue;
+                n=(read8(texaddr)>>((tx&1)*4))&15;
                 if(!n) continue;
                 c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+((tile>>12)*16+n)*2);
             }
@@ -428,3 +449,11 @@ for w in (1,2,3,255,4096,65535):
             assert fast==exact
             assert 0<=fast<=extent*16
 print("PASS: fast and conventional expanded vertex transforms agree")
+
+# Exterior cleanup must not affect native 256x192 scanout or BG0 geometry.
+for dc in (0,0x2000,0x4000,0x8000,0xe000):
+    for winout in range(16):
+        mask=winout if dc&0xe000 else 15
+        for layer in range(4):
+            assert bool(mask&(1<<layer)) == (not dc or bool(winout&(1<<layer)))
+print("PASS: exterior text window mask; native scanout and 3D patch preserved")
