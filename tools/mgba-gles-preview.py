@@ -398,67 +398,17 @@ def edit_shader(name, fn):
     start=t.index("static const char* const "+name+" =")
     end=t.index('";',start)+2
     chunk=t[start:end]
-    # decode only the C string literals, preserve the MOSAIC macro.
-    import re
-    # Upstream C shader literals contain literal tabs. Decode each quoted
-    # line independently and permit those control characters.
-    literals=re.findall(r'^\s*("(?:\\.|[^"\\])*")\s*;?\s*
-    shader=fn(shader)
-    prefix="static const char* const "+name+" =\n"
-    if "\n\tMOSAIC" in chunk: prefix+="\tMOSAIC\n"
-    t=t[:start]+prefix+cstr(shader)+";"+t[end:]
-def one(src,a,b):
-    if src.count(a)!=1: raise SystemExit("Affine shader anchor mismatch: "+repr(a))
-    return src.replace(a,b,1)
-def tile_fetch(src):
-    return src.replace("discard;", "return 0;")
-edit_shader("_fetchTileNoOverflow",tile_fetch)
-def tile_shader(src):
-    src=one(src,"uniform ivec2 mosaic;\n","uniform ivec2 mosaic;\nuniform int azAffineFilter;\n")
-    src=one(src,"discard;","return 0;")
-    start=src.index("void main() {")
-    return src[:start]+"""vec4 azColor(int e) { return texelFetch(palette,ivec2(e,int(texCoord.y)),0); }
-void main() {
-    ivec2 q=affineInterpolate();
-    int e=fetchTile(q);
-    if(e==0)discard;
-    color=azColor(e);
-    if(azAffineFilter==0 || mosaic.x>1 || mosaic.y>1)return;
-    int e10=fetchTile(q+ivec2(256,0)),e01=fetchTile(q+ivec2(0,256)),e11=fetchTile(q+ivec2(256,256));
-    vec2 f=vec2(q&ivec2(255))/256.0;
-    vec3 c10=e10==0?color.rgb:azColor(e10).rgb;
-    vec3 c01=e01==0?color.rgb:azColor(e01).rgb;
-    vec3 c11=e11==0?color.rgb:azColor(e11).rgb;
-    color.rgb=mix(mix(color.rgb,c10,f.x),mix(c01,c11,f.x),f.y);
-}
-"""
-edit_shader("_renderMode2",tile_shader)
-def bitmap_shader(src):
-    src=one(src,"uniform ivec2 mosaic;\n","uniform ivec2 mosaic;\nuniform int azAffineFilter;\n")
-    src=one(src,"void main() {\n\tivec2 coord = affineInterpolate();","vec4 azBitmap(ivec2 coord) {")
-    src=src.replace("discard;","return vec4(0.0);").replace("color = ","return ")
-    return src+"""
-void main() {
-    ivec2 q=affineInterpolate();
-    color=azBitmap(q);
-    if(color.a==0.0)discard;
-    if(azAffineFilter==0 || mosaic.x>1 || mosaic.y>1)return;
-    vec4 c10=azBitmap(q+ivec2(256,0)),c01=azBitmap(q+ivec2(0,256)),c11=azBitmap(q+ivec2(256,256));
-    vec2 f=vec2(q&ivec2(255))/256.0;
-    color.rgb=mix(mix(color.rgb,c10.a==0.0?color.rgb:c10.rgb,f.x),mix(c01.a==0.0?color.rgb:c01.rgb,c11.a==0.0?color.rgb:c11.rgb,f.x),f.y);
-}
-"""
-edit_shader("_renderMode35",bitmap_shader)
-edit_shader("_renderMode4",bitmap_shader)
-# Only affine draw calls invoke _prepareTransform; set its current program's toggle.
-anchor="\t_prepareTransform(renderer, background, uniforms, y);"
-assert t.count(anchor)==4
-t=t.replace(anchor,"\tglUniform1i(glGetUniformLocation(shader->program,\"azAffineFilter\"),azGbaAffineFilter);\n"+anchor)
-p.write_text(t)
-print("PASS: L3 affine-only bilinear toggle; native and exterior shaders; no supersampling")
-,chunk,re.MULTILINE)
-    if not literals: raise SystemExit("No shader literals: "+name)
-    shader="".join(json.loads(x,strict=False) for x in literals)
+    # Decode C string lines individually. Upstream includes literal tabs.
+    literals=[]
+    for line in chunk.splitlines():
+        line=line.strip()
+        if line.endswith(";"):
+            line=line[:-1]
+        if line.startswith('"') and line.endswith('"'):
+            literals.append(json.loads(line, strict=False))
+    if not literals:
+        raise SystemExit("No shader literals: "+name)
+    shader="".join(literals)
     shader=fn(shader)
     prefix="static const char* const "+name+" =\n"
     if "\n\tMOSAIC" in chunk: prefix+="\tMOSAIC\n"
