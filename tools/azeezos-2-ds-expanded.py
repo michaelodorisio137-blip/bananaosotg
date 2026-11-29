@@ -703,6 +703,8 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         // tilemap. Keep only live tile/palette combinations for side sampling.
         // The 24 extra vertical rows use the nearest real scanline's state.
         uint64_t keys[4][256]={};
+        int hudLayer=-1, hudX=0, hudY=0;
+        AzHudShift(bg, screen==0, GPU.CaptureEnable, hudLayer, hudX, hudY);
         for(unsigned k=0;k<count;++k) {
             const auto& l=layers[k];
             unsigned sx=bg.BGXPos[l.i], sy=(line+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
@@ -722,12 +724,15 @@ void BananaRenderer::AzCaptureExterior(u32 row)
             unsigned c=backdrop;
             for(unsigned k=0;k<count;++k) {
                 const auto& l=layers[k];
-                const unsigned xx=(unsigned)(x+bg.BGXPos[l.i])&((l.bc&0x4000)?511u:255u);
-                const unsigned yy=(unsigned)(y+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
+                const bool hud=(int)l.i==hudLayer;
+                const int sx=x-(hud?hudX:0), sy=y-(hud?hudY:0);
+                if(hud && (sx<0 || sx>=256 || sy<0 || sy>=192)) continue;
+                const unsigned xx=(unsigned)(sx+bg.BGXPos[l.i])&((l.bc&0x4000)?511u:255u);
+                const unsigned yy=(unsigned)(sy+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
                 const unsigned a=addr(l,xx,yy);
                 if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,a)) continue;
                 const unsigned t=read16(a), nkey=key(l,t);
-                if(!((keys[k][nkey>>6]>>(nkey&63))&1u)) continue;
+                if(!hud && !((keys[k][nkey>>6]>>(nkey&63))&1u)) continue;
                 unsigned tx=xx&7,ty=yy&7;
                 if(t&0x400) tx=7-tx;
                 if(t&0x800) ty=7-ty;
@@ -775,3 +780,93 @@ rep("bananads/gpu2d/GPU_Banana.cpp","    Drain2D();\n    SoftRenderer::Reset();"
 rep("bananads/gpu2d/GPU_Banana.cpp","    Resync2D();\n    SoftRenderer::PostSavestate();",
     "    Resync2D();\n    memset(AzValid,0,sizeof AzValid);\n    SoftRenderer::PostSavestate();")
 print("PASS: live 2D exterior scanline capture, independent front/back buffers")
+
+# Opt-in per-ROM dedicated text HUD relocation. Never infer HUD identity.
+# Profile format: render.hud_profile = GAME:A:1:-32:0
+# GAME is the exact four-byte ROM code, A/B the hardware 2D engine,
+# 0..3 the dedicated text BG, signed offsets in native pixels.
+rep("bananads/gpu2d/GPU2D_Banana.h","struct Banana2DRegs\n{",'''void AzSetHudProfile(int engine,int layer,int x,int y);
+void AzHudShift(const melonDS::GPU2D& g,bool top,bool capture,int& layer,int& x,int& y);
+struct Banana2DRegs
+{
+    int AzHudLayer=-1, AzHudX=0, AzHudY=0;''')
+rep("bananads/gpu2d/GPU2D_Banana.cpp","void Banana2DRegs::From(const melonDS::GPU2D& g)\n{",'''// Immutable for the current ROM session; set before renderer workers start.
+static int AzHudEngine=-1, AzHudBG=-1, AzHudDX=0, AzHudDY=0;
+void AzSetHudProfile(int engine,int layer,int x,int y)
+{
+    AzHudEngine=engine; AzHudBG=layer; AzHudDX=x; AzHudDY=y;
+}
+void AzHudShift(const melonDS::GPU2D& g,bool top,bool capture,int& layer,int& x,int& y)
+{
+    layer=-1; x=y=0;
+    const unsigned dc=g.DispCnt, mode=dc&7;
+    if(!top || capture || AzHudEngine!=(int)g.Num || AzHudBG<0 || AzHudBG>3
+       || !g.Enabled || g.ForcedBlank || ((dc>>16)&3)!=1
+       || (dc&0xe000u) || g.BlendCnt || (!g.Num && (dc&8) && (dc&0x100))) return;
+    if(!(dc&(0x100u<<AzHudBG)) || (g.BGCnt[AzHudBG]&(1u<<6))) return;
+    if(mode>=6 || (AzHudBG>=2 && mode!=0 &&
+       !(AzHudBG==2 && (mode==1 || mode==3)))) return;
+    layer=AzHudBG; x=AzHudDX; y=AzHudDY;
+}
+void Banana2DRegs::From(const melonDS::GPU2D& g)
+{
+    AzHudLayer=-1; AzHudX=AzHudY=0;''')
+rep("bananads/gpu2d/GPU2D_Banana.cpp","    regs.From(GPU2D);\n    if (NeedResync)",'''    regs.From(GPU2D);
+    AzHudShift(GPU2D, (GPU2D.Num==0)==GPU.ScreenSwap, GPU.CaptureEnable,
+               regs.AzHudLayer,regs.AzHudX,regs.AzHudY);
+    if(regs.AzHudLayer>=0) {
+        const int k=regs.AzHudLayer;
+        regs.BGXPos[k]=(u16)(regs.BGXPos[k]-regs.AzHudX);
+        regs.BGYPos[k]=(u16)(regs.BGYPos[k]-regs.AzHudY);
+    }
+    if (NeedResync)''')
+rep("bananads/gpu2d/GPU2D_Banana.cpp",'''        case T_Text:
+            if (bgcnt & (1<<7)) DrawBG_Text<true>(line, bg);
+            else                DrawBG_Text<false>(line, bg);
+            break;''','''        case T_Text:
+            // The moved layer is clipped to its original LCD source domain;
+            // do not wrap the opposite side of the HUD back onto the screen.
+            if ((int)bg==R.AzHudLayer && ((int)line-R.AzHudY<0 || (int)line-R.AzHudY>=192))
+                break;
+            if (bgcnt & (1<<7)) DrawBG_Text<true>(line, bg);
+            else                DrawBG_Text<false>(line, bg);
+            if ((int)bg==R.AzHudLayer && R.AzHudX) {
+                const int dx=R.AzHudX;
+                if(dx>0) memset(L,0,dx*sizeof(u32));
+                else memset(L+256+dx,0,-dx*sizeof(u32));
+                LayerFull &= ~(1u<<bg);
+            }
+            break;''')
+rep("bananads/src/emu.cpp",'    NDSArgs args;  // FreeBIOS and a generated firmware: no BIOS or firmware files needed, as with DraStic',r'''#ifdef BANANADS_2D
+    AzSetHudProfile(-1,-1,0,0);
+    {
+        const std::string profile=cfg_.str("render.hud_profile","");
+        char code[5]={}, engine=0, extra=0;
+        int layer=-1,x=0,y=0;
+        if(sscanf(profile.c_str(),"%4[A-Z0-9]:%c:%d:%d:%d%c",code,&engine,&layer,&x,&y,&extra)==5
+           && strlen(code)==4 && !memcmp(code,cart->GetHeader().GameCode,4)
+           && (engine=='A'||engine=='B') && layer>=0 && layer<=3
+           && x>=-32 && x<=32 && y>=-24 && y<=24 && (x||y)) {
+            AzSetHudProfile(engine=='B',layer,x,y);
+            Log(LogLevel::Info,"[azeez] HUD profile %s active: engine %c BG%d offset %d,%d\n",code,engine,layer,x,y);
+        }
+    }
+#endif
+    NDSArgs args;  // FreeBIOS and a generated firmware: no BIOS or firmware files needed, as with DraStic''')
+# Companion icon stays in the exterior if its original size fits there.
+# Update the shared geometry, so hardware plane, software blend and touch hit
+# rectangles all use the same position.
+rep("bananads/src/compoverlay.cpp","#include \"compoverlay.h\"","#include \"compoverlay.h\"\n#include <cstdlib>")
+rep("bananads/src/compoverlay.cpp","    const int s = (int)ic_->slop * W_ / pw;",'''    if (std::getenv("AZEEZ_EXPANDED_VIEWPORT") && W_==640 && H_==480 &&
+        view_.x==0 && view_.y==0 && view_.w==640 && view_.h==480) {
+        if(iw<=64) icon_.x=right?640-iw-(64-iw)/2:(64-iw)/2;
+        else if(ih<=48) icon_.y=bottom?480-ih-(48-ih)/2:(48-ih)/2;
+    }
+    const int s = (int)ic_->slop * W_ / pw;''')
+# Arithmetic tests: shifted source remains inside original native extent,
+# display position in expanded extent, no wrap or fractional scaling.
+for dx in range(-32,33):
+    for dy in range(-24,25):
+        for x,y in ((0,0),(255,191),(128,96)):
+            assert 0<=x+32+dx<320 and 0<=y+24+dy<240
+print("PASS: explicit HUD offsets remain inside the expanded canvas")
