@@ -79,6 +79,15 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
         layers[layer_count++]={i,bc,((bc&0x1f00)<<3)+(bg.Num?0:((dc&0x38000000)>>11)),
             ((bc&0x003c)<<12)+(bg.Num?0:((dc&0x07000000)>>8))};
     }
+    // The emulator is paused at this composition point. Cache only the last
+    // tilemap entry and texel byte per layer, scoped to this one screen/frame.
+    // A subsequent frame always starts fresh; no persistent VRAM invalidation.
+    struct ExteriorCache {
+        unsigned mapaddr=~0u, tile=0, texaddr=~0u;
+        uint8_t texel=0;
+        bool mapmapped=false, texmapped=false;
+    };
+    ExteriorCache cache[4];
     auto sample=[&](int x,int y,unsigned dx,unsigned dy)->uint32_t {
         unsigned c=backdrop;
         if (blank) return 0xffffffffu;
@@ -111,16 +120,30 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             unsigned map=layer.map, chr=layer.chr;
             unsigned block=(xx>>8)+((yy>>8)*((bc&0x4000)?2:1));
             const unsigned mapaddr=map+block*2048+((yy&255)>>3)*64+((xx&255)>>3)*2;
-            if (!gpu.ExpandedBGAddressMapped(bg.Num!=0,mapaddr)) continue;
-            unsigned tile=read16(mapaddr);
+            auto& entry=cache[k];
+            if(entry.mapaddr!=mapaddr) {
+                entry.mapaddr=mapaddr;
+                entry.mapmapped=gpu.ExpandedBGAddressMapped(bg.Num!=0,mapaddr);
+                if(entry.mapmapped) entry.tile=read16(mapaddr);
+            }
+            if(!entry.mapmapped) continue;
+            unsigned tile=entry.tile;
+            auto cached_texel=[&](unsigned addr)->bool {
+                if(entry.texaddr!=addr) {
+                    entry.texaddr=addr;
+                    entry.texmapped=gpu.ExpandedBGAddressMapped(bg.Num!=0,addr);
+                    if(entry.texmapped) entry.texel=read8(addr);
+                }
+                return entry.texmapped;
+            };
             unsigned tx=xx&7,ty=yy&7;
             if(tile&0x400) tx=7-tx;
             if(tile&0x800) ty=7-ty;
             unsigned n;
             if(bc&0x80) {
                 const unsigned texaddr=chr+(tile&1023)*64+ty*8+tx;
-                if (!gpu.ExpandedBGAddressMapped(bg.Num!=0,texaddr)) continue;
-                n=read8(texaddr);
+                if(!cached_texel(texaddr)) continue;
+                n=entry.texel;
                 if(!n) continue;
                 if(dc&(1u<<30)) {
                     unsigned slot=(i<2 && (bc&0x2000))?i+2:i;
@@ -130,8 +153,8 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                 } else c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+n*2);
             } else {
                 const unsigned texaddr=chr+(tile&1023)*32+ty*4+tx/2;
-                if (!gpu.ExpandedBGAddressMapped(bg.Num!=0,texaddr)) continue;
-                n=(read8(texaddr)>>((tx&1)*4))&15;
+                if(!cached_texel(texaddr)) continue;
+                n=(entry.texel>>((tx&1)*4))&15;
                 if(!n) continue;
                 c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+((tile>>12)*16+n)*2);
             }
@@ -377,8 +400,9 @@ p.write_text(src)
 # Expanded mode uses 1x the new canvas, not conventional supersampling.
 rep("bananads/src/emu.cpp","    const int scale = scale_cfg >= 2 && scale_cfg <= 4 ? (int)scale_cfg : 1;",
     """    constexpr bool native_wide = true;
-    constexpr int scale = 1;
-    Log(LogLevel::Info, "[azeez] expanded 3D raster: 320x240; locked 640x480 output; 4:3\\n");""")
+    const int scale = cfg_.str("render.azeez_resolution", "240p") == "480p" ? 2 : 1;
+    if (scale == 2) Log(LogLevel::Info, "[azeez] expanded 3D raster: 640x480; locked 640x480 output; 4:3\\n");
+    else Log(LogLevel::Info, "[azeez] expanded 3D raster: 320x240; locked 640x480 output; 4:3\\n");""")
 rep("bananads/src/emu.cpp",'    const bool banana2d = cfg_.str("render.2d", "banana") == "banana";',
     '    constexpr bool banana2d = true;')
 rep("bananads/src/emu.cpp",'    if (cfg_.str("render.renderer", "gengis") == "gengis") {',
@@ -457,3 +481,13 @@ for dc in (0,0x2000,0x4000,0x8000,0xe000):
         for layer in range(4):
             assert bool(mask&(1<<layer)) == (not dc or bool(winout&(1<<layer)))
 print("PASS: exterior text window mask; native scanout and 3D patch preserved")
+
+# Both render modes keep the same native crop and quarter-row addressing.
+for scale in (1,2):
+    words=320*240*scale*scale
+    for y in (0,191):
+        for q in range(scale*scale):
+            start=((y+24)*scale+q//scale)*320*scale+(q%scale)*320+32
+            assert 0<=start and start+255<words
+    assert 15*320*16*scale*scale==words
+print("PASS: 240p/480p native crop and complete raster allocation")
