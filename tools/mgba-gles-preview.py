@@ -42,7 +42,7 @@ static void azContextReset(void) {
     glGenFramebuffers(1,&azReadFbo);
     if (!azTex || !azReadFbo) { azContextDestroy(); return; }
     core->setVideoGLTex(core,azTex);
-    mCoreConfigSetIntValue(&core->config,"videoScale",2);
+    mCoreConfigSetIntValue(&core->config,"videoScale",1);
     mCoreConfigSetIntValue(&core->config,"hwaccelVideo",1);
     azActive=true;
     if (azStarted) core->reloadConfigOption(core,"hwaccelVideo",NULL);
@@ -58,7 +58,7 @@ static void azPresent(void) {
     GLuint exterior=azGbaExteriorFramebuffer();
     if (exterior) {
         glBindFramebuffer(GL_READ_FRAMEBUFFER,exterior);
-        glBlitFramebuffer(0,0,640,480,0,480,640,0,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        glBlitFramebuffer(0,0,320,240,0,480,640,0,GL_COLOR_BUFFER_BIT,GL_NEAREST);
     } else {
         glClearColor(0,0,0,1);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -67,7 +67,7 @@ static void azPresent(void) {
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,azTex,0);
     if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE) {
         /* mGBA output has row zero at GL y=0. Flip for the libretro FBO. */
-        glBlitFramebuffer(0,0,480,320,80,400,560,80,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        glBlitFramebuffer(0,0,240,160,80,400,560,80,GL_COLOR_BUFFER_BIT,GL_NEAREST);
     }
     /* The GL2 frontend binds its frame texture before restoring render state.
      * mGBA's finalizer leaves unit 8 active; hand back unit 0 and clean state
@@ -127,11 +127,11 @@ rep(p,'\tmCoreConfigDeinit(&core->config);\n\tcore->deinit(core);','''    azCont
 import json
 vertex=r"""#version 300 es
 void main() {
-    const vec4 rects[4]=vec4[4](vec4(0,0,640,80),vec4(0,400,640,480),vec4(0,80,80,400),vec4(560,80,640,400));
+    const vec4 rects[4]=vec4[4](vec4(0,0,320,40),vec4(0,200,320,240),vec4(0,40,40,200),vec4(280,40,320,200));
     const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(0,1),vec2(0,1),vec2(1,0),vec2(1,1));
     vec4 r=rects[gl_VertexID/6];
     vec2 p=mix(r.xy,r.zw,corners[gl_VertexID%6]);
-    gl_Position=vec4(p/vec2(320.0,240.0)-1.0,0,1);
+    gl_Position=vec4(p/vec2(160.0,120.0)-1.0,0,1);
 }
 """
 fragment=r"""#version 300 es
@@ -206,8 +206,8 @@ bool sampleBg(int i,vec2 pos,int y,out vec3 c) {
 }
 void main() {
     // Native coordinates: the 240x160 image starts at (40,40).
-    // For 2x HD, use subpixel phases 0 and 0.5, not a stretched image.
-    vec2 p=(gl_FragCoord.xy-vec2(0.5))*0.5-vec2(40.0);
+    // Exactly one affine sample per logical 240p pixel.
+    vec2 p=gl_FragCoord.xy-vec2(0.5)-vec2(40.0);
     int y=clamp(int(floor(p.y)),0,159);
     if(y<batch.x || y>batch.y)discard;
     if(p.x>=0.0 && p.x<240.0 && p.y>=0.0 && p.y<160.0)discard;
@@ -293,7 +293,7 @@ static void azExteriorInit(void) {
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glGenTextures(1,&azExtTex);
     glBindTexture(GL_TEXTURE_2D,azExtTex);
-    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,640,480);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,320,240);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glGenFramebuffers(1,&azExtFbo);
@@ -324,13 +324,13 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     }
     glBindFramebuffer(GL_FRAMEBUFFER,azExtFbo);
     glDrawBuffers(1,(GLenum[]){GL_COLOR_ATTACHMENT0});
-    glViewport(0,0,640,480);
+    glViewport(0,0,320,240);
     glEnable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_BLEND);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-    int bottom=first==0?0:80+first*2;
-    int end=last==159?480:80+(last+1)*2;
-    glScissor(0,bottom,640,end-bottom);
+    int bottom=first==0?0:40+first;
+    int end=last==159?240:40+last+1;
+    glScissor(0,bottom,320,end-bottom);
     glUseProgram(azExtProgram);glBindVertexArray(azExtVao);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,r->vramTex);
     glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,r->paletteTex);
@@ -351,4 +351,4 @@ rep(p,"\tglDeleteShader(vs);\n\n\tGBAVideoGLRendererReset(renderer);","\tglDelet
 rep(p,"void GBAVideoGLRendererDeinit(struct GBAVideoRenderer* renderer) {\n","void GBAVideoGLRendererDeinit(struct GBAVideoRenderer* renderer) {\n\tazExteriorDeinit();\n")
 # Run before the next batch can upload changed VRAM. Preserve native rendering.
 rep(p,"\tglRenderer->firstY = -1;\n}\n\nvoid GBAVideoGLRendererFinishFrame","\tazExteriorBatch(glRenderer,y);\n\tglRenderer->firstY = -1;\n}\n\nvoid GBAVideoGLRendererFinishFrame")
-print("GPU exterior source applied: 320x240 logical canvas, 640x480 HD, modes 0-5; original LCD and timing preserved")
+print("GPU exterior source applied: 320x240 native raster, 640x480 nearest scanout, modes 0-5; original LCD and timing preserved")
