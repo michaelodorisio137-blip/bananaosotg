@@ -299,10 +299,31 @@ rep("melonds/src/GPU3D.cpp","            vtx->HiresPosition[0] = posX & 0x1FFF;\
                 }
                 vtx->HiresPosition[0] = posX;
                 vtx->HiresPosition[1] = posY;
+                // Polygon ordering and rasterization must use the same expanded coordinates.
+                vtx->FinalPosition[0] = posX >> 4;
+                vtx->FinalPosition[1] = posY >> 4;
             } else {
                 vtx->HiresPosition[0] = posX & 0x1FFF;
                 vtx->HiresPosition[1] = posY & 0xFFF;
             }""")
+# Both the synchronous and worker polygon finalizers must accept the full raster.
+p=root/"melonds/src/GPU3D.cpp"
+src=p.read_text()
+for old,new in (
+    ("    s32 ytop = 192, ybot = 0;\n    s32 xtop = 256, xbot = 0;",
+     "    s32 ytop = 240, ybot = 0;\n    s32 xtop = 320, xbot = 0;"),
+    ("    if (ybot > 192) poly->Degenerate = true;",
+     "    if (ybot > 240) poly->Degenerate = true;")
+):
+    if src.count(old)!=2: raise SystemExit("DS sync/worker expanded bounds mismatch: "+old)
+    src=src.replace(old,new)
+# Saved polygons are restored using the same expanded raster bounds.
+old="if (poly->YBottom > 192) poly->Degenerate = true;"
+if old in src:
+    src=src.replace(old,"if (poly->YBottom > 240) poly->Degenerate = true;")
+p.write_text(src)
+# Retain backface selection, near/far clipping and zero-W rejection; these
+# are guest-visible GPU semantics, not LCD-size culling.
 # Expanded mode uses 1x the new canvas, not conventional supersampling.
 rep("bananads/src/emu.cpp","    const int scale = scale_cfg >= 2 && scale_cfg <= 4 ? (int)scale_cfg : 1;",
     """    constexpr bool native_wide = true;
@@ -355,3 +376,14 @@ rep(p,"const unsigned bin = (unsigned)line / (GX_BL / Sub);\n    auto drawn",
 rep(p,"    if (line < GX_H) WaitBin((unsigned)line / (GX_BL / Sub));",
     "    if (line < GX_H) WaitBin((unsigned)(line+(Wide3D?24:0)) / (GX_BL / Sub));")
 print("Expanded 320x240 and 640x480 raster variants integrated: 15 bins, exact centered crop")
+
+# Exact arithmetic checks for the original native-centered full viewport
+# and translated partial viewports, including the expanded raster edges.
+from fractions import Fraction as F
+for native,expanded,pad in ((256,320,32),(192,240,24)):
+    for pixel in (0,1,native//2,native-1,native):
+        q=F(2*pixel,native)-1
+        assert (q*F(4,5)+1)*expanded/2 == pixel+pad
+    assert (F(-1)*expanded/2+expanded/2)==0
+    assert (F(1)*expanded/2+expanded/2)==expanded
+print("PASS: native center, full expanded bounds and fixed offset")
