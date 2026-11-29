@@ -25,6 +25,8 @@ extern GLuint azGbaExteriorFramebuffer(void);
 static struct retro_hw_render_callback azHW;
 static GLuint azTex, azReadFbo;
 static bool azRequested, azActive, azStarted;
+int azGbaAffineFilter;
+static bool azL3Held;
 static void azContextDestroy(void) {
     if (azActive && core) {
         mCoreConfigSetIntValue(&core->config,"hwaccelVideo",0);
@@ -148,6 +150,7 @@ uniform ivec4 disp; // mode, frame select, forced blank, backdrop blend flags
 uniform ivec4 blend; // effect, a, b, brightness
 uniform ivec2 batch;
 uniform ivec2 mosaicSize;
+uniform int azAffineFilter;
 out vec4 color;
 int rd16(int a) {
     if(a<0 || a>=98304) return 0;
@@ -156,6 +159,25 @@ int rd16(int a) {
 }
 int rd8(int a) { return (rd16(a) >> (8*(a&1))) & 255; }
 vec3 palette(int p,int y) { return texelFetch(pal,ivec2(p,y),0).rgb; }
+bool azAffineTexel(ivec4 b,int mode,ivec2 q,int y,out vec3 c) {
+    if(mode<=2) {
+        int sz=128<<b.z;
+        if((b.w&4)!=0)q &= ivec2(sz-1);
+        if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,ivec2(sz))))return false;
+        int m=(b.y+(q.y>>3)*(sz>>3)+(q.x>>3))&65535;
+        int a=b.x+rd8(m)*64+(q.y&7)*8+(q.x&7);
+        if(a>=65536)return false;
+        int n=rd8(a);if(n==0)return false;
+        c=palette(n,y);return true;
+    }
+    ivec2 sz=mode==5?ivec2(160,128):ivec2(240,160);
+    if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,sz)))return false;
+    int a=(mode!=3 && disp.y!=0?40960:0)+ (q.y*sz.x+q.x)*(mode==4?1:2);
+    if(mode==4) {c=palette(rd8(a),y);return true;}
+    int n=rd16(a);
+    c=vec3(float(n&31),float((n>>5)&31),float((n>>10)&31))/31.0;
+    return true;
+}
 bool sampleBg(int i,vec2 pos,int y,out vec3 c) {
     ivec4 b=cfg[i], e=extra[i];
     int mode=disp.x;
@@ -185,23 +207,17 @@ bool sampleBg(int i,vec2 pos,int y,out vec3 c) {
     }
     // Each line uses the original live 8.8 origin and horizontal coefficients.
     // The vertical component extrapolates only outside the original LCD.
-    ivec2 q=ivec2(floor((vec2(l.zw)+pos.x*vec2(l.xy)+(pos.y-float(y))*vec2(e.yz))/256.0));
-    if(mode<=2) {
-        int sz=128<<b.z;
-        if((b.w&4)!=0)q &= ivec2(sz-1);
-        if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,ivec2(sz))))return false;
-        int m=(b.y+(q.y>>3)*(sz>>3)+(q.x>>3))&65535;
-        int a=b.x+rd8(m)*64+(q.y&7)*8+(q.x&7);
-        if(a>=65536)return false;
-        int n=rd8(a);if(n==0)return false;
-        c=palette(n,y);return true;
+    vec2 uv=(vec2(l.zw)+pos.x*vec2(l.xy)+(pos.y-float(y))*vec2(e.yz))/256.0;
+    ivec2 q=ivec2(floor(uv));
+    if(!azAffineTexel(b,mode,q,y,c))return false;
+    if(azAffineFilter!=0 && e.w==0) {
+        vec3 c10=c,c01=c,c11=c,t;
+        if(azAffineTexel(b,mode,q+ivec2(1,0),y,t))c10=t;
+        if(azAffineTexel(b,mode,q+ivec2(0,1),y,t))c01=t;
+        if(azAffineTexel(b,mode,q+ivec2(1,1),y,t))c11=t;
+        vec2 f=fract(uv);
+        c=mix(mix(c,c10,f.x),mix(c01,c11,f.x),f.y);
     }
-    ivec2 sz=mode==5?ivec2(160,128):ivec2(240,160);
-    if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,sz)))return false;
-    int a=(mode!=3 && disp.y!=0?40960:0)+ (q.y*sz.x+q.x)*(mode==4?1:2);
-    if(mode==4) {c=palette(rd8(a),y);return true;}
-    int n=rd16(a);
-    c=vec3(float(n&31),float((n>>5)&31),float((n>>10)&31))/31.0;
     return true;
 }
 void main() {
@@ -236,7 +252,8 @@ def cstr(src):
 ext=r'''
 /* RG DS experimental exterior GPU pass. The native compositor is untouched. */
 static GLuint azExtFbo,azExtTex,azExtProgram,azExtVao,azExtLines;
-static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic;
+static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter;
+extern int azGbaAffineFilter;
 GLuint azGbaExteriorFramebuffer(void) { return azExtProgram ? azExtFbo : 0; }
 static GLuint azCompile(GLenum type,const char* source) {
     GLuint id=glCreateShader(type);
@@ -285,6 +302,7 @@ static void azExteriorInit(void) {
     azBlend=glGetUniformLocation(azExtProgram,"blend");
     azBatch=glGetUniformLocation(azExtProgram,"batch");
     azMosaic=glGetUniformLocation(azExtProgram,"mosaicSize");
+    azFilter=glGetUniformLocation(azExtProgram,"azAffineFilter");
     glGenVertexArrays(1,&azExtVao);
     glGenTextures(1,&azExtLines);
     glBindTexture(GL_TEXTURE_2D,azExtLines);
@@ -340,6 +358,7 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     glUniform4i(azDisp,mode,GBARegisterDISPCNTIsFrameSelect(r->dispcnt),GBARegisterDISPCNTIsForcedBlank(r->dispcnt),r->target1Bd|(r->target2Bd<<1));
     glUniform4i(azBlend,r->blendEffect,r->blda,r->bldb,r->bldy);
     glUniform2i(azBatch,first,last);
+    glUniform1i(azFilter,azGbaAffineFilter);
     glUniform2i(azMosaic,GBAMosaicControlGetBgH(r->mosaic)+1,GBAMosaicControlGetBgV(r->mosaic)+1);
     glDrawArrays(GL_TRIANGLES,0,24);
     glBindVertexArray(0);glActiveTexture(GL_TEXTURE0);
@@ -352,3 +371,87 @@ rep(p,"void GBAVideoGLRendererDeinit(struct GBAVideoRenderer* renderer) {\n","vo
 # Run before the next batch can upload changed VRAM. Preserve native rendering.
 rep(p,"\tglRenderer->firstY = -1;\n}\n\nvoid GBAVideoGLRendererFinishFrame","\tazExteriorBatch(glRenderer,y);\n\tglRenderer->firstY = -1;\n}\n\nvoid GBAVideoGLRendererFinishFrame")
 print("GPU exterior source applied: 320x240 native raster, 640x480 nearest scanout, modes 0-5; original LCD and timing preserved")
+
+# Live L3 toggle (edge triggered); SELECT+L3 preserves the solar-sensor decrease.
+p="src/platform/libretro/libretro.c"
+rep(p,"\tinputPollCallback();", """\tinputPollCallback();
+    bool azL3=inputCallback(0,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_L3);
+    bool azSelect=inputCallback(0,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_SELECT);
+    if (azActive && azL3 && !azL3Held && !azSelect) {
+        azGbaAffineFilter ^= 1;
+        struct retro_message msg={azGbaAffineFilter?"Affine filtering: bilinear":"Affine filtering: nearest",90};
+        environCallback(RETRO_ENVIRONMENT_SET_MESSAGE,&msg);
+    }
+    azL3Held=azL3;""")
+rep(p,'} else if (inputCallback(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3)) {',
+    '} else if (inputCallback(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3) && (!azActive || azSelect)) {')
+rep(p,'RETRO_DEVICE_ID_JOYPAD_L3, "Darken Solar Sensor"','RETRO_DEVICE_ID_JOYPAD_L3, "Affine filter (Select+L3: solar sensor down)"')
+rep(p,'    azRequested=azActive=azStarted=false;','    azRequested=azActive=azStarted=false;\n    azL3Held=false; azGbaAffineFilter=0;')
+
+# Native affine tile/bitmap shaders: filter RGB before layer compositing.
+# A transparent base still discards; transparent neighbors use the base color.
+# Sprite, text BG and final compositor shaders are not modified.
+p=root/"src/gba/renderers/gl.c"
+t=p.read_text()
+def edit_shader(name, fn):
+    global t
+    start=t.index("static const char* const "+name+" =")
+    end=t.index('";',start)+2
+    chunk=t[start:end]
+    # decode only the C string literals, preserve the MOSAIC macro.
+    import re
+    literals=re.findall(r'"(?:\\.|[^"\\])*"',chunk)
+    shader="".join(json.loads(x) for x in literals)
+    shader=fn(shader)
+    prefix="static const char* const "+name+" =\n"
+    if "\n\tMOSAIC" in chunk: prefix+="\tMOSAIC\n"
+    t=t[:start]+prefix+cstr(shader)+";"+t[end:]
+def one(src,a,b):
+    if src.count(a)!=1: raise SystemExit("Affine shader anchor mismatch: "+repr(a))
+    return src.replace(a,b,1)
+def tile_fetch(src):
+    return src.replace("discard;", "return 0;")
+edit_shader("_fetchTileNoOverflow",tile_fetch)
+def tile_shader(src):
+    src=one(src,"uniform ivec2 mosaic;\n","uniform ivec2 mosaic;\nuniform int azAffineFilter;\n")
+    src=one(src,"discard;","return 0;")
+    start=src.index("void main() {")
+    return src[:start]+"""vec4 azColor(int e) { return texelFetch(palette,ivec2(e,int(texCoord.y)),0); }
+void main() {
+    ivec2 q=affineInterpolate();
+    int e=fetchTile(q);
+    if(e==0)discard;
+    color=azColor(e);
+    if(azAffineFilter==0 || mosaic.x>1 || mosaic.y>1)return;
+    int e10=fetchTile(q+ivec2(256,0)),e01=fetchTile(q+ivec2(0,256)),e11=fetchTile(q+ivec2(256,256));
+    vec2 f=vec2(q&ivec2(255))/256.0;
+    vec3 c10=e10==0?color.rgb:azColor(e10).rgb;
+    vec3 c01=e01==0?color.rgb:azColor(e01).rgb;
+    vec3 c11=e11==0?color.rgb:azColor(e11).rgb;
+    color.rgb=mix(mix(color.rgb,c10,f.x),mix(c01,c11,f.x),f.y);
+}
+"""
+edit_shader("_renderMode2",tile_shader)
+def bitmap_shader(src):
+    src=one(src,"uniform ivec2 mosaic;\n","uniform ivec2 mosaic;\nuniform int azAffineFilter;\n")
+    src=one(src,"void main() {\n\tivec2 coord = affineInterpolate();","vec4 azBitmap(ivec2 coord) {")
+    src=src.replace("discard;","return vec4(0.0);").replace("color = ","return ")
+    return src+"""
+void main() {
+    ivec2 q=affineInterpolate();
+    color=azBitmap(q);
+    if(color.a==0.0)discard;
+    if(azAffineFilter==0 || mosaic.x>1 || mosaic.y>1)return;
+    vec4 c10=azBitmap(q+ivec2(256,0)),c01=azBitmap(q+ivec2(0,256)),c11=azBitmap(q+ivec2(256,256));
+    vec2 f=vec2(q&ivec2(255))/256.0;
+    color.rgb=mix(mix(color.rgb,c10.a==0.0?color.rgb:c10.rgb,f.x),mix(c01.a==0.0?color.rgb:c01.rgb,c11.a==0.0?color.rgb:c11.rgb,f.x),f.y);
+}
+"""
+edit_shader("_renderMode35",bitmap_shader)
+edit_shader("_renderMode4",bitmap_shader)
+# Only affine draw calls invoke _prepareTransform; set its current program's toggle.
+anchor="\t_prepareTransform(renderer, background, uniforms, y);"
+assert t.count(anchor)==4
+t=t.replace(anchor,"\tglUniform1i(glGetUniformLocation(shader->program,\"azAffineFilter\"),azGbaAffineFilter);\n"+anchor)
+p.write_text(t)
+print("PASS: L3 affine-only bilinear toggle; native and exterior shaders; no supersampling")
