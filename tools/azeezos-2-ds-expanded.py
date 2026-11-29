@@ -215,6 +215,12 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
         uint32_t* a=out+y*2*pitch;
         uint32_t* b=a+pitch;
         bool center=y>=24 && y<216 && src;
+        // For purely 2D rows use the exterior sampled at the real scanline,
+        // not the final frame's VRAM/scroll registers.
+        const uint32_t* live=nullptr;
+#ifdef BANANADS_2D
+        if(banana_) live=banana_->AzExteriorRow(bottom_screen,y);
+#endif
         if(center) {
             if(sc==2) {
                 memcpy(a+64,src+(y-24)*2*512,512*sizeof(uint32_t));
@@ -239,7 +245,9 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             int first=center && span?288:0;
             int last=center && !span?32:320;
             for(int i=first;i<last;i++) {
-                if(scene && sc3==2) {
+                if(live) {
+                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=live[i];
+                } else if(scene && sc3==2) {
                     uint32_t colors[4];
                     sample(i-32,y-24,colors);
                     a[i*2]=colors[0]; a[i*2+1]=colors[1];
@@ -640,3 +648,130 @@ for relevant in (False,True):
         assert key(v)==key(v^0x0c00)
         assert (key(v)==key(v^0x1000)) == (not relevant)
 print("PASS: exterior native tile evidence, scroll wrapping and palette keys")
+
+# NES-style live scanline capture, isolated to purely 2D display rows.
+# Sample before the original renderer queues its snapshot; no guest writes.
+rep("bananads/gpu2d/GPU_Banana.h","    void DrawScanline(u32 line) override;",'''    const u32* AzExteriorRow(bool bottom,unsigned row) const {
+        return row<240 && AzValid[AzFront][bottom?1:0][row] ?
+            AzPixels[AzFront][bottom?1:0][row] : nullptr;
+    }
+    void AzCaptureExterior(u32 line);
+    u32 AzPixels[2][2][240][320]={};
+    bool AzValid[2][2][240]={};
+    unsigned AzFront=0;
+    void DrawScanline(u32 line) override;''')
+rep("bananads/gpu2d/GPU_Banana.cpp","void BananaRenderer::DrawScanline(u32 line)\n{",r'''
+void BananaRenderer::AzCaptureExterior(u32 row)
+{
+    const unsigned back=AzFront^1u;
+    if(row==0) memset(AzValid[back],0,sizeof AzValid[back]);
+    if(row>=192 || GPU.VCount>=192) return;
+    const int line=GPU.VCount;
+    for(unsigned screen=0;screen<2;++screen) {
+        auto& bg=((screen!=0)!=GPU.ScreenSwap)?GPU.GPU2D_A:GPU.GPU2D_B;
+        const unsigned dc=bg.DispCnt, mode=dc&7;
+        // 3D/mixed layers still use the known expanded 3D compositor.
+        if(!bg.Num && (dc&8) && (dc&0x100)) continue;
+        const bool blank=(dc&0x80) || ((dc>>16)&3)==0;
+        const bool text_active=!blank && ((dc>>16)&3)==1 && bg.Enabled && mode<6;
+        const unsigned win=(dc&0xe000u)?(bg.WinCnt[2]&15u):15u;
+        const unsigned backdrop=GPU.ReadPalette<u16>(bg.Num*0x400);
+        auto read16=[&](unsigned a)->u16 {
+            return bg.Num?GPU.ReadVRAM_BBG<u16>(a):GPU.ReadVRAM_ABG<u16>(a);
+        };
+        auto read8=[&](unsigned a)->u8 {
+            return bg.Num?GPU.ReadVRAM_BBG<u8>(a):GPU.ReadVRAM_ABG<u8>(a);
+        };
+        struct Layer { unsigned i,bc,map,chr; };
+        Layer layers[4]; unsigned count=0;
+        if(text_active) for(int pr=3;pr>=0;--pr) for(int i=3;i>=0;--i) {
+            const unsigned bc=bg.BGCnt[i];
+            if(!(dc&(0x100u<<i)) || !(win&(1u<<i)) || (bc&3)!=(unsigned)pr) continue;
+            if(i>=2 && mode!=0 && !(mode==1 && i==2) && !(mode==3 && i==2)) continue;
+            layers[count++]={(unsigned)i,bc,
+                ((bc&0x1f00)<<3)+(bg.Num?0:((dc&0x38000000)>>11)),
+                ((bc&0x003c)<<12)+(bg.Num?0:((dc&0x07000000)>>8))};
+        }
+        auto addr=[](const Layer& l,unsigned xx,unsigned yy) {
+            return l.map+((xx>>8)+(yy>>8)*((l.bc&0x4000)?2:1))*2048
+                   +((yy&255)>>3)*64+((xx&255)>>3)*2;
+        };
+        auto key=[&](const Layer& l,unsigned t) {
+            return (t&1023u)|(((!(l.bc&0x80)||(dc&(1u<<30)))?((t>>12)&15u):0u)<<10);
+        };
+        // Evidence from this actual visible scanline, not an end-of-frame
+        // tilemap. Keep only live tile/palette combinations for side sampling.
+        // The 24 extra vertical rows use the nearest real scanline's state.
+        uint64_t keys[4][256]={};
+        for(unsigned k=0;k<count;++k) {
+            const auto& l=layers[k];
+            unsigned sx=bg.BGXPos[l.i], sy=(line+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
+            const unsigned nx=((sx&7u)+255u)/8u+1;
+            for(unsigned tx=0;tx<nx;++tx) {
+                const unsigned xx=((sx&~7u)+tx*8u)&((l.bc&0x4000)?511u:255u);
+                const unsigned a=addr(l,xx,sy);
+                if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,a)) continue;
+                const unsigned n=key(l,read16(a));
+                keys[k][n>>6]|=uint64_t(1)<<(n&63);
+            }
+        }
+        const unsigned bright=bg.Num?GPU.MasterBrightnessB:GPU.MasterBrightnessA;
+        auto pixel=[&](int x,int y)->u32 {
+            if(!GPU.ScreensEnabled) return 0xff000000u;
+            if(blank) return 0xffffffffu;
+            unsigned c=backdrop;
+            for(unsigned k=0;k<count;++k) {
+                const auto& l=layers[k];
+                const unsigned xx=(unsigned)(x+bg.BGXPos[l.i])&((l.bc&0x4000)?511u:255u);
+                const unsigned yy=(unsigned)(y+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
+                const unsigned a=addr(l,xx,yy);
+                if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,a)) continue;
+                const unsigned t=read16(a), nkey=key(l,t);
+                if(!((keys[k][nkey>>6]>>(nkey&63))&1u)) continue;
+                unsigned tx=xx&7,ty=yy&7;
+                if(t&0x400) tx=7-tx;
+                if(t&0x800) ty=7-ty;
+                const bool bpp8=l.bc&0x80;
+                const unsigned ta=l.chr+(t&1023)*(bpp8?64:32)+ty*(bpp8?8:4)+(bpp8?tx:tx/2);
+                if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,ta)) continue;
+                unsigned n=read8(ta);
+                if(!bpp8) n=(n>>((tx&1)*4))&15;
+                if(!n) continue;
+                if(bpp8 && (dc&(1u<<30))) {
+                    const unsigned slot=l.i<2 && (l.bc&0x2000)?l.i+2:l.i;
+                    const unsigned off=slot*8192+(t>>12)*512+n*2;
+                    if(!GPU.ExpandedBGPaletteMapped(bg.Num!=0,off)) continue;
+                    c=GPU.ReadExpandedBGPalette(bg.Num!=0,off);
+                } else c=GPU.ReadPalette<u16>(bg.Num*0x400+2*(n+(bpp8?0:(t>>12)*16)));
+            }
+            unsigned rgb[3]={c&31,(c>>5)&31,(c>>10)&31};
+            const unsigned amount=(bright&31)>16?16:(bright&31);
+            for(auto& v:rgb) {
+                if((bright>>14)==1) v+=((31-v)*amount)>>4;
+                else if((bright>>14)==2) v-=(v*amount)>>4;
+                v=v*255/31;
+            }
+            return 0xff000000u|(rgb[0]<<16)|(rgb[1]<<8)|rgb[2];
+        };
+        auto capture=[&](unsigned y,int guestY,bool whole) {
+            auto* dst=AzPixels[back][screen][y];
+            for(int x=0;x<320;++x)
+                if(whole || x<32 || x>=288) dst[x]=pixel(x-32,guestY);
+            AzValid[back][screen][y]=true;
+        };
+        capture(row+24,line,false);
+        if(row==0) for(unsigned y=0;y<24;++y) capture(y,line+(int)y-24,true);
+        if(row==191) for(unsigned y=216;y<240;++y) capture(y,line+(int)y-215,true);
+    }
+}
+
+void BananaRenderer::DrawScanline(u32 line)
+{
+    AzCaptureExterior(line);''')
+rep("bananads/gpu2d/GPU_Banana.cpp","    Front16 = Out16;\n    SoftRenderer::SwapBuffers();",
+    "    Front16 = Out16;\n    AzFront ^= 1u;\n    SoftRenderer::SwapBuffers();")
+rep("bananads/gpu2d/GPU_Banana.cpp","    Drain2D();\n    SoftRenderer::Reset();",
+    "    Drain2D();\n    memset(AzValid,0,sizeof AzValid);\n    AzFront=0;\n    SoftRenderer::Reset();")
+rep("bananads/gpu2d/GPU_Banana.cpp","    Resync2D();\n    SoftRenderer::PostSavestate();",
+    "    Resync2D();\n    memset(AzValid,0,sizeof AzValid);\n    SoftRenderer::PostSavestate();")
+print("PASS: live 2D exterior scanline capture, independent front/back buffers")
