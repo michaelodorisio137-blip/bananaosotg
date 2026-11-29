@@ -1,0 +1,69 @@
+name: Recover packaged AzeezOS OTA publication
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Combined OTA run ID with verified firmware artifact
+        required: true
+        default: '46251967355'
+  push:
+    branches: [azeezos-2.0]
+    paths: ['.github/workflows/recover-packaged-ota.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: azeezos-release-recovery
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_RUN: ${{ inputs.source_run || '46251967355' }}
+    steps:
+      - name: Retrieve exact finished firmware package
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          for i in $(seq 1 100); do
+            gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN" > run.json
+            jq -e '.head_branch == "azeezos-2.0" and .path == ".github/workflows/publish-azeezos-combined-gpu-ota.yml"' run.json >/dev/null
+            if [ "$(jq -r .status run.json)" = completed ]; then break; fi
+            sleep 15
+          done
+          test "$(jq -r .status run.json)" = completed
+          gh run download "$SOURCE_RUN" --name AzeezOS-Combined-GPU-OTA --dir out
+          FILE="banana-rgds-2.0.0-dev.$SOURCE_RUN.update.tar"
+          test -s "out/$FILE"
+          test -s out/vboycolor-corresponding-source.tar.gz
+          (cd out; sha256sum -c SHA256SUMS-rgds.txt)
+          printf 'SOURCE_SHA=%s\n' "$(jq -r .head_sha run.json)" >> "$GITHUB_ENV"
+          printf 'FILE=%s\n' "$FILE" >> "$GITHUB_ENV"
+          printf 'TAG=v2.0.0-dev.%s\n' "$SOURCE_RUN" >> "$GITHUB_ENV"
+      - name: Recover release without recompiling
+        env:
+          RELEASE_TOKEN: ${{ secrets.OTA_RELEASE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Optional repository-owner-supplied credential with contents write.
+          if [ -n "$RELEASE_TOKEN" ]; then export GH_TOKEN="$RELEASE_TOKEN"; fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$SOURCE_SHA" --draft --prerelease --title "AzeezOS RG DS 2.0 combined GPU development preview" --notes "Recovered checksum-verified combined OTA from Actions run $SOURCE_RUN. Native DS and N64 resolution corrections, GBA 240p affine rendering and live L3 bilinear toggle. Hardware performance unverified."
+          fi
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then
+            gh release upload "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --clobber
+          fi
+          mkdir -p verify
+          gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify
+          cmp "out/$FILE" "verify/$FILE"
+          cmp out/SHA256SUMS-rgds.txt verify/SHA256SUMS-rgds.txt
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then
+            gh release edit "$TAG" --draft=false --prerelease
+          fi
+          gh release view "$TAG" --json tagName,isDraft,assets,url
