@@ -88,9 +88,12 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
         bool mapmapped=false, texmapped=false;
     };
     ExteriorCache cache[4];
-    auto sample=[&](int x,int y,unsigned dx,unsigned dy)->uint32_t {
-        unsigned c=backdrop;
-        if (blank) return 0xffffffffu;
+    // One text-layer walk per native pixel, even with four 3D subpixels.
+    // Array extent specializes the 240p and 480p paths at compile time.
+    auto sample=[&](int x,int y,auto& colors) {
+        constexpr unsigned count=sizeof(colors)/sizeof(colors[0]);
+        for(unsigned q=0;q<count;++q) colors[q]=blank?0xffffffffu:backdrop;
+        if(blank) return;
         for(unsigned k=0;k<layer_count;++k) {
             const auto& layer=layers[k];
             const int i=layer.i;
@@ -100,8 +103,10 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                 // HD is stored in quarter rows: each row's even pixels, then odd.
                 const unsigned sx=(unsigned)(x+32), sy=(unsigned)(y+24);
                 if(sx<320 && sy<240) {
-                    const unsigned idx=sc3==2 ? (sy*2+dy)*640+dx*320+sx : sy*320+sx;
+                    for(unsigned q=0;q<count;++q) {
+                    const unsigned idx=sc3==2 ? (sy*2+q/2)*640+(q&1)*320+sx : sy*320+sx;
                     uint32_t p=scene[idx];
+                    unsigned& c=colors[q];
                     unsigned a=(p>>24)&31;
                     if(a) {
                         unsigned r=((p&63)>>1), g=(((p>>8)&63)>>1), b=(((p>>16)&63)>>1);
@@ -111,6 +116,7 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                             b=(b*(a+1)+((c>>10)&31)*(31-a))>>5;
                         }
                         c=r|(g<<5)|(b<<10);
+                    }
                     }
                 }
                 continue;
@@ -139,7 +145,7 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             unsigned tx=xx&7,ty=yy&7;
             if(tile&0x400) tx=7-tx;
             if(tile&0x800) ty=7-ty;
-            unsigned n;
+            unsigned n, c;
             if(bc&0x80) {
                 const unsigned texaddr=chr+(tile&1023)*64+ty*8+tx;
                 if(!cached_texel(texaddr)) continue;
@@ -158,8 +164,10 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                 if(!n) continue;
                 c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+((tile>>12)*16+n)*2);
             }
+            // An opaque text pixel covers every subpixel identically.
+            for(unsigned q=0;q<count;++q) colors[q]=c;
         }
-        return rgb(c);
+        for(unsigned q=0;q<count;++q) colors[q]=rgb(colors[q]);
     };
     auto* out=dest?dest:frame[bottom_screen?1:0];
     if(!dest) pitch=640;
@@ -191,14 +199,15 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             int first=center && span?288:0;
             int last=center && !span?32:320;
             for(int i=first;i<last;i++) {
-                    if(scene && sc3==2) {
-                    a[i*2]=sample(i-32,y-24,0,0);
-                    a[i*2+1]=sample(i-32,y-24,1,0);
-                    b[i*2]=sample(i-32,y-24,0,1);
-                    b[i*2+1]=sample(i-32,y-24,1,1);
+                if(scene && sc3==2) {
+                    uint32_t colors[4];
+                    sample(i-32,y-24,colors);
+                    a[i*2]=colors[0]; a[i*2+1]=colors[1];
+                    b[i*2]=colors[2]; b[i*2+1]=colors[3];
                 } else {
-                    const uint32_t p=sample(i-32,y-24,0,0);
-                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=p;
+                    uint32_t colors[1];
+                    sample(i-32,y-24,colors);
+                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=colors[0];
                 }
             }
         }
@@ -407,6 +416,15 @@ rep("bananads/src/emu.cpp",'    const bool banana2d = cfg_.str("render.2d", "ban
     '    constexpr bool banana2d = true;')
 rep("bananads/src/emu.cpp",'    if (cfg_.str("render.renderer", "gengis") == "gengis") {',
     '    if (native_wide || cfg_.str("render.renderer", "gengis") == "gengis") {')
+# Skip constructing expensive bin reuse keys in moving 480p scenes, using
+# the upstream adaptive policy (never skips rasterizing an output frame).
+rep("bananads/src/emu.cpp",
+    'GengisRenderer3D::KeySkip = (int)cfg_.num("render.gengis_keyskip", 1);',
+    'GengisRenderer3D::KeySkip = (int)cfg_.num("render.gengis_keyskip", scale == 2 ? 2 : 1);')
+# Keep 480p's independent 2D worker active despite stale configuration.
+rep("bananads/src/emu.cpp",
+    'if (banana2d && cfg_.flag("render.2d_thread", scale_ >= 2)) banana_->SetThreaded2D(true);',
+    'if (banana2d && (scale_ == 2 || cfg_.flag("render.2d_thread", scale_ >= 2))) banana_->SetThreaded2D(true);')
 h="bananads/src/gengis_renderer.h"
 p="bananads/src/gengis_renderer.cpp"
 rep(h,"    std::vector<uint8_t> BinKey[GX_NBINS], NewKey[GX_NBINS];\n    bool BinReuse[GX_NBINS] = {};",
@@ -491,3 +509,31 @@ for scale in (1,2):
             assert 0<=start and start+255<words
     assert 15*320*16*scale*scale==words
 print("PASS: 240p/480p native crop and complete raster allocation")
+
+# Compare independent subpixel composition with shared 2D sampling over
+# randomized layer priorities, transparent tiles, partial alpha and backdrop.
+import random
+rng=random.Random(480)
+def blend(c,p):
+    a=(p>>24)&31
+    if not a: return c
+    rgb=[((p>>shift)&63)>>1 for shift in (0,8,16)]
+    if a<31: rgb=[(v*(a+1)+((c>>(5*i))&31)*(31-a))>>5 for i,v in enumerate(rgb)]
+    return sum(v<<(5*i) for i,v in enumerate(rgb))
+for _ in range(10000):
+    base=rng.randrange(32768)
+    layers=[(rng.randrange(32768) if rng.randrange(2) else None) for i in range(3)]
+    layers.insert(rng.randrange(4),[rng.randrange(32)<<24 | rng.randrange(64)<<16 | rng.randrange(64)<<8 | rng.randrange(64) for i in range(4)])
+    reference=[]
+    for q in range(4):
+        c=base
+        for layer in layers:
+            if isinstance(layer,list): c=blend(c,layer[q])
+            elif layer is not None: c=layer
+        reference.append(c)
+    shared=[base]*4
+    for layer in layers:
+        if isinstance(layer,list): shared=[blend(c,p) for c,p in zip(shared,layer)]
+        elif layer is not None: shared=[layer]*4
+    assert shared==reference
+print("PASS: 10000 shared 480p composition cases match independent subpixel blending")
