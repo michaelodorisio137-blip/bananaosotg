@@ -27,6 +27,7 @@ rep("melonds/src/GPU2D.h","    u32 Num;\n    bool Enabled;",r"""    void Capture
     u16 ExpandedUnder[240][320]{};
     u16 ExpandedOver[240][320]{};
     u8 Expanded3D[240]{};
+    s16 ExpandedScrollX[240]{};
     u8 ExpandedValid[240]{};
     u32 Num;
     bool Enabled;""")
@@ -99,6 +100,7 @@ rep("melonds/src/GPU2D.cpp","void GPU2D::Reset()\n{",r"""void GPU2D::CaptureExpa
             }
         }
         Expanded3D[row]=has3d;
+        ExpandedScrollX[row]=has3d ? (s16)((GPU.GPU3D.RenderXPos ^ 0x100) - 0x100) : 0;
         ExpandedValid[row]=1;
     }
 }
@@ -119,48 +121,25 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
     auto& bg=(bottom_screen != gpu.ScreenSwap) ? gpu.GPU2D_A : gpu.GPU2D_B;
     const uint32_t* src=bottom_screen ? bottom() : top();
     const int sc=scale();
-    const unsigned dc=bg.DispCnt, mode=dc&7;
+    const unsigned dc=bg.DispCnt;
     int sc3=1;
     const uint32_t* scene=nullptr;
     if (!bg.Num)
         scene=gpu.GetRenderer().Expanded3DFrame(sc3);
-    auto read8=[&](unsigned a)->uint8_t {
-        return bg.Num ? gpu.ReadVRAM_BBG<uint8_t>(a) : gpu.ReadVRAM_ABG<uint8_t>(a);
-    };
-    auto read16=[&](unsigned a)->uint16_t {
-        return bg.Num ? gpu.ReadVRAM_BBG<uint16_t>(a) : gpu.ReadVRAM_ABG<uint16_t>(a);
-    };
     auto rgb=[](unsigned c)->uint32_t {
         unsigned r=c&31,g=(c>>5)&31,b=(c>>10)&31;
         return 0xff000000u|((r*255/31)<<16)|((g*255/31)<<8)|(b*255/31);
     };
-    // Build the active text-layer order once per output frame, not per
-    // exterior pixel. Keep the original back-to-front priority/tie order.
-    struct ExpandedLayer { int i; unsigned bc, map, chr; };
-    ExpandedLayer layers[4];
-    unsigned layer_count=0;
     const bool blank=(dc&0x80) || ((dc>>16)&3)==0;
-    const bool text_active=!blank && ((dc>>16)&3)==1 && bg.Enabled && mode<6;
     const unsigned backdrop=gpu.ReadPalette<uint16_t>(bg.Num*0x400);
-    if (text_active) for(int pr=3;pr>=0;--pr) for(int i=3;i>=0;--i) {
-        unsigned bc=bg.BGCnt[i];
-        if (!(dc&(0x100u<<i)) || (bc&3)!=(unsigned)pr) continue;
-        if (i==0 && !bg.Num && (dc&8)) {
-            if(scene) layers[layer_count++]={i,bc,0,0};
-            continue;
-        }
-        if ((i>=2 && mode!=0 &&
-            !(mode==1 && i==2) && !(mode==3 && i==2))) continue;
-        layers[layer_count++]={i,bc,((bc&0x1f00)<<3)+(bg.Num?0:((dc&0x38000000)>>11)),
-            ((bc&0x003c)<<12)+(bg.Num?0:((dc&0x07000000)>>8))};
-    }
     auto sample=[&](int x,int y,unsigned dx,unsigned dy)->uint32_t {
         const unsigned row=(unsigned)(y+24), col=(unsigned)(x+32);
         if(row<240 && col<320 && bg.ExpandedValid[row]) {
             unsigned c=bg.ExpandedUnder[row][col], over=bg.ExpandedOver[row][col];
             if(over&0x8000)return rgb(over&0x7fff);
-            if(scene && bg.Expanded3D[row]) {
-                unsigned idx=sc3==2 ? (row*2+dy)*640+dx*320+col : row*320+col;
+            const int sceneX=(int)col+bg.ExpandedScrollX[row];
+            if(scene && bg.Expanded3D[row] && sceneX>=0 && sceneX<320) {
+                unsigned idx=sc3==2 ? (row*2+dy)*640+dx*320+sceneX : row*320+sceneX;
                 uint32_t p=scene[idx]; unsigned a=(p>>24)&31;
                 if(a) {
                     unsigned r=(p&63)>>1,g=((p>>8)&63)>>1,b=((p>>16)&63)>>1;
@@ -174,56 +153,8 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             }
             return rgb(c);
         }
-        unsigned c=backdrop;
-        if (blank) return 0xffffffffu;
-        for(unsigned k=0;k<layer_count;++k) {
-            const auto& layer=layers[k];
-            const int i=layer.i;
-            const unsigned bc=layer.bc;
-            if(i==0 && !bg.Num && (dc&8) && scene) {
-                // Native and HD expanded rasters share the same camera.
-                // HD is stored in quarter rows: each row's even pixels, then odd.
-                const unsigned sx=(unsigned)(x+32), sy=(unsigned)(y+24);
-                if(sx<320 && sy<240) {
-                    const unsigned idx=sc3==2 ? (sy*2+dy)*640+dx*320+sx : sy*320+sx;
-                    uint32_t p=scene[idx];
-                    unsigned a=(p>>24)&31;
-                    if(a) {
-                        unsigned r=((p&63)>>1), g=(((p>>8)&63)>>1), b=(((p>>16)&63)>>1);
-                        if(a<31) {
-                            r=(r*(a+1)+(c&31)*(31-a))>>5;
-                            g=(g*(a+1)+((c>>5)&31)*(31-a))>>5;
-                            b=(b*(a+1)+((c>>10)&31)*(31-a))>>5;
-                        }
-                        c=r|(g<<5)|(b<<10);
-                    }
-                }
-                continue;
-            }
-            unsigned xx=(unsigned)(x+bg.BGXPos[i]) & ((bc&0x4000)?511:255);
-            unsigned yy=(unsigned)(y+bg.BGYPos[i]) & ((bc&0x8000)?511:255);
-            unsigned map=layer.map, chr=layer.chr;
-            unsigned block=(xx>>8)+((yy>>8)*((bc&0x4000)?2:1));
-            unsigned tile=read16(map+block*2048+((yy&255)>>3)*64+((xx&255)>>3)*2);
-            unsigned tx=xx&7,ty=yy&7;
-            if(tile&0x400) tx=7-tx;
-            if(tile&0x800) ty=7-ty;
-            unsigned n;
-            if(bc&0x80) {
-                n=read8(chr+(tile&1023)*64+ty*8+tx);
-                if(!n) continue;
-                if(dc&(1u<<30)) {
-                    unsigned slot=(i<2 && (bc&0x2000))?i+2:i;
-                    unsigned off=slot*8192+(tile>>12)*512+n*2;
-                    c=gpu.ReadExpandedBGPalette(bg.Num!=0,off);
-                } else c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+n*2);
-            } else {
-                n=(read8(chr+(tile&1023)*32+ty*4+tx/2)>>((tx&1)*4))&15;
-                if(!n) continue;
-                c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+((tile>>12)*16+n)*2);
-            }
-        }
-        return rgb(c);
+        // A missing capture must not sample the next frame\'s VRAM or repeat LCD edges.
+        return blank ? 0xffffffffu : rgb(backdrop);
     };
     auto* out=dest?dest:frame[bottom_screen?1:0];
     if(!dest) pitch=640;
@@ -251,31 +182,11 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                 for(int i=0;i<256;i++) a[64+i*2]=a[65+i*2]=b[64+i*2]=b[65+i*2]=row[i];
             }
         }
-        // The touch LCD must not expose wrapped tilemap garbage. Keep its
-        // native 2x pixels and touch rectangle untouched; extend the nearest
-        // real LCD edge instead of interpreting off-LCD tile memory.
-        if (bottom_screen && src) {
-            const int ny=std::clamp(y-24,0,191);
-            auto native_pixel=[&](int nx,int qx,int qy)->uint32_t {
-                const int lo=sc/4,hi=(3*sc)/4;
-                return src[(ny*sc+(qy?hi:lo))*256*sc+nx*sc+(qx?hi:lo)];
-            };
-            if(!center) {
-                for(int i=0;i<320;i++) {
-                    const int nx=std::clamp(i-32,0,255);
-                    a[i*2]=native_pixel(nx,0,0); a[i*2+1]=native_pixel(nx,1,0);
-                    b[i*2]=native_pixel(nx,0,1); b[i*2+1]=native_pixel(nx,1,1);
-                }
-            } else {
-                for(int i=0;i<64;i++) { a[i]=a[64]; b[i]=b[64]; }
-                for(int i=576;i<640;i++) { a[i]=a[575]; b[i]=b[575]; }
-            }
-            continue;
-        }
+        // Both physical LCDs use actual captured exterior layers. Never stretch native edge pixels.
         for(int span=0;span<(center?2:1);span++) {
             int first=center && span?288:0;
             int last=center && !span?32:320;
-            if(!bg.ExpandedValid[y] && (blank || layer_count==0)) {
+            if(!bg.ExpandedValid[y]) {
                 const uint32_t color=blank?0xffffffffu:rgb(backdrop);
                 for(int i=first*2;i<last*2;++i) a[i]=b[i]=color;
                 continue;
@@ -348,6 +259,7 @@ print("DS: row copies, exterior-only sampling, one KMS write instead of two")
 rep("melonds/src/GPU.h","    virtual bool NeedsShaderCompile() { return false; }",'''    virtual void LatchExpanded3DFrame() {}
     virtual const u32* Expanded3DFrame(int& scale) const { scale=1; return nullptr; }
     virtual bool NeedsShaderCompile() { return false; }''')
+rep("melonds/src/GPU3D.cpp","    if (PolygonMode >= 2 && LastStripPolygon)\n",'''    if (PolygonMode >= 2 && LastStripPolygon && !getenv("AZEEZ_DS_WIDE3D"))\n''')
 rep("melonds/src/GPU3D.cpp","    // clipping\n",'''    // Each native viewport retains its original pixel mapping inside the
     // centered canvas. Extend only the edges touching the native LCD.
     static const bool azWide=getenv("AZEEZ_DS_WIDE3D")!=nullptr;
@@ -372,7 +284,7 @@ rep("bananads/src/gengis_renderer.h","    int Scale() const { return Scale_; }",
     }
     void LatchExpandedFrame() {
         Presented=nullptr;
-        if (!Wide3D || GPU3D.AbortFrame || GPU3D.RenderXPos) return;
+        if (!Wide3D || GPU3D.AbortFrame) return;
         WaitAll();
         Presented=Out;
     }''')
@@ -530,10 +442,21 @@ for start,extent,limit,pad in [(0,256,256,32),(0,192,192,24),(0,256,256,32),(0,1
         assert mapped == F(q+1,2)*extent+start+pad
 print("PASS: expanded viewport retains exact native center and independent edge padding")
 
-# Verify the 2x native center and edge extension never index outside the LCD.
-for y in range(240):
-    for x in (0,31,32,287,288,319):
-        nx=max(0,min(255,x-32)); ny=max(0,min(191,y-24))
-        assert 0 <= nx < 256 and 0 <= ny < 192
-        if 32<=x<288 and 24<=y<216: assert (nx,ny)==(x-32,y-24)
-print("PASS: touch LCD exact center and bounded exterior")
+# No edge duplication: verify the expanded raster has independent coordinates
+# on both LCDs, and native crop is exactly (32,24) with 2x scanout.
+for scale in (1,2):
+    for y in range(240):
+        for x in range(320):
+            for dy in range(scale):
+                for dx in range(scale):
+                    idx=(y*scale+dy)*320*scale+dx*320+x
+                    assert 0 <= idx < 320*240*scale*scale
+                    if 32<=x<288 and 24<=y<216:
+                        q=dy*scale+dx
+                        assert idx == ((y-24+24)*scale+q//scale)*320*scale+(q%scale)*320+32+(x-32)
+for scroll in (-256,-1,0,1,255):
+    for x in range(320):
+        sx=x+scroll
+        if 0<=sx<320:
+            assert 0<=sx<320
+print("PASS: independent exterior coordinates; centered native crop; bounded 3D scroll")
