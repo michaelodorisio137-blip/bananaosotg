@@ -125,9 +125,9 @@ inline std::string observeImage(){
     unlink(req);unlink(frame);return screen64(screenPng(rgb));
 }
 
-inline std::shared_ptr<Result> chat(std::string prompt,std::string history,bool observe=false){
+inline std::shared_ptr<Result> chat(std::string prompt,std::string history,bool observe=false,bool general=false){
     auto r=std::make_shared<Result>();
-    std::thread([r,prompt,history,observe]{
+    std::thread([r,prompt,history,observe,general]{
         bool ok=false;std::string message,conversation;
         try{
             if(prompt.empty()||prompt.size()>800)throw std::runtime_error("Enter a message (1-800 characters).");
@@ -147,7 +147,7 @@ inline std::shared_ptr<Result> chat(std::string prompt,std::string history,bool 
             void* next=headers?append(headers,"Content-Type: application/json"):nullptr;
             if(!next){if(headers)freeList(headers);c.cleanup(h);dlclose(lib);throw std::runtime_error("HTTPS header allocation failed");}
             headers=next;
-            std::string input="You are AzeezOS's handheld development assistant. Discuss firmware changes concisely. Do not claim a change was built or installed. The separate Build control sends a scoped proposal for compilation and protected review. Reply in at most 65 words.\n\nRecent conversation:\n"+tail(history,6000)+"\nUser: "+prompt;
+            std::string input=(general?std::string("You are an AI assistant in AzeezOS. Answer the user directly and clearly. You have no device, shell, or account access unless explicitly provided. Keep replies readable on a 640x480 screen."):std::string("You are AzeezOS\'s handheld development assistant. Discuss firmware changes concisely. Do not claim a change was built or installed. The separate Build control sends a scoped proposal for compilation and protected review. Reply in at most 65 words."))+"\n\nRecent conversation:\n"+tail(history,6000)+"\nUser: "+prompt;
             std::string image;
             if(observe){input+="\n"+observation();image=observeImage();
                 input+=image.empty()?"\nNo current producer screenshot available. Do not infer visuals.":"\nAttached: one 320x240 producer source frame; not necessarily final GPU scanout. Diagnose only visible evidence.";}
