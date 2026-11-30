@@ -330,6 +330,15 @@ trap 'rm -f "$tmp"' EXIT HUP INT TERM
 # Preserve all unrelated settings and per-game overrides.
 awk '!/^[ \t]*(nds_emulator|core[.]gba)[ \t]*=/' "$C" > "$tmp"
 printf '%s\n' 'nds_emulator = bananads' 'core.gba = mgba_gles_preview' >> "$tmp"
+# Select the color-capable core on its first OTA. Keep later user selections.
+gb_marker=$D/.gb-reference-core-v1
+gb_migrate=0
+if [ ! -f "$gb_marker" ] && [ -s /usr/lib/libretro/mgba_integer_libretro.so ]; then
+    awk '!/^[ \t]*core[.]gbc?[ \t]*=/' "$tmp" > "$tmp.new"
+    printf '%s\n' 'core.gb = mgba_integer' 'core.gbc = mgba_integer' >> "$tmp.new"
+    mv "$tmp.new" "$tmp"
+    gb_migrate=1
+fi
 # Select the newly packaged revised SNES and PS1 cores once per OTA.
 for spec in snes:bananasnes psx:pcsx_rearmed; do
     sys=${spec%:*}; core=${spec#*:}
@@ -347,6 +356,7 @@ if [ -s /usr/lib/libretro/mednafen_vb_libretro.so ]; then
 fi
 chmod 0644 "$tmp"
 mv "$tmp" "$C"
+if [ "$gb_migrate" = 1 ]; then touch "$gb_marker"; fi
 printf '%s\n' "$V" > "$M.new"
 mv "$M.new" "$M"
 sync
