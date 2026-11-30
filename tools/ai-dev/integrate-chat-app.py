@@ -41,7 +41,7 @@ sub("settings.cpp","Settings::Result Settings::finishEntry()\n\t{\n\t\tswitch (e
             azChatJob=azdev::chat(pw,azChatHistory,false,true);
             azChatStatus="Waiting for reply...";
             azChatScroll=0; pw.clear(); page=AZCHAT; message.clear(); return MOVED;''')
-sub("settings.cpp","void Settings::render()\n\t{",'''void Settings::openChat()
+sub("settings.cpp","void Settings::render()\n\t{",r'''void Settings::openChat()
     {
         open(); page=AZCHAT; azChatScroll=0;
         if(azChatStatus.empty()) azChatStatus="Connect to Wi-Fi. An OpenAI API key is required.";
