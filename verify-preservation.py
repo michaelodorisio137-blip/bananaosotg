@@ -39,6 +39,8 @@ allowed_changed = {
     "ui/src/main.cpp",      # optional startup-audio playback
     "ui/src/sound.cpp",     # optional menu-music mixer
     "ui/src/splash.cpp",    # original RG DS DUNGEON O boot renderer
+    "ui/src/input.cpp",     # approved relative USB/Bluetooth mouse events
+    "ui/src/input.h",       # approved mouse device state
     "ui/src/splash.h",      # approved native SVG splash timing and pixel layers
     "ui/src/settings.cpp",  # additive filter choices, existing options retained
     "ui/src/layout.cpp",    # explicit DS-style clock, calendar and preview hooks
