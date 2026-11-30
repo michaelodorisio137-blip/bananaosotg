@@ -72,7 +72,7 @@ sub("settings.cpp","void Settings::render()\n\t{",'''void Settings::openChat()
         if(!r->done)return false;
         azChatReply=r->message; azChatStatus=r->ok?"Reply received":"Request failed";
         if(r->ok)azChatHistory=r->conversation;
-        azChatScroll=0;azChatJob.reset();return true;
+        azChatScroll=10000;azChatJob.reset();return true;
     }
 
     void Settings::renderChat()
@@ -98,7 +98,7 @@ sub("settings.cpp","void Settings::render()\n\t{",'''void Settings::openChat()
             lines.push_back(line);
         }
         int maxStart=std::max(0,int(lines.size())-13);
-        int start=std::min(maxStart,std::max(0,azChatScroll));
+        int start=std::min(maxStart,std::max(0,azChatScroll)); azChatScroll=start;
         for(int i=start;i<int(lines.size())&&i<start+13;i++)
             textFit(lines[i],false,18,30,108+(i-start)*25,580,p.ink,false);
         text(std::to_string(start+1)+"/"+std::to_string(std::max(1,int(lines.size()))),true,15,30,435,p.muted);
@@ -106,7 +106,7 @@ sub("settings.cpp","void Settings::render()\n\t{",'''void Settings::openChat()
         be->beginScreen(1);
         box("screen",false,0,0,640,480);
         box("bubble",false,18,14,604,54);text("CHATGPT  /  AZEEZOS",true,24,30,28,p.accent);
-        wrapped("Private API conversation. No automatic build, uploads or device observation. Internet access required.",20,30,100,580,5,p.ink);
+        wrapped("API conversation. No automatic build, uploads or device observation. Internet access required.",20,30,100,580,5,p.ink);
         wrapped("A: type a message. Up/Down: scroll. X: new chat. B: exit.",20,30,250,580,4,p.muted);
         const char* labels[]={"Exit","Type","New chat","Top"};
         for(int i=0;i<4;i++){box("slot",false,8+i*160,425,150,48);text(labels[i],true,18,20+i*160,440,p.ink);}
