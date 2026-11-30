@@ -21,6 +21,7 @@ on:
       - 'tools/azeezos-2-build-components.sh'
       - 'tools/azeezos-2-ds-expanded.py'
       - 'tools/azeezos-2-expanded-source.py'
+      - 'tools/azeezos-2-snes-fast.py'
       - 'tools/next-n64-integration.py'
       - 'tools/azeezos-2-build-components.sh'
       - '.github/workflows/vboycolor-rgds.yml'
@@ -144,6 +145,12 @@ jobs:
           readelf -h ui-component/usr/lib/libretro/mupen64plus_next_libretro.so | grep -q AArch64
           install -m 0644 ui-component/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
           cmp ui-component/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          for core in bananasnes pcsx_rearmed; do
+            binary="ui-component/usr/lib/libretro/${core}_libretro.so"
+            readelf -h "$binary" | grep -q AArch64
+            install -m 0644 "$binary" "rootfs/usr/lib/libretro/${core}_libretro.so"
+            cmp "$binary" "rootfs/usr/lib/libretro/${core}_libretro.so"
+          done
           install -m 0755 ui-component/usr/bin/banana-ui rootfs/usr/bin/banana-ui
           install -m 0755 ui-component/usr/bin/bananafront rootfs/usr/bin/bananafront
           install -m 0644 ui-component/usr/lib/libretro/ppsspp_azeez_libretro.so rootfs/usr/lib/libretro/ppsspp_azeez_libretro.so
@@ -174,6 +181,9 @@ jobs:
           cmp gba-component/mgba_gles_preview_libretro.so rootfs/usr/lib/libretro/mgba_gles_preview_libretro.so
           cmp nes-component/usr/lib/libretro/fceumm_libretro.so rootfs/usr/lib/libretro/fceumm_libretro.so
           sh -n rootfs/usr/libexec/banana/run-retroarch
+          sh -n rootfs/usr/libexec/banana/run-bananafront
+          grep -Fq 'AZ_FIXED_INTEGER=1' rootfs/usr/libexec/banana/run-retroarch
+          grep -Fq 'AZ_SNES_FIXED=1' rootfs/usr/libexec/banana/run-bananafront
           grep -Fq '/data/banana/launch-logs/$BANANA_SYSTEM.log' rootfs/usr/libexec/banana/run-retroarch
           grep -Fq 'auto_overrides_enable = "false"' rootfs/usr/libexec/banana/run-retroarch
           cat > rootfs/usr/share/banana/GBA-GPU-PREVIEW.txt <<'EOF'

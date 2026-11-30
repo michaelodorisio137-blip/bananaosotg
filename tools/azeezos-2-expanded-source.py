@@ -125,6 +125,21 @@ elif kind=="n64":
           EnableOverscan = 0;
        var.key = CORE_NAME "-ForceDisableExtraMem";""")
     p="GLideN64/src/FrameBuffer.cpp"
+    # Only single-buffer progressive output is recentered; split/field scanout
+    # retains the original VI coordinates to avoid corrupting those modes.
+    rep(p,"\\tObjectHandle readBuffer;\\n\\n\\tif (pFilteredBuffer->m_pTexture->frameBufferTexture",
+        """\tif (pNextBuffer == nullptr && !(*REG.VI_STATUS & 0x40) &&
+        m_overscan.getBufferWidth() == 640 && m_overscan.getBufferHeight() == 480) {
+        const s32 w = srcCoord[2] - srcCoord[0], h = srcCoord[3] - srcCoord[1];
+        if (w > 0 && h > 0 && w <= 640 && h <= 480) {
+            const s32 k = min(640 / w, 480 / h);
+            dstCoord[0] = (640 - w*k)/2; dstCoord[2] = dstCoord[0]+w*k;
+            dstCoord[1] = (480 - h*k)/2; dstCoord[3] = dstCoord[1]+h*k;
+        }
+    }
+    ObjectHandle readBuffer;
+
+\tif (pFilteredBuffer->m_pTexture->frameBufferTexture""")
     rep(p,"\tif (config.frameBufferEmulation.copyDepthToMainDepthBuffer != 0) {\n\t\tblitParams.tex[1] = pBuffer->m_pDepthTexture;",
         """	/* AzeezOS live VI native scanout: use the source and destination
 	 * computed from this frame's VI registers, including field and split
@@ -189,6 +204,44 @@ int vout_update(struct psx_gpu *gpu, int src_x, int src_y)""")
   }
   check_mode_change(gpu, 0);
   if (gpu->state.enhancement_active) {""")
+    # The frontend must not rescale a variable-width PS1 mode to 4:3.
+    # Present the actual completed scanout on a fixed 480p canvas, using
+    # one uniform whole-number scale and no reads beyond the source pitch.
+    p="frontend/libretro.c"
+    rep(p,"   info->geometry.aspect_ratio   = 4.0 / 3.0;",
+        """   info->geometry.aspect_ratio   = 4.0 / 3.0;
+   if (getenv("AZEEZ_EXPANDED_VIEWPORT")) {
+      info->geometry.base_width = 640;
+      info->geometry.base_height = 480;
+      if (info->geometry.max_width < 640) info->geometry.max_width = 640;
+      if (info->geometry.max_height < 480) info->geometry.max_height = 480;
+   }""")
+    rep(p,"   video_cb((vout_fb_dirty || !vout_can_dupe) ? vout_buf_ptr : NULL,\\n       vout_width, vout_height, vout_pitch_b);",
+        """   if (getenv("AZEEZ_EXPANDED_VIEWPORT") && vout_width > 0 && vout_height > 0 &&
+       vout_width <= 640 && vout_height <= 480) {
+      static uint32_t az_frame[640*480];
+      const int bpp = current_fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
+      const int kx=640/vout_width, ky=480/vout_height, k=kx<ky?kx:ky;
+      const int left=(640-vout_width*k)/2, top=(480-vout_height*k)/2;
+      unsigned char *dst=(unsigned char*)az_frame;
+      if (vout_buf_ptr && vout_pitch_b >= vout_width*bpp) {
+         memset(dst,0,640*480*bpp);
+         for (int y=0;y<vout_height;y++) {
+            const unsigned char *src=(const unsigned char*)vout_buf_ptr+y*vout_pitch_b;
+            unsigned char *row=dst+((top+y*k)*640+left)*bpp;
+            if(k==1) memcpy(row,src,vout_width*bpp);
+            else for(int x=0;x<vout_width;x++)
+               for(int i=0;i<k;i++) memcpy(row+(x*k+i)*bpp,src+x*bpp,bpp);
+            for(int i=1;i<k;i++) memcpy(row+i*640*bpp,row,vout_width*k*bpp);
+         }
+         video_cb(dst,640,480,640*bpp);
+      } else video_cb(NULL,640,480,640*bpp);
+   } else video_cb((vout_fb_dirty || !vout_can_dupe) ? vout_buf_ptr : NULL,
+       vout_width, vout_height, vout_pitch_b);""")
+    rep(p,"#ifdef USE_ASYNC_GPU\\n   var.key = \"pcsx_rearmed_gpu_thread_rendering\";",
+        """   if (getenv("AZEEZ_EXPANDED_VIEWPORT")) pl_rearmed_cbs.scale_hires = 0;
+#ifdef USE_ASYNC_GPU
+   var.key = "pcsx_rearmed_gpu_thread_rendering";""")
 elif kind=="genesis":
     # The Wide renderer already extends the playfield in eight-pixel units.
     # Request 8 extra columns only for H32, preserving the native H40 image.

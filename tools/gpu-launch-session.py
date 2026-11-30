@@ -330,6 +330,15 @@ trap 'rm -f "$tmp"' EXIT HUP INT TERM
 # Preserve all unrelated settings and per-game overrides.
 awk '!/^[ \t]*(nds_emulator|core[.]gba)[ \t]*=/' "$C" > "$tmp"
 printf '%s\n' 'nds_emulator = bananads' 'core.gba = mgba_gles_preview' >> "$tmp"
+# Select the newly packaged revised SNES and PS1 cores once per OTA.
+for spec in snes:bananasnes psx:pcsx_rearmed; do
+    sys=${spec%:*}; core=${spec#*:}
+    if [ -s "/usr/lib/libretro/${core}_libretro.so" ]; then
+        awk -v key="core.$sys" '$1 != key' "$tmp" > "$tmp.new"
+        printf '%s\n' "core.$sys = $core" >> "$tmp.new"
+        mv "$tmp.new" "$tmp"
+    fi
+done
 # Restore the expanded core as default; color remains selectable until it supports the viewport.
 if [ -s /usr/lib/libretro/mednafen_vb_libretro.so ]; then
     awk '!/^[ \t]*core[.]virtualboy[ \t]*=/' "$tmp" > "$tmp.vb"
@@ -427,3 +436,59 @@ for x in (snapshot,bd,bf,p):
     subprocess.run(["sh","-n",str(x)],check=True)
 print("PASS: sustained-throughput launch policy and clock snapshots")
 print("PASS: Saturn and PSP GPU launcher isolation, packaged core and menu checks")
+
+# Locked integer presentation for the bundled SNES, N64 and PS1 paths.
+# Leave explicitly selected alternative cores and all unrelated systems alone.
+s=p.read_text()
+a='CFG=/data/retroarch/retroarch.cfg'
+assert s.count(a)==1
+s=s.replace(a,'''AZ_FIXED_INTEGER=0
+case "$BANANA_SYSTEM:${CORE##*/}" in
+    snes:bananasnes_libretro.so|psx:pcsx_rearmed_libretro.so|n64:mupen64plus_next_libretro.so)
+        export AZEEZ_EXPANDED_VIEWPORT=1
+        AZ_FIXED_INTEGER=1 ;;
+esac
+'''+a,1)
+a='az_fast_keys='
+i=s.index(a)
+s=s[:i]+'''if [ "$AZ_FIXED_INTEGER" = 1 ]; then
+    cat >> "$AZ_FAST" <<'AZ_FIXED'
+video_scale_integer = "true"
+aspect_ratio_index = "21"
+video_smooth = "false"
+video_shader_enable = "false"
+video_viewport_bias_x = "0.500000"
+video_viewport_bias_y = "0.500000"
+auto_overrides_enable = "false"
+input_overlay_enable = "false"
+AZ_FIXED
+fi
+'''+s[i:]
+p.write_text(s)
+bs=bf.read_text()
+a='CFG=/data/retroarch/retroarch.cfg'
+assert bs.count(a)==1
+bs=bs.replace(a,'''AZ_SNES_FIXED=0
+if [ "$BANANA_SYSTEM" = snes ] && [ "${CORE##*/}" = bananasnes_libretro.so ]; then
+    export AZEEZ_EXPANDED_VIEWPORT=1 BANANAFRONT_BORDER=off BANANAFRONT_PLANE_SCALE=0
+    AZ_SNES_FIXED=1
+fi
+'''+a,1)
+a='[ -n "$SH" ] && [ -d /usr/lib/superdrastic/shaders ]'
+assert bs.count(a)==1
+bs=bs.replace(a,'[ "$AZ_SNES_FIXED" != 1 ] || SH=\n'+a,1)
+a='then'
+# Use the already-existing integer branch even if old global toggle is off.
+lines=bs.splitlines(keepends=True)
+hits=[i for i,line in enumerate(lines) if 'ra_cfg video_scale_integer' in line and 'then' in line]
+if len(hits)==1:
+    i=hits[0]
+    lines[i]=lines[i].replace('if ', 'if [ "$AZ_SNES_FIXED" = 1 ] || ',1)
+else:
+    hits=[i for i,line in enumerate(lines) if 'ra_cfg video_scale_integer' in line and '--scale integer' in line]
+    if len(hits)!=1: raise SystemExit("SNES integer launch anchor mismatch")
+    i=hits[0]
+    lines[i]='if [ "$AZ_SNES_FIXED" = 1 ]; then set -- --scale integer "$@"; else\n'+lines[i]+'fi\n'
+bf.write_text(''.join(lines))
+for f in (p,bf): subprocess.run(["sh","-n",str(f)],check=True)
+print("PASS: SNES, N64 and PS1 fixed integer launch policy")

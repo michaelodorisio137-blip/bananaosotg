@@ -92,19 +92,23 @@ rep("libretro/libretro.cpp","bool8 S9xDeinitUpdate(int width, int height)\n{",''
 extern bool az_snes_integer(void);
 bool8 S9xDeinitUpdate(int width, int height)
 {
-    if (az_snes_integer() && width==256 && height>0 && height<=239) {
+    if (az_snes_integer() && width==256 && height>0 && height<=240) {
         const int top=(240-height)/2;
         for(int y=0;y<height;y++)
             memcpy(az_snes_canvas+(y+top)*320+32,GFX.Screen+y*(GFX.Pitch>>1),256*sizeof(uint16));
         video_cb(az_snes_canvas,320,240,320*sizeof(uint16));
         return TRUE;
     }
-    if (az_snes_integer() && width==512 && height>0 && height<=480) {
+    if (az_snes_integer() && (width==256 || width==512) && height>0 && height<=480) {
         static uint16 frame[640*480];
-        const int sy=height<=240?2:1, top=(480-height*sy)/2;
+        const int sx=width==256?2:1, sy=height<=240?2:1, top=(480-height*sy)/2;
         memset(frame,0,sizeof(frame));
-        for(int y=0;y<height;y++)for(int d=0;d<sy;d++)
-            memcpy(frame+(top+y*sy+d)*640+64,GFX.Screen+y*(GFX.Pitch>>1),512*sizeof(uint16));
+        for(int y=0;y<height;y++)for(int d=0;d<sy;d++) {
+            const uint16* src=GFX.Screen+y*(GFX.Pitch>>1);
+            uint16* dst=frame+(top+y*sy+d)*640+64;
+            if(sx==1) memcpy(dst,src,512*sizeof(uint16));
+            else for(int x=0;x<256;x++) dst[2*x]=dst[2*x+1]=src[x];
+        }
         video_cb(frame,640,480,640*sizeof(uint16));
         return TRUE;
     }''')
@@ -113,6 +117,7 @@ rep("libretro/libretro.cpp","    info->geometry.aspect_ratio = get_aspect_ratio(
     if (getenv("AZEEZ_EXPANDED_VIEWPORT")) {
         info->geometry.base_width=320;
         info->geometry.base_height=240;
+        if(info->geometry.max_width<640) info->geometry.max_width=640;
         if(info->geometry.max_height<480)info->geometry.max_height=480;
         info->geometry.aspect_ratio=4.0f/3.0f;
     }''')
