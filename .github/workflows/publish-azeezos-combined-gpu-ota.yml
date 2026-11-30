@@ -18,6 +18,10 @@ on:
       - 'usb-sd2'
       - 'tools/mgba-gles-preview.py'
       - 'tools/next-integer-viewport-source.py'
+      - 'tools/next-integer-viewport-integration.py'
+      - 'tools/azeezos-mgba-rom-fixes.h'
+      - 'tools/azeezos-gb-reference-palettes.h'
+      - 'tools/azeezos-gb-online.h'
       - 'tools/azeezos-2-build-components.sh'
       - 'tools/azeezos-2-ds-expanded.py'
       - 'tools/azeezos-2-expanded-source.py'
@@ -195,7 +199,13 @@ jobs:
           Output: /data/banana/gba-3d-trace.csv. Remove marker after capture.
           This records candidate routine entry/return registers and RAM, NOT a working 3D polygon replacement.
           EOF
-          for core in yabasanshiro ppsspp_azeez mgba_gles_preview fceumm vboycolor; do
+          test -x rootfs/usr/bin/curl
+          strings rootfs/usr/lib/libretro/mgba_integer_libretro.so > /tmp/gb-core-strings
+          grep -Fxq 'AzeezOS Reference (Auto)' /tmp/gb-core-strings
+          grep -Fxq 'GB colors: original grayscale' /tmp/gb-core-strings
+          grep -Fq '/Named_Snaps/' /tmp/gb-core-strings
+          grep -Fq 'core.gb = mgba_integer' rootfs/usr/libexec/banana/azeez-updated-core-defaults
+          for core in yabasanshiro ppsspp_azeez mgba_gles_preview mgba_integer fceumm vboycolor; do
             binary="rootfs/usr/lib/libretro/${core}_libretro.so"
             readelf -h "$binary" | grep -q AArch64
             while IFS= read -r needed; do
@@ -237,6 +247,7 @@ jobs:
           rm "$dir/rootfs.squashfs"
           mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
           test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/lib/libretro/mgba_integer_libretro.so | cmp - ui-component/usr/lib/libretro/mgba_integer_libretro.so
           (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs > sha256sums; sha256sum -c sha256sums)
           tar -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
           (cd out; sha256sum *.update.tar vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
@@ -254,7 +265,7 @@ jobs:
           FILE="banana-rgds-$VERSION.update.tar"
           TAG="v$VERSION"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 combined GPU development preview" --notes "Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; rebuilds and installs N64 native scene-resolution core with live VI mapping and fixed 640x480 output; corrects DS expanded viewport centering and polygon bounds; locks GBA affine rendering at 320x240 with exact 2x output in the expanded GPU and integer software cores; preserves other software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
+            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 development preview" --notes "GB: automatic online reference colors for 37 cartridge revisions. Click L3 to restore original grayscale for the current game and click again to re-enable color. Includes the Super Mario Bros. Deluxe (USA, Europe) viewport fix. Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; rebuilds and installs N64 native scene-resolution core with live VI mapping and fixed 640x480 output; corrects DS expanded viewport centering and polygon bounds; locks GBA affine rendering at 320x240 with exact 2x output in the expanded GPU and integer software cores; preserves other software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
           fi
           mkdir -p verify
           gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify
