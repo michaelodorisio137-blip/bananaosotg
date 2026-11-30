@@ -5,6 +5,8 @@ on:
     branches: [azeezos-2.0]
     paths:
       - '.github/workflows/publish-azeezos-chat-ota.yml'
+      - 'tools/ai-dev/integrate-chat-app.py'
+      - 'tools/ai-dev/client.h'
 permissions:
   contents: write
   actions: read
@@ -25,7 +27,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: michaelodorisio137-blip/bananaosotg
-      BASE: 2.0.0-dev.46419478520
+      BASE: 2.0.0-dev.46421815577
     steps:
       - uses: actions/checkout@v4
         with:
