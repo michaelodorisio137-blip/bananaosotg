@@ -811,17 +811,14 @@ void AzHudShift(const melonDS::GPU2D& g,bool top,bool capture,int& layer,int& x,
 void Banana2DRegs::From(const melonDS::GPU2D& g)
 {
     AzHudLayer=-1; AzHudX=AzHudY=0;''')
-rep("bananads/gpu2d/GPU2D_Banana.cpp","void BananaRenderer2D::PrepareScanline(Banana2DRegs& regs)\n{\n    regs.From(GPU2D);\n    if (NeedResync)",'''void BananaRenderer2D::PrepareScanline(Banana2DRegs& regs)
-{
-    regs.From(GPU2D);
+rep("bananads/gpu2d/GPU2D_Banana.cpp","    regs.From(GPU2D);",'''    regs.From(GPU2D);
     AzHudShift(GPU2D, (GPU2D.Num==0)==GPU.ScreenSwap, GPU.CaptureEnable,
                regs.AzHudLayer,regs.AzHudX,regs.AzHudY);
     if(regs.AzHudLayer>=0) {
         const int k=regs.AzHudLayer;
         regs.BGXPos[k]=(u16)(regs.BGXPos[k]-regs.AzHudX);
         regs.BGYPos[k]=(u16)(regs.BGYPos[k]-regs.AzHudY);
-    }
-    if (NeedResync)''')
+    }''')
 rep("bananads/gpu2d/GPU2D_Banana.cpp",'''        case T_Text:
             if (bgcnt & (1<<7)) DrawBG_Text<true>(line, bg);
             else                DrawBG_Text<false>(line, bg);
