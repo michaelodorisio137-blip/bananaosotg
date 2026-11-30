@@ -8,6 +8,9 @@ def rep(a,b):
  global s
  if s.count(a)!=1: raise SystemExit("Integer viewport source mismatch: "+repr(a[:80]))
  s=s.replace(a,b,1)
+rom_fixes = Path(__file__).with_name("azeezos-mgba-rom-fixes.h").read_text()
+rep('#include "libretro-vfs.h"', '#include "libretro-vfs.h"\n\n' + rom_fixes)
+rep("\tcore = mCoreFindVF(rom);", "\trom = azApplyRomFix(rom);\n\tcore = mCoreFindVF(rom);")
 rep("#include <mgba/internal/gb/gb.h>","#include <mgba/internal/gb/gb.h>\n#include <mgba/internal/gb/renderers/software.h>")
 rep("#include <mgba/internal/gba/gba.h>","#include <mgba/internal/gba/gba.h>\n#include <mgba/internal/gba/renderers/video-software.h>")
 rep("static struct mCore* core;\n", "static struct mCore* core;\n"+r"""

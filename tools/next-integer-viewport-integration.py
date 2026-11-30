@@ -5,6 +5,7 @@ import shutil,sys
 root=Path(sys.argv[1])
 pkg=root/"buildroot/package/libretro-mgba"
 shutil.copyfile(Path(__file__).with_name("next-integer-viewport-source.py"),pkg/"next-integer-viewport-source.py")
+shutil.copyfile(Path(__file__).with_name("azeezos-mgba-rom-fixes.h"),pkg/"azeezos-mgba-rom-fixes.h")
 p=pkg/"libretro-mgba.mk";s=p.read_text()
 anchor='\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/libretro-mgba/rgds-mgba-viewport-source.py $(@D);'
 assert s.count(anchor)==1
