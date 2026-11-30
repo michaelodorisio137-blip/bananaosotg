@@ -811,7 +811,9 @@ void AzHudShift(const melonDS::GPU2D& g,bool top,bool capture,int& layer,int& x,
 void Banana2DRegs::From(const melonDS::GPU2D& g)
 {
     AzHudLayer=-1; AzHudX=AzHudY=0;''')
-rep("bananads/gpu2d/GPU2D_Banana.cpp","    regs.From(GPU2D);\n    if (NeedResync)",'''    regs.From(GPU2D);
+rep("bananads/gpu2d/GPU2D_Banana.cpp","void BananaRenderer2D::PrepareScanline(Banana2DRegs& regs)\n{\n    regs.From(GPU2D);\n    if (NeedResync)",'''void BananaRenderer2D::PrepareScanline(Banana2DRegs& regs)
+{
+    regs.From(GPU2D);
     AzHudShift(GPU2D, (GPU2D.Num==0)==GPU.ScreenSwap, GPU.CaptureEnable,
                regs.AzHudLayer,regs.AzHudX,regs.AzHudY);
     if(regs.AzHudLayer>=0) {
