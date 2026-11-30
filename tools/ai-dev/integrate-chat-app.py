@@ -9,7 +9,7 @@ def sub(name,a,b):
     if s.count(a)!=1:raise SystemExit("Chat anchor mismatch: "+name+" "+repr(a[:100]))
     p.write_text(s.replace(a,b,1))
 sub("settings.h","void openBshare();","void openBshare();\n        void openChat();")
-sub("settings.h","SPEAKEREQ, ACHIEVEMENTS } page = LIST;","SPEAKEREQ, ACHIEVEMENTS, AZCHAT } page = LIST;")
+sub("settings.h","SPEAKEREQ, ACHIEVEMENTS","SPEAKEREQ, AZCHAT, ACHIEVEMENTS")
 sub("settings.h","ENTRY_BSHARE_MYPIN, ENTRY_SERVER } entry","ENTRY_BSHARE_MYPIN, ENTRY_SERVER, ENTRY_AZCHAT } entry")
 sub("settings.h","void renderBshare();",'''void renderBshare();
         std::shared_ptr<void> azChatJob;
