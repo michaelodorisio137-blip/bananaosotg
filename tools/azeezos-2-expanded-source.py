@@ -216,7 +216,7 @@ int vout_update(struct psx_gpu *gpu, int src_x, int src_y)""")
       if (info->geometry.max_width < 640) info->geometry.max_width = 640;
       if (info->geometry.max_height < 480) info->geometry.max_height = 480;
    }""")
-    rep(p,"   video_cb((vout_fb_dirty || !vout_can_dupe) ? vout_buf_ptr : NULL,\\n       vout_width, vout_height, vout_pitch_b);",
+    rep(p,"   video_cb((vout_fb_dirty || !vout_can_dupe) ? vout_buf_ptr : NULL,\n       vout_width, vout_height, vout_pitch_b);",
         """   if (getenv("AZEEZ_EXPANDED_VIEWPORT") && vout_width > 0 && vout_height > 0 &&
        vout_width <= 640 && vout_height <= 480) {
       static uint32_t az_frame[640*480];
@@ -238,7 +238,7 @@ int vout_update(struct psx_gpu *gpu, int src_x, int src_y)""")
       } else video_cb(NULL,640,480,640*bpp);
    } else video_cb((vout_fb_dirty || !vout_can_dupe) ? vout_buf_ptr : NULL,
        vout_width, vout_height, vout_pitch_b);""")
-    rep(p,"#ifdef USE_ASYNC_GPU\\n   var.key = \"pcsx_rearmed_gpu_thread_rendering\";",
+    rep(p,"#ifdef USE_ASYNC_GPU\n   var.key = \"pcsx_rearmed_gpu_thread_rendering\";",
         """   if (getenv("AZEEZ_EXPANDED_VIEWPORT")) pl_rearmed_cbs.scale_hires = 0;
 #ifdef USE_ASYNC_GPU
    var.key = "pcsx_rearmed_gpu_thread_rendering";""")
