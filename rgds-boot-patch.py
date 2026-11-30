@@ -1,95 +1,110 @@
 #!/usr/bin/env python3
-"""Original RG DS: replace the banana intro with the DUNGEON O dual-panel boot.
-
-Pure C++ pixel renderer: no PNG codec or additional runtime dependencies.
-Only the original RG DS 640x480 panel size takes the new path.
-On the Plus, the upstream splash stays unchanged.
-"""
+"""Native Dungeon O splash: exact source SVG tile geometry and raster artwork."""
 from pathlib import Path
-import sys
-if len(sys.argv) != 2:
-    sys.exit("Usage: python3 rgds-boot-patch.py /path/to/BananaLinux")
-root = Path(sys.argv[1])
-p = root / "ui/src/splash.cpp"
-s = p.read_text()
-anchor = "\tvoid Splash::draw(uint32_t* top, uint32_t* bot, double t, bool ready)\n\t{\n"
-mark = "// RG DS DUNGEON O custom dual-panel startup"
-if mark in s:
-    sys.exit(0)
-if s.count(anchor) != 1:
-    sys.exit("Unexpected upstream Splash::draw signature")
-intro = r'''        // RG DS DUNGEON O custom dual-panel startup.
-        // White DS-style intro; final O is the dual-square DS mark.
-        // Dedicated original RG DS screen (640x480). Preserve Plus splash.
-        if (W <= 640)
-        {
-            const uint32_t white = 0xfffafafau, ink = 0xff242424u, grey = 0xff878787u;
-            std::fill(top, top + (size_t)W * H, white);
-            std::fill(bot, bot + (size_t)W * H, white);
-            auto rectangle = [&](uint32_t* d, int x, int y, int w, int h, int thick, uint32_t colour)
-            {
-                fill(d, x, y, w, thick, colour);
-                fill(d, x, y + h - thick, w, thick, colour);
-                fill(d, x, y, thick, h, colour);
-                fill(d, x + w - thick, y, thick, h, colour);
-            };
-            auto glyph = [&](uint32_t* d, char c, int x, int y, int k, uint32_t colour)
-            {
-                // Single-stroke 5x7 uppercase block font for the fixed wordmark.
-                static const uint8_t D[] = {30,17,17,17,17,17,30};
-                static const uint8_t U[] = {17,17,17,17,17,17,14};
-                static const uint8_t N[] = {17,25,21,19,17,17,17};
-                static const uint8_t G[] = {15,16,16,23,17,17,15};
-                static const uint8_t E[] = {31,16,16,30,16,16,31};
-                static const uint8_t O[] = {14,17,17,17,17,17,14};
-                const uint8_t* rows = c == 'D' ? D : c == 'U' ? U : c == 'N' ? N :
-                                      c == 'G' ? G : c == 'E' ? E : O;
-                for (int yy = 0; yy < 7; ++yy)
-                    for (int xx = 0; xx < 5; ++xx)
-                        if (rows[yy] & (1u << (4 - xx)))
-                            fill(d, x + xx * k, y + yy * k, k, k, colour);
-            };
-            // The two square screens move together, echoing the original DS cue.
-            const double move = std::max(0.0, std::min(1.0, (t - 130.0) / 520.0));
-            const double ease = move * move * (3.0 - 2.0 * move);
-            const int size = X(36), y = H / 2 - X(118);
-            const int halfgap = X(27 + 120 * (1.0 - ease));
-            const int left = W / 2 - halfgap - size;
-            const int right = W / 2 + halfgap;
-            if (t >= 120)
-            {
-                rectangle(top, left, y, size, size, std::max(2, X(4)), ink);
-                rectangle(top, right, y, size, size, std::max(2, X(4)), ink);
-            }
-            if (t >= 710)
-            {
-                // DUNGEON in letterforms; final O as the DS twin-screen device.
-                const char* title = "DUNGEON";
-                const int k = std::max(2, X(4));
-                const int step = 6 * k;
-                const int x0 = (W - (7 * step + X(44))) / 2;
-                const int wordY = H / 2 - X(22);
-                const int letters = std::min(7, 1 + (int)((t - 710.0) / 55.0));
-                for (int i = 0; i < letters; ++i)
-                    glyph(top, title[i], x0 + i * step, wordY, k, ink);
-                if (t >= 710 + 7 * 55)
-                {
-                    int markX = x0 + 7 * step + X(5), my = wordY + X(1);
-                    // Dual, joined outline squares instead of a normal letter O.
-                    int sq = X(19);
-                    rectangle(top, markX, my, sq, sq, std::max(2, X(3)), ink);
-                    rectangle(top, markX + X(15), my + X(11), sq, sq, std::max(2, X(3)), ink);
+import sys, math, xml.etree.ElementTree as E
+root=Path(sys.argv[1])
+svg=Path(__file__).with_name("assets")/"dungeon_o_badge_preview.svg"
+ns="{http://www.w3.org/2000/svg}"
+badge=E.parse(svg).getroot().find(ns+"svg")
+vx,vy,vw,vh=map(float,badge.attrib["viewBox"].split())
+bx,by,bw,bh=[float(badge.attrib[k]) for k in ("x","y","width","height")]
+scale=min(bw/vw,bh/vh)
+ox=bx+(bw-vw*scale)/2-vx*scale
+oy=by+(bh-vh*scale)/2-vy*scale
+group=next(g for g in badge.findall(ns+"g") if g.get("clip-path")=="url(#badge)")
+tiles=[]
+for t in group.findall(ns+"rect"):
+    x,y,w,h=[float(t.attrib[k]) for k in ("x","y","width","height")]
+    x0,y0=math.floor(ox+x*scale),math.floor(oy+y*scale)
+    x1,y1=math.ceil(ox+(x+w)*scale),math.ceil(oy+(y+h)*scale)
+    tiles.append((x0,y0,x1-x0,y1-y0))
+assert len(tiles)>100
+tiles.sort(key=lambda p:(-p[1],p[0]))
+ui=root/"ui/src"
+def sub(p,a,b):
+    p=ui/p
+    s=p.read_text()
+    if b in s:return
+    if s.count(a)!=1:raise SystemExit("native splash anchor mismatch: "+str(p)+" "+repr(a))
+    p.write_text(s.replace(a,b,1))
+sub("splash.h","std::vector<uint32_t> bgTop, bgBot, tmp;","std::vector<uint32_t> bgTop, bgBot, tmp;\n        std::vector<uint32_t> dungeonFinal, dungeonTiles;")
+sub("splash.h","return ready && t >= INTRO_END;","return ready && t >= (W == 640 && H == 480 && !dungeonFinal.empty() ? 3300.0 : INTRO_END);")
+sub("splash.cpp",'\t\tlight = variant == "light";',r'''        dungeonFinal.clear(); dungeonTiles.clear();
+        if (w == 640 && h == 480) {
+            auto exact = [](const std::string& path, std::vector<uint32_t>& out) {
+                rnds::Bitmap b = rnds::decodeFile(path);
+                if (b.empty() || b.w != 640 || b.h != 480) return false;
+                out.resize(640u*480u);
+                for (size_t i=0;i<out.size();++i) {
+                    const uint8_t* p=&b.px[i*4]; const uint32_t a=p[3];
+                    auto prem=[a](uint32_t c){return (c*a+127)/255;};
+                    out[i]=(a<<24)|(prem(p[0])<<16)|(prem(p[1])<<8)|prem(p[2]);
                 }
+                return true;
+            };
+            if (!exact(dir+"/dungeon-o-final.png",dungeonFinal) ||
+                !exact(dir+"/dungeon-o-tiles.png",dungeonTiles)) {
+                dungeonFinal.clear(); dungeonTiles.clear();
             }
-            if (t >= 520 && !cued)
-            {
-                cued = true;
-                if (onCue) onCue("insert"); // normal boot cue remains compatible
+        }
+        light = variant == "light";''')
+anchor="\tvoid Splash::draw(uint32_t* top, uint32_t* bot, double t, bool ready)\n\t{\n"
+intro=r'''        // Native Dungeon O: original tile positions, untouched final raster, no video decoder.
+        if (W == 640 && H == 480 && !dungeonFinal.empty()) {
+            const size_t n=640u*480u;
+            std::fill(top,top+n,0xff000000u);
+            std::fill(bot,bot+n,0xff000000u);
+            static constexpr int tiles[][4]={TILE_COORDINATES};
+            const int count=sizeof(tiles)/sizeof(tiles[0]);
+            if (t<2000.0) {
+                const double color=std::max(0.0,std::min(1.0,(t-550.0)/950.0));
+                const uint32_t blend=uint32_t(color*255.0);
+                for(int i=0;i<count;++i) {
+                    const auto& r=tiles[i];
+                    const double start=80.0+1050.0*i/count;
+                    double p=std::max(0.0,std::min(1.0,(t-start)/550.0));
+                    if(t<start)continue;
+                    int dy=int(std::lround((-r[1]-r[3])*(1-p*p)));
+                    for(int y=0;y<r[3];++y) {
+                        int yy=r[1]+y+dy;
+                        if(yy<0||yy>=480)continue;
+                        for(int x=0;x<r[2];++x) {
+                            int xx=r[0]+x;
+                            if(xx<0||xx>=640)continue;
+                            uint32_t v=dungeonTiles[size_t(r[1]+y)*640+xx];
+                            uint32_t a=v>>24;
+                            if(!a)continue;
+                            uint32_t grey=(a*220+127)/255;
+                            uint32_t mono=(a<<24)|(grey<<16)|(grey<<8)|grey;
+                            uint32_t c=(mul255(mono,255-blend)+mul255(v,blend))&0x00ffffffu;
+                            top[size_t(yy)*640+xx]=over((a<<24)|c,top[size_t(yy)*640+xx]);
+                            bot[size_t(yy)*640+xx]=over(mono,bot[size_t(yy)*640+xx]);
+                        }
+                    }
+                }
+                // Reveal the authentic outline and lettering from the complete SVG, never redrawn.
+                uint32_t k=uint32_t(std::max(0.0,std::min(1.0,(t-1700.0)/300.0))*255.0);
+                if(k)for(size_t i=0;i<n;++i)
+                    top[i]=0xff000000u|((mul255(top[i],255-k)+mul255(dungeonFinal[i],k))&0x00ffffffu);
+            } else {
+                uint32_t k=uint32_t(std::max(0.0,std::min(1.0,(3300.0-t)/400.0))*255.0);
+                for(size_t i=0;i<n;++i) top[i]=0xff000000u|(mul255(dungeonFinal[i],k)&0x00ffffffu);
             }
+            // Startup audio is the existing approved user-local music path, not a fabricated cue.
             (void)ready;
             return;
         }
 '''
-s=s.replace(anchor,anchor+intro,1)
-p.write_text(s)
-print("Added native DUNGEON O two-screen boot for original RG DS.")
+intro=intro.replace("TILE_COORDINATES",",".join("{"+",".join(map(str,r))+"}" for r in tiles))
+sub("splash.cpp",anchor,anchor+intro)
+sub("splash.cpp","\t\tif (t < INTRO_END) return 16;", "\t\tif (W == 640 && H == 480 && !dungeonFinal.empty()) return t < 3300 ? 16 : (ready ? 0 : 100);\n\t\tif (t < INTRO_END) return 16;")
+outro="\tvoid Splash::drawOutro(uint32_t* top, uint32_t* bot, double t)\n\t{\n"
+sub("splash.cpp",outro,outro+r'''        if (W == 640 && H == 480 && !dungeonFinal.empty()) {
+            const size_t n=640u*480u;
+            uint32_t k=uint32_t(std::max(0.0,std::min(1.0,1.0-t/1300.0))*255.0);
+            for(size_t i=0;i<n;++i) top[i]=0xff000000u|(mul255(dungeonFinal[i],k)&0x00ffffffu);
+            std::fill(bot,bot+n,0xff000000u);
+            return;
+        }
+''')
+print("Native Dungeon O source: exact tile coordinates, full original SVG raster, 3300 ms intro.")
