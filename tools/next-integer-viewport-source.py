@@ -11,6 +11,17 @@ def rep(a,b):
 rom_fixes = Path(__file__).with_name("azeezos-mgba-rom-fixes.h").read_text()
 rep('#include "libretro-vfs.h"', '#include "libretro-vfs.h"\n\n' + rom_fixes)
 rep("\tcore = mCoreFindVF(rom);", "\trom = azApplyRomFix(rom);\n\tcore = mCoreFindVF(rom);")
+rep("bool retro_load_game(const struct retro_game_info* game) {",
+    "bool retro_load_game(const struct retro_game_info* game) {\n#ifdef M_CORE_GB\n\tazCheckedPaletteFile = false;\n#endif")
+palette_source = Path(__file__).with_name("azeezos-gb-reference-palettes.h").read_text()
+rep("static void _updateGbPal(void) {", palette_source + "\n" + "static void _updateGbPal(void) {" + "\n\tif (azApplyGbReferencePalette()) return;")
+rep('var.key = "mgba_gb_colors";\n\tvar.value = 0;\n\tif (environCallback(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {',
+    'var.key = "mgba_gb_colors";\n\tvar.value = 0;\n\tif (environCallback(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {\n\t\tif (!strcmp(var.value, AZ_REFERENCE_PALETTE)) var.value = "Grayscale";')
+rep("size_t i;\n\tfor (i = 0; i < listSize && i < RETRO_NUM_CORE_OPTION_VALUES_MAX; ++i) {\n\t\toption_defs_us[colorOpt].values[i].value = presets[i].name;\n\t}", "struct retro_core_option_v2_definition* paletteOpt = &option_defs_us[colorOpt];\n\tpaletteOpt->values[0].value = AZ_REFERENCE_PALETTE;\n\tpaletteOpt->default_value = AZ_REFERENCE_PALETTE;\n\tsize_t i;\n\tfor (i = 0; i < listSize && i + 2 < RETRO_NUM_CORE_OPTION_VALUES_MAX; ++i) {\n\t\tpaletteOpt->values[i + 1].value = presets[i].name;\n\t}\n\tpaletteOpt->values[i + 1].value = NULL;")
+for reset in ("    core->reset(core);", "\tcore->reset(core);"):
+    rep(reset, reset + "\n#ifdef M_CORE_GB\n\tazApplyGbReferencePalette();\n#endif")
+rep("bool success = mCoreLoadStateNamed(core, vfm, SAVESTATE_RTC);",
+    "bool success = mCoreLoadStateNamed(core, vfm, SAVESTATE_RTC);\n#ifdef M_CORE_GB\n\tif (success) azApplyGbReferencePalette();\n#endif")
 rep("#include <mgba/internal/gb/gb.h>","#include <mgba/internal/gb/gb.h>\n#include <mgba/internal/gb/renderers/software.h>")
 rep("#include <mgba/internal/gba/gba.h>","#include <mgba/internal/gba/gba.h>\n#include <mgba/internal/gba/renderers/video-software.h>")
 rep("static struct mCore* core;\n", "static struct mCore* core;\n"+r"""
