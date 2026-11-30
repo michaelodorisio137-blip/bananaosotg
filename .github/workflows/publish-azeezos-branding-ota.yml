@@ -1,0 +1,133 @@
+name: AzeezOS branding OTA
+on:
+  workflow_dispatch:
+  push:
+    branches: [azeezos-2.0]
+    paths: ['.github/workflows/publish-azeezos-branding-ota.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: azeezos-2-ota-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: michaelodorisio137-blip/bananaosotg
+      BASE: 2.0.0-dev.46334838297
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify baseline and recover approved branding assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools librsvg2-bin
+          mkdir -p base original out capture
+          gh release download "v$BASE" --pattern '*.update.tar' --pattern SHA256SUMS-rgds.txt --pattern vboycolor-corresponding-source.tar.gz --dir base
+          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
+          tar -xf "base/banana-rgds-$BASE.update.tar" -C original
+          mapfile -t roots < <(find original -name rootfs.squashfs -type f)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "$BASE"
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
+          test "$(cat rootfs/etc/banana/version)" = "$BASE"
+          gh api "repos/$GH_REPO/actions/artifacts/15253814057/zip" > capture.zip
+          unzip -q capture.zip -d capture
+          tar -xzf capture/stack-challenge-rgds-prototype.tar.gz -C capture
+          python3 - <<'PY'
+          import hashlib, json, pathlib, shutil, wave
+          m=json.load(open('tools/stack-challenge/approved-menu-cues.json'))
+          out=pathlib.Path('approved'); out.mkdir()
+          for key,name in [('movement','move.wav'),('selection','line-clear.wav')]:
+              s=m[key]; matches=list(pathlib.Path('capture').rglob(s['source']))
+              assert len(matches)==1,(key,matches)
+              with wave.open(str(matches[0]),'rb') as w:
+                  assert (w.getframerate(),w.getnchannels(),w.getnframes(),w.getsampwidth())==(s['rate'],s['channels'],s['samples'],2)
+                  assert hashlib.sha256(w.readframes(w.getnframes())).hexdigest()==s['pcm_sha256']
+              shutil.copyfile(matches[0],out/name)
+          assert m['loading']['status']=='disabled'
+          PY
+          sha256sum -c <<'EOF'
+          044f14247cd91800b36c1970b6bf73a8023346cd55ef9e53e3af3a7b203030bf  assets/dungeon_o_badge_preview.svg
+          EOF
+          sudo sh -c 'cd rootfs; find . -type f ! -path ./etc/banana/version ! -path ./usr/bin/banana-ui-session ! -path ./etc/banana/settings.conf ! -path ./usr/share/banana/themes/rgds-ds-classic.json -print0 | sort -z | xargs -0 sha256sum' > /tmp/baseline-files
+          strings rootfs/usr/bin/banana-ui > /tmp/ui-strings
+          for marker in '/data/banana/stack-challenge/' 'move.wav' 'line-clear.wav'; do grep -Fq "$marker" /tmp/ui-strings; done
+          if grep -Fxq stack-launch /tmp/ui-strings; then exit 1; fi
+          sudo install -D -m 0644 rgds-ds-classic.json rootfs/usr/share/banana/themes/rgds-ds-classic.json
+          sudo install -D -m 0644 assets/dungeon_o_badge_preview.svg rootfs/usr/share/banana/themes/dungeon_o_badge_preview.svg
+          rsvg-convert -o badge.png assets/dungeon_o_badge_preview.svg
+          sudo install -m 0644 badge.png rootfs/usr/share/banana/themes/dungeon-o-badge.png
+          sudo install -D -m 0644 approved/move.wav rootfs/usr/share/banana/branding/move.wav
+          sudo install -D -m 0644 approved/line-clear.wav rootfs/usr/share/banana/branding/line-clear.wav
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          p=Path('rootfs/usr/bin/banana-ui-session')
+          s=p.read_text()
+          assert s.startswith('#!') and '\n' in s
+          a,b=s.split('\n',1)
+          setup="""# AzeezOS approved branding migration (once, after persistent data mounts).
+          if [ -d /data/banana ] && [ ! -e /data/banana/.azeez-branding-v1 ]; then
+              mkdir -p /data/banana/stack-challenge
+              if cp /usr/share/banana/branding/move.wav /data/banana/stack-challenge/move.wav && cp /usr/share/banana/branding/line-clear.wav /data/banana/stack-challenge/line-clear.wav; then
+                  if [ -f /data/banana/settings.conf ]; then
+                      sed -i '/^[[:space:]]*theme[[:space:]]*=/d' /data/banana/settings.conf
+                      printf '%s\\n' 'theme = user:rgds-ds-classic' >> /data/banana/settings.conf
+                  fi
+                  touch /data/banana/.azeez-branding-v1
+              fi
+          fi
+          """
+          p.write_text(a+'\n'+setup+b)
+          p=Path('rootfs/etc/banana/settings.conf')
+          s=p.read_text()
+          import re
+          s=re.sub(r'(?m)^\s*theme\s*=.*$', 'theme = user:rgds-ds-classic',s)
+          if 'theme = user:rgds-ds-classic' not in s: s+='\ntheme = user:rgds-ds-classic\n'
+          p.write_text(s)
+          PY
+          sh -n rootfs/usr/bin/banana-ui-session
+          sudo sh -c 'cd rootfs; sha256sum -c /tmp/baseline-files --quiet'
+          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
+          printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' "$VERSION" > "$dir/VERSION"
+          rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
+          sudo chown "$(id -u):$(id -g)" "$dir/rootfs.squashfs"
+          test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/themes/rgds-ds-classic.json | cmp rgds-ds-classic.json -
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/branding/move.wav | cmp approved/move.wav -
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/branding/line-clear.wav | cmp approved/line-clear.wav -
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs > sha256sums; sha256sum -c sha256sums)
+          tar -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
+          cp base/vboycolor-corresponding-source.tar.gz out/
+          (cd out; sha256sum *.update.tar vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Branding-OTA
+          path: out/*
+          compression-level: 0
+          if-no-files-found: error
+      - name: Publish verified branding OTA
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
+          FILE="banana-rgds-$VERSION.update.tar"
+          TAG="v$VERSION"
+          gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 monochrome branding preview" --notes "Preserves emulator binaries from $BASE. Includes monochrome theme, canonical Dungeon O logo and approved ROM-capture movement/selection sounds. Startup MP4 playback and hardware validation remain outstanding. No new N64/PS1 renderer changes." --prerelease --draft
+          mkdir -p verify
+          gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify
+          cmp "out/$FILE" "verify/$FILE"
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          gh release edit "$TAG" --draft=false --prerelease
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets,url
