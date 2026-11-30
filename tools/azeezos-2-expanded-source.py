@@ -127,7 +127,7 @@ elif kind=="n64":
     p="GLideN64/src/FrameBuffer.cpp"
     # Only single-buffer progressive output is recentered; split/field scanout
     # retains the original VI coordinates to avoid corrupting those modes.
-    rep(p,"\\tObjectHandle readBuffer;\\n\\n\\tif (pFilteredBuffer->m_pTexture->frameBufferTexture",
+    rep(p,"\tObjectHandle readBuffer;\n\n\tif (pFilteredBuffer->m_pTexture->frameBufferTexture",
         """\tif (pNextBuffer == nullptr && !(*REG.VI_STATUS & 0x40) &&
         m_overscan.getBufferWidth() == 640 && m_overscan.getBufferHeight() == 480) {
         const s32 w = srcCoord[2] - srcCoord[0], h = srcCoord[3] - srcCoord[1];
@@ -137,7 +137,7 @@ elif kind=="n64":
             dstCoord[1] = (480 - h*k)/2; dstCoord[3] = dstCoord[1]+h*k;
         }
     }
-    ObjectHandle readBuffer;
+\tObjectHandle readBuffer;
 
 \tif (pFilteredBuffer->m_pTexture->frameBufferTexture""")
     rep(p,"\tif (config.frameBufferEmulation.copyDepthToMainDepthBuffer != 0) {\n\t\tblitParams.tex[1] = pBuffer->m_pDepthTexture;",
