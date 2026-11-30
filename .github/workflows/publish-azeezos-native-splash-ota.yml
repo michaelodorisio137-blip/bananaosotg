@@ -1,0 +1,99 @@
+name: AzeezOS native Dungeon O splash OTA
+on:
+  workflow_dispatch:
+  push:
+    branches: [azeezos-2.0]
+    paths: ['.github/workflows/publish-azeezos-native-splash-ota.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: azeezos-2-ota-publish
+  cancel-in-progress: false
+jobs:
+  ui:
+    uses: ./.github/workflows/azeezos-2-components.yml
+    with:
+      component: ui
+    permissions:
+      contents: read
+  publish:
+    needs: ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: michaelodorisio137-blip/bananaosotg
+      BASE: 2.0.0-dev.46418403422
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: AzeezOS-Component-Binaries-${{ github.run_id }}
+          path: ui
+      - name: Verify baseline and native UI and package approved artwork
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat ui/SOURCE-COMMIT)" = "$GITHUB_SHA"
+          (cd ui; grep '  usr/bin/banana-ui$' SHA256SUMS | tee /tmp/ui-sha | sha256sum -c -; test -s /tmp/ui-sha)
+          readelf -h ui/usr/bin/banana-ui | grep -q AArch64
+          strings ui/usr/bin/banana-ui > /tmp/ui-strings
+          for marker in dungeon-o-final.png dungeon-o-tiles.png /data/banana/stack-challenge/ move.wav line-clear.wav; do grep -Fq "$marker" /tmp/ui-strings; done
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools librsvg2-bin
+          mkdir -p base original out
+          gh release download "v$BASE" --pattern '*.update.tar' --pattern SHA256SUMS-rgds.txt --pattern vboycolor-corresponding-source.tar.gz --dir base
+          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
+          tar -xf "base/banana-rgds-$BASE.update.tar" -C original
+          mapfile -t roots < <(find original -name rootfs.squashfs -type f)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "$BASE"
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
+          test "$(cat rootfs/etc/banana/version)" = "$BASE"
+          sudo sh -c 'cd rootfs; find . -type f ! -path ./usr/bin/banana-ui ! -path ./etc/banana/version -print0 | sort -z | xargs -0 sha256sum' > /tmp/baseline-files
+          printf '%s\n' '044f14247cd91800b36c1970b6bf73a8023346cd55ef9e53e3af3a7b203030bf  assets/dungeon_o_badge_preview.svg' | sha256sum -c -
+          python3 tools/azeezos-native-splash-assets.py splash
+          sudo install -m 0755 ui/usr/bin/banana-ui rootfs/usr/bin/banana-ui
+          sudo install -D -m 0644 splash/dungeon-o-final.png rootfs/usr/share/banana/splash/dungeon-o-final.png
+          sudo install -D -m 0644 splash/dungeon-o-tiles.png rootfs/usr/share/banana/splash/dungeon-o-tiles.png
+          cmp ui/usr/bin/banana-ui rootfs/usr/bin/banana-ui
+          sudo sh -c 'cd rootfs; sha256sum -c /tmp/baseline-files --quiet'
+          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
+          printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' "$VERSION" > "$dir/VERSION"
+          rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
+          sudo chown "$(id -u):$(id -g)" "$dir/rootfs.squashfs"
+          test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
+          for n in dungeon-o-final.png dungeon-o-tiles.png; do unsquashfs -cat "$dir/rootfs.squashfs" "usr/share/banana/splash/$n" | cmp "splash/$n" -; done
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/bin/banana-ui | cmp ui/usr/bin/banana-ui -
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs > sha256sums; sha256sum -c sha256sums)
+          tar -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
+          cp base/vboycolor-corresponding-source.tar.gz out/
+          (cd out; sha256sum *.update.tar vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Native-Splash-OTA
+          path: out/*
+          compression-level: 0
+          if-no-files-found: error
+      - name: Publish checksum-verified OTA
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
+          FILE="banana-rgds-$VERSION.update.tar"
+          TAG="v$VERSION"
+          gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 native Dungeon O splash preview" --notes "Native 640x480 animated SVG tile assembly, original final artwork and lettering, monochrome-to-color reveal, fade to black. Retains prior monochrome menu and verified ROM sound captures. Existing local startup audio remains supported; original cinematic soundtrack not bundled. Emulator binaries preserved; hardware validation outstanding." --prerelease --draft
+          mkdir -p verify
+          gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify
+          cmp "out/$FILE" "verify/$FILE"
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          gh release edit "$TAG" --draft=false --prerelease
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets,url
