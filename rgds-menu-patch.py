@@ -23,6 +23,26 @@ themes = repo / "system/rootfs/usr/share/banana/themes"
 themes.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(theme, themes / "rgds-ds-classic.json")
 
+# Preserve the complete canonical vector. Rasterize only for the runtime image
+# loader, retaining the original 640x480 aspect ratio and all artwork.
+logo = Path(__file__).with_name("assets") / "dungeon_o_badge_preview.svg"
+shutil.copyfile(logo, themes / logo.name)
+png = themes / "dungeon-o-badge.png"
+import subprocess
+if shutil.which("rsvg-convert"):
+    subprocess.run(["rsvg-convert", "-o", str(png), str(logo)], check=True)
+else:
+    try:
+        import cairosvg
+    except ImportError:
+        if shutil.which("convert"):
+            subprocess.run(["convert", "-background", "black", str(logo), "PNG32:" + str(png)], check=True)
+        else:
+            print("WARNING: canonical SVG installed; PNG rendering requires librsvg, CairoSVG or ImageMagick")
+    else:
+        cairosvg.svg2png(url=str(logo), write_to=str(png))
+
+
 layout = repo / "ui/src/layout.cpp"
 sub(layout, '"clock", "date", "battery"',
     '"clock", "date", "calendar.hour", "calendar.minute", "calendar.day", "calendar.first", "calendar.days", "calendar.label", "battery"')
