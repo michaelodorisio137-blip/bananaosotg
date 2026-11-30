@@ -39,6 +39,7 @@ allowed_changed = {
     "ui/src/main.cpp",      # optional startup-audio playback
     "ui/src/sound.cpp",     # optional menu-music mixer
     "ui/src/splash.cpp",    # original RG DS DUNGEON O boot renderer
+    "ui/src/splash.h",      # approved native SVG splash timing and pixel layers
     "ui/src/settings.cpp",  # additive filter choices, existing options retained
     "ui/src/layout.cpp",    # explicit DS-style clock, calendar and preview hooks
     "ui/src/library.cpp",   # game screenshot preview metadata
@@ -139,7 +140,7 @@ if ('sd, "DSFLIP_RAST_TEXFILTER",' not in settings_ui or
     sys.exit("SuperDrastic polygon texture filtering UI missing")
 if 'menu, "ra_shader", { "Off", "LCD", "CRT", "Sharp pixels", "Bilinear", "N64 3-point" }' not in settings_ui:
     sys.exit("Global screen filter choices missing")
-if 'RG DS DUNGEON O custom dual-panel startup' not in patched("ui/src/splash.cpp"):
+if 'Native Dungeon O: original tile positions' not in patched("ui/src/splash.cpp"):
     sys.exit("Custom original RG DS boot renderer missing")
 for shader in ("rgds-threepoint.frag", "rgds-bilinear.frag"):
     if not (root / "system/rootfs/usr/lib/superdrastic/shaders" / shader).is_file():
