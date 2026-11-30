@@ -20,6 +20,7 @@ on:
       - 'tools/next-integer-viewport-source.py'
       - 'tools/azeezos-mgba-rom-fixes.h'
       - 'tools/azeezos-gb-reference-palettes.h'
+      - 'tools/azeezos-gb-online.h'
       - 'tools/next-integer-viewport-integration.py'
       - 'tools/azeezos-2-snes-fast.py'
       - 'tools/azeezos-2-psp.py'
@@ -70,7 +71,7 @@ jobs:
           else
             selected=$(git diff --name-only "$BEFORE" HEAD | while IFS= read -r f; do
               case "$f" in
-                tools/next-integer-viewport-source.py|tools/azeezos-mgba-rom-fixes.h|tools/azeezos-gb-reference-palettes.h|tools/next-integer-viewport-integration.py) echo gba ;;
+                tools/next-integer-viewport-source.py|tools/azeezos-mgba-rom-fixes.h|tools/azeezos-gb-reference-palettes.h|tools/azeezos-gb-online.h|tools/next-integer-viewport-integration.py) echo gba ;;
                 tools/azeezos-2-snes-fast.py) echo snes ;;
                 tools/azeezos-2-psp.py) echo psp ;;
                 tools/azeezos-2-cover-background.py) echo ui ;;

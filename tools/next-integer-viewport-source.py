@@ -2,6 +2,7 @@
 """Native integer viewport: output exactly 640x480, preserve emulated timing."""
 from pathlib import Path
 import sys
+import shutil
 p=Path(sys.argv[1])/"src/platform/libretro/libretro.c"
 s=p.read_text()
 def rep(a,b):
@@ -12,7 +13,13 @@ rom_fixes = Path(__file__).with_name("azeezos-mgba-rom-fixes.h").read_text()
 rep('#include "libretro-vfs.h"', '#include "libretro-vfs.h"\n\n' + rom_fixes)
 rep("\tcore = mCoreFindVF(rom);", "\trom = azApplyRomFix(rom);\n\tcore = mCoreFindVF(rom);")
 rep("bool retro_load_game(const struct retro_game_info* game) {",
-    "bool retro_load_game(const struct retro_game_info* game) {\n#ifdef M_CORE_GB\n\tazCheckedPaletteFile = false;\n#endif")
+    "bool retro_load_game(const struct retro_game_info* game) {\n#ifdef M_CORE_GB\n\tazClearGameColors();\n#endif")
+# Bundle the same PNG decoder used in the device UI with this core.
+for name in ("azeezos-gb-online.h", "azeezos-stb-image.h"):
+    shutil.copyfile(Path(__file__).with_name(name), p.parent / name)
+rep("void retro_unload_game(void) {", "void retro_unload_game(void) {\n#ifdef M_CORE_GB\n\tazClearGameColors();\n#endif")
+rep("void retro_deinit(void) {", "void retro_deinit(void) {\n#ifdef M_CORE_GB\n\tazClearGameColors();\n#endif")
+rep("\tinputPollCallback();", "\tinputPollCallback();\n#ifdef M_CORE_GB\n\tazGameColorControls();\n#endif")
 palette_source = Path(__file__).with_name("azeezos-gb-reference-palettes.h").read_text()
 rep("static void _updateGbPal(void) {", palette_source + "\n" + "static void _updateGbPal(void) {" + "\n\tif (azApplyGbReferencePalette()) return;")
 rep('var.key = "mgba_gb_colors";\n\tvar.value = 0;\n\tif (environCallback(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {',

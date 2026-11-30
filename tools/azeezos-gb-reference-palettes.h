@@ -75,38 +75,28 @@ static const struct {
     { 0xEA20B82A, azZelda }, /* Zelda no Densetsu - Yume o Miru Shima (Japan) (Rev 1) */
 };
 
-/* Optional profiles contain the 12 RGB triples in BG, OBP0, OBP1 order.
- * Try the system directory once per cartridge load, including negative lookups. */
+#include "azeezos-gb-online.h"
+
 static bool azCheckedPaletteFile;
 static uint32_t azFileColors[12];
 static const uint32_t* azMatchedColors;
 
 static const uint32_t* azFindGbColors(uint32_t crc) {
-    if (azCheckedPaletteFile) {
-        return azMatchedColors;
+    if (azCheckedPaletteFile) return azOriginal ? azGray : azMatchedColors;
+    azCheckedPaletteFile=true;
+    azMatchedColors=NULL;
+    azPrepareDir();
+    char path[PATH_MAX];
+    if (azGamePath(path,crc,"off") && access(path,F_OK)==0) azOriginal=true;
+    if (azOriginal) return azGray;
+
+    const char* systemDir=NULL;
+    if (environCallback(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY,&systemDir) && systemDir && *systemDir) {
+        int n=snprintf(path,sizeof(path),"%s/azeezos/gb-palettes/%08x.rgb",systemDir,(unsigned)crc);
+        if (n>0 && n<PATH_MAX && azReadRgb(path,azFileColors)) return azMatchedColors=azFileColors;
     }
-    azCheckedPaletteFile = true;
-    azMatchedColors = NULL;
-    const char* systemDir = NULL;
-    if (environCallback(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &systemDir) &&
-        systemDir && *systemDir) {
-        char path[PATH_MAX];
-        int n = snprintf(path, sizeof(path), "%s/azeezos/gb-palettes/%08x.rgb", systemDir, (unsigned) crc);
-        if (n > 0 && (size_t) n < sizeof(path)) {
-            FILE* file = fopen(path, "rb");
-            if (file) {
-                uint8_t rgb[36];
-                if (fread(rgb, 1, sizeof(rgb), file) == sizeof(rgb) &&
-                    fgetc(file) == EOF && !ferror(file)) {
-                    for (size_t i = 0; i < 12; ++i) {
-                        azFileColors[i] = (rgb[i*3] << 16) | (rgb[i*3+1] << 8) | rgb[i*3+2];
-                    }
-                    azMatchedColors = azFileColors;
-                }
-                fclose(file);
-            }
-        }
-    }
+    if (azGamePath(path,crc,"rgb") && azReadRgb(path,azFileColors)) return azMatchedColors=azFileColors;
+    azStartFetch(azScreenshot(crc));
     if (!azMatchedColors) {
         for (size_t i = 0; i < sizeof(azGbPaletteDatabase) / sizeof(azGbPaletteDatabase[0]); ++i) {
             if (crc == azGbPaletteDatabase[i].crc) {
@@ -148,4 +138,55 @@ static bool azApplyGbReferencePalette(void) {
     GBVideoWritePalette(&gb->video, GB_REG_OBP0, gb->memory.io[GB_REG_OBP0]);
     GBVideoWritePalette(&gb->video, GB_REG_OBP1, gb->memory.io[GB_REG_OBP1]);
     return true;
+}
+
+static void azClearGameColors(void) {
+    azStopFetch();
+    azStateDir[0]=0;
+    azOriginal=azAttempted=azL3Down=azChord=azCheckedPaletteFile=false;
+    azMatchedColors=NULL;
+}
+
+static void azGameColorControls(void) {
+    if (core->platform(core)!=mPLATFORM_GB) return;
+    struct GB* gb=core->board;
+    if (gb->model!=GB_MODEL_DMG || !gb->memory.rom || (gb->memory.rom[0x143]&0x80)) return;
+    bool down=inputCallback(0,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_L3)!=0;
+    if (down && inputCallback(0,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_R3)) azChord=true;
+    bool toggle=!down && azL3Down && !azChord;
+    azL3Down=down;
+    if (!down) azChord=false;
+    if (toggle) {
+        struct retro_variable choice={"mgba_gb_colors",NULL};
+        int preset=0;
+        mCoreConfigGetIntValue(&core->config,"gb.colors",&preset);
+        if (preset || (environCallback(RETRO_ENVIRONMENT_GET_VARIABLE,&choice) && choice.value &&
+                       strcmp(choice.value,AZ_REFERENCE_PALETTE)!=0)) return;
+        azPrepareDir();
+        azStopFetch();
+        azOriginal=!azOriginal;
+        bool saved=false;
+        char path[PATH_MAX];
+        if (azGamePath(path,gb->romCrc32,"off")) {
+            if (azOriginal) {
+                FILE* marker=fopen(path,"wb");
+                if (marker) saved=fclose(marker)==0;
+            } else saved=unlink(path)==0 || errno==ENOENT;
+        }
+        azAttempted=false;
+        azCheckedPaletteFile=false;
+        if (!saved && !azOriginal) {
+            /* Keep the displayed status consistent with an existing read-only marker. */
+            if (azGamePath(path,gb->romCrc32,"off") && access(path,F_OK)==0) azOriginal=true;
+        }
+        azApplyGbReferencePalette();
+        const char* text=azOriginal ? "GB colors: original grayscale" : "GB colors: automatic";
+        if (!saved) text=azOriginal ? "Original grayscale (storage unavailable)" : "Auto colors (storage unavailable)";
+        struct retro_message msg={text,120};
+        environCallback(RETRO_ENVIRONMENT_SET_MESSAGE,&msg);
+    }
+    if (azFinishFetch(gb->romCrc32)) {
+        azCheckedPaletteFile=false;
+        azApplyGbReferencePalette();
+    }
 }
