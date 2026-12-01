@@ -1,0 +1,17 @@
+#!/bin/sh
+# GameMan and other AzeezOS captures are selected using Instagram's own file picker.
+set -eu
+url=https://www.instagram.com/
+# Never collect credentials or send media anywhere on the user's behalf.
+# Firefox's normal persistent browser profile retains the user's login.
+if ! command -v firefox >/dev/null 2>&1; then
+    echo "Instagram: Firefox is not installed in this firmware." >&2
+    exit 69
+fi
+if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "Instagram: a working graphical Firefox session is required." >&2
+    exit 69
+fi
+export HOME=/data/banana/desktop
+mkdir -p "$HOME"
+exec firefox --new-window "$url"
