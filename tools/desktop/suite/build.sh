@@ -64,8 +64,9 @@ sudo chown 1000:1000 "$ROOT/tmp/az-test-profile/user.js"
 # Check that the X server is ready and that the test user can open the page.
 sudo chroot "$ROOT" runuser -u azdesktop -- test -r /tmp/az-test-profile/user.js
 printf '%s\n' '<!doctype html><html><head><title>AzeezOS browser smoke</title></head><body style="margin:0;background:#00ff00"><h1>AzeezOS</h1></body></html>' | sudo tee "$ROOT/tmp/browser-smoke.html" >/dev/null
-sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority XDG_RUNTIME_DIR=/run/desktop MOZ_ENABLE_WAYLAND=0 LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session -- firefox-esr --no-remote --profile /tmp/az-test-profile --kiosk file:///tmp/browser-smoke.html >"$OUT/firefox.log" 2>&1 &
+sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority XDG_RUNTIME_DIR=/run/desktop MOZ_ENABLE_WAYLAND=0 LIBGL_ALWAYS_SOFTWARE=1 MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 dbus-run-session -- firefox-esr --no-remote --profile /tmp/az-test-profile --kiosk file:///tmp/browser-smoke.html >"$OUT/firefox.log" 2>&1 &
 browser=$!
+# CI-only sandbox overrides above accommodate the isolated chroot runner; never exported into the packaged runtime.
 # Require green pixels from the actual Firefox page in the RFB framebuffer.
 if ! sudo chroot "$ROOT" env SDL_VIDEODRIVER=dummy /usr/bin/azdesktop-viewer /run/desktop/vnc.sock --smoke-browser; then
     cat "$OUT/firefox.log" "$OUT/xvnc.log"
