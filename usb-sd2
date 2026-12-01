@@ -7,6 +7,8 @@ M=/run/sd2
 S=/run/banana/sd2
 LOCK=/run/banana/usb-sd2.flock
 IDENT=/run/banana/sd2/disk-identity
+TUNED=/run/banana/sd2/tuned-identity
+ABSENT=/run/banana/sd2/absent-since
 
 attached_disk() {
     # Prefer the existing mounted USB disk when multiple devices are attached.
@@ -36,6 +38,29 @@ disk_identity() {
     printf '%s:%s:%s\n' "$1" "$seq" "$(readlink -f "$p/device" 2>/dev/null)"
 }
 
+# Tune only the actual USB mass-storage device, never internal MMC or other peripherals.
+# Preserve normal writeback, filesystem integrity and USB system-suspend support.
+tune_disk() {
+    [ "$(cat "$TUNED" 2>/dev/null)" = "$identity" ] && return 0
+    q=/sys/class/block/$disk/queue/read_ahead_kb
+    if [ -w "$q" ]; then
+        ra=$(cat "$q" 2>/dev/null)
+        case "$ra" in ""|*[!0-9]*) ;; *) [ "$ra" -ge 512 ] || printf '%s\n' 512 > "$q" 2>/dev/null || : ;; esac
+    fi
+    # Avoid runtime autosuspend of this USB storage device (not the entire USB bus).
+    # System suspend remains enabled; resume still goes through the recovery scan.
+    usb=$(readlink -f "/sys/class/block/$disk/device" 2>/dev/null)
+    while [ -n "$usb" ] && [ "$usb" != / ]; do
+        if [ -r "$usb/idVendor" ] && [ -r "$usb/idProduct" ]; then
+            [ ! -w "$usb/power/control" ] || printf '%s\n' on > "$usb/power/control" 2>/dev/null || :
+            logger -t usb-sd2 "USB $disk link=$(cat "$usb/speed" 2>/dev/null) Mb/s read_ahead=$(cat "$q" 2>/dev/null) KiB"
+            break
+        fi
+        usb=${usb%/*}
+    done
+    printf '%s\n' "$identity" > "$TUNED"
+}
+
 roms_pointer() {
     on=$(sed -n 's/^[[:space:]]*sd2_roms[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*$/\1/p' /data/banana/settings.conf 2>/dev/null | tail -n 1)
     [ -n "$on" ] || on=$(sed -n 's/^[[:space:]]*sd2_roms[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*$/\1/p' /etc/banana/settings.conf 2>/dev/null | tail -n 1)
@@ -63,16 +88,24 @@ scan() {
     disk=$(attached_disk || true)
     old=$(current_mount)
     if [ -z "$disk" ]; then
-        rm -f "$S/ejected" "$S/roms" "$IDENT"
-        if [ -n "$old" ]; then umount "$M" 2>/dev/null || umount -l "$M" 2>/dev/null; fi
+        # Give a temporarily absent drive a short enumeration grace period after wake.
+        if [ -n "$old" ]; then
+            now=$(cut -d. -f1 /proc/uptime)
+            absent=$(cat "$ABSENT" 2>/dev/null)
+            case "$absent" in ""|*[!0-9]*) printf '%s\n' "$now" > "$ABSENT"; return 1 ;; esac
+            [ $((now-absent)) -ge 5 ] || return 1
+            umount "$M" 2>/dev/null || umount -l "$M" 2>/dev/null
+        fi
+        rm -f "$S/ejected" "$S/roms" "$IDENT" "$TUNED" "$ABSENT" "$S/mount-retry"
         return 0
     fi
-
+    rm -f "$ABSENT"
     identity=$(disk_identity "$disk")
     if [ -e "$S/ejected" ]; then
         [ "$(cat "$S/ejected" 2>/dev/null)" != "$identity" ] || { rm -f "$S/roms"; return 0; }
         rm -f "$S/ejected"
     fi
+    tune_disk
     if [ -n "$old" ]; then
         case "$old" in /dev/"$disk"[0-9]*|/dev/"$disk")
             if [ -b "$old" ] && [ "$(cat "$IDENT" 2>/dev/null)" = "$identity" ]; then
@@ -142,15 +175,16 @@ case "${1:-scan}" in
         # Coldplug: the boot daemon may start before USB-storage drivers or partitions exist.
         modprobe -q usb-storage 2>/dev/null || :
         modprobe -q uas 2>/dev/null || :
-        last=0; refresh=0; first=1
+        last=0; refresh=0; first=1; interval=2
         while :; do
             now=$(cut -d. -f1 /proc/uptime)
             case "$now" in ""|*[!0-9]*) now=$last ;; esac
             # /proc/uptime includes suspended time. Refresh once after wake, not every scan.
-            if [ "$last" -gt 0 ] && [ $((now-last)) -gt 5 ]; then
+            if [ "$last" -gt 0 ] && [ $((now-last)) -gt $((interval+3)) ]; then
                 logger -t usb-sd2 "resume detected; rediscovering USB storage"
                 modprobe -q usb-storage 2>/dev/null || :
                 modprobe -q uas 2>/dev/null || :
+                rm -f "$TUNED" "$ABSENT"
                 refresh=1
             fi
             last=$now
@@ -162,7 +196,9 @@ case "${1:-scan}" in
             else
                 "$0" scan 8>&-
             fi
-            sleep 2
+            # Fast discovery at boot/wake; low-overhead steady-state monitoring.
+            if [ "$first" = 1 ] || [ "$refresh" = 1 ] || [ ! -e "$IDENT" ]; then interval=2; else interval=4; fi
+            sleep "$interval"
         done
         ;;
     eject) eject ;;
