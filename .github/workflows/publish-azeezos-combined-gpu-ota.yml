@@ -37,6 +37,313 @@ concurrency:
   group: azeezos-2-ota-publish
   cancel-in-progress: false
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      gba: ${{ steps.reuse.outputs.gba }}
+      nes: ${{ steps.reuse.outputs.nes }}
+      virtualboy: ${{ steps.reuse.outputs.virtualboy }}
+      ui: ${{ steps.reuse.outputs.ui }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-azeezos-combined-gpu-ota.yml/runs?branch=azeezos-2.0&status=success&per_page=30" --jq '.workflow_runs[] | [.id,.head_sha] | @tsv' > /tmp/candidates
+          reuse() {
+            local component="$1" artifact="$2"; shift 2
+            local run sha name found=0
+            while IFS=  gba:
+    needs: plan
+    if: needs.plan.outputs.gba == '0'
+    uses: ./.github/workflows/mgba-gles-preview.yml
+    permissions:
+      contents: read
+  nes:
+    needs: plan
+    if: needs.plan.outputs.nes == '0'
+    uses: ./.github/workflows/azeezos-2-nes-seam.yml
+    permissions:
+      contents: read
+  ui:
+    needs: plan
+    if: needs.plan.outputs.ui == '0'
+    uses: ./.github/workflows/azeezos-2-components.yml
+    with:
+      component: ui-reflection
+    permissions:
+      contents: read
+  virtualboy:
+    needs: plan
+    if: needs.plan.outputs.virtualboy == '0'
+    uses: ./.github/workflows/vboycolor-rgds.yml
+    permissions:
+      contents: read
+  publish:
+    needs: [plan, gba, nes, ui, virtualboy]
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.gba.result == 'success' || needs.gba.result == 'skipped') && (needs.nes.result == 'success' || needs.nes.result == 'skipped') && (needs.ui.result == 'success' || needs.ui.result == 'skipped') && (needs.virtualboy.result == 'success' || needs.virtualboy.result == 'skipped') }}
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: michaelodorisio137-blip/bananaosotg
+      BASE_RUN: '46055572166'
+      BASE_VERSION: 2.0.0-dev.46055572166
+      BASE_SHA: 73ed1c154ce0c3802975877a9f3688236f291ed2
+      BUILD_RUN: '46061772616'
+      BUILD_SHA: 2ffcf8104f159ca89b18507792e21f28bf713a90
+      VALIDATION_SHA: 77a4fce2041e1f0495763d607a9cd9f0d8d50265
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source provenance and download exact successful builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code "$VALIDATION_SHA" "$BUILD_SHA" -- tools/azeezos-2-ds-expanded.py tools/azeezos-2-bananads-filter.py
+          git diff --name-only "$BASE_SHA" "$BUILD_SHA" -- tools | sort > /tmp/actual-diff
+          printf '%s\n' tools/azeezos-2-ds-expanded.py tools/azeezos-2-native-integer.py | sort > /tmp/expected-diff
+          diff -u /tmp/expected-diff /tmp/actual-diff
+          for spec in "$BASE_RUN:$BASE_SHA" "$BUILD_RUN:$BUILD_SHA" "46061772637:$BUILD_SHA" "46061758622:$VALIDATION_SHA"; do
+            gh api "repos/$GH_REPO/actions/runs/${spec%:*}" --jq '.conclusion + " " + .head_sha' | grep -Fx "success ${spec#*:}"
+          done
+          mkdir -p base components original out
+          gh run download "$BASE_RUN" -n AzeezOS-DS-Renderer-OTA -D base
+          gh run download "$BUILD_RUN" -n "AzeezOS-Component-Binaries-$BUILD_RUN" -D components
+          test "$(cat components/SOURCE-COMMIT)" = "$BUILD_SHA"
+          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
+          (cd components; sha256sum -c SHA256SUMS)
+          for bin in components/usr/bin/banana-ui components/usr/bin/bananads; do
+            test -s "$bin"
+            readelf -h "$bin" | grep -q AArch64
+          done
+          tar -xf "base/banana-rgds-$BASE_VERSION.update.tar" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "$BASE_VERSION"
+          (cd "$dir"; sha256sum -c sha256sums)
+          printf '%s\n' "$dir" > /tmp/ota-dir
+      - name: Download fresh or retained component artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          run="${{ needs.plan.outputs.gba }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          gh run download "$run" -n "mgba-gles-preview-rgds" -D gba-component
+          run="${{ needs.plan.outputs.nes }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          gh run download "$run" -n "NES-exterior-seam-RGDS" -D nes-component
+          run="${{ needs.plan.outputs.virtualboy }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          gh run download "$run" -n "VBoyColor-RGDS" -D vb-component
+          run="${{ needs.plan.outputs.ui }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          gh run download "$run" -n "AzeezOS-Component-Binaries-$run" -D ui-component
+      - name: Verify new component provenance and checksums
+        run: |
+          set -euo pipefail
+          run="${{ needs.plan.outputs.virtualboy }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          origin=$(cat vb-component/SOURCE-COMMIT)
+          test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools/vboycolor-rgds.sh .github/workflows/vboycolor-rgds.yml
+          (cd vb-component; sha256sum -c SHA256SUMS)
+          readelf -h vb-component/vboycolor_libretro.so | grep -q AArch64
+          run="${{ needs.plan.outputs.gba }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          origin=$(cat gba-component/SOURCE-COMMIT)
+          test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools/mgba-gles-preview.py tools/mgba-polygon-trace.py .github/workflows/mgba-gles-preview.yml
+          run="${{ needs.plan.outputs.nes }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          origin=$(cat nes-component/SOURCE-COMMIT)
+          test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools/azeezos-2-expanded-source.py tools/azeezos-2-build-components.sh .github/workflows/azeezos-2-nes-seam.yml
+          (cd gba-component; sha256sum -c SHA256SUMS)
+          (cd nes-component; sha256sum -c SHA256SUMS)
+          run="${{ needs.plan.outputs.ui }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          origin=$(cat ui-component/SOURCE-COMMIT)
+          test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools .github/workflows/azeezos-2-components.yml usb-sd2
+          (cd ui-component; sha256sum -c SHA256SUMS)
+          readelf -h ui-component/usr/bin/banana-ui | grep -q AArch64
+          readelf -h gba-component/mgba_gles_preview_libretro.so | grep -q AArch64
+          readelf -h nes-component/usr/lib/libretro/fceumm_libretro.so | grep -q AArch64
+      - name: Preserve baseline and install combined component binaries
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          dir=$(cat /tmp/ota-dir)
+          unsquashfs -d rootfs "$dir/rootfs.squashfs"
+          test "$(cat rootfs/etc/banana/version)" = "$BASE_VERSION"
+          install -m 0755 ui-component/usr/bin/bananads rootfs/usr/bin/bananads
+          readelf -h ui-component/usr/lib/libretro/mupen64plus_next_libretro.so | grep -q AArch64
+          install -m 0644 ui-component/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          cmp ui-component/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          for core in bananasnes pcsx_rearmed; do
+            binary="ui-component/usr/lib/libretro/${core}_libretro.so"
+            readelf -h "$binary" | grep -q AArch64
+            install -m 0644 "$binary" "rootfs/usr/lib/libretro/${core}_libretro.so"
+            cmp "$binary" "rootfs/usr/lib/libretro/${core}_libretro.so"
+          done
+          install -m 0755 ui-component/usr/bin/banana-ui rootfs/usr/bin/banana-ui
+          install -m 0755 ui-component/usr/bin/bananafront rootfs/usr/bin/bananafront
+          install -m 0644 ui-component/usr/lib/libretro/ppsspp_azeez_libretro.so rootfs/usr/lib/libretro/ppsspp_azeez_libretro.so
+          cp -a ui-component/usr/share/banana/PPSSPP/. rootfs/usr/share/banana/PPSSPP/
+          cmp ui-component/usr/lib/libretro/ppsspp_azeez_libretro.so rootfs/usr/lib/libretro/ppsspp_azeez_libretro.so
+          cmp ui-component/usr/bin/bananafront rootfs/usr/bin/bananafront
+          strings rootfs/usr/bin/bananafront > /tmp/front-strings
+          grep -Fq /run/banana/az-reflect-frame /tmp/front-strings
+          grep -Fq /run/banana/az-observe-frame /tmp/front-strings
+          install -m 0644 gba-component/mgba_gles_preview_libretro.so rootfs/usr/lib/libretro/mgba_gles_preview_libretro.so
+          install -m 0644 ui-component/usr/lib/libretro/mgba_integer_libretro.so rootfs/usr/lib/libretro/mgba_integer_libretro.so
+          cmp ui-component/usr/lib/libretro/mgba_integer_libretro.so rootfs/usr/lib/libretro/mgba_integer_libretro.so
+          install -m 0644 nes-component/usr/lib/libretro/fceumm_libretro.so rootfs/usr/lib/libretro/fceumm_libretro.so
+          install -m 0644 vb-component/vboycolor_libretro.so rootfs/usr/lib/libretro/vboycolor_libretro.so
+          install -D -m 0644 vb-component/vboycolor_libretro.info rootfs/usr/share/libretro/info/vboycolor_libretro.info
+          install -D -m 0644 vb-component/LICENSE rootfs/usr/share/licenses/vboycolor/LICENSE
+          install -D -m 0644 vb-component/THIRD-PARTY-NOTICES.md rootfs/usr/share/licenses/vboycolor/THIRD-PARTY-NOTICES.md
+          cp vb-component/vboycolor-corresponding-source.tar.gz out/
+          python3 tools/gpu-launch-session.py rootfs
+          python3 tools/azeezos-2-magazines.py --rootfs rootfs
+          # Build the selector manifest from the same verified artifacts installed above.
+          named_cores=(bananads)
+          cmp ui-component/usr/bin/bananads rootfs/usr/bin/bananads
+          for binary in ui-component/usr/lib/libretro/*_libretro.so \
+                        nes-component/usr/lib/libretro/*_libretro.so \
+                        gba-component/*_libretro.so vb-component/*_libretro.so; do
+            filename=${binary##*/}
+            cmp "$binary" "rootfs/usr/lib/libretro/$filename"
+            named_cores+=("${filename%_libretro.so}")
+          done
+          python3 tools/azeezos-test-labels.py --rootfs rootfs
+          python3 tools/azeezos-emulator-test-labels.py --rootfs "${named_cores[@]}" rootfs
+          install -m 0644 rootfs/etc/banana/emulator-tests.conf rootfs/usr/share/banana/emulator-tests.conf
+          python3 -m py_compile tools/magazine-import.py
+          install -D -m 0644 tools/magazine-import.py rootfs/usr/share/banana/magazines/magazine-import.py
+          install -m 0755 usb-sd2 rootfs/usr/libexec/banana/usb-sd2
+          sh -n rootfs/usr/libexec/banana/usb-sd2
+          cmp usb-sd2 rootfs/usr/libexec/banana/usb-sd2
+          cmp gba-component/mgba_gles_preview_libretro.so rootfs/usr/lib/libretro/mgba_gles_preview_libretro.so
+          cmp nes-component/usr/lib/libretro/fceumm_libretro.so rootfs/usr/lib/libretro/fceumm_libretro.so
+          sh -n rootfs/usr/libexec/banana/run-retroarch
+          sh -n rootfs/usr/libexec/banana/run-bananafront
+          grep -Fq 'AZ_FIXED_INTEGER=1' rootfs/usr/libexec/banana/run-retroarch
+          grep -Fq 'AZ_SNES_FIXED=1' rootfs/usr/libexec/banana/run-bananafront
+          grep -Fq '/data/banana/launch-logs/$BANANA_SYSTEM.log' rootfs/usr/libexec/banana/run-retroarch
+          grep -Fq 'auto_overrides_enable = "false"' rootfs/usr/libexec/banana/run-retroarch
+          cat > rootfs/usr/share/banana/GBA-GPU-PREVIEW.txt <<'EOF'
+          Experimental GBA GPU exterior: 320x240 logical, 640x480 output.
+          Select T1mgba-hd in Settings > Other systems > Emulators > Game Boy Advance.
+          Alternatively enable by creating /data/banana/gba-gpu.enable (empty file).
+          Remove marker to restore the existing software core.
+          Optional live engine trace: create /data/banana/gba-3d-trace.enable containing tgr or mtm.
+          Output: /data/banana/gba-3d-trace.csv. Remove marker after capture.
+          This records candidate routine entry/return registers and RAM, NOT a working 3D polygon replacement.
+          EOF
+          test -x rootfs/usr/bin/curl
+          strings rootfs/usr/lib/libretro/mgba_integer_libretro.so > /tmp/gb-core-strings
+          grep -Fxq 'AzeezOS Reference (Auto)' /tmp/gb-core-strings
+          grep -Fxq 'GB colors: original grayscale' /tmp/gb-core-strings
+          grep -Fq '/Named_Snaps/' /tmp/gb-core-strings
+          grep -Fq 'core.gb = mgba_integer' rootfs/usr/libexec/banana/azeez-updated-core-defaults
+          for core in yabasanshiro ppsspp_azeez mgba_gles_preview mgba_integer fceumm vboycolor; do
+            binary="rootfs/usr/lib/libretro/${core}_libretro.so"
+            readelf -h "$binary" | grep -q AArch64
+            while IFS= read -r needed; do
+              if ! find rootfs/lib rootfs/usr/lib -name "$needed" -print -quit | grep -q .; then
+                echo "Missing runtime library: $core -> $needed" >&2
+                exit 1
+              fi
+            done < <(readelf -d "$binary" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+          done
+          test -s rootfs/usr/share/banana/PPSSPP/compat.ini
+          sh -n rootfs/usr/libexec/banana/run-bananads
+          cmp ui-component/usr/bin/bananads rootfs/usr/bin/bananads
+          cmp ui-component/usr/bin/banana-ui rootfs/usr/bin/banana-ui
+          strings rootfs/usr/bin/bananads > /tmp/ds-strings
+          strings rootfs/usr/bin/banana-ui > /tmp/ui-strings
+          grep -Fq 'DS 3D requested scale=' /tmp/ds-strings
+          grep -Fq 'expanded 3D raster:' /tmp/ds-strings
+          grep -Fq '320x240; locked 640x480 output; 4:3' /tmp/ds-strings
+          grep -Fq 'azeez_idle_reflection' /tmp/ui-strings
+          grep -Fq 'mGBA Hardware (GLES3 Preview) - Azeez' /tmp/ui-strings
+          grep -Fq 'melonDS (Azeez Enhanced)' /tmp/ui-strings
+          grep -Fq 'VBoy Color (Azeez)' /tmp/ui-strings
+          grep -Fq 'BIOS folder' /tmp/ui-strings
+          grep -Fq 'Game sort' /tmp/ui-strings
+          grep -Fq 'Magazines  |  Page' /tmp/ui-strings
+          grep -Fxq '[magazines]' rootfs/etc/banana/systems.conf
+          test -s rootfs/usr/share/banana/magazines/README.txt
+          grep -Fq 'Sort every console by title, region, genre, developer or publisher.' /tmp/ui-strings
+          grep -Fq 'core.virtualboy = mednafen_vb' rootfs/usr/libexec/banana/azeez-updated-core-defaults
+          grep -Fq 'setting bios_folder' rootfs/usr/libexec/banana/run-retroarch
+          sh -n rootfs/usr/libexec/banana/azeez-updated-core-defaults
+          grep -Fq 'azeez-updated-core-defaults' rootfs/usr/bin/banana-ui-session
+          grep -Fq 'Azeez reflection: capture active' /tmp/ui-strings
+          grep -Fq 'Read-only live diagnostic snapshot' /tmp/ui-strings
+          grep -Fq 'Observe sends one available game frame' /tmp/ui-strings
+          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
+          printf '%s\n' "$VERSION" > rootfs/etc/banana/version
+          printf '%s\n' "$VERSION" > "$dir/VERSION"
+          rm "$dir/rootfs.squashfs"
+          mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
+          test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
+          unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/lib/libretro/mgba_integer_libretro.so | cmp - ui-component/usr/lib/libretro/mgba_integer_libretro.so
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs > sha256sums; sha256sum -c sha256sums)
+          tar -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
+          (cd out; sha256sum *.update.tar vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Combined-GPU-OTA
+          path: out/*
+          compression-level: 0
+          if-no-files-found: error
+      - name: Publish checksum-verified development OTA
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
+          FILE="banana-rgds-$VERSION.update.tar"
+          TAG="v$VERSION"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 development preview" --notes "GB: automatic online reference colors for 37 cartridge revisions. Click L3 to restore original grayscale for the current game and click again to re-enable color. Includes the Super Mario Bros. Deluxe (USA, Europe) viewport fix. Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; rebuilds and installs N64 native scene-resolution core with live VI mapping and fixed 640x480 output; corrects DS expanded viewport centering and polygon bounds; locks GBA affine rendering at 320x240 with exact 2x output in the expanded GPU and integer software cores; preserves other software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
+          fi
+          mkdir -p verify
+          gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify
+          cmp "out/$FILE" "verify/$FILE"
+          cmp out/SHA256SUMS-rgds.txt verify/SHA256SUMS-rgds.txt
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          gh release edit "$TAG" --draft=false --prerelease
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets,url
+\t' read -r run sha; do
+              git cat-file -e "$sha^{commit}" 2>/dev/null || continue
+              git diff --quiet "$sha" "$GITHUB_SHA" -- "$@" || continue
+              name="$artifact"
+              if [ "$component" = ui ]; then name="$artifact$run"; fi
+              if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' | grep -Fx "$name" >/dev/null; then
+                found="$run"; break
+              fi
+            done < /tmp/candidates
+            echo "$component=$found" >> "$GITHUB_OUTPUT"
+          }
+          reuse gba mgba-gles-preview-rgds tools/mgba-gles-preview.py tools/mgba-polygon-trace.py .github/workflows/mgba-gles-preview.yml
+          reuse nes NES-exterior-seam-RGDS tools/azeezos-2-expanded-source.py tools/azeezos-2-build-components.sh .github/workflows/azeezos-2-nes-seam.yml
+          reuse virtualboy VBoyColor-RGDS tools/vboycolor-rgds.sh .github/workflows/vboycolor-rgds.yml
+          reuse ui AzeezOS-Component-Binaries- tools .github/workflows/azeezos-2-components.yml usb-sd2
   gba:
     uses: ./.github/workflows/mgba-gles-preview.yml
     permissions:
