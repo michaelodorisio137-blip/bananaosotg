@@ -175,8 +175,19 @@ jobs:
           cp vb-component/vboycolor-corresponding-source.tar.gz out/
           python3 tools/gpu-launch-session.py rootfs
           python3 tools/azeezos-2-magazines.py --rootfs rootfs
-          python3 tools/azeezos-emulator-test-labels.py --rootfs bananads mgba_gles_preview fceumm vboycolor ppsspp_azeez rootfs
-          python3 tools/azeezos-test-labels.py --rootfs rootfs mgba_gles_preview fceumm ppsspp_azeez vboycolor
+          # Build the selector manifest from the same verified artifacts installed above.
+          named_cores=(bananads)
+          cmp ui-component/usr/bin/bananads rootfs/usr/bin/bananads
+          for binary in ui-component/usr/lib/libretro/*_libretro.so \
+                        nes-component/usr/lib/libretro/*_libretro.so \
+                        gba-component/*_libretro.so vb-component/*_libretro.so; do
+            filename=${binary##*/}
+            cmp "$binary" "rootfs/usr/lib/libretro/$filename"
+            named_cores+=("${filename%_libretro.so}")
+          done
+          python3 tools/azeezos-test-labels.py --rootfs rootfs
+          python3 tools/azeezos-emulator-test-labels.py --rootfs "${named_cores[@]}" rootfs
+          install -m 0644 rootfs/etc/banana/emulator-tests.conf rootfs/usr/share/banana/emulator-tests.conf
           python3 -m py_compile tools/magazine-import.py
           install -D -m 0644 tools/magazine-import.py rootfs/usr/share/banana/magazines/magazine-import.py
           install -m 0755 usb-sd2 rootfs/usr/libexec/banana/usb-sd2
@@ -192,7 +203,7 @@ jobs:
           grep -Fq 'auto_overrides_enable = "false"' rootfs/usr/libexec/banana/run-retroarch
           cat > rootfs/usr/share/banana/GBA-GPU-PREVIEW.txt <<'EOF'
           Experimental GBA GPU exterior: 320x240 logical, 640x480 output.
-          Select mGBA Hardware (GLES3 Preview) in Settings > Other systems > Emulators > Game Boy Advance.
+          Select T1mgba-hd in Settings > Other systems > Emulators > Game Boy Advance.
           Alternatively enable by creating /data/banana/gba-gpu.enable (empty file).
           Remove marker to restore the existing software core.
           Optional live engine trace: create /data/banana/gba-3d-trace.enable containing tgr or mtm.
@@ -247,6 +258,8 @@ jobs:
           rm "$dir/rootfs.squashfs"
           mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
           test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
+          unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf
           unsquashfs -cat "$dir/rootfs.squashfs" usr/lib/libretro/mgba_integer_libretro.so | cmp - ui-component/usr/lib/libretro/mgba_integer_libretro.so
           (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs > sha256sums; sha256sum -c sha256sums)
           tar -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
