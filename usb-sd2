@@ -5,10 +5,19 @@
 # FAT32/exFAT only. Do not unplug during writes. Use 'usb-sd2 eject' first.
 M=/run/sd2
 S=/run/banana/sd2
-LOCK=/run/banana/usb-sd2.lock
+LOCK=/run/banana/usb-sd2.flock
+IDENT=/run/banana/sd2/disk-identity
 
 attached_disk() {
-    for d in /sys/class/block/sd[a-z]; do
+    # Prefer the existing mounted USB disk when multiple devices are attached.
+    mounted=$(current_mount)
+    for d in /sys/class/block/sd[a-z] /sys/class/block/sd[a-z][a-z]; do
+        [ -e "$d" ] || continue
+        case "$mounted" in /dev/"${d##*/}"|/dev/"${d##*/}"[0-9]*) ;; *) continue ;; esac
+        path=$(readlink -f "$d/device" 2>/dev/null) || continue
+        case "$path" in *'/usb'[0-9]*/*) printf '%s\n' "${d##*/}"; return 0 ;; esac
+    done
+    for d in /sys/class/block/sd[a-z] /sys/class/block/sd[a-z][a-z]; do
         [ -e "$d" ] || continue
         path=$(readlink -f "$d/device" 2>/dev/null) || continue
         # USB mass storage: the SCSI device is under a USB bus device.
@@ -19,12 +28,20 @@ attached_disk() {
 
 current_mount() { awk '$2 == "/run/sd2" {print $1; exit}' /proc/mounts; }
 
+# Linux diskseq changes when a disk is registered again, even if /dev/sda is reused.
+disk_identity() {
+    p=/sys/class/block/$1
+    seq=$(cat "$p/diskseq" 2>/dev/null)
+    [ -n "$seq" ] || seq=$(stat -Lc '%i' "$p" 2>/dev/null)
+    printf '%s:%s:%s\n' "$1" "$seq" "$(readlink -f "$p/device" 2>/dev/null)"
+}
+
 roms_pointer() {
-    on=$(sed -n 's/^sd2_roms *= *//p' /data/banana/settings.conf 2>/dev/null | tail -n 1)
-    [ -n "$on" ] || on=$(sed -n 's/^sd2_roms *= *//p' /etc/banana/settings.conf 2>/dev/null | tail -n 1)
+    on=$(sed -n 's/^[[:space:]]*sd2_roms[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*$/\1/p' /data/banana/settings.conf 2>/dev/null | tail -n 1)
+    [ -n "$on" ] || on=$(sed -n 's/^[[:space:]]*sd2_roms[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*$/\1/p' /etc/banana/settings.conf 2>/dev/null | tail -n 1)
     if [ "$on" != off ] && [ -d "$M/roms" ] && [ -n "$(current_mount)" ]; then
         # The UI watches IN_CLOSE_WRITE here. Only publish actual changes.
-        [ "$(cat "$S/roms" 2>/dev/null)" = "$M/roms" ] ||
+        [ "$1" != force ] && [ "$(cat "$S/roms" 2>/dev/null)" = "$M/roms" ] ||
             printf '%s\n' "$M/roms" > "$S/roms"
     else
         rm -f "$S/roms"
@@ -37,25 +54,42 @@ scan() {
     # These are presence markers, not heartbeat files.
     [ -e "$S/slot" ] || : > "$S/slot"
     [ -e "$S/usb" ] || : > "$S/usb"
-    if ! mkdir "$LOCK" 2>/dev/null; then return 0; fi
-    trap 'rmdir "$LOCK" 2>/dev/null' EXIT HUP INT TERM
+    # Kernel advisory locks cannot be left stale after a crashed process or suspend.
+    exec 9>"$LOCK"
+    flock -n 9 || return 0
+    trap 'rm -f "$S/busy"' EXIT
+    trap 'exit 1' HUP INT TERM
 
     disk=$(attached_disk || true)
     old=$(current_mount)
     if [ -z "$disk" ]; then
-        rm -f "$S/ejected" "$S/roms"
+        rm -f "$S/ejected" "$S/roms" "$IDENT"
         if [ -n "$old" ]; then umount "$M" 2>/dev/null || umount -l "$M" 2>/dev/null; fi
         return 0
     fi
 
-    [ -e "$S/ejected" ] && { rm -f "$S/roms"; return 0; }
+    identity=$(disk_identity "$disk")
+    if [ -e "$S/ejected" ]; then
+        [ "$(cat "$S/ejected" 2>/dev/null)" != "$identity" ] || { rm -f "$S/roms"; return 0; }
+        rm -f "$S/ejected"
+    fi
     if [ -n "$old" ]; then
         case "$old" in /dev/"$disk"[0-9]*|/dev/"$disk")
-            [ -b "$old" ] && { roms_pointer; return 0; }
+            if [ -b "$old" ] && [ "$(cat "$IDENT" 2>/dev/null)" = "$identity" ]; then
+                roms_pointer "${1:-}"
+                return 0
+            fi
+            # A mount with no recorded identity can be inherited from a running older helper.
+            if [ -b "$old" ] && [ ! -e "$IDENT" ]; then
+                printf '%s\n' "$identity" > "$IDENT"
+                roms_pointer "${1:-}"
+                return 0
+            fi
             ;;
         esac
         umount "$M" 2>/dev/null || umount -l "$M" 2>/dev/null
-        rm -f "$S/roms"
+        rm -f "$S/roms" "$IDENT"
+        [ -z "$(current_mount)" ] || return 1
     fi
 
     : > "$S/busy"
@@ -66,23 +100,32 @@ scan() {
         if mount -t exfat -o rw,noatime,fmask=0000,dmask=0000 "$volume" "$M" 2>/dev/null ||
            mount -t vfat -o rw,noatime,fmask=0000,dmask=0000,utf8 "$volume" "$M" 2>/dev/null; then
             logger -t usb-sd2 "mounted $volume at $M"
-            roms_pointer
+            printf '%s\n' "$identity" > "$IDENT"
+            rm -f "$S/mount-retry"
+            roms_pointer force
             rm -f "$S/busy"
             return 0
         fi
     done
-    logger -t usb-sd2 "USB device detected but no FAT32/exFAT volume could be mounted"
+    # Enumeration and partition discovery are asynchronous; the watcher retries.
+    if [ ! -e "$S/mount-retry" ]; then
+        logger -t usb-sd2 "USB device detected; waiting for a readable FAT32/exFAT volume"
+        : > "$S/mount-retry"
+    fi
     rm -f "$S/roms" "$S/busy"
     return 1
 }
 
 eject() {
     mkdir -p "$M" "$S"
+    exec 9>"$LOCK"
+    flock 9 || return 1
     [ -n "$(current_mount)" ] || { echo 'No USB drive is mounted'; return 1; }
     sync
     if umount "$M"; then
         rm -f "$S/roms"
-        : > "$S/ejected"
+        cat "$IDENT" > "$S/ejected" 2>/dev/null || :
+        rm -f "$IDENT"
         echo 'USB drive ejected. Remove it before inserting another.'
     else
         echo 'USB drive is busy; close Files or stop your game and retry.' >&2
@@ -91,12 +134,34 @@ eject() {
 }
 
 case "${1:-scan}" in
-    scan) scan ;;
+    scan) scan "${2:-}" ;;
     watch)
-        # The second-card helper is otherwise called only for MMC uevents.
+        mkdir -p "$S"
+        exec 8>/run/banana/usb-sd2-watch.flock
+        flock -n 8 || exit 0
+        # Coldplug: the boot daemon may start before USB-storage drivers or partitions exist.
+        modprobe -q usb-storage 2>/dev/null || :
+        modprobe -q uas 2>/dev/null || :
+        last=0; refresh=0; first=1
         while :; do
-            # Run each scan in its own shell so the EXIT trap releases its lock.
-            "$0" scan
+            now=$(cut -d. -f1 /proc/uptime)
+            case "$now" in ""|*[!0-9]*) now=$last ;; esac
+            # /proc/uptime includes suspended time. Refresh once after wake, not every scan.
+            if [ "$last" -gt 0 ] && [ $((now-last)) -gt 5 ]; then
+                logger -t usb-sd2 "resume detected; rediscovering USB storage"
+                modprobe -q usb-storage 2>/dev/null || :
+                modprobe -q uas 2>/dev/null || :
+                refresh=1
+            fi
+            last=$now
+            if [ "$first" = 1 ] && [ "$now" -ge 12 ]; then
+                first=0; refresh=1
+            fi
+            if [ "$refresh" = 1 ]; then
+                "$0" scan force 8>&- && { [ -n "$(current_mount)" ] && refresh=0; }
+            else
+                "$0" scan 8>&-
+            fi
             sleep 2
         done
         ;;

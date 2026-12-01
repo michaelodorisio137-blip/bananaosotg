@@ -283,7 +283,7 @@ jobs:
           install -m 0644 rootfs/etc/banana/emulator-tests.conf rootfs/usr/share/banana/emulator-tests.conf
           python3 -m py_compile tools/magazine-import.py
           install -D -m 0644 tools/magazine-import.py rootfs/usr/share/banana/magazines/magazine-import.py
-          install -m 0755 usb-sd2 rootfs/usr/libexec/banana/usb-sd2
+          python3 tools/usb-boot-recovery.py rootfs
           sh -n rootfs/usr/libexec/banana/usb-sd2
           cmp usb-sd2 rootfs/usr/libexec/banana/usb-sd2
           cmp gba-component/mgba_gles_preview_libretro.so rootfs/usr/lib/libretro/mgba_gles_preview_libretro.so
