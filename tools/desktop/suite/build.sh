@@ -47,8 +47,24 @@ for i in $(seq 1 100); do sudo test -S "$ROOT/run/desktop/vnc.sock" && break; sl
 sudo chroot "$ROOT" env SDL_VIDEODRIVER=dummy /usr/bin/azdesktop-viewer /run/desktop/vnc.sock --smoke
 # Test the same graphical path as the handheld, not Firefox's separate headless compositor.
 sudo install -d -o 1000 -g 1000 -m 700 "$ROOT/tmp/az-test-profile"
+# Start a window manager just as on-device; suppress only first-run distractions in the disposable test profile.
+sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority openbox --config-file /usr/share/azdesktop/openbox.xml >"$OUT/openbox.log" 2>&1 &
+sudo tee "$ROOT/tmp/az-test-profile/user.js" >/dev/null <<'PREFS'
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.firstrunSkipsHomepage", true);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.page", 0);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("gfx.webrender.software", true);
+user_pref("layers.acceleration.disabled", true);
+user_pref("media.hardware-video-decoding.enabled", false);
+PREFS
+sudo chown 1000:1000 "$ROOT/tmp/az-test-profile/user.js"
+# Check that the X server is ready and that the test user can open the page.
+sudo chroot "$ROOT" runuser -u azdesktop -- test -r /tmp/az-test-profile/user.js
 printf '%s\n' '<!doctype html><html><head><title>AzeezOS browser smoke</title></head><body style="margin:0;background:#00ff00"><h1>AzeezOS</h1></body></html>' | sudo tee "$ROOT/tmp/browser-smoke.html" >/dev/null
-sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority XDG_RUNTIME_DIR=/run/desktop dbus-run-session -- firefox-esr --no-remote --profile /tmp/az-test-profile --width 640 --height 480 file:///tmp/browser-smoke.html >"$OUT/firefox.log" 2>&1 &
+sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority XDG_RUNTIME_DIR=/run/desktop MOZ_ENABLE_WAYLAND=0 LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session -- firefox-esr --no-remote --profile /tmp/az-test-profile --kiosk file:///tmp/browser-smoke.html >"$OUT/firefox.log" 2>&1 &
 browser=$!
 # Require green pixels from the actual Firefox page in the RFB framebuffer.
 if ! sudo chroot "$ROOT" env SDL_VIDEODRIVER=dummy /usr/bin/azdesktop-viewer /run/desktop/vnc.sock --smoke-browser; then

@@ -51,6 +51,7 @@ while [ ! -S "$R/run/desktop/vnc.sock" ]; do
     sleep 0.1
 done
 chroot "$R" /usr/sbin/runuser -u azdesktop -- /usr/bin/openbox --config-file /usr/share/azdesktop/openbox.xml &
+export MOZ_ENABLE_WAYLAND=0 LIBGL_ALWAYS_SOFTWARE=1
 case "$app" in
     firefox) set -- /usr/bin/firefox-esr --no-remote ;;
     instagram) set -- /usr/bin/firefox-esr --no-remote https://www.instagram.com/ ;;
