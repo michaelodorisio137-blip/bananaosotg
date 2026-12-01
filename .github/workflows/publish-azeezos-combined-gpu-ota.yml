@@ -58,10 +58,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   gameman:
+    needs: plan
+    if: needs.plan.outputs.gameman == '0'
     uses: ./.github/workflows/azeezos-native-gb.yml
     permissions:
       contents: read
   desktop:
+    needs: plan
+    if: needs.plan.outputs.desktop == '0'
     uses: ./.github/workflows/azeezos-desktop-ota.yml
     permissions:
       contents: read
@@ -75,6 +79,8 @@ jobs:
       nes: ${{ steps.reuse.outputs.nes }}
       virtualboy: ${{ steps.reuse.outputs.virtualboy }}
       ui: ${{ steps.reuse.outputs.ui }}
+      gameman: ${{ steps.reuse.outputs.gameman }}
+      desktop: ${{ steps.reuse.outputs.desktop }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,13 +92,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-azeezos-combined-gpu-ota.yml/runs?branch=azeezos-2.0&status=success&per_page=30" --jq '.workflow_runs[] | [.id,.head_sha] | @tsv' > /tmp/candidates
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-azeezos-combined-gpu-ota.yml/runs?branch=azeezos-2.0&status=completed&per_page=30" --jq '.workflow_runs[] | [.id,.head_sha] | @tsv' > /tmp/candidates
           reuse() {
             local component="$1" artifact="$2"; shift 2
-            local run sha name found=0
+            local run sha name job found=0
             while IFS=$'\t' read -r run sha; do
               git cat-file -e "$sha^{commit}" 2>/dev/null || continue
               git diff --quiet "$sha" "$GITHUB_SHA" -- "$@" || continue
+              # Only reuse successful components, even if their final publisher failed.
+              case "$component" in ui) job="ui / build";; gameman) job="gameman / build";; desktop) job="desktop / runtime";; gba) job="gba /";; nes) job="nes /";; virtualboy) job="virtualboy /";; esac
+              if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .conclusion)" != success ]; then
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name' | grep -F "$job" >/dev/null || continue
+              fi
               name="$artifact"
               if [ "$component" = ui ]; then name="$artifact$run"; fi
               if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' | grep -Fx "$name" >/dev/null; then
@@ -105,6 +116,8 @@ jobs:
           reuse nes NES-exterior-seam-RGDS tools/azeezos-2-expanded-source.py tools/azeezos-2-build-components.sh .github/workflows/azeezos-2-nes-seam.yml
           reuse virtualboy VBoyColor-RGDS tools/vboycolor-rgds.sh .github/workflows/vboycolor-rgds.yml
           reuse ui AzeezOS-Component-Binaries- tools .github/workflows/azeezos-2-components.yml usb-sd2 apply.py ':(glob)rgds-*' our-apps assets
+          reuse gameman GameMan-AArch64 native-gb .github/workflows/azeezos-native-gb.yml
+          reuse desktop AzeezOS-desktop-arm64 tools/desktop .github/workflows/azeezos-desktop-ota.yml
   gba:
     needs: plan
     if: needs.plan.outputs.gba == '0'
@@ -133,7 +146,7 @@ jobs:
       contents: read
   publish:
     needs: [plan, gba, nes, ui, virtualboy, gameman, desktop]
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.gameman.result == 'success' && needs.desktop.result == 'success' && (needs.gba.result == 'success' || needs.gba.result == 'skipped') && (needs.nes.result == 'success' || needs.nes.result == 'skipped') && (needs.ui.result == 'success' || needs.ui.result == 'skipped') && (needs.virtualboy.result == 'success' || needs.virtualboy.result == 'skipped') }}
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.gameman.result == 'success' || needs.gameman.result == 'skipped') && (needs.desktop.result == 'success' || needs.desktop.result == 'skipped') && (needs.gba.result == 'success' || needs.gba.result == 'skipped') && (needs.nes.result == 'success' || needs.nes.result == 'skipped') && (needs.ui.result == 'success' || needs.ui.result == 'skipped') && (needs.virtualboy.result == 'success' || needs.virtualboy.result == 'skipped') }}
     permissions:
       contents: write
       actions: read
@@ -221,14 +234,19 @@ jobs:
           readelf -h ui-component/usr/bin/banana-ui | grep -q AArch64
           readelf -h gba-component/mgba_gles_preview_libretro.so | grep -q AArch64
           readelf -h nes-component/usr/lib/libretro/fceumm_libretro.so | grep -q AArch64
-      - uses: actions/download-artifact@v4
-        with:
-          name: GameMan-AArch64
-          path: gameman-component
-      - uses: actions/download-artifact@v4
-        with:
-          name: AzeezOS-desktop-arm64
-          path: desktop-component
+      - name: Download validated GameMan and desktop artifacts
+        run: |
+          set -euo pipefail
+          run="${{ needs.plan.outputs.gameman }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          gh run download "$run" -n GameMan-AArch64 -D gameman-component
+          origin=$(cat gameman-component/SOURCE-COMMIT)
+          test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- native-gb .github/workflows/azeezos-native-gb.yml
+          run="${{ needs.plan.outputs.desktop }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
+          gh run download "$run" -n AzeezOS-desktop-arm64 -D desktop-component
+          origin=$(cat desktop-component/SOURCE-COMMIT)
+          test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools/desktop .github/workflows/azeezos-desktop-ota.yml
       - name: Preserve baseline and install combined component binaries
         shell: bash
         run: |
@@ -346,8 +364,7 @@ jobs:
           grep -Fq 'Read-only live diagnostic snapshot' /tmp/ui-strings
           grep -Fq 'Observe sends one available game frame' /tmp/ui-strings
           # Install both required components before generating the only publishable OTA.
-          test "$(cat gameman-component/SOURCE-COMMIT)" = "$GITHUB_SHA"
-          test "$(cat desktop-component/SOURCE-COMMIT)" = "$GITHUB_SHA"
+          # Component source provenance and unchanged inputs verified during download.
           (cd gameman-component; sha256sum -c SHA256SUMS)
           (cd desktop-component; sha256sum -c SHA256SUMS)
           readelf -h gameman-component/gameman | grep -q AArch64
@@ -365,6 +382,62 @@ jobs:
           for n in dmg_boot.bin cgb_boot.bin SameBoy-LICENSE README.md; do install -D -m644 "gameman-component/$n" "rootfs/usr/share/gameman/$n"; done
           python3 native-gb/integrate-ota.py rootfs
           sh -n rootfs/usr/libexec/banana/run-gameman
+          # The preserved rootfs has no unshare applet. Supply a static ARM64
+          # launcher implementing only the exact namespace invocation we use.
+          if ! test -e rootfs/usr/bin/unshare && ! test -e rootfs/bin/unshare && ! test -e rootfs/sbin/unshare && ! test -e rootfs/usr/sbin/unshare; then
+            sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+            cat > /tmp/az-unshare.c <<'EOF'
+          #define _GNU_SOURCE
+          #include <sched.h>
+          #include <sys/mount.h>
+          #include <sys/prctl.h>
+          #include <sys/wait.h>
+          #include <signal.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <stdio.h>
+          #include <string.h>
+          static volatile sig_atomic_t child;
+          static void forward(int sig) { if (child > 0) kill((pid_t)child, SIGKILL); }
+          static int fail(const char *what) { perror(what); return 125; }
+          int main(int argc, char **argv) {
+              if (argc < 7 || strcmp(argv[1],"--mount") || strcmp(argv[2],"--pid") ||
+                  strcmp(argv[3],"--fork") || strcmp(argv[4],"--kill-child")) {
+                  fputs("usage: unshare --mount --pid --fork --kill-child command args\n",stderr);
+                  return 2;
+              }
+              struct sigaction sa = {0};
+              sa.sa_handler = forward;
+              sigemptyset(&sa.sa_mask);
+              if (sigaction(SIGTERM,&sa,0) || sigaction(SIGINT,&sa,0) || sigaction(SIGHUP,&sa,0)) return fail("sigaction");
+              sigset_t blocked, old;
+              sigemptyset(&blocked); sigaddset(&blocked,SIGTERM); sigaddset(&blocked,SIGINT); sigaddset(&blocked,SIGHUP);
+              if (sigprocmask(SIG_BLOCK,&blocked,&old)) return fail("sigprocmask");
+              if (unshare(CLONE_NEWNS|CLONE_NEWPID)) return fail("unshare");
+              if (mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)) return fail("private mount namespace");
+              pid_t p=fork();
+              if (p<0) return fail("fork");
+              if (!p) {
+                  signal(SIGTERM,SIG_DFL); signal(SIGINT,SIG_DFL); signal(SIGHUP,SIG_DFL);
+                  if (prctl(PR_SET_PDEATHSIG,SIGKILL)) return fail("parent death signal");
+                  sigprocmask(SIG_SETMASK,&old,0);
+                  execvp(argv[5],argv+5);
+                  return fail("exec");
+              }
+              child=p; sigprocmask(SIG_SETMASK,&old,0);
+              int st;
+              while (waitpid(p,&st,0)<0) { if(errno!=EINTR) return fail("waitpid"); }
+              return WIFEXITED(st)?WEXITSTATUS(st):WIFSIGNALED(st)?128+WTERMSIG(st):125;
+          }
+          EOF
+            gcc -Wall -Wextra -Werror -O2 /tmp/az-unshare.c -o /tmp/az-unshare-native
+            sudo /tmp/az-unshare-native --mount --pid --fork --kill-child /bin/sh -c 'test "$" -eq 1'
+            aarch64-linux-gnu-gcc -static -Wall -Wextra -Werror -O2 /tmp/az-unshare.c -o /tmp/az-unshare-arm64
+            readelf -h /tmp/az-unshare-arm64 | grep -q AArch64
+            ! readelf -l /tmp/az-unshare-arm64 | grep -q INTERP
+            install -D -m755 /tmp/az-unshare-arm64 rootfs/usr/bin/unshare
+            install -D -m644 /tmp/az-unshare.c rootfs/usr/share/azdesktop/unshare.c
+          fi
           for tool in unshare chroot mount mountpoint flock; do
             found=0
             for dirpath in bin sbin usr/bin usr/sbin; do
