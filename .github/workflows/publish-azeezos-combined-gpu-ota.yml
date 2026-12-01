@@ -398,10 +398,10 @@ jobs:
           #include <stdio.h>
           #include <string.h>
           static volatile sig_atomic_t child;
-          static void forward(int sig) { if (child > 0) kill((pid_t)child, SIGKILL); }
+          static void forward(int sig) { (void)sig; if (child > 0) kill((pid_t)child, SIGKILL); }
           static int fail(const char *what) { perror(what); return 125; }
           int main(int argc, char **argv) {
-              if (argc < 7 || strcmp(argv[1],"--mount") || strcmp(argv[2],"--pid") ||
+              if (argc < 6 || strcmp(argv[1],"--mount") || strcmp(argv[2],"--pid") ||
                   strcmp(argv[3],"--fork") || strcmp(argv[4],"--kill-child")) {
                   fputs("usage: unshare --mount --pid --fork --kill-child command args\n",stderr);
                   return 2;
