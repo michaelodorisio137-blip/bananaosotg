@@ -1,0 +1,27 @@
+#!/bin/sh
+set -u
+legacy=/usr/libexec/banana/run-retroarch
+[ "$#" -eq 2 ] || exit 2
+rom=$2
+case "$rom" in *.[gG][bB]|*.[gG][bB][cC]) ;; *) exec "$legacy" "$@";; esac
+if [ -f /data/banana/gameman.disable ] || [ -n "${BANANA_DRM_LEASE_FD:-}" ]; then
+    exec "$legacy" "$@"
+fi
+mkdir -p /data/saves/gameman /data/banana/launch-logs || exec "$legacy" "$@"
+mode=$(cat /data/banana/gameman.mode 2>/dev/null || :)
+case "$mode" in 144|240|480) ;; *) mode=240 ;; esac
+name=$(basename "$rom")
+id=$(printf '%s' "$rom" | cksum | awk '{print $1}')
+save="/data/saves/gameman/$id-$name.sav"
+export SDL_VIDEODRIVER=kmsdrm
+log=/data/banana/launch-logs/gameman.log
+printf 'GameMan: %s mode=%s\n' "$rom" "$mode" > "$log"
+if /usr/bin/gameman "$rom" "$mode" /usr/share/gameman "$save" >> "$log" 2>&1; then
+    sync
+    exit 0
+else
+    rc=$?
+    printf 'GameMan exit=%s; using previous core\n' "$rc" >> "$log"
+    unset SDL_VIDEODRIVER
+    exec "$legacy" "$@"
+fi

@@ -115,7 +115,7 @@ static void keys(GB_gameboy_t *gb,SDL_GameController *pad) {
 #undef SET
 }
 int main(int argc,char **argv) {
-    if(argc<2) { fprintf(stderr,"Usage: azeezgb ROM [144|240|480] [boot-dir] [save-path]\n"); return 2; }
+    if(argc<2) { fprintf(stderr,"Usage: gameman ROM [144|240|480] [boot-dir] [save-path]\n"); return 2; }
     int mode=argc>2?atoi(argv[2]):240;
     if(mode!=144&&mode!=240&&mode!=480) return 2;
     FILE *f=fopen(argv[1],"rb"); if(!f) {perror(argv[1]);return 1;}
@@ -138,7 +138,15 @@ int main(int argc,char **argv) {
     SDL_AudioSpec want={0},have={0}; want.freq=48000;want.format=AUDIO_S16SYS;want.channels=2;want.samples=1024;
     audio=SDL_OpenAudioDevice(NULL,0,&want,&have,0); if(audio)SDL_PauseAudioDevice(audio,0);
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"0");
-    SDL_Window *w=SDL_CreateWindow("AzeezOS GB/GBC",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,PW,PH,SDL_WINDOW_FULLSCREEN);
+    int display=0;
+    const char *top=getenv("BANANA_TOP"); if(!top)top="DSI-2";
+    const char *index=getenv("GAMEMAN_DISPLAY");
+    if(index) { int n=atoi(index); if(n>=0&&n<SDL_GetNumVideoDisplays())display=n; }
+    else for(int i=0;i<SDL_GetNumVideoDisplays();i++) {
+        const char *name=SDL_GetDisplayName(i);
+        if(name&&strstr(name,top)){display=i;break;}
+    }
+    SDL_Window *w=SDL_CreateWindow("GameMan",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),PW,PH,SDL_WINDOW_FULLSCREEN);
     if(!w){fprintf(stderr,"%s\n",SDL_GetError());return 1;}
     SDL_Renderer *r=SDL_CreateRenderer(w,-1,SDL_RENDERER_ACCELERATED);
     if(!r)r=SDL_CreateRenderer(w,-1,SDL_RENDERER_SOFTWARE);
@@ -162,6 +170,7 @@ int main(int argc,char **argv) {
                 if(e.key.keysym.sym==SDLK_F2)mode=240;
                 if(e.key.keysym.sym==SDLK_F3)mode=480;
             }
+            if(e.type==SDL_CONTROLLERBUTTONDOWN&&pad&&SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_START)&&SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_BACK))run=false;
             if(e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSTICK)
                 mode=mode==144?240:mode==240?480:144;
         }
