@@ -1,9 +1,17 @@
-name: AzeezOS combined GPU and NES development OTA
+name: AzeezOS 3 unified firmware OTA
 on:
   workflow_dispatch:
   push:
     branches: [azeezos-2.0]
     paths:
+      - 'tools/**'
+      - 'apply.py'
+      - 'rgds-*'
+      - 'assets/**'
+      - 'our-apps/**'
+      - '.github/workflows/azeezos-2-components.yml'
+      - '.github/workflows/azeezos-2-nes-seam.yml'
+      - '.github/workflows/mgba-gles-preview.yml'
       - '.github/workflows/publish-azeezos-combined-gpu-ota.yml'
       - '.github/workflows/azeezos-desktop-ota.yml'
       - '.github/workflows/azeezos-native-gb.yml'
@@ -47,7 +55,7 @@ permissions:
   actions: read
 concurrency:
   group: azeezos-2-ota-publish
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   gameman:
     uses: ./.github/workflows/azeezos-native-gb.yml
@@ -96,7 +104,7 @@ jobs:
           reuse gba mgba-gles-preview-rgds tools/mgba-gles-preview.py tools/mgba-polygon-trace.py .github/workflows/mgba-gles-preview.yml
           reuse nes NES-exterior-seam-RGDS tools/azeezos-2-expanded-source.py tools/azeezos-2-build-components.sh .github/workflows/azeezos-2-nes-seam.yml
           reuse virtualboy VBoyColor-RGDS tools/vboycolor-rgds.sh .github/workflows/vboycolor-rgds.yml
-          reuse ui AzeezOS-Component-Binaries- tools .github/workflows/azeezos-2-components.yml usb-sd2
+          reuse ui AzeezOS-Component-Binaries- tools .github/workflows/azeezos-2-components.yml usb-sd2 apply.py ':(glob)rgds-*' our-apps assets
   gba:
     needs: plan
     if: needs.plan.outputs.gba == '0'
@@ -208,7 +216,7 @@ jobs:
           run="${{ needs.plan.outputs.ui }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
           origin=$(cat ui-component/SOURCE-COMMIT)
           test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
-          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools .github/workflows/azeezos-2-components.yml usb-sd2
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools .github/workflows/azeezos-2-components.yml usb-sd2 apply.py ':(glob)rgds-*' our-apps assets
           (cd ui-component; sha256sum -c SHA256SUMS)
           readelf -h ui-component/usr/bin/banana-ui | grep -q AArch64
           readelf -h gba-component/mgba_gles_preview_libretro.so | grep -q AArch64
@@ -377,7 +385,7 @@ jobs:
           python3 tools/azeezos-unified-branding.py rootfs capture
           sh -n rootfs/usr/bin/banana-ui-session
           for marker in dungeon-o-final.png dungeon-o-tiles.png /data/banana/stack-challenge/ move.wav line-clear.wav; do grep -Fq "$marker" /tmp/ui-strings; done
-          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
           printf '%s\n' "$VERSION" > rootfs/etc/banana/version
           printf '%s\n' "$VERSION" > "$dir/VERSION"
           rm "$dir/rootfs.squashfs"
@@ -405,16 +413,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
           FILE="banana-rgds-$VERSION.update.tar"
           TAG="v$VERSION"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 unified development preview" --notes "Unified OTA: includes GameMan standalone, desktop Firefox/Instagram/Archive/files/editor, canonical Dungeon O native opening, approved movement and selection WAVs, Stack Challenge LCD light/dark list themes, and updated emulator defaults. GameMan does not yet implement the legacy automatic colorization; the legacy core remains available. Capture is explicit AI Observe only, not a live stream. GB legacy core: automatic online reference colors for 37 cartridge revisions. Click L3 to restore original grayscale for the current game and click again to re-enable color. Includes the Super Mario Bros. Deluxe (USA, Europe) viewport fix. Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; rebuilds and installs N64 native scene-resolution core with live VI mapping and fixed 640x480 output; corrects DS expanded viewport centering and polygon bounds; locks GBA affine rendering at 320x240 with exact 2x output in the expanded GPU and integer software cores; preserves other software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
+            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS 3 — RG DS unified development firmware" --notes "Unified OTA: includes GameMan standalone, desktop Firefox/Instagram/Archive/files/editor, canonical Dungeon O native opening, approved movement and selection WAVs, Stack Challenge LCD light/dark list themes, and updated emulator defaults. GameMan does not yet implement the legacy automatic colorization; the legacy core remains available. Capture is explicit AI Observe only, not a live stream. GB legacy core: automatic online reference colors for 37 cartridge revisions. Click L3 to restore original grayscale for the current game and click again to re-enable color. Includes the Super Mario Bros. Deluxe (USA, Europe) viewport fix. Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; rebuilds and installs N64 native scene-resolution core with live VI mapping and fixed 640x480 output; corrects DS expanded viewport centering and polygon bounds; locks GBA affine rendering at 320x240 with exact 2x output in the expanded GPU and integer software cores; preserves other software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
           fi
           mkdir -p verify
           gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify
           cmp "out/$FILE" "verify/$FILE"
           cmp out/SHA256SUMS-rgds.txt verify/SHA256SUMS-rgds.txt
           (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          # A superseded commit may not publish an older OTA.
+          test "$(gh api "repos/$GH_REPO/branches/azeezos-2.0" --jq .commit.sha)" = "$GITHUB_SHA"
           gh release edit "$TAG" --draft=false --prerelease
           gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets,url

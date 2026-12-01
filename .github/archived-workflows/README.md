@@ -1,0 +1,3 @@
+# Retired firmware workflows
+
+AzeezOS 3 is published only by `.github/workflows/publish-azeezos-combined-gpu-ota.yml` on the existing `azeezos-2.0` development branch. GameMan and desktop are reusable build components, not separate firmware publishers. These historical workflows are preserved outside the Actions directory for rollback/recovery and must not be activated for routine updates. Existing releases and build artifacts are retained. Validation and component-only jobs may run separately but cannot publish an OTA. The original workflow concurrency group is retained so newer source revisions supersede older combined runs.
