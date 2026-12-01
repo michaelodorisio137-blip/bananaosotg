@@ -111,7 +111,7 @@ static void keys(GB_gameboy_t *gb,SDL_GameController *pad) {
     const Uint8 *k=SDL_GetKeyboardState(NULL);
 #define SET(g,s,b) GB_set_key_state(gb,GB_KEY_##g,k[SDL_SCANCODE_##s] || (pad && SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_##b)))
     SET(RIGHT,RIGHT,DPAD_RIGHT); SET(LEFT,LEFT,DPAD_LEFT); SET(UP,UP,DPAD_UP); SET(DOWN,DOWN,DPAD_DOWN);
-    SET(A,X,A); SET(B,Z,B); SET(START,RETURN,START); SET(SELECT,BACKSPACE,BACK);
+    SET(A,X,B); SET(B,Z,A); SET(START,RETURN,START); SET(SELECT,BACKSPACE,BACK);
 #undef SET
 }
 int main(int argc,char **argv) {
