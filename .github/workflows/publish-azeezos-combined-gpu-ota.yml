@@ -6,6 +6,8 @@ on:
     paths:
       - 'tools/**'
       - 'apply.py'
+      - 'ota-desktop-data.py'
+      - 'ota-sparse-write.c'
       - 'rgds-*'
       - 'assets/**'
       - 'our-apps/**'
@@ -448,17 +450,19 @@ jobs:
           done
           mkdir -p rootfs/usr/share/azdesktop
           install -m644 desktop-component/PACKAGES desktop-component/SHA256SUMS rootfs/usr/share/azdesktop/
-          # Large immutable desktop files travel in the same OTA tar, outside the A/B root slot.
-          install -m644 desktop-component/runtime.squashfs "$dir/desktop-runtime.squashfs"
-          gzip -n -1 -c desktop-component/home.ext4 > "$dir/desktop-home.ext4.gz"
+          # Desktop payload travels in bounded separate assets; root OTA contains only the firmware.
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          gcc -O2 -Wall -Wextra -Werror ota-sparse-write.c -o /tmp/az-sparse-native
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror ota-sparse-write.c -o /tmp/az-sparse-arm64
+          install -D -m755 /tmp/az-sparse-arm64 rootfs/usr/libexec/banana/az-sparse-write
           install -m644 tools/desktop/suite/README.md rootfs/usr/share/azdesktop/
           python3 tools/desktop/suite/integrate.py rootfs
           sh -n rootfs/usr/libexec/banana/run-azdesktop
           sh -n rootfs/usr/libexec/banana/desktop-session
-          python3 ota-desktop-data.py rootfs "$dir"
+          python3 ota-desktop-data.py rootfs "$dir" desktop-component out "3.0.0-dev.$GITHUB_RUN_ID"
           (cd desktop-component; sha256sum -c SHA256SUMS)
-          cmp "$dir/desktop-runtime.squashfs" desktop-component/runtime.squashfs
-          gzip -dc "$dir/desktop-home.ext4.gz" | cmp - desktop-component/home.ext4
+          cat out/desktop-runtime.part-* | cmp - desktop-component/runtime.squashfs
+          gzip -dc out/desktop-home.ext4.gz | cmp - desktop-component/home.ext4
           mkdir -p capture
           gh run download 46121892659 -n stack-challenge-rgds-prototype -D capture
           tar -xzf capture/stack-challenge-rgds-prototype.tar.gz -C capture
@@ -484,16 +488,17 @@ jobs:
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/themes/dungeon_o_badge_preview.svg | cmp assets/dungeon_o_badge_preview.svg -
           for n in rgds-ds-classic.json rgds-stack-dark.json; do unsquashfs -cat "$dir/rootfs.squashfs" "usr/share/banana/themes/$n" | cmp "$n" -; done
           for n in firefox instagram archive files editor; do unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/systems.conf | grep -Fx "run = /usr/libexec/banana/run-azdesktop $n"; done
-          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs desktop-runtime.squashfs desktop-home.ext4.gz > sha256sums; sha256sum -c sha256sums)
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs > sha256sums; sha256sum -c sha256sums)
           tar -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
           # Exercise the exact first-launch extraction against the actual downloadable archive.
-          AZ_DESKTOP_DATA="$PWD/test-desktop-data" AZ_DESKTOP_SHARE="$PWD/rootfs/usr/share/azdesktop" AZ_DESKTOP_OTA="$PWD/out/banana-rgds-$VERSION.update.tar" sh rootfs/usr/libexec/banana/prepare-azdesktop
+          AZ_DESKTOP_DATA="$PWD/test-desktop-data" AZ_DESKTOP_SHARE="$PWD/rootfs/usr/share/azdesktop" AZ_DESKTOP_ASSET_DIR="$PWD/out" AZ_DESKTOP_SPARSE=/tmp/az-sparse-native sh rootfs/usr/libexec/banana/prepare-azdesktop
           runtime_name=$(cat rootfs/usr/share/azdesktop/runtime-name)
           cmp "test-desktop-data/$runtime_name" desktop-component/runtime.squashfs
           cmp test-desktop-data/home.ext4 desktop-component/home.ext4
           rm -rf test-desktop-data
-          (cd out; sha256sum *.update.tar vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
-          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -lt 2147483648
+          (cd out; sha256sum *.update.tar desktop-runtime.part-* desktop-home.ext4.gz vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -le 268435456
+          for part in out/desktop-runtime.part-* out/desktop-home.ext4.gz; do test "$(stat -c %s "$part")" -le 16777216; done
       - uses: actions/upload-artifact@v4
         with:
           name: AzeezOS-Combined-GPU-OTA
@@ -508,10 +513,10 @@ jobs:
           FILE="banana-rgds-$VERSION.update.tar"
           TAG="v$VERSION"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS 3 — RG DS unified development firmware" --notes "Unified OTA: fits original 256 MiB system slots; desktop payload remains in the same verified OTA archive and is staged automatically into the data partition on first desktop launch. Keep the downloaded update archive until first launch completes. Includes GameMan standalone, desktop Firefox/Instagram/Archive/files/editor, canonical Dungeon O native opening, approved movement and selection WAVs, Stack Challenge LCD light/dark list themes, and updated emulator defaults. GameMan does not yet implement the legacy automatic colorization; the legacy core remains available. Capture is explicit AI Observe only, not a live stream. GB legacy core: automatic online reference colors for 37 cartridge revisions. Click L3 to restore original grayscale for the current game and click again to re-enable color. Includes the Super Mario Bros. Deluxe (USA, Europe) viewport fix. Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; rebuilds and installs N64 native scene-resolution core with live VI mapping and fixed 640x480 output; corrects DS expanded viewport centering and polygon bounds; locks GBA affine rendering at 320x240 with exact 2x output in the expanded GPU and integer software cores; preserves other software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
+            gh release create "$TAG" "out/$FILE" out/desktop-runtime.part-* out/desktop-home.ext4.gz out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS 3 — RG DS unified development firmware" --notes "Unified staged OTA: the main firmware fits original 256 MiB system slots. Desktop assets are separate checksum-verified parts of at most 16 MiB each, downloaded sequentially to the data partition at first desktop launch. No need to retain the firmware archive for desktop setup. The persistent desktop runtime still requires its full installed size. Existing desktop user data is preserved. Includes GameMan standalone, desktop Firefox/Instagram/Archive/files/editor, canonical Dungeon O native opening, approved movement and selection WAVs, Stack Challenge LCD light/dark list themes, and updated emulator defaults. GameMan does not yet implement the legacy automatic colorization; the legacy core remains available. Capture is explicit AI Observe only, not a live stream. GB legacy core: automatic online reference colors for 37 cartridge revisions. Click L3 to restore original grayscale for the current game and click again to re-enable color. Includes the Super Mario Bros. Deluxe (USA, Europe) viewport fix. Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; rebuilds and installs N64 native scene-resolution core with live VI mapping and fixed 640x480 output; corrects DS expanded viewport centering and polygon bounds; locks GBA affine rendering at 320x240 with exact 2x output in the expanded GPU and integer software cores; preserves other software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
           fi
           mkdir -p verify
-          gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify
+          gh release download "$TAG" --pattern "$FILE" --pattern "desktop-runtime.part-*" --pattern desktop-home.ext4.gz --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify
           cmp "out/$FILE" "verify/$FILE"
           cmp out/SHA256SUMS-rgds.txt verify/SHA256SUMS-rgds.txt
           (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
