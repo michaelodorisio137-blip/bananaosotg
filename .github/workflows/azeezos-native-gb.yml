@@ -1,0 +1,44 @@
+name: AzeezOS native GB GBC preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [azeezos-2.0]
+    paths: ['native-gb/**', '.github/workflows/azeezos-native-gb.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang make libsdl2-dev libpng-dev bison flex pkg-config
+      - name: Build pinned RGBDS
+        run: |
+          git clone https://github.com/gbdev/rgbds.git /tmp/rgbds
+          git -C /tmp/rgbds checkout d1829ed92327a9f9210ffd45d865331f24dfa4e6
+          make -C /tmp/rgbds -j2
+          sudo make -C /tmp/rgbds install
+      - name: Build pinned SameBoy and native executable
+        run: |
+          git clone https://github.com/LIJI32/SameBoy.git /tmp/sameboy
+          git -C /tmp/sameboy checkout ea667ad79aa28409f034b1fd6da7304e1844750d
+          python3 native-gb/patch.py /tmp/sameboy
+          make -C /tmp/sameboy bootroms
+          mkdir -p out
+          clang -O3 -DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"' -I/tmp/sameboy native-gb/main.c /tmp/sameboy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o out/azeezgb
+          cp /tmp/sameboy/build/bin/BootROMs/{dmg,cgb}_boot.bin out/
+          cp /tmp/sameboy/LICENSE out/SameBoy-LICENSE
+          readelf -h out/azeezgb | grep AArch64
+          ldd out/azeezgb
+          set +e
+          out/azeezgb
+          code=$?
+          set -e
+          test "$code" = 2
+          cp native-gb/README.md out/
+          (cd out && sha256sum azeezgb *_boot.bin > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-native-GB-GBC-preview-AArch64
+          path: out/
