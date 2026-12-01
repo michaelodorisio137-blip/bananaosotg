@@ -24,6 +24,15 @@ jobs:
           readelf -h desktop-output/azdesktop-viewer | grep -q AArch64
           printf '%s\n' "$GITHUB_SHA" > desktop-output/SOURCE-COMMIT
       - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: AzeezOS-desktop-diagnostics
+          path: |
+            desktop-output/firefox.log
+            desktop-output/xvnc.log
+            desktop-output/ldd.txt
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
         with:
           name: AzeezOS-desktop-arm64
           path: desktop-output/

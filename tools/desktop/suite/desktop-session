@@ -11,7 +11,10 @@ exec >>/data/banana/launch-logs/desktop.log 2>&1
 echo "AzeezOS desktop: $app"
 mount -t squashfs -o loop,ro "$S/runtime.squashfs" "$R"
 mount -t proc proc "$R/proc"
-mount --bind /dev "$R/dev"
+mount --rbind /dev "$R/dev"
+mount --make-rslave "$R/dev"
+# Retain the host devpts and shared-memory mounts for X11 and Firefox IPC.
+mountpoint -q "$R/dev/shm" || { echo "Missing desktop shared memory mount"; exit 1; }
 mount --bind /sys "$R/sys"
 mount -o remount,bind,ro "$R/sys"
 mount -t tmpfs -o mode=1777,size=64m tmpfs "$R/tmp"

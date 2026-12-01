@@ -18,9 +18,11 @@ sudo chroot "$ROOT" /usr/bin/python3 -m py_compile /usr/share/azdesktop/archive.
 sudo chroot "$ROOT" /usr/bin/ldd /usr/bin/azdesktop-viewer | tee "$OUT/ldd.txt"
 ! grep -q 'not found' "$OUT/ldd.txt"
 sudo chroot "$ROOT" dpkg-query -W > "$OUT/PACKAGES"
-sudo mount --bind /dev "$ROOT/dev"
+sudo mount --rbind /dev "$ROOT/dev"
+sudo mount --make-rslave "$ROOT/dev"
+sudo test -w "$ROOT/dev/shm"
 sudo mount -t proc proc "$ROOT/proc"
-cleanup(){ sudo umount "$ROOT/proc" || :; sudo umount "$ROOT/dev" || :; }
+cleanup(){ sudo umount "$ROOT/proc" || :; sudo umount -R "$ROOT/dev" || :; }
 trap cleanup EXIT
 sudo mkdir -p "$ROOT/run/desktop" "$ROOT/tmp/.X11-unix"
 sudo chmod 1777 "$ROOT/tmp/.X11-unix"
@@ -30,9 +32,19 @@ sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88
 sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop Xtigervnc :88 -geometry 640x480 -depth 24 -auth /run/desktop/Xauthority -nolisten tcp -rfbport -1 -rfbunixpath /run/desktop/vnc.sock -rfbunixmode 0600 -SecurityTypes None >"$OUT/xvnc.log" 2>&1 &
 for i in $(seq 1 100); do sudo test -S "$ROOT/run/desktop/vnc.sock" && break; sleep .1; done
 sudo chroot "$ROOT" env SDL_VIDEODRIVER=dummy /usr/bin/azdesktop-viewer /run/desktop/vnc.sock --smoke
-sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority timeout 90 firefox-esr --headless --no-remote --profile /tmp/az-test-profile --screenshot /tmp/firefox-smoke.png 'data:text/html,<h1>AzeezOS</h1>'
-sudo test -s "$ROOT/tmp/firefox-smoke.png"
-sudo chroot "$ROOT" pkill -x Xtigervnc || :
+# Test the same graphical path as the handheld, not Firefox's separate headless compositor.
+sudo install -d -o 1000 -g 1000 -m 700 "$ROOT/tmp/az-test-profile"
+printf '%s\n' '<!doctype html><html><head><title>AzeezOS browser smoke</title></head><body style="margin:0;background:#00ff00"><h1>AzeezOS</h1></body></html>' | sudo tee "$ROOT/tmp/browser-smoke.html" >/dev/null
+sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority XDG_RUNTIME_DIR=/run/desktop dbus-run-session -- firefox-esr --no-remote --profile /tmp/az-test-profile --width 640 --height 480 file:///tmp/browser-smoke.html >"$OUT/firefox.log" 2>&1 &
+browser=$!
+# Require green pixels from the actual Firefox page in the RFB framebuffer.
+if ! sudo chroot "$ROOT" env SDL_VIDEODRIVER=dummy /usr/bin/azdesktop-viewer /run/desktop/vnc.sock --smoke-browser; then
+    cat "$OUT/firefox.log" "$OUT/xvnc.log"
+    exit 1
+fi
+sudo chroot "$ROOT" pkill -TERM -u azdesktop -x firefox-esr || :
+kill "$browser" 2>/dev/null || :
+sudo chroot "$ROOT" pkill -TERM -u azdesktop || :
 wait || :
 cleanup
 trap - EXIT
