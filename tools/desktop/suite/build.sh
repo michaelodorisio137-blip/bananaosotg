@@ -56,10 +56,24 @@ done
 sudo chroot "$ROOT" runuser -u azdesktop -- env DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority xdpyinfo >/dev/null
 sudo chroot "$ROOT" env SDL_VIDEODRIVER=dummy /usr/bin/azdesktop-viewer /run/desktop/vnc.sock --smoke
 # Test the same graphical path as the handheld, not Firefox's separate headless compositor.
-sudo install -d -o 1000 -g 1000 -m 700 "$ROOT/tmp/az-test-profile"
+sudo install -d -o 1000 -g 1000 -m 700 "$ROOT/home/azdesktop/.mozilla/firefox/az-smoke"
+# Register the disposable profile in Firefox’s normal per-user profile registry.
+sudo tee "$ROOT/home/azdesktop/.mozilla/firefox/profiles.ini" >/dev/null <<'PROFILES'
+[General]
+StartWithLastProfile=1
+Version=2
+
+[Profile0]
+Name=az-smoke
+IsRelative=1
+Path=az-smoke
+Default=1
+PROFILES
+sudo chown -R 1000:1000 "$ROOT/home/azdesktop/.mozilla"
+sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop sh -c 'test -w "$HOME/.mozilla/firefox/az-smoke" && touch "$HOME/.mozilla/firefox/az-smoke/.write-test" && rm "$HOME/.mozilla/firefox/az-smoke/.write-test"'
 # Start a window manager just as on-device; suppress only first-run distractions in the disposable test profile.
 sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority openbox --config-file /usr/share/azdesktop/openbox.xml >"$OUT/openbox.log" 2>&1 &
-sudo tee "$ROOT/tmp/az-test-profile/user.js" >/dev/null <<'PREFS'
+sudo tee "$ROOT/home/azdesktop/.mozilla/firefox/az-smoke/user.js" >/dev/null <<'PREFS'
 user_pref("browser.aboutwelcome.enabled", false);
 user_pref("browser.startup.firstrunSkipsHomepage", true);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
@@ -72,11 +86,11 @@ user_pref("gfx.webrender.software", true);
 user_pref("layers.acceleration.disabled", true);
 user_pref("media.hardware-video-decoding.enabled", false);
 PREFS
-sudo chown 1000:1000 "$ROOT/tmp/az-test-profile/user.js"
+sudo chown 1000:1000 "$ROOT/home/azdesktop/.mozilla/firefox/az-smoke/user.js"
 # Check that the X server is ready and that the test user can open the page.
-sudo chroot "$ROOT" runuser -u azdesktop -- test -r /tmp/az-test-profile/user.js
+sudo chroot "$ROOT" runuser -u azdesktop -- test -r /home/azdesktop/.mozilla/firefox/az-smoke/user.js
 printf '%s\n' '<!doctype html><html><head><title>AzeezOS browser smoke</title></head><body style="margin:0;background:#00ff00"><h1>AzeezOS</h1></body></html>' | sudo tee "$ROOT/tmp/browser-smoke.html" >/dev/null
-sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority XDG_RUNTIME_DIR=/run/desktop GDK_BACKEND=x11 MOZ_ENABLE_WAYLAND=0 MOZ_X11_EGL=0 LIBGL_ALWAYS_SOFTWARE=1 MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 dbus-run-session -- firefox-esr --no-remote --profile /tmp/az-test-profile --kiosk file:///tmp/browser-smoke.html >"$OUT/firefox.log" 2>&1 &
+sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority XDG_RUNTIME_DIR=/run/desktop GDK_BACKEND=x11 MOZ_ENABLE_WAYLAND=0 MOZ_X11_EGL=0 LIBGL_ALWAYS_SOFTWARE=1 MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 dbus-run-session -- firefox-esr --no-remote -P az-smoke --kiosk file:///tmp/browser-smoke.html >"$OUT/firefox.log" 2>&1 &
 browser=$!
 # CI-only sandbox overrides above accommodate the isolated chroot runner; never exported into the packaged runtime.
 # Require green pixels from the actual Firefox page in the RFB framebuffer.
@@ -85,6 +99,8 @@ if ! sudo chroot "$ROOT" env SDL_VIDEODRIVER=dummy /usr/bin/azdesktop-viewer /ru
     { echo "=== X11 windows ==="; sudo chroot "$ROOT" runuser -u azdesktop -- env DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority xwininfo -root -tree || :;
       echo "=== X11 root properties ==="; sudo chroot "$ROOT" runuser -u azdesktop -- env DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority xprop -root || :;
       echo "=== Openbox ==="; cat "$OUT/openbox.log" || :;
+      echo "=== Profile registry ==="; sudo cat "$ROOT/home/azdesktop/.mozilla/firefox/profiles.ini" || :;
+      sudo ls -ld "$ROOT/home/azdesktop" "$ROOT/home/azdesktop/.mozilla/firefox/az-smoke" || :;
       echo "=== Processes ==="; sudo chroot "$ROOT" ps -ef || :; } >>"$OUT/firefox.log" 2>&1
     cat "$OUT/firefox.log" "$OUT/xvnc.log"
     exit 1
