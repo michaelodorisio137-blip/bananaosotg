@@ -22,7 +22,20 @@ sudo mount --rbind /dev "$ROOT/dev"
 sudo mount --make-rslave "$ROOT/dev"
 sudo test -w "$ROOT/dev/shm"
 sudo mount -t proc proc "$ROOT/proc"
-cleanup(){ sudo umount "$ROOT/proc" || :; sudo umount -R "$ROOT/dev" || :; }
+cleanup(){
+    # Only inside the isolated CI PID/mount namespace.
+    sudo chroot "$ROOT" pkill -TERM -u azdesktop 2>/dev/null || :
+    sleep 1
+    sudo chroot "$ROOT" pkill -KILL -u azdesktop 2>/dev/null || :
+    for i in $(seq 1 10); do
+        if mountpoint -q "$ROOT/proc"; then sudo umount "$ROOT/proc" || :; fi
+        if mountpoint -q "$ROOT/dev"; then sudo umount -R "$ROOT/dev" || :; fi
+        if ! mountpoint -q "$ROOT/proc" && ! mountpoint -q "$ROOT/dev"; then return 0; fi
+        sleep 1
+    done
+    echo 'Desktop smoke-test mounts still busy' >&2
+    return 1
+}
 trap cleanup EXIT
 sudo mkdir -p "$ROOT/run/desktop" "$ROOT/tmp/.X11-unix"
 sudo chmod 1777 "$ROOT/tmp/.X11-unix"
@@ -45,8 +58,8 @@ fi
 sudo chroot "$ROOT" pkill -TERM -u azdesktop -x firefox-esr || :
 kill "$browser" 2>/dev/null || :
 sudo chroot "$ROOT" pkill -TERM -u azdesktop || :
-wait || :
 cleanup
+wait || :
 trap - EXIT
 sudo chroot "$ROOT" apt-get clean
 sudo rm -rf "$ROOT/var/lib/apt/lists/"* "$ROOT/tmp/"* "$ROOT/run/"*

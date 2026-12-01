@@ -340,10 +340,10 @@ if [ ! -f "$gb_marker" ] && [ -s /usr/lib/libretro/mgba_integer_libretro.so ]; t
     gb_migrate=1
 fi
 # Select the newly packaged revised SNES and PS1 cores once per OTA.
-for spec in snes:bananasnes psx:pcsx_rearmed; do
+for spec in nes:fceumm snes:bananasnes psx:pcsx_rearmed n64:mupen64plus_next psp:ppsspp_azeez saturn:yabasanshiro genesis:genesis_plus_gx_wide; do
     sys=${spec%:*}; core=${spec#*:}
     if [ -s "/usr/lib/libretro/${core}_libretro.so" ]; then
-        awk -v key="core.$sys" '$1 != key' "$tmp" > "$tmp.new"
+        awk -F= -v key="core.$sys" '{ k=$1; gsub(/^[ \t]+|[ \t]+$/, "", k); if(k != key) print }' "$tmp" > "$tmp.new"
         printf '%s\n' "core.$sys = $core" >> "$tmp.new"
         mv "$tmp.new" "$tmp"
     fi

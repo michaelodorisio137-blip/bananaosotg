@@ -1,13 +1,6 @@
 name: AzeezOS audio-preserving OTA
 on:
   workflow_dispatch:
-  push:
-    branches: [azeezos-2.0]
-    paths:
-      - '.github/workflows/publish-azeezos-audio-ota.yml'
-      - 'rgds-audio-patch.py'
-      - 'rgds-boot-patch.py'
-      - 'tools/stack-challenge/approved-menu-cues.json'
 permissions:
   contents: write
   actions: read

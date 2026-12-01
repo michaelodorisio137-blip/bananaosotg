@@ -1,5 +1,5 @@
 {
-  "name": "AzeezOS • Stack Challenge LCD",
+  "name": "AzeezOS • Stack Challenge Dot Matrix",
   "author": "Dungeon O / AzeezOS",
   "base": "light",
   "accent": "#181818",
@@ -18,6 +18,12 @@
   },
   "input": {
     "library": {
+      "up": "prev",
+      "down": "next",
+      "left": "prev:5",
+      "right": "next:5"
+    },
+    "home": {
       "up": "prev",
       "down": "next",
       "left": "prev:5",
@@ -510,6 +516,15 @@
           "fill": "=bg"
         },
         {
+          "type": "image",
+          "src": "/usr/share/banana/themes/stack-dots-light.png",
+          "fit": "contain",
+          "x": 0,
+          "y": 0,
+          "w": 640,
+          "h": 480
+        },
+        {
           "type": "text",
           "x": 24,
           "y": 22,
@@ -531,81 +546,54 @@
         {
           "type": "list",
           "source": "systems",
-          "direction": "row",
-          "x": 0,
-          "y": 120,
-          "w": 640,
-          "h": 230,
-          "itemW": 150,
-          "itemH": 190,
-          "gap": 14,
-          "scrollMode": "center",
+          "direction": "column",
+          "x": 24,
+          "y": 70,
+          "w": 592,
+          "h": 356,
+          "itemW": 592,
+          "itemH": 44,
+          "gap": 4,
+          "scrollMode": "edge",
           "item": {
             "type": "group",
-            "w": 150,
-            "h": 190,
+            "w": 592,
+            "h": 44,
+            "fill": "=sel ? hi : card",
+            "radius": 0,
             "children": [
-              {
-                "type": "rect",
-                "x": 75,
-                "y": 95,
-                "w": 150,
-                "h": 190,
-                "anchor": "center",
-                "radius": 0,
-                "scale": "=sel ? 1.08 : 0.92",
-                "smooth": {
-                  "scale": 90
-                },
-                "fill": "=sel ? hi : card",
-                "border": "=sel ? 3 : 0",
-                "borderColor": "=hi"
-              },
               {
                 "type": "image",
                 "src": "{item.icon}",
                 "fit": "pixelContain",
-                "x": 75,
-                "y": 80,
-                "w": 72,
-                "h": 72,
-                "anchor": "center",
-                "opacity": "=sel ? 1 : 0.55"
+                "x": 8,
+                "y": 4,
+                "w": 36,
+                "h": 36
               },
               {
                 "type": "text",
-                "x": 8,
-                "w": 134,
-                "y": 140,
-                "align": "center",
+                "x": 56,
+                "y": 10,
+                "w": 390,
                 "text": "{item.name}",
-                "size": 13,
-                "font": "=sel ? 'inter-semibold' : 'inter'",
-                "color": "=sel ? bg : soft"
+                "size": 19,
+                "font": "inter-semibold",
+                "color": "=sel ? bg : ink"
               },
               {
                 "type": "text",
-                "x": 8,
-                "w": 134,
-                "y": 160,
-                "align": "center",
+                "right": 14,
+                "y": 14,
+                "w": 130,
+                "align": "right",
                 "text": "=item.app ? 'App' : plural(item.games, 'game')",
-                "size": 11,
-                "color": "=sel ? bg : soft",
-                "opacity": 0.8
-              },
-              {
-                "type": "text",
-                "x": 128,
-                "y": 12,
-                "text": "★",
-                "font": "inter",
-                "size": 14,
-                "color": "=hi",
-                "visible": "=item.fav"
+                "size": 13,
+                "color": "=sel ? bg : soft"
               }
             ]
-          }
+          },
+          "clip": true
         },
         {
           "type": "list",
@@ -1013,6 +1001,15 @@
         {
           "type": "rect",
           "fill": "=bg"
+        },
+        {
+          "type": "image",
+          "src": "/usr/share/banana/themes/stack-dots-light.png",
+          "fit": "contain",
+          "x": 0,
+          "y": 0,
+          "w": 640,
+          "h": 480
         },
         {
           "type": "text",
@@ -1525,6 +1522,15 @@
         {
           "type": "rect",
           "fill": "=bg"
+        },
+        {
+          "type": "image",
+          "src": "/usr/share/banana/themes/stack-dots-light.png",
+          "fit": "contain",
+          "x": 0,
+          "y": 0,
+          "w": 640,
+          "h": 480
         },
         {
           "type": "text",

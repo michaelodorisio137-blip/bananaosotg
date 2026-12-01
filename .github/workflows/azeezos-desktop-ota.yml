@@ -1,9 +1,6 @@
-name: AzeezOS desktop applications OTA
+name: AzeezOS desktop applications component
 on:
-  workflow_dispatch:
-  push:
-    branches: [azeezos-2.0]
-    paths: ['tools/desktop/suite/**', 'tools/desktop/firefox/**', '.github/workflows/azeezos-desktop-ota.yml']
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -20,7 +17,8 @@ jobs:
           sh -n tools/desktop/suite/run-azdesktop
           sh -n tools/desktop/suite/desktop-session
           python3 -m py_compile tools/desktop/suite/{archive,integrate}.py
-          bash tools/desktop/suite/build.sh
+          sudo unshare --mount --pid --fork --mount-proc --propagation private --kill-child bash tools/desktop/suite/build.sh
+          sudo chown -R "$(id -u):$(id -g)" desktop-output
           readelf -h desktop-output/azdesktop-viewer | grep -q AArch64
           printf '%s\n' "$GITHUB_SHA" > desktop-output/SOURCE-COMMIT
       - uses: actions/upload-artifact@v4
@@ -38,115 +36,3 @@ jobs:
           path: desktop-output/
           compression-level: 3
           if-no-files-found: error
-  publish:
-    needs: runtime
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    permissions:
-      contents: write
-      actions: read
-    concurrency:
-      group: azeezos-2-ota-publish
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: michaelodorisio137-blip/bananaosotg
-      BASE: 2.0.0-dev.46592112910
-      GAMEMAN_BASE: 2.0.0-dev.46552370026
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: AzeezOS-desktop-arm64
-          path: component
-      - name: Preserve firmware, install desktop and verify package
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(cat component/SOURCE-COMMIT)" = "$GITHUB_SHA"
-          (cd component; sha256sum -c SHA256SUMS)
-          sudo apt-get update -qq
-          sudo apt-get install -y squashfs-tools
-          mkdir -p base original out
-          gh release download "v$BASE" --pattern '*.update.tar' --pattern SHA256SUMS-rgds.txt --pattern vboycolor-corresponding-source.tar.gz --dir base
-          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
-          tar -xf "base/banana-rgds-$BASE.update.tar" -C original
-          mapfile -t roots < <(find original -name rootfs.squashfs -type f)
-          test "${#roots[@]}" -eq 1
-          dir=$(dirname "${roots[0]}")
-          test "$(cat "$dir/board")" = rgds
-          test "$(cat "$dir/VERSION")" = "$BASE"
-          (cd "$dir"; sha256sum -c sha256sums)
-          sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
-          test "$(cat rootfs/etc/banana/version)" = "$BASE"
-          sudo sh -c 'cd rootfs; find . -type f ! -path ./etc/banana/version ! -path ./etc/banana/systems.conf -print0 | sort -z | xargs -0 sha256sum' > /tmp/baseline-files
-          # Ensure the previously published GameMan is not silently dropped by a combined baseline.
-          if [ ! -s rootfs/usr/bin/gameman ]; then
-            mkdir -p gm gm-original
-            gh release download "v$GAMEMAN_BASE" --pattern '*.update.tar' --pattern SHA256SUMS-rgds.txt --pattern vboycolor-corresponding-source.tar.gz --dir gm
-            (cd gm; sha256sum -c SHA256SUMS-rgds.txt)
-            tar -xf "gm/banana-rgds-$GAMEMAN_BASE.update.tar" -C gm-original
-            gmroot=$(find gm-original -name rootfs.squashfs -type f -print -quit)
-            test -n "$gmroot"
-            sudo unsquashfs -d gm-root "$gmroot" usr/bin/gameman usr/libexec/banana/run-gameman usr/share/gameman
-            sudo install -D -m755 gm-root/usr/bin/gameman rootfs/usr/bin/gameman
-            sudo install -D -m755 gm-root/usr/libexec/banana/run-gameman rootfs/usr/libexec/banana/run-gameman
-            sudo mkdir -p rootfs/usr/share/gameman
-            sudo cp -a gm-root/usr/share/gameman/. rootfs/usr/share/gameman/
-            sudo python3 native-gb/integrate-ota.py rootfs
-          fi
-          test -s rootfs/usr/bin/gameman
-          # Confirm host tools required by the isolated desktop launcher exist.
-          for tool in unshare chroot mount mountpoint flock; do
-            found=0
-            for dirpath in bin sbin usr/bin usr/sbin; do
-              if sudo test -e "rootfs/$dirpath/$tool" || sudo test -L "rootfs/$dirpath/$tool"; then found=1; break; fi
-            done
-            test "$found" = 1 || { echo "Missing host desktop prerequisite: $tool"; exit 1; }
-          done
-          sudo mkdir -p rootfs/usr/share/azdesktop
-          sudo install -m644 component/runtime.squashfs component/home.ext4 component/PACKAGES component/SHA256SUMS rootfs/usr/share/azdesktop/
-          sudo install -m644 tools/desktop/suite/README.md rootfs/usr/share/azdesktop/
-          sudo python3 tools/desktop/suite/integrate.py rootfs
-          sh -n rootfs/usr/libexec/banana/run-azdesktop
-          sh -n rootfs/usr/libexec/banana/desktop-session
-          (cd rootfs/usr/share/azdesktop; sha256sum -c SHA256SUMS)
-          sudo sh -c 'cd rootfs; sha256sum -c /tmp/baseline-files --quiet'
-          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
-          printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version >/dev/null
-          printf '%s\n' "$VERSION" > "$dir/VERSION"
-          rm "$dir/rootfs.squashfs"
-          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
-          sudo chown "$(id -u):$(id -g)" "$dir/rootfs.squashfs"
-          test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
-          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/azdesktop/runtime.squashfs | cmp component/runtime.squashfs -
-          for id in firefox instagram archive files editor; do
-            unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/systems.conf | grep -Fx "run = /usr/libexec/banana/run-azdesktop $id"
-          done
-          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs > sha256sums; sha256sum -c sha256sums)
-          tar -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
-          cp base/vboycolor-corresponding-source.tar.gz out/
-          (cd out; sha256sum *.update.tar vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
-          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -lt 2147483648
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AzeezOS-desktop-OTA
-          path: out/*
-          compression-level: 0
-          if-no-files-found: error
-      - name: Publish verified desktop OTA
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="2.0.0-dev.$GITHUB_RUN_ID"
-          FILE="banana-rgds-$VERSION.update.tar"
-          TAG="v$VERSION"
-          gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS 2.0 desktop applications preview" --notes "Firefox ESR, uBlock Origin installation policy, official Instagram web uploader, Internet Archive search and direct/torrent downloads with explicit ROM destination, Thunar file browser, Mousepad, SDL keyboard/mouse and controller bridge. Private local desktop session. Existing Bluetooth HID pairing and gaming baseline preserved; GameMan retained. Browser rendering and local graphical transport tested in CI, hardware input, upload/download and performance pending. First launch allocates a 512 MiB persistent profile image; firmware storage requirements are larger." --prerelease --draft
-          mkdir -p verify
-          gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify
-          cmp "out/$FILE" "verify/$FILE"
-          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
-          gh release edit "$TAG" --draft=false --prerelease
-          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets,url

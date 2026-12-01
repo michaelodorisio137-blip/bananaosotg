@@ -5,6 +5,18 @@ on:
     branches: [azeezos-2.0]
     paths:
       - '.github/workflows/publish-azeezos-combined-gpu-ota.yml'
+      - '.github/workflows/azeezos-desktop-ota.yml'
+      - '.github/workflows/azeezos-native-gb.yml'
+      - 'native-gb/**'
+      - 'tools/desktop/**'
+      - 'tools/stack-challenge/approved-menu-cues.json'
+      - 'tools/azeezos-native-splash-assets.py'
+      - 'tools/azeezos-unified-branding.py'
+      - 'assets/dungeon_o_badge_preview.svg'
+      - 'rgds-ds-classic.json'
+      - 'rgds-stack-dark.json'
+      - 'rgds-boot-patch.py'
+      - 'rgds-audio-patch.py'
       - 'tools/azeezos-2-idle-reflection.py'
       - 'tools/azeezos-reflection-producer.py'
       - 'tools/ai-dev/**'
@@ -37,6 +49,14 @@ concurrency:
   group: azeezos-2-ota-publish
   cancel-in-progress: false
 jobs:
+  gameman:
+    uses: ./.github/workflows/azeezos-native-gb.yml
+    permissions:
+      contents: read
+  desktop:
+    uses: ./.github/workflows/azeezos-desktop-ota.yml
+    permissions:
+      contents: read
   plan:
     runs-on: ubuntu-24.04
     permissions:
@@ -104,13 +124,13 @@ jobs:
     permissions:
       contents: read
   publish:
-    needs: [plan, gba, nes, ui, virtualboy]
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.gba.result == 'success' || needs.gba.result == 'skipped') && (needs.nes.result == 'success' || needs.nes.result == 'skipped') && (needs.ui.result == 'success' || needs.ui.result == 'skipped') && (needs.virtualboy.result == 'success' || needs.virtualboy.result == 'skipped') }}
+    needs: [plan, gba, nes, ui, virtualboy, gameman, desktop]
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.gameman.result == 'success' && needs.desktop.result == 'success' && (needs.gba.result == 'success' || needs.gba.result == 'skipped') && (needs.nes.result == 'success' || needs.nes.result == 'skipped') && (needs.ui.result == 'success' || needs.ui.result == 'skipped') && (needs.virtualboy.result == 'success' || needs.virtualboy.result == 'skipped') }}
     permissions:
       contents: write
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 65
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: michaelodorisio137-blip/bananaosotg
@@ -193,12 +213,20 @@ jobs:
           readelf -h ui-component/usr/bin/banana-ui | grep -q AArch64
           readelf -h gba-component/mgba_gles_preview_libretro.so | grep -q AArch64
           readelf -h nes-component/usr/lib/libretro/fceumm_libretro.so | grep -q AArch64
+      - uses: actions/download-artifact@v4
+        with:
+          name: GameMan-AArch64
+          path: gameman-component
+      - uses: actions/download-artifact@v4
+        with:
+          name: AzeezOS-desktop-arm64
+          path: desktop-component
       - name: Preserve baseline and install combined component binaries
         shell: bash
         run: |
           set -euxo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y squashfs-tools
+          sudo apt-get install -y squashfs-tools librsvg2-bin unzip
           dir=$(cat /tmp/ota-dir)
           unsquashfs -d rootfs "$dir/rootfs.squashfs"
           test "$(cat rootfs/etc/banana/version)" = "$BASE_VERSION"
@@ -309,6 +337,46 @@ jobs:
           grep -Fq 'Azeez reflection: capture active' /tmp/ui-strings
           grep -Fq 'Read-only live diagnostic snapshot' /tmp/ui-strings
           grep -Fq 'Observe sends one available game frame' /tmp/ui-strings
+          # Install both required components before generating the only publishable OTA.
+          test "$(cat gameman-component/SOURCE-COMMIT)" = "$GITHUB_SHA"
+          test "$(cat desktop-component/SOURCE-COMMIT)" = "$GITHUB_SHA"
+          (cd gameman-component; sha256sum -c SHA256SUMS)
+          (cd desktop-component; sha256sum -c SHA256SUMS)
+          readelf -h gameman-component/gameman | grep -q AArch64
+          readelf -h desktop-component/azdesktop-viewer | grep -q AArch64
+          while IFS= read -r needed; do
+            find rootfs/lib rootfs/usr/lib -name "$needed" -print -quit | grep -q . || { echo "Missing GameMan runtime: $needed"; exit 1; }
+          done < <(readelf -d gameman-component/gameman | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+          libc=$(find rootfs/lib rootfs/usr/lib -type f -name libc.so.6 -print -quit)
+          test -n "$libc"
+          readelf -V "$libc" > /tmp/target-versions
+          readelf -V gameman-component/gameman | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u > /tmp/required-versions
+          while IFS= read -r v; do grep -wFq "$v" /tmp/target-versions; done < /tmp/required-versions
+          install -D -m755 gameman-component/gameman rootfs/usr/bin/gameman
+          install -D -m755 native-gb/run-gameman rootfs/usr/libexec/banana/run-gameman
+          for n in dmg_boot.bin cgb_boot.bin SameBoy-LICENSE README.md; do install -D -m644 "gameman-component/$n" "rootfs/usr/share/gameman/$n"; done
+          python3 native-gb/integrate-ota.py rootfs
+          sh -n rootfs/usr/libexec/banana/run-gameman
+          for tool in unshare chroot mount mountpoint flock; do
+            found=0
+            for dirpath in bin sbin usr/bin usr/sbin; do
+              if test -e "rootfs/$dirpath/$tool" || test -L "rootfs/$dirpath/$tool"; then found=1; break; fi
+            done
+            test "$found" = 1 || { echo "Missing host desktop prerequisite: $tool"; exit 1; }
+          done
+          mkdir -p rootfs/usr/share/azdesktop
+          install -m644 desktop-component/runtime.squashfs desktop-component/home.ext4 desktop-component/PACKAGES desktop-component/SHA256SUMS rootfs/usr/share/azdesktop/
+          install -m644 tools/desktop/suite/README.md rootfs/usr/share/azdesktop/
+          python3 tools/desktop/suite/integrate.py rootfs
+          sh -n rootfs/usr/libexec/banana/run-azdesktop
+          sh -n rootfs/usr/libexec/banana/desktop-session
+          (cd rootfs/usr/share/azdesktop; sha256sum -c SHA256SUMS)
+          mkdir -p capture
+          gh run download 46121892659 -n stack-challenge-rgds-prototype -D capture
+          tar -xzf capture/stack-challenge-rgds-prototype.tar.gz -C capture
+          python3 tools/azeezos-unified-branding.py rootfs capture
+          sh -n rootfs/usr/bin/banana-ui-session
+          for marker in dungeon-o-final.png dungeon-o-tiles.png /data/banana/stack-challenge/ move.wav line-clear.wav; do grep -Fq "$marker" /tmp/ui-strings; done
           VERSION="2.0.0-dev.$GITHUB_RUN_ID"
           printf '%s\n' "$VERSION" > rootfs/etc/banana/version
           printf '%s\n' "$VERSION" > "$dir/VERSION"
@@ -318,9 +386,15 @@ jobs:
           unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf
           unsquashfs -cat "$dir/rootfs.squashfs" usr/lib/libretro/mgba_integer_libretro.so | cmp - ui-component/usr/lib/libretro/mgba_integer_libretro.so
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/bin/gameman | cmp gameman-component/gameman -
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/azdesktop/runtime.squashfs | cmp desktop-component/runtime.squashfs -
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/themes/dungeon_o_badge_preview.svg | cmp assets/dungeon_o_badge_preview.svg -
+          for n in rgds-ds-classic.json rgds-stack-dark.json; do unsquashfs -cat "$dir/rootfs.squashfs" "usr/share/banana/themes/$n" | cmp "$n" -; done
+          for n in firefox instagram archive files editor; do unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/systems.conf | grep -Fx "run = /usr/libexec/banana/run-azdesktop $n"; done
           (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs > sha256sums; sha256sum -c sha256sums)
           tar -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
           (cd out; sha256sum *.update.tar vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -lt 2147483648
       - uses: actions/upload-artifact@v4
         with:
           name: AzeezOS-Combined-GPU-OTA
@@ -335,7 +409,7 @@ jobs:
           FILE="banana-rgds-$VERSION.update.tar"
           TAG="v$VERSION"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 development preview" --notes "GB: automatic online reference colors for 37 cartridge revisions. Click L3 to restore original grayscale for the current game and click again to re-enable color. Includes the Super Mario Bros. Deluxe (USA, Europe) viewport fix. Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; rebuilds and installs N64 native scene-resolution core with live VI mapping and fixed 640x480 output; corrects DS expanded viewport centering and polygon bounds; locks GBA affine rendering at 320x240 with exact 2x output in the expanded GPU and integer software cores; preserves other software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
+            gh release create "$TAG" "out/$FILE" out/vboycolor-corresponding-source.tar.gz out/SHA256SUMS-rgds.txt --target "$GITHUB_SHA" --title "AzeezOS RG DS 2.0 unified development preview" --notes "Unified OTA: includes GameMan standalone, desktop Firefox/Instagram/Archive/files/editor, canonical Dungeon O native opening, approved movement and selection WAVs, Stack Challenge LCD light/dark list themes, and updated emulator defaults. GameMan does not yet implement the legacy automatic colorization; the legacy core remains available. Capture is explicit AI Observe only, not a live stream. GB legacy core: automatic online reference colors for 37 cartridge revisions. Click L3 to restore original grayscale for the current game and click again to re-enable color. Includes the Super Mario Bros. Deluxe (USA, Europe) viewport fix. Locks DS at 320x240 native expanded raster and exact 640x480 4:3 panel output; removes melonDS UI and per-game resolution overrides and edge stretching; rebuilds and installs N64 native scene-resolution core with live VI mapping and fixed 640x480 output; corrects DS expanded viewport centering and polygon bounds; locks GBA affine rendering at 320x240 with exact 2x output in the expanded GPU and integer software cores; preserves other software mGBA cores; includes NES scanline seam repair, optional GLES3 expanded GBA core with clean frontend graphics-state handoff and candidate CRIS routine capture, dynamic installed core selection, version-aware default DS/GBA renderer selection, explicit core priority, PPSSPP buffered renderer and Saturn GPU launch isolation, and producer-side BananaFront idle reflection with linear scanout fallback. No live 3D polygon replacement yet. Adds GPLv3 VBoy Color with 17 upstream color packs and automatic colors, including original red and custom .vbcp support; expanded Beetle VB restored as default. Adds alphabetical, region, genre, developer and publisher game sorting. Adds shared BIOS-folder selection for RetroArch, BananaFront and melonDS; USB watcher avoids redundant status writes. No AI-generated packs or persistent MMC cache yet. Hardware functionality and speed unverified. Prior OTA preserved." --prerelease --draft
           fi
           mkdir -p verify
           gh release download "$TAG" --pattern "$FILE" --pattern vboycolor-corresponding-source.tar.gz --pattern SHA256SUMS-rgds.txt --dir verify

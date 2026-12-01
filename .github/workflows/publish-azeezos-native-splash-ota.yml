@@ -1,13 +1,6 @@
 name: AzeezOS native Dungeon O splash OTA
 on:
   workflow_dispatch:
-  push:
-    branches: [azeezos-2.0]
-    paths:
-      - '.github/workflows/publish-azeezos-native-splash-ota.yml'
-      - 'rgds-boot-patch.py'
-      - 'tools/azeezos-native-splash-assets.py'
-      - 'verify-preservation.py'
 permissions:
   contents: write
   actions: read
