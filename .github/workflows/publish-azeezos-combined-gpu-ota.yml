@@ -401,6 +401,7 @@ jobs:
           static void forward(int sig) { (void)sig; if (child > 0) kill((pid_t)child, SIGKILL); }
           static int fail(const char *what) { perror(what); return 125; }
           int main(int argc, char **argv) {
+              if (argc == 2 && !strcmp(argv[1],"--verify-pid-one")) return getpid()==1 ? 0 : 1;
               if (argc < 6 || strcmp(argv[1],"--mount") || strcmp(argv[2],"--pid") ||
                   strcmp(argv[3],"--fork") || strcmp(argv[4],"--kill-child")) {
                   fputs("usage: unshare --mount --pid --fork --kill-child command args\n",stderr);
@@ -431,7 +432,7 @@ jobs:
           }
           EOF
             gcc -Wall -Wextra -Werror -O2 /tmp/az-unshare.c -o /tmp/az-unshare-native
-            sudo /tmp/az-unshare-native --mount --pid --fork --kill-child /bin/sh -c 'test "$" -eq 1'
+            sudo /tmp/az-unshare-native --mount --pid --fork --kill-child /tmp/az-unshare-native --verify-pid-one
             aarch64-linux-gnu-gcc -static -Wall -Wextra -Werror -O2 /tmp/az-unshare.c -o /tmp/az-unshare-arm64
             readelf -h /tmp/az-unshare-arm64 | grep -q AArch64
             ! readelf -l /tmp/az-unshare-arm64 | grep -q INTERP
