@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+app=$1
+case "$app" in firefox|instagram|archive|files|editor) ;; *) exit 2;; esac
+mount --make-rprivate /
+D=/data/banana/desktop
+R=/run/banana/desktop-root
+S=/usr/share/azdesktop
+mkdir -p "$R" "$D" /data/banana/launch-logs
+exec >>/data/banana/launch-logs/desktop.log 2>&1
+echo "AzeezOS desktop: $app"
+mount -t squashfs -o loop,ro "$S/runtime.squashfs" "$R"
+mount -t proc proc "$R/proc"
+mount --bind /dev "$R/dev"
+mount --bind /sys "$R/sys"
+mount -o remount,bind,ro "$R/sys"
+mount -t tmpfs -o mode=1777,size=64m tmpfs "$R/tmp"
+mount -t tmpfs -o mode=0755,size=32m tmpfs "$R/run"
+if [ ! -f "$D/home.ext4" ]; then
+    cp "$S/home.ext4" "$D/home.ext4.new"
+    sync
+    mv "$D/home.ext4.new" "$D/home.ext4"
+fi
+mount -t ext4 -o loop,nosuid,nodev "$D/home.ext4" "$R/home"
+if [ -f /etc/resolv.conf ]; then mount --bind /etc/resolv.conf "$R/etc/resolv.conf"; fi
+if [ "$app" = files ]; then
+    mount --bind /data "$R/media/data"
+    if mountpoint -q /run/sd2; then mount --bind /run/sd2 "$R/media/usb"; fi
+else
+    for f in roms screenshots recordings downloads; do
+        mkdir -p "/data/$f"
+        mount --bind "/data/$f" "$R/media/data/$f"
+    done
+    if mountpoint -q /run/sd2 && [ -d /run/sd2/roms ]; then mount --bind /run/sd2/roms "$R/media/usb/roms"; fi
+fi
+mkdir -p "$R/run/desktop" "$R/tmp/.X11-unix"
+chmod 1777 "$R/tmp/.X11-unix"
+chown 1000:1000 "$R/run/desktop"
+chmod 0700 "$R/run/desktop"
+export HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority XDG_RUNTIME_DIR=/run/desktop
+chroot "$R" /usr/sbin/runuser -u azdesktop -- /bin/sh -c 'xauth add "$DISPLAY" . "$(mcookie)"'
+chroot "$R" /usr/sbin/runuser -u azdesktop -- /usr/bin/Xtigervnc :88 -geometry 640x480 -depth 24 -auth /run/desktop/Xauthority -nolisten tcp -rfbport -1 -rfbunixpath /run/desktop/vnc.sock -rfbunixmode 0600 -SecurityTypes None &
+server=$!
+i=0
+while [ ! -S "$R/run/desktop/vnc.sock" ]; do
+    kill -0 "$server" || exit 1
+    i=$((i+1)); [ "$i" -lt 100 ] || exit 1
+    sleep 0.1
+done
+chroot "$R" /usr/sbin/runuser -u azdesktop -- /usr/bin/openbox --config-file /usr/share/azdesktop/openbox.xml &
+case "$app" in
+    firefox) set -- /usr/bin/firefox-esr --no-remote ;;
+    instagram) set -- /usr/bin/firefox-esr --no-remote https://www.instagram.com/ ;;
+    archive) set -- /usr/bin/python3 /usr/share/azdesktop/archive.py ;;
+    files) set -- /usr/bin/thunar /media/data ;;
+    editor) set -- /usr/bin/mousepad ;;
+esac
+chroot "$R" /usr/sbin/runuser -u azdesktop -- /usr/bin/dbus-run-session -- "$@" &
+export SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=alsa
+chroot "$R" /usr/bin/azdesktop-viewer /run/desktop/vnc.sock

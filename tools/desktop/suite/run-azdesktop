@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+case "$1" in firefox|instagram|archive|files|editor) ;; *) exit 2;; esac
+command -v unshare >/dev/null || { echo "Desktop requires util-linux unshare" >&2; exit 69; }
+mkdir -p /run/banana /data/banana/launch-logs
+exec 9>/run/banana/desktop.lock
+flock -n 9 || exit 1
+exec unshare --mount --pid --fork --kill-child /usr/libexec/banana/desktop-session "$1"

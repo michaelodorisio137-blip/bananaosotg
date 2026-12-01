@@ -1,0 +1,53 @@
+#!/bin/bash
+set -euo pipefail
+ROOT="$PWD/runtime"
+OUT="$PWD/desktop-output"
+mkdir -p "$OUT"
+sudo debootstrap --arch=arm64 --variant=minbase --include=ca-certificates trixie "$ROOT" https://deb.debian.org/debian
+sudo cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
+sudo chroot "$ROOT" /bin/sh -c 'printf "%s\n" "deb https://deb.debian.org/debian trixie main" "deb https://deb.debian.org/debian-security trixie-security main" "deb https://deb.debian.org/debian trixie-updates main" > /etc/apt/sources.list; apt-get update'
+sudo chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends firefox-esr tigervnc-standalone-server openbox thunar mousepad aria2 python3-gi gir1.2-gtk-3.0 dbus-x11 xauth xvkbd xfonts-base fonts-dejavu-core libsdl2-2.0-0 libegl1 libgl1-mesa-dri libgbm1 libdrm2 libasound2t64 util-linux
+sudo chroot "$ROOT" useradd -m -u 1000 -s /bin/sh azdesktop
+sudo mkdir -p "$ROOT/usr/share/azdesktop" "$ROOT/media/data"/{roms,screenshots,recordings,downloads} "$ROOT/media/usb/roms"
+gcc -O2 -Wall -Wextra tools/desktop/suite/viewer.c $(pkg-config --cflags --libs sdl2) -o "$OUT/azdesktop-viewer"
+sudo install -m755 "$OUT/azdesktop-viewer" "$ROOT/usr/bin/azdesktop-viewer"
+sudo install -m644 tools/desktop/suite/{archive.py,openbox.xml} "$ROOT/usr/share/azdesktop/"
+sudo mkdir -p "$ROOT/usr/lib/firefox-esr/distribution"
+sudo install -m644 tools/desktop/firefox/distribution/policies.json "$ROOT/usr/lib/firefox-esr/distribution/policies.json"
+sudo chroot "$ROOT" /usr/bin/python3 -m py_compile /usr/share/azdesktop/archive.py
+sudo chroot "$ROOT" /usr/bin/ldd /usr/bin/azdesktop-viewer | tee "$OUT/ldd.txt"
+! grep -q 'not found' "$OUT/ldd.txt"
+sudo chroot "$ROOT" dpkg-query -W > "$OUT/PACKAGES"
+sudo mount --bind /dev "$ROOT/dev"
+sudo mount -t proc proc "$ROOT/proc"
+cleanup(){ sudo umount "$ROOT/proc" || :; sudo umount "$ROOT/dev" || :; }
+trap cleanup EXIT
+sudo mkdir -p "$ROOT/run/desktop" "$ROOT/tmp/.X11-unix"
+sudo chmod 1777 "$ROOT/tmp/.X11-unix"
+sudo chown 1000:1000 "$ROOT/run/desktop"
+sudo chmod 700 "$ROOT/run/desktop"
+sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority sh -c 'xauth add :88 . "$(mcookie)"'
+sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop Xtigervnc :88 -geometry 640x480 -depth 24 -auth /run/desktop/Xauthority -nolisten tcp -rfbport -1 -rfbunixpath /run/desktop/vnc.sock -rfbunixmode 0600 -SecurityTypes None >"$OUT/xvnc.log" 2>&1 &
+for i in $(seq 1 100); do sudo test -S "$ROOT/run/desktop/vnc.sock" && break; sleep .1; done
+sudo chroot "$ROOT" env SDL_VIDEODRIVER=dummy /usr/bin/azdesktop-viewer /run/desktop/vnc.sock --smoke
+sudo chroot "$ROOT" runuser -u azdesktop -- env HOME=/home/azdesktop DISPLAY=:88 XAUTHORITY=/run/desktop/Xauthority timeout 90 firefox-esr --headless --no-remote --profile /tmp/az-test-profile --screenshot /tmp/firefox-smoke.png 'data:text/html,<h1>AzeezOS</h1>'
+sudo test -s "$ROOT/tmp/firefox-smoke.png"
+sudo chroot "$ROOT" pkill -x Xtigervnc || :
+wait || :
+cleanup
+trap - EXIT
+sudo chroot "$ROOT" apt-get clean
+sudo rm -rf "$ROOT/var/lib/apt/lists/"* "$ROOT/tmp/"* "$ROOT/run/"*
+sudo rm -rf "$ROOT/home/azdesktop"
+sudo mkdir -p "$ROOT/home/azdesktop"
+sudo chown 1000:1000 "$ROOT/home/azdesktop"
+sudo chmod 700 "$ROOT/home/azdesktop"
+sudo rm -f "$ROOT/etc/resolv.conf";sudo touch "$ROOT/etc/resolv.conf"
+mkdir -p profile-seed/azdesktop
+sudo chown 1000:1000 profile-seed/azdesktop
+sudo chmod 700 profile-seed/azdesktop
+truncate -s 512M "$OUT/home.ext4"
+sudo mke2fs -q -F -t ext4 -d profile-seed "$OUT/home.ext4"
+sudo mksquashfs "$ROOT" "$OUT/runtime.squashfs" -comp xz -b 131072 -noappend -processors 4
+sudo chown "$(id -u):$(id -g)" "$OUT/"*
+(cd "$OUT"; sha256sum runtime.squashfs home.ext4 PACKAGES > SHA256SUMS; sha256sum -c SHA256SUMS)
