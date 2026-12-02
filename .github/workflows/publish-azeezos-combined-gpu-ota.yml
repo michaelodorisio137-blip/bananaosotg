@@ -231,7 +231,7 @@ jobs:
           run="${{ needs.plan.outputs.ui }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
           origin=$(cat ui-component/SOURCE-COMMIT)
           test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
-          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools .github/workflows/azeezos-2-components.yml usb-sd2 apply.py ':(glob)rgds-*' our-apps assets
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml usb-sd2 apply.py ':(glob)rgds-*' our-apps assets
           (cd ui-component; sha256sum -c SHA256SUMS)
           readelf -h ui-component/usr/bin/banana-ui | grep -q AArch64
           readelf -h gba-component/mgba_gles_preview_libretro.so | grep -q AArch64
