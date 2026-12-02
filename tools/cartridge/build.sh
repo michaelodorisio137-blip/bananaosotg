@@ -19,10 +19,17 @@ python3 -m pip install --disable-pip-version-check --only-binary=:all: --platfor
 # Remove only non-runtime test and bytecode files; keep package license notices.
 find "$DEST" -type d -name __pycache__ -prune -exec rm -rf {} +
 python3 tools/cartridge/integrate.py "$ROOT"
-python3 -m py_compile tools/cartridge/cartridge.py tools/cartridge/camera.py tools/cartridge/integrate.py
+python3 -m py_compile tools/cartridge/cartridge.py tools/cartridge/camera.py tools/cartridge/flash_cli.py tools/cartridge/error_screen.py tools/cartridge/integrate.py
 # Smoke-test packaged AArch64 interpreter and the actual CLI against target rootfs.
 sudo apt-get install -y qemu-user-static
 sudo env QEMU_LD_PREFIX="$ROOT" PYTHONPATH="$DEST/site" "$DEST/python/bin/python3" -V || true
 sudo cp "$(command -v qemu-aarch64-static)" "$ROOT/tmp/az-cart-qemu"
 sudo chroot "$ROOT" /tmp/az-cart-qemu /usr/lib/azeez-cart/python/bin/python3 -c 'import sys;sys.path.insert(0,"/usr/lib/azeez-cart/site");import serial, PIL, requests, reedsolo;from FlashGBX.FlashGBX import main; print("FlashGBX ARM64 imports passed")'
+# Exercise the actual entrypoint, parser and imports, not only importing main.
+sudo mkdir -p "$ROOT/tmp/az-cart-test"
+sudo chroot "$ROOT" /tmp/az-cart-qemu /usr/lib/azeez-cart/python/bin/python3 -c 'import os,sys;sys.path.insert(0,"/usr/lib/azeez-cart/site");os.environ["HOME"]="/tmp/az-cart-test";sys.argv=["flash_cli.py","--cli","--no-plugins","--help"];import runpy;runpy.run_path("/usr/share/azeez-cart/flash_cli.py",run_name="__main__")' > "$T/cli-help"
+grep -q -- '--device-port' "$T/cli-help"
+grep -q -- '--gbcamera-live-image' "$T/cli-help"
+sudo rm -rf "$ROOT/tmp/az-cart-test"
 sudo rm "$ROOT/tmp/az-cart-qemu"
+echo "PASS: actual ARM64 FlashGBX command parser and cartridge entrypoint"

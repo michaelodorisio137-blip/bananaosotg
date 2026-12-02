@@ -15,20 +15,55 @@ def status(message):
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f,"sha256").hexdigest()
+def usb_inventory():
+    out=[]
+    for p in Path("/sys/bus/usb/devices").glob("*"):
+        try:
+            pair=((p/"idVendor").read_text().strip().lower(),(p/"idProduct").read_text().strip().lower())
+        except OSError:continue
+        desc=[]
+        for k in ("manufacturer","product","speed"):
+            try:desc.append((p/k).read_text().strip())
+            except OSError:pass
+        out.append((p,pair," ".join(desc)))
+    return out
 def devices():
     out=[]
     for node in Path("/sys/class/tty").glob("tty*"):
-        if not node.name.startswith(("ttyACM","ttyUSB")): continue
-        for parent in (node.resolve(),*node.resolve().parents):
-            try: pair=((parent/"idVendor").read_text().strip(),(parent/"idProduct").read_text().strip())
-            except OSError: continue
+        if not node.name.startswith(("ttyACM","ttyUSB")):continue
+        resolved=node.resolve()
+        for parent in (resolved,*resolved.parents):
+            try:pair=((parent/"idVendor").read_text().strip().lower(),(parent/"idProduct").read_text().strip().lower())
+            except OSError:continue
             if pair in USB_IDS and (Path("/dev")/node.name).exists():
                 out.append(("/dev/"+node.name,str(parent)))
             break
-    return out
+    return sorted(set(out))
+def discover():
+    for mod in ("usbserial","ch341","cdc_acm"):
+        try:
+            r=subprocess.run(["modprobe",mod],capture_output=True,text=True,timeout=5)
+            print("modprobe",mod,r.returncode,r.stderr.strip(),flush=True)
+        except (OSError,subprocess.TimeoutExpired) as e:print("modprobe",mod,e,flush=True)
+    end=time.monotonic()+12
+    while True:
+        found=devices()
+        if found or time.monotonic()>=end:break
+        time.sleep(.25)
+    for p,pair,desc in usb_inventory():
+        print("USB",p.name,":".join(pair),desc,flush=True)
+        if pair in USB_IDS:
+            try:(p/"power/control").write_text("on")
+            except OSError:pass
+    print("Serial readers",found,flush=True)
+    if not found:
+        if any(pair in USB_IDS for _,pair,_ in usb_inventory()):
+            raise RuntimeError("GBFlash detected, but serial driver unavailable. See cartridge.log.")
+        raise RuntimeError("No GBFlash USB data connection. Use OTG port; reseat or flip USB-C cable.")
+    return found
 def cli(port,action,target,mode=None):
     if action not in {"backup-rom","backup-save","restore-save"}: raise ValueError("invalid action")
-    args=[sys.executable,"-c","from FlashGBX.FlashGBX import main; main()",
+    args=[sys.executable,"/usr/share/azeez-cart/flash_cli.py",
           "--cli","--no-plugins","--language","en","--cfgdir","appdata",
           "--device-port",port,"--action",action]
     if mode: args += ["--mode",mode]
@@ -36,7 +71,18 @@ def cli(port,action,target,mode=None):
     args += [str(target)]
     env=os.environ.copy()
     env.update(HOME=str(DATA),XDG_CONFIG_HOME=str(DATA/"config"),PYTHONDONTWRITEBYTECODE="1")
-    subprocess.run(args,env=env,stdin=subprocess.DEVNULL,check=True,timeout=900)
+    # Keep actual CLI output and a readable error, including the platform prompt.
+    env["PYTHONUNBUFFERED"]="1"
+    print("FlashGBX",action,"port",port,"mode",mode,flush=True)
+    with tempfile.TemporaryFile() as output:
+        result=subprocess.run(args,env=env,stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT,timeout=900)
+        output.seek(0); raw=output.read().decode("utf-8",errors="replace")
+    print(raw,flush=True)
+    if result.returncode:
+        if "MODE_REQUIRED:" in raw:raise RuntimeError("Select Play GB or GBC or Play GBA in Cartridge menu.")
+        if "MODE_MISMATCH:" in raw:raise RuntimeError("Selected platform does not match the GBFlash switch.")
+        if "firmware version" in raw and "not supported" in raw:raise RuntimeError("GBFlash firmware unsupported by FlashGBX. See cartridge.log.")
+        raise RuntimeError("FlashGBX "+action+" failed (exit "+str(result.returncode)+"). See cartridge.log.")
 def rom_file(folder):
     files=[p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".gb",".gbc",".gba")]
     if len(files)!=1: raise RuntimeError("Expected exactly one cartridge ROM")
@@ -105,32 +151,34 @@ def run_camera(cmd,env,port,rom,original,tmp):
         raise RuntimeError("Camera scratch verification failed; original backup and local emulator save retained")
     return result
 
-def session(link=None):
+def session(link=None,requested_mode=None):
     DATA.mkdir(parents=True,exist_ok=True); RUN.mkdir(parents=True,exist_ok=True)
     with (RUN/"cartridge.lock").open("w") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        for mod in ("usbserial","ch341","cdc_acm"):
-            try: subprocess.run(["modprobe",mod],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            except OSError: pass
-        time.sleep(1)
-        found=devices()
-        if len(found)!=1:
+        status("Detecting GBFlash USB reader")
+        try:found=discover()
+        except RuntimeError:
             if link and link[0]=="transfer":
                 return subprocess.run(link[1:],env={**os.environ,"AZ_CART_ACTIVE":"1"}).returncode
-            raise RuntimeError("Connect exactly one supported GBFlash USB serial reader")
+            raise
+        if len(found)!=1:raise RuntimeError("Connect exactly one GBFlash reader")
         port,physical=found[0]
         status("Reading inserted cartridge — leave it connected")
         with tempfile.TemporaryDirectory(prefix="azcart-",dir=RUN) as d:
             tmp=Path(d); dump=tmp/"rom";dump.mkdir()
-            cli(port,"backup-rom",dump)
+            cli(port,"backup-rom",dump,requested_mode)
             p,system,mode=rom_file(dump); romhash=digest(p)
             persistent=DATA/romhash
             persistent.mkdir(exist_ok=True)
             backup=Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S")+"-",dir=persistent))
             original=backup/"original.sav"
             status("Reading original cartridge save")
-            cli(port,"backup-save",original,mode)
+            with p.open("rb") as f: header=f.read(0x150)
+            no_save=(mode=="dmg" and header[0x149]==0 and header[0x147] not in (5,6,0x0f,0x10,0x20,0x22,0xfc,0xfd,0xfe,0xff))
+            if not no_save:cli(port,"backup-save",original,mode)
             has_save=safe_save(original)
+            if not has_save and not no_save and mode=="dmg":
+                raise RuntimeError("Could not read physical cartridge save; no write attempted")
             # For ambiguous/unrecognized save chips, permit play but do not write.
             if not has_save: status("No readable cartridge save; game will run without cartridge writeback")
             name="azcart-"+backup.name+"-"+romhash[:12]
@@ -169,6 +217,7 @@ def session(link=None):
             if camera and (not has_save or original.stat().st_size!=131072):
                 raise RuntimeError('Camera requires a verified 128 KiB original album backup')
             result=run_camera(cmd,env,port,rom,original,tmp) if camera else subprocess.run(cmd,env=env)
+            if result.returncode:raise RuntimeError("Emulator launch or exit failed (code "+str(result.returncode)+"); original save preserved.")
             if safe_save(save):
                 updated=backup/"updated.sav";shutil.copyfile(save,updated);os.sync()
             else:
@@ -193,6 +242,17 @@ def session(link=None):
             status("Cartridge save written and verified")
             os.sync()
 if __name__=="__main__":
-    try: sys.exit(session(sys.argv[1:] or None) or 0)
+    try:
+        args=sys.argv[1:]
+        explicit=args[0] if args and args[0] in ("dmg","agb") else None
+        link=args if args and args[0] in ("transfer","slot2") else None
+        sys.exit(session(link,explicit) or 0)
     except Exception as e:
-        status("Cartridge error: "+str(e));sys.exit(1)
+        import traceback
+        traceback.print_exc()
+        message="Cartridge error: "+str(e)
+        status(message)
+        try:
+            subprocess.run([sys.executable,"/usr/share/azeez-cart/error_screen.py",message],timeout=20)
+        except Exception as display_error:print("Error display:",display_error,flush=True)
+        sys.exit(1)

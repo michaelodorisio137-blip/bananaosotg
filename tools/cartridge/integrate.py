@@ -9,15 +9,17 @@ set -eu
 mkdir -p /data/banana/launch-logs /data/banana/cartridges
 export PYTHONPATH=/usr/lib/azeez-cart/site
 export PYTHONDONTWRITEBYTECODE=1
-case "${1:-}" in transfer|slot2) ;; *) set -- ;; esac
+case "${1:-}" in transfer|slot2) ;; *) 
+    case "${*}" in *"Play GB or GBC.app"*) set -- dmg ;; *"Play GBA.app"*) set -- agb ;; *) set -- ;; esac ;;
+esac
 exec /usr/lib/azeez-cart/python/bin/python3 /usr/share/azeez-cart/cartridge.py "$@" >>/data/banana/launch-logs/cartridge.log 2>&1
 """)
 p.chmod(0o755)
 share=root/"usr/share/azeez-cart";share.mkdir(parents=True,exist_ok=True)
-for n in ("cartridge.py","camera.py"):
+for n in ("cartridge.py","camera.py","flash_cli.py","error_screen.py"):
     shutil.copyfile(here/n,share/n)
 app=root/"usr/share/banana/apps/cartridge";app.mkdir(parents=True,exist_ok=True)
-(app/"Play inserted cartridge.app").touch()
+for label in ("Play inserted cartridge.app","Play GB or GBC.app","Play GBA.app"):(app/label).touch()
 conf=root/"etc/banana/systems.conf"
 body=conf.read_text()
 if "[azcartridge]" not in body:
