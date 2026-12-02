@@ -11,6 +11,16 @@ svg=src/'assets/dungeon_o_badge_preview.svg'
 assert hashlib.sha256(svg.read_bytes()).hexdigest()=='044f14247cd91800b36c1970b6bf73a8023346cd55ef9e53e3af3a7b203030bf'
 shutil.copyfile(svg,theme/svg.name)
 subprocess.run(['rsvg-convert','-o',str(theme/'dungeon-o-badge.png'),str(svg)],check=True)
+# Menu derivative only: crop 80 px of unused black canvas from top and
+# bottom. The 600x252 badge and all paths remain identical. A 51px-high
+# contain box therefore shows the badge exactly 1.5 times larger.
+menu_svg=svg.read_text()
+outer='width="640" height="480" viewBox="0 0 640 480"'
+assert menu_svg.count(outer)==1
+menu_svg=menu_svg.replace(outer,'width="640" height="320" viewBox="0 80 640 320"',1)
+subprocess.run(['rsvg-convert','-o',str(theme/'dungeon-o-menu-badge.png')],input=menu_svg.encode(),check=True)
+assert hashlib.sha256(svg.read_bytes()).hexdigest()=='044f14247cd91800b36c1970b6bf73a8023346cd55ef9e53e3af3a7b203030bf'
+
 subprocess.run([sys.executable,str(src/'tools/azeezos-native-splash-assets.py'),str(splash)],check=True)
 for name in ('rgds-ds-classic.json','rgds-stack-dark.json'):
     t=json.loads((src/name).read_text())

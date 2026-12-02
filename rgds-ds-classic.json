@@ -34,7 +34,7 @@
     "launchMs": 700,
     "scrollMs": 90,
     "cues": {},
-    "fps": 1
+    "fps": 6
   },
   "components": {
     "status": {
@@ -167,12 +167,13 @@
         },
         {
           "type": "image",
-          "src": "/usr/share/banana/themes/dungeon-o-badge.png",
+          "src": "/usr/share/banana/themes/dungeon-o-menu-badge.png",
           "fit": "contain",
           "x": 438,
           "y": 0,
           "w": 190,
-          "h": 51
+          "h": 51,
+          "opacity": "=0.92+0.08*cosd(time*0.12)"
         },
         {
           "type": "rect",
@@ -654,12 +655,13 @@
         },
         {
           "type": "image",
-          "src": "/usr/share/banana/themes/dungeon-o-badge.png",
+          "src": "/usr/share/banana/themes/dungeon-o-menu-badge.png",
           "fit": "contain",
           "x": 438,
           "y": 0,
           "w": 190,
-          "h": 51
+          "h": 51,
+          "opacity": "=0.92+0.08*cosd(time*0.12)"
         },
         {
           "type": "rect",
@@ -1175,12 +1177,13 @@
         },
         {
           "type": "image",
-          "src": "/usr/share/banana/themes/dungeon-o-badge.png",
+          "src": "/usr/share/banana/themes/dungeon-o-menu-badge.png",
           "fit": "contain",
           "x": 438,
           "y": 0,
           "w": 190,
-          "h": 51
+          "h": 51,
+          "opacity": "=0.92+0.08*cosd(time*0.12)"
         },
         {
           "type": "rect",
