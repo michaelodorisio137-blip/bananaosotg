@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Import owned PDF/CBZ pages into an AzeezOS magazines shelf. Requires Pillow; PDF requires PyMuPDF."""
-import argparse, csv, re, shutil, tempfile, zipfile
+import argparse, csv, re, shutil, tempfile, zipfile, json, subprocess, sys
 from pathlib import Path
 from PIL import Image, ImageOps
 from io import BytesIO
@@ -13,7 +13,19 @@ def main():
     ap.add_argument("--rom",default="",help="Exact ROM path on RG DS; optional")
     ap.add_argument("--links",type=Path,help="CSV: page (1-based),rom (absolute RG DS path)")
     ap.add_argument("--title")
+    ap.add_argument('--batch',action='store_true',help='Import all PDF/CBZ/ZIP issues below archive directory, keeping series folders')
     a=ap.parse_args()
+    if a.batch:
+        if not a.archive.is_dir(): ap.error('--batch requires a directory')
+        sources=sorted((p for p in a.archive.rglob('*') if p.is_file() and p.suffix.lower() in ('.pdf','.cbz','.zip')),key=lambda p:natural(str(p.relative_to(a.archive))))
+        if not sources: ap.error('No supported archives found')
+        if a.rom or a.links or a.title: ap.error('Batch mode uses per-issue defaults; import individual issues to specify links')
+        failed=[]
+        for src in sources:
+            folder=a.magazines_folder/src.relative_to(a.archive).parent
+            if subprocess.run([sys.executable,__file__,str(src),str(folder)]).returncode: failed.append(str(src))
+        if failed: raise SystemExit('Failed imports: '+', '.join(failed))
+        return
     def valid(s):
         if s and (not s.startswith("/") or any(c in s for c in "\r\n\t\0")): raise ValueError("ROM path must be absolute")
         return s
@@ -56,6 +68,7 @@ def main():
         else: raise ValueError("Supported input: PDF, CBZ, ZIP")
         if not rows: raise ValueError("No pages")
         (tmp/(safe+".guide")).write_text(rom+"\n"+"\n".join(rows)+"\n",encoding="utf-8")
+        (tmp/"issue.json").write_text(json.dumps({"title":title,"series":a.magazines_folder.name,"pages":len(rows),"page_files":[r.split("\t",1)[0] for r in rows],"orientation":"book","cover":"pages/0001.jpg"},indent=2)+"\n",encoding="utf-8")
         tmp.rename(dest)
         print(dest)
     finally:

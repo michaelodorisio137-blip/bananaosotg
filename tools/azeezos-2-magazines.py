@@ -19,7 +19,7 @@ s=conf.read_text()
 if "[magazines]" not in s: conf.write_text(s.rstrip()+"\n\n"+section.strip()+"\n")
 doc=fs/"usr/share/banana/magazines/README.txt"
 doc.parent.mkdir(parents=True,exist_ok=True)
-doc.write_text("""AzeezOS Magazines preview
+doc.write_text("""AzeezOS Magazines Book Edition
 Put .guide files in your ROM root's magazines folder (also USB roms/magazines).
 First line: exact absolute path of a game already in your library.
 Following lines: relative JPG or PNG page filenames next to the .guide file,
@@ -28,9 +28,9 @@ one per line, in reading order. Example:
  pages/001.jpg
  pages/002.jpg
 Remove the example's leading spaces. Use a descriptive .guide filename or gamelist.xml.
-Selecting a guide opens the native reader. Play game launches its associated ROM. Supported single-screen games
+Selecting a guide opens the native two-page reader. Hold the RG DS counterclockwise like a book. L/R or swipe across either touchscreen turns spreads; tap outer edges to turn, center to select, and the upper edge to zoom. X switches to upright inspection, Y zooms, A launches the selected linked game, B exits. The cover is on the right. Play game launches its associated ROM. Supported single-screen games
 using the top-screen RetroArch/BananaFront game panel display the pages below.
-Touch Previous/Next to change page; save/load/menu/quit use existing commands.
+In gameplay, touch Previous/Next to change page; save/load/menu/quit use existing commands.
 Original magazine files are not included. Use tools/magazine-import.py on a computer to import PDFs/CBZs and optional page-to-ROM links. Automatic matching is not guaranteed.
 """)
 if sys.argv[1]=="--rootfs": sys.exit(0)
@@ -175,7 +175,7 @@ sub("settings.h","void magazineOpen(const std::string& manifest);",'''void magaz
         }
         std::string magazineBookmark() const;
         void magazineRemember();''')
-sub("settings.h","Result press(Key k);","Result press(Key k);\n        Result magazinePress(Key k);\n        Result magazineTouch(float x, float y);")
+sub("settings.h","Result press(Key k);","Result press(Key k);\n        Result magazinePress(Key k);\n        Result magazineTouch(float x, float y);\n        Result magazineScreenTouch(int screen,float x,float y,bool down);")
 sub("settings.cpp","Settings::Result Settings::press(Key k)\n\t{","Settings::Result Settings::press(Key k)\n\t{\n        if(page==MAGAZINE) return magazinePress(k);")
 sub("settings.cpp","if (!downOnRow) return NONE;\n\t\tdownOnRow = false;","if (!downOnRow) return NONE;\n\t\tdownOnRow = false;\n        if(page==MAGAZINE) return magazineTouch(cx,cy);")
 sub("settings.cpp","void Settings::renderPage()\n\t{",'''void Settings::renderPage()
@@ -321,3 +321,114 @@ sub("main.cpp","int g = lib.pendingLaunch();\n\t\tif (g >= 0)",'''std::string ma
         if (g >= 0)''')
 
 print("PASS: native Magazines reader and local game-linked guide companion")
+
+# Book mode: native dual-panel spread, rotated pixels (not the emulator or OS).
+sub("settings.h","void magazineDraw(int screen, bool playing);",'''void magazineDraw(int screen, bool playing);
+        void magazineBookDraw(int screen);
+        void magazineBookStep(int step);
+        bool magazineReading() const { return page==MAGAZINE; }
+        bool magazineBook=true, magazineFinger=false;
+        int magazineFingerScreen=-1;
+        float magazineFingerX=0, magazineFingerY=0;
+        size_t magazineBookIndex[2]={size_t(-1),size_t(-1)};
+        rnds::TexPtr magazineBookTexture[2];
+        void magazineBookClear() {
+            for(int i=0;i<2;i++){magazineBookIndex[i]=size_t(-1);magazineBookTexture[i].reset();}
+        }''')
+sub("settings.cpp","if(page==MAGAZINE) {\n            SPal p=pal(light);","if(page==MAGAZINE) {\n            if(magazineBook) { magazineBookDraw(0); magazineBookDraw(1); return; }\n            SPal p=pal(light);")
+sub("settings.cpp","Read Nintendo Power and Player's Guides. Use L/R or Previous/Next for pages. Tap a quadrant to inspect it at 2x. A launches the linked game; B returns.","X: sideways book / upright index. L/R: pages. Up/Down: jump 10 pages. Tap a quadrant to zoom. A: linked game. B: exit.")
+sub("settings_gamepanel.cpp","magazineZoom=1;magazinePanX=magazinePanY=0;","magazineZoom=1;magazinePanX=magazinePanY=0;magazineBookClear();magazineFinger=false;")
+sub("settings_gamepanel.cpp","open();magazineOpen(manifest);page=MAGAZINE;","open();magazineOpen(manifest);page=MAGAZINE;magazineBook=true;")
+sub("settings_gamepanel.cpp","if(k==Key::B) { magazineRemember();magazineTexture.reset();close();return CLOSED; }",'''if(k==Key::B) { magazineRemember();magazineTexture.reset();magazineBookClear();close();return CLOSED; }
+        if(k==Key::X) { magazineBook=!magazineBook;magazineZoom=1;magazineBookClear();return MOVED; }
+        if(magazineBook) {
+            if(k==Key::L || k==Key::LEFT) {magazineBookStep(-1);return MOVED;}
+            if(k==Key::R || k==Key::RIGHT) {magazineBookStep(1);return MOVED;}
+            if(k==Key::Y) {magazineZoom=magazineZoom==1?2:1;return MOVED;}
+        }
+        if(k==Key::UP || k==Key::DOWN) {
+            for(int i=0;i<10;i++) magazineStep(k==Key::UP?-1:1);
+            magazineBookClear();return MOVED;
+        }''')
+sub("settings_gamepanel.cpp","if(k==Key::X) magazineZoom=magazineZoom==1?2:1;","if(k==Key::Y) magazineZoom=magazineZoom==1?2:1;")
+sub("settings_gamepanel.cpp","magazineTexture.reset();close();return CLOSED;\n            }","magazineTexture.reset();magazineBookClear();close();return CLOSED;\n            }")
+sub("settings_gamepanel.cpp","void Settings::magazineDraw(int screen,bool playing)",r'''// The cover is on the right; subsequent spreads are (1,2), (3,4), ...
+    void Settings::magazineBookStep(int step) {
+        if(magazinePages.empty()) return;
+        size_t left=magazinePage==0?0:((magazinePage-1)/2)*2+1;
+        size_t next=left;
+        if(step<0) next=left<=1?0:left-2;
+        else if(step>0) {
+            size_t candidate=left==0?1:left+2;
+            if(candidate<magazinePages.size()) next=candidate;
+        }
+        if(next!=left) {
+            magazinePage=next;magazineTexture.reset();magazineLoaded=false;
+            magazineZoom=1;magazinePanX=magazinePanY=0;magazineBookClear();magazineRemember();
+        }
+    }
+    Settings::Result Settings::magazineScreenTouch(int screen,float x,float y,bool down) {
+        if(!magazineBook) return screen==1?touch(x,y,down):NONE;
+        float cx=x/s,cy=y/s;
+        if(down) {
+            magazineFinger=true;magazineFingerScreen=screen;magazineFingerX=cx;magazineFingerY=cy;
+            return NONE;
+        }
+        if(!magazineFinger || magazineFingerScreen!=screen) return NONE;
+        magazineFinger=false;
+        if(cx<0 || cx>=640 || cy<0 || cy>=480) return NONE;
+        // Rotate the handheld counterclockwise: logical horizontal = raw Y.
+        float delta=cy-magazineFingerY;
+        if(delta>65 || delta< -65) {magazineBookStep(delta>0?-1:1);return MOVED;}
+        if(cx<64) {magazineZoom=magazineZoom==1?2:1;return MOVED;}
+        if(cy<100 || cy>380) {magazineBookStep(cy<100?-1:1);return MOVED;}
+        if(magazineZoom>1) {magazinePanX=cx>=320;magazinePanY=cy>=240;return MOVED;}
+        size_t left=magazinePage==0?0:((magazinePage-1)/2)*2+1;
+        size_t selected=left==0?0:left+size_t(screen);
+        if(selected<magazinePages.size()) {magazinePage=selected;magazineRemember();}
+        return MOVED;
+    }
+    void Settings::magazineBookDraw(int screen) {
+        be->beginScreen(screen);box("screen",false,0,0,640,480);
+        size_t left=magazinePage==0?0:((magazinePage-1)/2)*2+1;
+        size_t at=left==0?(screen==0?size_t(-1):0):left+size_t(screen);
+        if(magazineBookIndex[screen]!=at) {
+            magazineBookIndex[screen]=at;magazineBookTexture[screen].reset();
+            if(at<magazinePages.size() && azmag::regular(magazinePages[at],16*1024*1024)) {
+                int iw=0,ih=0;
+                if(rnds::imageSize(magazinePages[at],iw,ih) && iw>0 && ih>0 &&
+                   iw<=4096 && ih<=4096 && static_cast<long long>(iw)*ih<=8000000) {
+                    auto src=rnds::decodeFile(magazinePages[at]);
+                    if(!src.empty() && !src.alpha && src.px.size()==size_t(src.w)*src.h*4) {
+                        // Keep enough detail for 2x inspection while bounding GPU memory.
+                        float k=std::min(1.f,std::min(960.f/src.w,1280.f/src.h));
+                        if(k<1.f) src=rnds::resize(src,std::max(1,int(src.w*k)),std::max(1,int(src.h*k)));
+                        rnds::Bitmap rot;rot.w=src.h;rot.h=src.w;
+                        rot.px.resize(size_t(rot.w)*rot.h*4);
+                        for(int yy=0;yy<src.h;yy++) for(int xx=0;xx<src.w;xx++) {
+                            size_t from=(size_t(yy)*src.w+xx)*4;
+                            size_t to=(size_t(xx)*rot.w+(src.h-1-yy))*4;
+                            std::copy_n(src.px.data()+from,4,rot.px.data()+to);
+                        }
+                        magazineBookTexture[screen]=be->upload(rot,true);
+                    }
+                }
+            }
+        }
+        const auto& t=magazineBookTexture[screen];
+        if(t && t->w>0 && t->h>0) {
+            float k=magazineZoom*std::min(640.f/t->w,480.f/t->h);
+            float w=t->w*k,h=t->h*k;
+            float x=w<=640?(640-w)/2:(magazinePanX?640-w:0);
+            float y=h<=480?(480-h)/2:(magazinePanY?480-h:0);
+            be->draw(t,X(x),X(y),X(w),X(h),Color(1,1,1,1));
+        }
+        be->endScreen();
+    }
+    void Settings::magazineDraw(int screen,bool playing)''')
+sub("main.cpp","if (ev.type == InputEvent::TOUCH_DOWN && ev.screen == 1) settingsView.touch(ev.x, ev.y, true);",'''if (settingsView.magazineReading() && ev.type == InputEvent::TOUCH_DOWN)
+                settingsView.magazineScreenTouch(ev.screen,ev.x,ev.y,true);
+            else if (settingsView.magazineReading() && ev.type == InputEvent::TOUCH_UP)
+                applySettings(settingsView.magazineScreenTouch(ev.screen,ev.x,ev.y,false));
+            else if (ev.type == InputEvent::TOUCH_DOWN && ev.screen == 1) settingsView.touch(ev.x, ev.y, true);''')
+print("PASS: dual-panel rotated magazine spreads and touchscreen routing")
