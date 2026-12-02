@@ -6,6 +6,7 @@ import time
 import serial
 import usb.core
 import usb.util
+import usb.backend.libusb1
 from pathlib import Path
 
 PREFIX="azusb:"
@@ -36,7 +37,9 @@ class CH340:
         if len(matches)!=1:raise serial.SerialException("CH340 device disappeared or is bound")
         _,_,bus,address=matches[0]
         try:
-            self.dev=usb.core.find(idVendor=0x1a86,idProduct=0x7523,bus=bus,address=address)
+            backend=usb.backend.libusb1.get_backend(find_library=lambda name: "/usr/lib/azeez-cart/lib/libusb-1.0.so.0")
+            if backend is None:raise serial.SerialException("Packaged ARM64 libusb failed to load")
+            self.dev=usb.core.find(backend=backend,idVendor=0x1a86,idProduct=0x7523,bus=bus,address=address)
             if self.dev is None:raise serial.SerialException("CH340 USB device not found")
             config=self.dev.get_active_configuration()
             candidates=[]
