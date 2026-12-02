@@ -9,9 +9,43 @@ import tempfile
 FILTER_SOURCE = r'''/* Fixed for a game session before worker threads start. */
 int gx_texture_filter = 0;
 
-static inline uint32_t az_texel(const poly_t *p, uint16_t u, uint16_t v) {
-    uint32_t i = texcoord(u,p->ms,p->tw) + (uint32_t)texcoord(v,p->mt,p->th)*p->tw;
+static inline uint32_t az_texel_index(const poly_t *p, uint32_t i) {
     return p->paletted ? p->pal[p->idx8[i]] : p->texels32[i];
+}
+static inline uint64_t az_rb(uint32_t c) {
+    return (c&63u)|((uint64_t)((c>>16)&63u)<<32);
+}
+static inline uint32_t az_bilinear(const poly_t *p, uint16_t u, uint16_t v,
+                                  unsigned x, unsigned y, uint32_t nearest) {
+    /* Resolve each axis once instead of twice per texel. Clamp/flip can
+       make adjacent texels identical; avoid redundant loads in that case. */
+    const unsigned alpha=nearest>>24;
+    const unsigned u0=texcoord(u,p->ms,p->tw);
+    const unsigned v0=(unsigned)texcoord(v,p->mt,p->th)*p->tw;
+    const uint32_t c00=az_texel_index(p,v0+u0);
+    if ((c00>>24)!=alpha) return nearest;
+    if (!x && !y) return c00&0x1f3f3f3fu;
+    const unsigned u1=x?texcoord((uint16_t)(u+1),p->ms,p->tw):u0;
+    const unsigned v1=y?(unsigned)texcoord((uint16_t)(v+1),p->mt,p->th)*p->tw:v0;
+    const uint32_t c10=u1==u0?c00:az_texel_index(p,v0+u1);
+    if ((c10>>24)!=alpha) return nearest;
+    const uint32_t c01=v1==v0?c00:az_texel_index(p,v1+u0);
+    if ((c01>>24)!=alpha) return nearest;
+    const uint32_t c11=v1==v0?c10:u1==u0?c01:az_texel_index(p,v1+u1);
+    if ((c11>>24)!=alpha) return nearest;
+    /* Separable 8-bit weights with a single final rounding; bit-exact
+       to the original 16-bit four-weight RGB interpolation. */
+    const unsigned ix=256-x, iy=256-y;
+    const uint64_t rb0=az_rb(c00)*ix+az_rb(c10)*x;
+    const uint64_t rb1=az_rb(c01)*ix+az_rb(c11)*x;
+    const uint64_t rb=rb0*iy+rb1*y+((uint64_t)32768<<32)+32768;
+    const unsigned g0=((c00>>8)&63u)*ix+((c10>>8)&63u)*x;
+    const unsigned g1=((c01>>8)&63u)*ix+((c11>>8)&63u)*x;
+    return (alpha<<24)|((unsigned)(rb>>16)&63u)|
+        (((g0*iy+g1*y+32768)>>16)<<8)|((unsigned)(rb>>48)&63u)<<16;
+}
+static inline uint32_t az_texel(const poly_t *p, uint16_t u, uint16_t v) {
+    return az_texel_index(p,texcoord(u,p->ms,p->tw)+(uint32_t)texcoord(v,p->mt,p->th)*p->tw);
 }
 static inline uint32_t az_filtered(const poly_t *p, uint32_t U, uint32_t V, uint32_t nearest) {
     /* Preserve hardware alpha test and transparent cutouts. Interpolate
@@ -22,6 +56,7 @@ static inline uint32_t az_filtered(const poly_t *p, uint32_t U, uint32_t V, uint
     uint16_t u = (uint16_t)((int16_t)(U >> 16) >> 3);
     uint16_t v = (uint16_t)((int16_t)(V >> 16) >> 3);
     unsigned x=(U>>11)&255u, y=(V>>11)&255u;
+    if (gx_texture_filter==1) return az_bilinear(p,u,v,x,y,nearest);
     unsigned w[4], div;
     if (gx_texture_filter==3) {
         div=256;
@@ -76,6 +111,44 @@ static uint16_t texcoord(uint16_t x, int mode, uint16_t size) {
 }
 """
     cases = r"""
+static inline uint32_t az_reference(const poly_t *p, uint32_t U, uint32_t V, uint32_t nearest) {
+    /* Preserve hardware alpha test and transparent cutouts. Interpolate
+       RGB only between texels with identical nonzero alpha. */
+    const unsigned alpha=nearest>>24;
+    if (!gx_texture_filter || !alpha || alpha>31) return nearest;
+    U -= 1u << 18; V -= 1u << 18;
+    uint16_t u = (uint16_t)((int16_t)(U >> 16) >> 3);
+    uint16_t v = (uint16_t)((int16_t)(V >> 16) >> 3);
+    unsigned x=(U>>11)&255u, y=(V>>11)&255u;
+    unsigned w[4], div;
+    if (gx_texture_filter==3) {
+        div=256;
+        if (x+y<=256) { w[0]=256-x-y; w[1]=x; w[2]=y; w[3]=0; }
+        else { w[0]=0; w[1]=256-y; w[2]=256-x; w[3]=x+y-256; }
+    } else {
+        div=65536; w[0]=(256-x)*(256-y); w[1]=x*(256-y); w[2]=(256-x)*y; w[3]=x*y;
+    }
+    uint32_t c[4]={0,0,0,0};
+    for (unsigned i=0;i<4;i++) {
+        if (!w[i]) continue;
+        c[i]=az_texel(p,(uint16_t)(u+(i&1)),(uint16_t)(v+(i>>1)));
+        if ((c[i]>>24)!=alpha) return nearest;
+    }
+    /* Pack R/B into independent 32-bit lanes. The largest weighted
+       sum is 63*65536, so neither lane can carry into the other.
+       Divisors are powers of two: exact old rounding, no division. */
+    uint64_t rb=0;
+    unsigned green=0;
+    for (unsigned i=0;i<4;i++) {
+        uint64_t lanes=(c[i]&63u)|((uint64_t)((c[i]>>16)&63u)<<32);
+        rb+=lanes*w[i];
+        green+=((c[i]>>8)&63u)*w[i];
+    }
+    unsigned shift=div==256 ? 8 : 16;
+    rb+=((uint64_t)(div/2)<<32)|(div/2);
+    return (alpha<<24)|((unsigned)(rb>>shift)&63u)|
+        (((green+div/2)>>shift)<<8)|((unsigned)((rb>>(32+shift))&63u)<<16);
+}
 #define O (31u<<24)
 #define H (1u<<18)
 #define Q (1u<<17)
@@ -117,6 +190,30 @@ int main(void) {
     assert(az_filtered(&p,H+Q,H+Q,15u<<24)==((15u<<24)|20));
     pixels[1]=O|40;
     assert(az_filtered(&p,H+Q,H+Q,(15u<<24)|7)==((15u<<24)|7));
+    /* Compare the actual optimized code against the prior scalar implementation
+       across direct and indexed textures, all address modes and alpha edges. */
+    uint32_t tex[64],pal[64],seed=0x52a8c1u;
+    uint8_t idx[64];
+    p.tw=p.th=8;p.texels32=tex;p.pal=pal;p.idx8=idx;
+    gx_texture_filter=1;
+    for(unsigned n=0;n<200000;n++) {
+        seed=seed*1664525u+1013904223u;
+        unsigned mode=n%9; p.ms=mode%3;p.mt=mode/3;p.paletted=(n/9)&1;
+        unsigned alpha=1+(n%31);
+        for(unsigned i=0;i<64;i++){
+            seed=seed*1664525u+1013904223u;
+            tex[i]=(seed&0x003f3f3fu)|((n%4==0 && i%5==0?0:alpha)<<24);
+            seed=seed*1664525u+1013904223u;
+            pal[i]=(seed&0x003f3f3fu)|((n%4==1 && i%7==0?0:alpha)<<24);
+            idx[i]=(uint8_t)((seed>>16)&63);
+        }
+        seed=seed*1664525u+1013904223u; uint32_t U=seed;
+        seed=seed*1664525u+1013904223u; uint32_t V=seed;
+        if(n%7==0) U=(U&~(F-1u))+H;
+        if(n%11==0) V=(V&~(F-1u))+H;
+        uint32_t nearest=(alpha<<24)|(seed&0x003f3f3fu);
+        assert(az_filtered(&p,U,V,nearest)==az_reference(&p,U,V,nearest));
+    }
     return 0;
 }
 """
