@@ -19,7 +19,7 @@ python3 -m pip install --disable-pip-version-check --only-binary=:all: --platfor
 # Remove only non-runtime test and bytecode files; keep package license notices.
 find "$DEST" -type d -name __pycache__ -prune -exec rm -rf {} +
 python3 tools/cartridge/integrate.py "$ROOT"
-python3 -m py_compile tools/cartridge/cartridge.py tools/cartridge/integrate.py
+python3 -m py_compile tools/cartridge/cartridge.py tools/cartridge/camera.py tools/cartridge/integrate.py
 # Smoke-test packaged AArch64 interpreter and the actual CLI against target rootfs.
 sudo apt-get install -y qemu-user-static
 sudo env QEMU_LD_PREFIX="$ROOT" PYTHONPATH="$DEST/site" "$DEST/python/bin/python3" -V || true

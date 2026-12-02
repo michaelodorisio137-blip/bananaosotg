@@ -13,7 +13,8 @@ exec /usr/lib/azeez-cart/python/bin/python3 /usr/share/azeez-cart/cartridge.py >
 """)
 p.chmod(0o755)
 share=root/"usr/share/azeez-cart";share.mkdir(parents=True,exist_ok=True)
-shutil.copyfile(here/"cartridge.py",share/"cartridge.py")
+for n in ("cartridge.py","camera.py"):
+    shutil.copyfile(here/n,share/n)
 app=root/"usr/share/banana/apps/cartridge";app.mkdir(parents=True,exist_ok=True)
 (app/"Play inserted cartridge.app").touch()
 conf=root/"etc/banana/systems.conf"

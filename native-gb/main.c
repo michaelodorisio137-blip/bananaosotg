@@ -20,6 +20,50 @@ static int16_t samples[8192];
 static size_t nsamples;
 static const char *bootdir;
 static bool boot_failed;
+
+/* Physical Game Boy Camera: hardware already applies the game's exposure and
+ * threshold matrix. Return its exact tile bytes, never dither them twice. */
+static const char *camera_dir;
+static uint8_t camera_tiles[0xe00];
+static bool camera_pending, camera_error;
+static uint64_t camera_deadline;
+static bool camera_path(char *out,size_t n,const char *name) {
+    int rc=snprintf(out,n,"%s/%s",camera_dir,name);
+    return rc>=0&&(size_t)rc<n;
+}
+bool azgb_camera_tile(GB_gameboy_t *gb,uint16_t addr,uint8_t *out) {
+    (void)gb;
+    if(!camera_dir||addr>=sizeof camera_tiles)return false;
+    *out=camera_tiles[addr];return true;
+}
+static void camera_request(GB_gameboy_t *gb) {
+    char request[4096],staged[4096];
+    if(camera_pending||!camera_path(request,sizeof request,"request")||
+       !camera_path(staged,sizeof staged,"request.new")){camera_error=true;return;}
+    FILE *f=fopen(staged,"wb");
+    if(!f){camera_error=true;return;}
+    bool ok=fwrite(gb->camera_registers,1,0x36,f)==0x36;
+    if(fclose(f))ok=false;
+    if(!ok||rename(staged,request)){camera_error=true;return;}
+    camera_pending=true;camera_deadline=SDL_GetTicks64()+30000;
+}
+static void camera_poll(GB_gameboy_t *gb) {
+    if(!camera_dir)return;
+    char path[4096];
+    if(!camera_path(path,sizeof path,"error")){camera_error=true;return;}
+    FILE *f=fopen(path,"rb");
+    if(f){fclose(f);camera_error=true;return;}
+    if(!camera_pending)return;
+    if(!camera_path(path,sizeof path,"response")){camera_error=true;return;}
+    f=fopen(path,"rb");
+    if(f) {
+        bool ok=fread(camera_tiles,1,sizeof camera_tiles,f)==sizeof camera_tiles&&fgetc(f)==EOF;
+        fclose(f);remove(path);
+        if(!ok){camera_error=true;return;}
+        camera_pending=false;GB_camera_updated(gb);
+    } else if(SDL_GetTicks64()>=camera_deadline) camera_error=true;
+}
+
 static uint32_t rgb(GB_gameboy_t *gb,uint8_t r,uint8_t g,uint8_t b) {
     (void)gb; return 0xff000000u | ((uint32_t)r<<16) | ((uint32_t)g<<8) | b;
 }
@@ -134,6 +178,11 @@ int main(int argc,char **argv) {
     GB_reset(&gb); if(boot_failed)return 1;
     GB_set_pixels_output(&gb,lcd); GB_set_rgb_encode_callback(&gb,rgb);
     GB_load_battery(&gb,save);
+    camera_dir=getenv("AZ_GB_CAMERA_DIR");
+    if(camera_dir) {
+        if(gb.mbc_ram && gb.mbc_ram_size>=0xf00)memcpy(camera_tiles,gb.mbc_ram+0x100,sizeof camera_tiles);
+        GB_set_camera_update_request_callback(&gb,camera_request);
+    }
     GB_set_sample_rate(&gb,48000); GB_apu_set_sample_callback(&gb,sample);
     SDL_AudioSpec want={0},have={0}; want.freq=48000;want.format=AUDIO_S16SYS;want.channels=2;want.samples=1024;
     audio=SDL_OpenAudioDevice(NULL,0,&want,&have,0); if(audio)SDL_PauseAudioDevice(audio,0);
@@ -176,6 +225,8 @@ int main(int argc,char **argv) {
         }
         if(!run)break;
         keys(&gb,pad); memset(valid,0,sizeof valid);top_valid=bottom_valid=false; nsamples=0;
+        camera_poll(&gb);
+        if(camera_error){fprintf(stderr,"Physical camera disconnected or capture failed\n");break;}
         GB_run_frame(&gb);
         if(audio&&nsamples) {
             if(SDL_GetQueuedAudioSize(audio)>48000*4/5)SDL_ClearQueuedAudio(audio);
@@ -196,8 +247,9 @@ int main(int argc,char **argv) {
         if(next>now)SDL_Delay((Uint32)((next-now)*1000/freq));
         else if(now-next>step*4)next=now;
     }
-    if(GB_save_battery_size(&gb)>0 && GB_save_battery(&gb,save))fprintf(stderr,"Battery save failed: %s\n",save);
+    int exit_code=camera_error?1:0;
+    if(GB_save_battery_size(&gb)>0 && GB_save_battery(&gb,save)){fprintf(stderr,"Battery save failed: %s\n",save);exit_code=1;}
     if(pad)SDL_GameControllerClose(pad);if(audio)SDL_CloseAudioDevice(audio);
     SDL_DestroyTexture(t144);SDL_DestroyTexture(t240);SDL_DestroyTexture(t480);
-    SDL_DestroyRenderer(r);SDL_DestroyWindow(w);GB_free(&gb);SDL_free(base);SDL_Quit();return 0;
+    SDL_DestroyRenderer(r);SDL_DestroyWindow(w);GB_free(&gb);SDL_free(base);SDL_Quit();return exit_code;
 }

@@ -64,6 +64,47 @@ def unchanged_cart(port,physical,mode,session,romhash,original):
     if not safe_save(current) or digest(current)!=digest(original):
         raise RuntimeError("Physical save changed or could not be verified; refusing write")
     if devices()!=[(port,physical)]: raise RuntimeError("Reader disconnected; refusing write")
+
+def export_album(save,backup):
+    """Only export non-deleted, nonempty album photos, never upload automatically."""
+    from FlashGBX.PocketCamera import PocketCamera
+    if save.stat().st_size!=131072:return
+    camera=PocketCamera()
+    camera.IMAGES=[None]*32
+    if not camera.LoadFile(str(save)):return
+    camera.SetPalette(0)
+    out=Path("/data/screenshots/Game Boy Camera")/backup.name
+    out.mkdir(parents=True,exist_ok=True)
+    for n in range(30):
+        if camera.IsDeleted(n) or camera.IsEmpty(n):continue
+        camera.ExportPicture(n,str(out/("Photo-%02d.png"%(n+1))),scale=1)
+        camera.ExportPicture(n,str(out/("Photo-%02d-upload.png"%(n+1))),scale=8)
+    os.sync()
+    status("Game Boy Camera album exported to "+str(out))
+def run_camera(cmd,env,port,rom,original,tmp):
+    d=tmp/"camera";d.mkdir()
+    env.update(AZ_GB_CAMERA_DIR=str(d),AZ_GB_CAMERA_ROM=str(rom),AZ_GB_CAMERA_SAVE=str(original),
+               HOME=str(DATA),XDG_CONFIG_HOME=str(DATA/"config"))
+    worker=subprocess.Popen([sys.executable,"/usr/share/azeez-cart/camera.py",
+        "--cli","--no-plugins","--language","en","--cfgdir","appdata",
+        "--device-port",port,"--mode","dmg","--action","gbcamera-live-image"],
+        env=env,stdin=subprocess.DEVNULL)
+    try:
+        end=time.monotonic()+30
+        while not (d/"ready").exists():
+            if worker.poll() is not None or (d/"error").exists() or time.monotonic()>=end:
+                raise RuntimeError("Physical camera initialization failed; GBFlash firmware L16+ and CLK required")
+            time.sleep(.05)
+        result=subprocess.run(cmd,env=env)
+    finally:
+        (d/"stop").touch()
+        try: rc=worker.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            worker.terminate();worker.wait(timeout=10);rc=1
+    if rc or not (d/"closed").exists():
+        raise RuntimeError("Camera scratch verification failed; original backup and local emulator save retained")
+    return result
+
 def session():
     DATA.mkdir(parents=True,exist_ok=True); RUN.mkdir(parents=True,exist_ok=True)
     with (RUN/"cartridge.lock").open("w") as lock:
@@ -108,12 +149,19 @@ def session():
             # Cartridge launcher is a standalone application, not a DRM-lease game panel.
             for k in ("BANANA_DRM_LEASE_FD","BANANA_RA_CMD","BANANA_RA_OUT"):env.pop(k,None)
             status("Playing "+p.stem+" — leave cartridge connected until save verification finishes")
-            result=subprocess.run(cmd,env=env)
+            with rom.open('rb') as f: header=f.read(0x150)
+            camera=(mode=='dmg' and header[0x147]==0xfc)
+            if camera and (not has_save or original.stat().st_size!=131072):
+                raise RuntimeError('Camera requires a verified 128 KiB original album backup')
+            result=run_camera(cmd,env,port,rom,original,tmp) if camera else subprocess.run(cmd,env=env)
             if safe_save(save):
                 updated=backup/"updated.sav";shutil.copyfile(save,updated);os.sync()
             else:
                 if has_save: raise RuntimeError("Emulator did not produce a save; original preserved")
                 return
+            if camera:
+                try: export_album(updated,backup)
+                except Exception as e: print('Album export failed:',e,flush=True)
             if result.returncode: raise RuntimeError("Emulator did not exit cleanly; local save retained, no cartridge write")
             if not has_save: return
             if digest(updated)==digest(original): status("Save unchanged");return
