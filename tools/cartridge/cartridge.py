@@ -35,31 +35,72 @@ def devices():
         for parent in (resolved,*resolved.parents):
             try:pair=((parent/"idVendor").read_text().strip().lower(),(parent/"idProduct").read_text().strip().lower())
             except OSError:continue
-            if pair in USB_IDS and (Path("/dev")/node.name).exists():
-                out.append(("/dev/"+node.name,str(parent)))
+            if pair in USB_IDS:
+                dev=Path("/dev")/node.name
+                if not dev.exists():
+                    # Some minimal rootfs hotplug configurations omit serial nodes.
+                    # Use the kernel-assigned device number, never a guessed number.
+                    try:
+                        import stat
+                        major,minor=map(int,(node/"dev").read_text().strip().split(":"))
+                        os.mknod(dev,stat.S_IFCHR|0o600,os.makedev(major,minor))
+                        print("Created missing serial node",dev,major,minor,flush=True)
+                    except (OSError,ValueError) as e:print("Serial node creation:",e,flush=True)
+                if dev.exists():out.append((str(dev),str(parent)))
             break
     return sorted(set(out))
+
+def recover_serial():
+    # Do not unbind or reset the hub, storage, or any unrelated USB device.
+    # Retry the kernel's normal matching for an unbound reader interface only.
+    for p,pair,desc in usb_inventory():
+        if pair not in USB_IDS:continue
+        try:(p/"power/control").write_text("on")
+        except OSError:pass
+        for interface in p.glob(p.name+":*"):
+            if (interface/"driver").is_symlink():continue
+            try:
+                (Path("/sys/bus/usb/drivers_probe")).write_text(interface.name)
+                print("Reprobed reader interface",interface.name,flush=True)
+            except OSError as e:print("Reader interface reprobe",interface.name,e,flush=True)
+
+def usb_diagnostics():
+    for p,pair,desc in usb_inventory():
+        print("USB",p.name,":".join(pair),desc,flush=True)
+        if pair in USB_IDS:
+            for interface in p.glob(p.name+":*"):
+                print("Reader interface",interface.name,"driver",
+                      str((interface/"driver").resolve()) if (interface/"driver").is_symlink() else "UNBOUND",flush=True)
+    for item in ("usbserial","ch341","cdc_acm"):
+        print("Kernel module",item,(Path("/sys/module")/item).exists(),flush=True)
+    try:
+        r=subprocess.run(["dmesg"],capture_output=True,text=True,timeout=3)
+        print("Kernel USB/serial messages:",flush=True)
+        print("\n".join(line for line in r.stdout.splitlines() if any(k in line.lower() for k in ("usb","ch341","cdc_acm","ttyacm","ttyusb")))[-12000:],flush=True)
+    except (OSError,subprocess.TimeoutExpired) as e:print("Kernel diagnostics:",e,flush=True)
+
 def discover():
+    status("Detecting USB reader and loading serial drivers")
     for mod in ("usbserial","ch341","cdc_acm"):
         try:
             r=subprocess.run(["modprobe",mod],capture_output=True,text=True,timeout=5)
             print("modprobe",mod,r.returncode,r.stderr.strip(),flush=True)
         except (OSError,subprocess.TimeoutExpired) as e:print("modprobe",mod,e,flush=True)
     end=time.monotonic()+12
+    last_reprobe=0
     while True:
         found=devices()
         if found or time.monotonic()>=end:break
+        if time.monotonic()-last_reprobe>=2:
+            recover_serial()
+            last_reprobe=time.monotonic()
         time.sleep(.25)
-    for p,pair,desc in usb_inventory():
-        print("USB",p.name,":".join(pair),desc,flush=True)
-        if pair in USB_IDS:
-            try:(p/"power/control").write_text("on")
-            except OSError:pass
+    usb_diagnostics()
     print("Serial readers",found,flush=True)
     if not found:
         if any(pair in USB_IDS for _,pair,_ in usb_inventory()):
-            raise RuntimeError("GBFlash detected, but serial driver unavailable. See cartridge.log.")
-        raise RuntimeError("No GBFlash USB data connection. Use OTG port; reseat or flip USB-C cable.")
+            raise RuntimeError("GBFlash USB detected but no serial interface. Check kernel CH341 or CDC ACM support. See cartridge.log.")
+        raise RuntimeError("GBFlash not enumerated on USB. Check data connection or OTG host mode. See cartridge.log.")
     return found
 def cli(port,action,target,mode=None):
     if action not in {"backup-rom","backup-save","restore-save"}: raise ValueError("invalid action")
