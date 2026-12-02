@@ -42,3 +42,19 @@ rep("libretro/libretro_core_options.h",
 # A core option exposed through RetroArch is useful even when the BananaOS
 # top-level settings page is unavailable or a user uses custom RetroArch.
 print("PASS: N64 nearest GPU sampling / shader override / UI core option, plus existing 3-point and bilinear")
+
+# Use explicit temporary files for physical Transfer Pak sessions, never create
+# sidecars beside the user's N64 ROM or change its name.
+rep("libretro/libretro.c","    // Init default vals\n    retro_savestate_complete = true;",r'''    const char* az_gb = getenv("AZ_TRANSFER_ROM");
+    const char* az_ram = getenv("AZ_TRANSFER_SAVE");
+    if (az_gb && az_ram) {
+        free(retro_transferpak_rom_path); free(retro_transferpak_ram_path);
+        retro_transferpak_rom_path = strdup(az_gb);
+        retro_transferpak_ram_path = strdup(az_ram);
+    }
+    // Init default vals
+    retro_savestate_complete = true;''')
+rep("libretro/libretro.c","        if (!strcmp(var.value, \"rumble\"))\n            p1_pak = PLUGIN_RAW;",r'''        if (getenv("AZ_TRANSFER_ROM")) p1_pak = PLUGIN_TRANSFER_PAK;
+        else if (!strcmp(var.value, "rumble"))
+            p1_pak = PLUGIN_RAW;''')
+print("PASS: physical Transfer Pak environment binding")

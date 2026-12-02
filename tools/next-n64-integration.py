@@ -40,3 +40,10 @@ if [ "$BANANA_SYSTEM" = n64 ]; then
 fi
 # RG DS native N64 core texturing''')
 print("GLideN64 native scene geometry and texture filter integration installed.")
+
+rep("ui/src/settings.cpp",
+    'add(BD, "nds", "Microphone", "Whether games hear the real microphone.",',
+    '''add(BD, "nds", "Slot-2 accessory", "Select the virtual DS accessory or a real GBA game cartridge in GBFlash.",
+                bds, "slot2.device", { "None", "Auto", "Rumble Pak", "Memory Expansion", "Taito Paddle (right stick)", "Guitar Grip (ABXY)", "Easy Piano (keyboard)", "Motion Pak (right stick)", "Physical GBA cartridge" },
+                { "none", "auto", "rumble", "ram", "paddle", "guitar", "piano", "motion", "physical" });
+            add(BD, "nds", "Microphone", "Whether games hear the real microphone.",''')

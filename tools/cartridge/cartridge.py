@@ -105,7 +105,7 @@ def run_camera(cmd,env,port,rom,original,tmp):
         raise RuntimeError("Camera scratch verification failed; original backup and local emulator save retained")
     return result
 
-def session():
+def session(link=None):
     DATA.mkdir(parents=True,exist_ok=True); RUN.mkdir(parents=True,exist_ok=True)
     with (RUN/"cartridge.lock").open("w") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -114,7 +114,10 @@ def session():
             except OSError: pass
         time.sleep(1)
         found=devices()
-        if len(found)!=1: raise RuntimeError("Connect exactly one supported GBFlash USB serial reader")
+        if len(found)!=1:
+            if link and link[0]=="transfer":
+                return subprocess.run(link[1:],env={**os.environ,"AZ_CART_ACTIVE":"1"}).returncode
+            raise RuntimeError("Connect exactly one supported GBFlash USB serial reader")
         port,physical=found[0]
         status("Reading inserted cartridge — leave it connected")
         with tempfile.TemporaryDirectory(prefix="azcart-",dir=RUN) as d:
@@ -132,7 +135,12 @@ def session():
             if not has_save: status("No readable cartridge save; game will run without cartridge writeback")
             name="azcart-"+backup.name+"-"+romhash[:12]
             rom=tmp/(name+"."+system);p.rename(rom)
-            if system=="gba":
+            if link:
+                if link[0]=="transfer" and system not in ("gb","gbc"):raise RuntimeError("Transfer Pak requires a GB/GBC cartridge")
+                if link[0]=="slot2" and system!="gba":raise RuntimeError("DS Slot-2 requires a GBA cartridge")
+                if not has_save:raise RuntimeError("Linked cartridge requires a verified original save")
+                save=backup/"linked.sav";cmd=link[1:]
+            elif system=="gba":
                 save=Path("/data/saves/gba")/(name+".srm")
                 cmd=["/usr/libexec/banana/run-retroarch","mgba_integer",str(rom)]
             else:
@@ -145,12 +153,19 @@ def session():
             if save.exists(): raise RuntimeError("Unexpected existing session save")
             if has_save: shutil.copyfile(original,save)
             os.sync()
-            env=os.environ.copy();env["BANANA_SYSTEM"]=system;env["SDL_VIDEODRIVER"]="kmsdrm"
+            env=os.environ.copy()
+            if link:
+                env["AZ_CART_ACTIVE"]="1"
+                if link[0]=="transfer":env.update(AZ_TRANSFER_ROM=str(rom),AZ_TRANSFER_SAVE=str(save),BANANA_SYSTEM="n64")
+                else:env.update(AZ_SLOT2_ROM=str(rom),AZ_SLOT2_SAVE=str(save),AZ_DS_SLOT2="physical",BANANA_SYSTEM="nds")
+            else:env["BANANA_SYSTEM"]=system
+            env["SDL_VIDEODRIVER"]="kmsdrm"
             # Cartridge launcher is a standalone application, not a DRM-lease game panel.
-            for k in ("BANANA_DRM_LEASE_FD","BANANA_RA_CMD","BANANA_RA_OUT"):env.pop(k,None)
+            if not link:
+                for k in ("BANANA_DRM_LEASE_FD","BANANA_RA_CMD","BANANA_RA_OUT"):env.pop(k,None)
             status("Playing "+p.stem+" — leave cartridge connected until save verification finishes")
             with rom.open('rb') as f: header=f.read(0x150)
-            camera=(mode=='dmg' and header[0x147]==0xfc)
+            camera=(not link and mode=='dmg' and header[0x147]==0xfc)
             if camera and (not has_save or original.stat().st_size!=131072):
                 raise RuntimeError('Camera requires a verified 128 KiB original album backup')
             result=run_camera(cmd,env,port,rom,original,tmp) if camera else subprocess.run(cmd,env=env)
@@ -178,6 +193,6 @@ def session():
             status("Cartridge save written and verified")
             os.sync()
 if __name__=="__main__":
-    try: session()
+    try: sys.exit(session(sys.argv[1:] or None) or 0)
     except Exception as e:
         status("Cartridge error: "+str(e));sys.exit(1)

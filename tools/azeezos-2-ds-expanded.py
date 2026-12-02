@@ -871,3 +871,150 @@ for dx in range(-32,33):
         for x,y in ((0,0),(255,191),(128,96)):
             assert 0<=x+32+dx<320 and 0<=y+24+dy<240
 print("PASS: explicit HUD offsets remain inside the expanded canvas")
+
+# DS Slot-2 accessories; independent of the renderer and existing DS saves.
+rep("bananads/src/emu.cpp",'#include "NDSCart.h"','#include "NDSCart.h"\n#include "GBACart.h"\n#include <cstdlib>\n#include <cmath>')
+rep("bananads/src/emu.cpp","namespace bananads {\n",r'''namespace bananads {
+extern int az_slot_axis(int axis);
+extern bool az_slot_key(unsigned key);
+extern void az_slot_poll();
+class AzPaddle final : public GBACart::CartCommon {
+    u16 pos=0;
+public:
+    AzPaddle():CartCommon(static_cast<GBACart::CartType>(0x206)){}
+    void Reset() override {pos=0;}
+    void DoSavestate(Savestate* f) override {f->Var16(&pos);}
+    void Tick(){int a=az_slot_axis(0);if(a>12||a< -12)pos=(pos+a/8)&4095;}
+    u16 ROMRead(u32) const override{return 0xefff;}
+    void ROMWrite(u32,u16) override {pos=0;}
+    u8 SRAMRead(u32 a) override{return a==0?pos&255:a==1?(pos>>8)&15:0;}
+};
+class AzPiano final : public GBACart::CartCommon {
+public:
+    AzPiano():CartCommon(static_cast<GBACart::CartType>(0x207)){}
+    u16 ROMRead(u32 a) const override {
+        if((a&0x1fffffe)!=0x1fffffe)return 0xe7ff;
+        const unsigned keys[]={30,17,31,18,32,33,20,34,21,35,22,36,37};
+        const unsigned bits[]={0,1,2,3,4,5,6,7,8,9,10,13,14};
+        u16 value=0xe7ff;
+        for(unsigned i=0;i<13;i++)if(az_slot_key(keys[i]))value&=~(1u<<bits[i]);
+        return value;
+    }
+};
+''')
+rep("bananads/src/emu.cpp","    nds_->SetNDSCart(std::move(cart));",r'''    nds_->SetNDSCart(std::move(cart));
+    if(!dsi_) {
+        std::string slot=cfg_.str("slot2.device","none");
+        if(const char* mode=getenv("AZ_DS_SLOT2"))slot=mode;
+        if(slot=="auto") {
+            const auto& h=nds_->NDSCartSlot.GetCart()->GetHeader();
+            std::string title(reinterpret_cast<const char*>(h.GameTitle),12);
+            for(char& ch:title)if(ch>='a'&&ch<='z')ch-=32;
+            slot=title.find("BROWSER")!=std::string::npos?"ram":
+                title.find("ARKANOID")!=std::string::npos?"paddle":
+                title.find("GUITAR HERO")!=std::string::npos?"guitar":
+                "rumble";
+        }
+        if(slot=="ram")nds_->SetGBACart(std::make_unique<GBACart::CartRAMExpansion>());
+        else if(slot=="rumble")nds_->SetGBACart(std::make_unique<GBACart::CartRumblePak>(this));
+        else if(slot=="guitar")nds_->SetGBACart(std::make_unique<GBACart::CartGuitarGrip>(this));
+        else if(slot=="motion")nds_->SetGBACart(std::make_unique<GBACart::CartMotionPakRetail>(this));
+        else if(slot=="motionhome")nds_->SetGBACart(std::make_unique<GBACart::CartMotionPakHomebrew>(this));
+        else if(slot=="paddle")nds_->SetGBACart(std::make_unique<AzPaddle>());
+        else if(slot=="piano")nds_->SetGBACart(std::make_unique<AzPiano>());
+        else if(slot=="physical") {
+            const char* rom=getenv("AZ_SLOT2_ROM"),*save=getenv("AZ_SLOT2_SAVE");
+            std::vector<uint8_t> gb,ram;
+            if(rom&&save&&read_file(rom,gb)&&read_file(save,ram)&&gb.size()>=192&&gb.size()<=33554432&&ram.size()<=131072)
+                nds_->SetGBACart(GBACart::ParseROM(gb.data(),gb.size(),ram.data(),ram.size(),this));
+        }
+        Log(LogLevel::Info,"[slot2] %s\n",slot.c_str());
+    }''')
+# The header member name is version-specific; use fixed bytes at offset zero, as documented by NDS header layout.
+p=root/"bananads/src/emu.cpp"
+s=p.read_text().replace('reinterpret_cast<const char*>(h.GameTitle)','reinterpret_cast<const char*>(&h)')
+p.write_text(s)
+rep("bananads/src/emu.cpp","\n    nds_->RunFrame();",r'''
+    if(auto* addon=nds_->GBACartSlot.GetCart()) {
+        if(addon->Type()!=GBACart::Game&&addon->Type()!=GBACart::RAMExpansion&&addon->Type()!=GBACart::RumblePak)az_slot_poll();
+        if(addon->Type()==0x206)static_cast<AzPaddle*>(addon)->Tick();
+    }
+    nds_->RunFrame();''')
+rep("bananads/src/platform.cpp","#include <sys/stat.h>","#include <sys/stat.h>\n#include <sys/ioctl.h>\n#include <linux/input.h>\n#include <fcntl.h>\n#include <dirent.h>\n#include <cstdlib>\n#include <vector>")
+rep("bananads/src/platform.cpp","namespace melonDS::Platform {",r'''namespace bananads {
+static std::vector<int> az_inputs;
+static int az_x=0,az_y=0;
+static unsigned char az_keys[(KEY_MAX+8)/8]={};
+static bool az_bit(const unsigned char* a,unsigned k){return(a[k/8]>>(k%8))&1;}
+void az_slot_poll(){
+    static bool initialized=false;
+    if(!initialized){
+        initialized=true;
+        if(DIR* d=opendir("/dev/input")){
+            while(auto* e=readdir(d))if(!strncmp(e->d_name,"event",5)){
+                std::string path=std::string("/dev/input/")+e->d_name;
+                int fd=open(path.c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+                if(fd>=0)az_inputs.push_back(fd);
+            }closedir(d);
+        }
+    }
+    memset(az_keys,0,sizeof az_keys);az_x=az_y=0;
+    for(int fd:az_inputs){
+        unsigned char keys[sizeof az_keys]={};
+        if(ioctl(fd,EVIOCGKEY(sizeof keys),keys)>=0)
+            for(unsigned i=0;i<sizeof keys;i++)az_keys[i]|=keys[i];
+        auto axis=[&](unsigned code,int& val){
+            input_absinfo a={};if(ioctl(fd,EVIOCGABS(code),&a)>=0&&a.maximum>a.minimum)
+                val=(int)((2LL*(a.value-a.minimum)*100)/(a.maximum-a.minimum)-100);
+        };
+        axis(ABS_RX,az_x);axis(ABS_RY,az_y);
+    }
+}
+int az_slot_axis(int axis){return axis?az_y:az_x;}
+bool az_slot_key(unsigned key){return key<=KEY_MAX&&az_bit(az_keys,key);}
+}
+namespace melonDS::Platform {''')
+rep("bananads/src/platform.cpp","bool Addon_KeyDown(KeyType, void*) { return false; }\nvoid Addon_RumbleStart(u32, void*) {}\nvoid Addon_RumbleStop(void*) {}\nfloat Addon_MotionQuery(MotionQueryType type, void*) {\n    return type == MotionAccelerationZ ? 9.80665f : 0.0f;  // lying flat, still\n}",r'''bool Addon_KeyDown(KeyType type, void*) {
+    const unsigned keys[]={BTN_WEST,BTN_NORTH,BTN_SOUTH,BTN_EAST};
+    unsigned i=(unsigned)type;return i<4&&bananads::az_slot_key(keys[i]);
+}
+static int az_ff=-1,az_effect=-1;
+static void az_ff_find(){
+    static bool tried=false;if(tried)return;tried=true;
+    DIR* d=opendir("/dev/input");if(!d)return;
+    while(auto* e=readdir(d))if(!strncmp(e->d_name,"event",5)){
+        std::string p=std::string("/dev/input/")+e->d_name;
+        int fd=open(p.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC);if(fd<0)continue;
+        unsigned char bits[(FF_MAX+8)/8]={};
+        if(ioctl(fd,EVIOCGBIT(EV_FF,sizeof bits),bits)>=0&&((bits[FF_RUMBLE/8]>>(FF_RUMBLE%8))&1)){az_ff=fd;break;}
+        close(fd);
+    }
+    closedir(d);
+}
+void Addon_RumbleStart(u32 len, void*) {
+    az_ff_find();if(az_ff<0)return;
+    ff_effect e={};e.type=FF_RUMBLE;e.id=az_effect;e.u.rumble.strong_magnitude=0x6000;e.u.rumble.weak_magnitude=0x3000;e.replay.length=std::min<u32>(len,1000);
+    if(ioctl(az_ff,EVIOCSFF,&e)<0)return;az_effect=e.id;
+    input_event ev={};ev.type=EV_FF;ev.code=az_effect;ev.value=1;(void)write(az_ff,&ev,sizeof ev);
+}
+void Addon_RumbleStop(void*) {
+    if(az_ff<0||az_effect<0)return;
+    input_event ev={};ev.type=EV_FF;ev.code=az_effect;ev.value=0;(void)write(az_ff,&ev,sizeof ev);
+}
+float Addon_MotionQuery(MotionQueryType type, void*) {
+    if(type==MotionAccelerationX)return bananads::az_slot_axis(0)*0.0980665f;
+    if(type==MotionAccelerationY)return bananads::az_slot_axis(1)*0.0980665f;
+    return type==MotionAccelerationZ?9.80665f:0.f;
+}''')
+rep("bananads/src/platform.cpp","void WriteGBASave(const u8*, u32, u32, u32, void*) {}       // no GBA slot on the handhelds",r'''void WriteGBASave(const u8* data,u32 len,u32,u32,void*) {
+    const char* path=getenv("AZ_SLOT2_SAVE");
+    if(!path||!data||!len||len>131072)return;
+    std::string tmp=std::string(path)+".new";
+    if(FILE* f=fopen(tmp.c_str(),"wb")){
+        bool ok=fwrite(data,1,len,f)==len;
+        if(fflush(f)||fsync(fileno(f)))ok=false;
+        if(fclose(f))ok=false;
+        if(ok)rename(tmp.c_str(),path);else unlink(tmp.c_str());
+    }
+}''')
+print("PASS: DS virtual Slot-2 device and input hooks")
