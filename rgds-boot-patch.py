@@ -27,8 +27,8 @@ def sub(p,a,b):
     if b in s:return
     if s.count(a)!=1:raise SystemExit("native splash anchor mismatch: "+str(p)+" "+repr(a))
     p.write_text(s.replace(a,b,1))
-sub("splash.h","std::vector<uint32_t> bgTop, bgBot, tmp;","std::vector<uint32_t> bgTop, bgBot, tmp;\n        std::vector<uint32_t> dungeonFinal, dungeonTiles;")
-sub("splash.h","return ready && t >= INTRO_END;","return ready && t >= (W == 640 && H == 480 && !dungeonFinal.empty() ? 3300.0 : INTRO_END);")
+sub("splash.h","std::vector<uint32_t> bgTop, bgBot, tmp;","std::vector<uint32_t> bgTop, bgBot, tmp;\n        std::vector<uint32_t> dungeonFinal, dungeonTiles, stackLoad, stackTop, stackBottom, stackWordTop, stackWordBottom;\n        double stackReadyAt = -1;")
+sub("splash.h","return ready && t >= INTRO_END;","return ready && (W == 640 && H == 480 && !stackLoad.empty() ? stackReadyAt >= 0 && t-stackReadyAt >= 2600.0 : t >= INTRO_END);")
 sub("splash.cpp",'\t\tlight = variant == "light";',r'''        dungeonFinal.clear(); dungeonTiles.clear();
         if (w == 640 && h == 480) {
             auto exact = [](const std::string& path, std::vector<uint32_t>& out) {
@@ -47,9 +47,62 @@ sub("splash.cpp",'\t\tlight = variant == "light";',r'''        dungeonFinal.clea
                 dungeonFinal.clear(); dungeonTiles.clear();
             }
         }
+        stackReadyAt = -1;
+        stackLoad.clear(); stackTop.clear(); stackBottom.clear(); stackWordTop.clear(); stackWordBottom.clear();
+        if (w == 640 && h == 480) {
+            auto exactStack = [](const std::string& path, std::vector<uint32_t>& out) {
+                rnds::Bitmap b = rnds::decodeFile(path);
+                if (b.empty() || b.w != 640 || b.h != 480) return false;
+                out.resize(640u*480u);
+                for (size_t i=0;i<out.size();++i) {
+                    const uint8_t* p=&b.px[i*4]; uint32_t a=p[3];
+                    out[i]=(a<<24)|(((p[0]*a+127)/255)<<16)|(((p[1]*a+127)/255)<<8)|((p[2]*a+127)/255);
+                }
+                return true;
+            };
+            if (!exactStack(dir+"/stack-load.png",stackLoad) ||
+                !exactStack(dir+"/stack-grid-top.png",stackTop) ||
+                !exactStack(dir+"/stack-grid-bottom.png",stackBottom) ||
+                !exactStack(dir+"/stack-word-top.png",stackWordTop) ||
+                !exactStack(dir+"/stack-word-bottom.png",stackWordBottom)) stackLoad.clear();
+        }
         light = variant == "light";''')
 anchor="\tvoid Splash::draw(uint32_t* top, uint32_t* bot, double t, bool ready)\n\t{\n"
-intro=r'''        // Native Dungeon O: original tile positions, untouched final raster, no video decoder.
+intro=r'''        // Full-screen stacking loop, then readiness-triggered handoff.
+        if (W == 640 && H == 480 && !stackLoad.empty() && !dungeonFinal.empty()) {
+            const size_t n=640u*480u;
+            if (ready && stackReadyAt < 0) { stackReadyAt=t; if(onCue)onCue("boot-complete"); }
+            if (!ready) stackReadyAt=-1;
+            auto clamp=[](double v){return std::max(0.0,std::min(1.0,v));};
+            auto mix=[](uint32_t a,uint32_t b,double p){
+                uint32_t k=uint32_t(p*255.0);
+                return 0xff000000u|((mul255(a,255-k)+mul255(b,k))&0xffffffu);
+            };
+            double phase=std::fmod(stackReadyAt<0?t:stackReadyAt,5600.0);
+            double end=stackReadyAt<0?-1:t-stackReadyAt;
+            for(int y=0;y<480;++y)for(int x=0;x<640;++x){
+                size_t i=size_t(y)*640+x;
+                // Reveal from the lower panel's bottom to the upper panel's top.
+                double step=std::floor(phase/110.0);
+                int row=(479-y)/20;
+                uint32_t a=row<step?stackLoad[i]:0xff000000u;
+                uint32_t b=row+24<step?stackLoad[i]:0xff000000u;
+                if(phase>5280) {a=mix(a,0xff000000u,clamp((phase-5280)/320));b=mix(b,0xff000000u,clamp((phase-5280)/320));}
+                if(end>=0 && end<400){a=mix(a,0xff000000u,clamp(end/400));b=mix(b,0xff000000u,clamp(end/400));}
+                if(end>=400 && end<1250){a=0xff000000u;b=mix(0xff000000u,dungeonFinal[i],clamp((end-400)/400));}
+                if(end>=1250){
+                    double p=clamp((end-1250)/1100);
+                    a=mix(0xff000000u,stackBottom[i],p);
+                    b=mix(dungeonFinal[i],stackTop[i],p);
+                    a=over(mul255(stackWordBottom[i],uint32_t(p*255)),a);
+                    b=over(mul255(stackWordTop[i],uint32_t(p*255)),b);
+                }
+                top[i]=b;bot[i]=a;
+            }
+            (void)n;
+            return;
+        }
+        // Native Dungeon O: original tile positions, untouched final raster, no video decoder.
         if (W == 640 && H == 480 && !dungeonFinal.empty()) {
             const size_t n=640u*480u;
             std::fill(top,top+n,0xff000000u);
@@ -97,7 +150,7 @@ intro=r'''        // Native Dungeon O: original tile positions, untouched final 
 '''
 intro=intro.replace("TILE_COORDINATES",",".join("{"+",".join(map(str,r))+"}" for r in tiles))
 sub("splash.cpp",anchor,anchor+intro)
-sub("splash.cpp","\t\tif (t < INTRO_END) return 16;", "\t\tif (W == 640 && H == 480 && !dungeonFinal.empty()) return t < 3300 ? 16 : (ready ? 0 : 100);\n\t\tif (t < INTRO_END) return 16;")
+sub("splash.cpp","\t\tif (t < INTRO_END) return 16;", "\t\tif (W == 640 && H == 480 && !dungeonFinal.empty()) return 16;\n\t\tif (t < INTRO_END) return 16;")
 outro="\tvoid Splash::drawOutro(uint32_t* top, uint32_t* bot, double t)\n\t{\n"
 sub("splash.cpp",outro,outro+r'''        if (W == 640 && H == 480 && !dungeonFinal.empty()) {
             const size_t n=640u*480u;

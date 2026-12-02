@@ -47,7 +47,8 @@ load = r'''        // The three media files are user supplied; do not package co
         // recordings in the firmware. Missing clips are simply skipped.
         for (auto spec : { std::pair<const char*, const char*>("ds-chime", "/data/banana/music/ds-chime.wav"),
                            {"oh-oh", "/data/banana/music/oh-oh.wav"},
-                           {"menu-loop", "/data/banana/music/menu-loop.wav"} })
+                           {"menu-loop", "/data/banana/music/menu-loop.wav"},
+                           {"boot-complete", "/data/banana/music/boot-complete.wav"} })
         {
             Clip clip;
             if (!loadWav(spec.second, clip.pcm, clip.rate, clip.channels)) continue;
@@ -58,8 +59,10 @@ load = r'''        // The three media files are user supplied; do not package co
             if (clip.channels == 2 && clip.rate == 48000 && clip.pcm.size() >= 960)
                 clips[spec.first] = std::move(clip);
         }
-        if (clips.count("ds-chime") || clips.count("oh-oh") || clips.count("menu-loop"))
+        if (clips.count("menu-loop") || clips.count("boot-complete") || clips.count("oh-oh"))
         {
+            if (!clips.count("boot-complete") && clips.count("oh-oh")) clips["boot-complete"] = clips["oh-oh"];
+            if (!clips.count("boot-complete")) { Clip silent; silent.rate=48000; silent.channels=2; silent.pcm.assign(960,0); clips["boot-complete"]=std::move(silent); }
             Clip cue;
             cue.rate = 48000; cue.channels = 2;
             cue.pcm.assign(960, 0); // silent cue opens the same audio stream
@@ -91,9 +94,10 @@ sub(snd, anchor, musicstate + anchor)
 anchor = '\t\t\t\tif (closeNow)\t// a game is starting: the device closed, after the sound still playing (the chime)\n\t\t\t\t{'
 sub(snd, anchor, anchor + '\n                    musicStage = -1; // stop music before releasing ALSA to a game')
 anchor = '\t\t\tif (name.empty() && !cur && !under && tail == 0)'
-insert = r'''            if (name == "rgds-startup")
+insert = r'''            if (name == "boot-complete") musicStage = -1;
+            if (name == "rgds-startup")
             {
-                musicStage = musicClip(0) ? 0 : musicClip(1) ? 1 : musicClip(2) ? 2 : -1;
+                musicStage = musicClip(2) ? 2 : -1;
                 musicPos = 0;
             }
 '''
@@ -163,6 +167,6 @@ stack_audio = r'''        // User-approved Stack Challenge movement and selectio
 sub(snd, stack_anchor, stack_audio + stack_anchor)
 # A game launch uses the same selection cue as other A presses; no loading chime.
 sub(main, 'return after == rnds::UI::LAUNCH && before != rnds::UI::LAUNCH ? "ready" : "select";',
-    'return "select";')
+    'return after == rnds::UI::LAUNCH && before != rnds::UI::LAUNCH ? "boot-complete" : "select";')
 
 print("RG DS startup audio: chime -> oh-oh -> loop, with 100-ms crossfades.")

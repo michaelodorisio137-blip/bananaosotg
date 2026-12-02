@@ -22,6 +22,7 @@ subprocess.run(['rsvg-convert','-o',str(theme/'dungeon-o-menu-badge.png')],input
 assert hashlib.sha256(svg.read_bytes()).hexdigest()=='044f14247cd91800b36c1970b6bf73a8023346cd55ef9e53e3af3a7b203030bf'
 
 subprocess.run([sys.executable,str(src/'tools/azeezos-native-splash-assets.py'),str(splash)],check=True)
+subprocess.run([sys.executable,str(src/'tools/azeezos-stack-theme-assets.py'),str(theme),str(splash)],check=True)
 for name in ('rgds-ds-classic.json','rgds-stack-dark.json'):
     t=json.loads((src/name).read_text())
     for screen,source in [('home','systems'),('library','games')]:
