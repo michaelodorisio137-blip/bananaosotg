@@ -48,6 +48,10 @@ def devices():
                     except (OSError,ValueError) as e:print("Serial node creation:",e,flush=True)
                 if dev.exists():out.append((str(dev),str(parent)))
             break
+    # Native tty wins. Fall back only for a specifically unbound CH340 device.
+    if not out:
+        from ch340_usb import usb_candidates
+        out.extend((port,physical) for port,physical,_,_ in usb_candidates())
     return sorted(set(out))
 
 def recover_serial():
@@ -204,6 +208,7 @@ def session(link=None,requested_mode=None):
             raise
         if len(found)!=1:raise RuntimeError("Connect exactly one GBFlash reader")
         port,physical=found[0]
+        if port.startswith("azusb:") and link:raise RuntimeError("Direct USB prototype supports standalone cartridge play only")
         status("Reading inserted cartridge — leave it connected")
         with tempfile.TemporaryDirectory(prefix="azcart-",dir=RUN) as d:
             tmp=Path(d); dump=tmp/"rom";dump.mkdir()
@@ -255,6 +260,7 @@ def session(link=None,requested_mode=None):
             status("Playing "+p.stem+" — leave cartridge connected until save verification finishes")
             with rom.open('rb') as f: header=f.read(0x150)
             camera=(not link and mode=='dmg' and header[0x147]==0xfc)
+            if camera and port.startswith("azusb:"):raise RuntimeError("Direct USB live camera requires separate hardware validation")
             if camera and (not has_save or original.stat().st_size!=131072):
                 raise RuntimeError('Camera requires a verified 128 KiB original album backup')
             result=run_camera(cmd,env,port,rom,original,tmp) if camera else subprocess.run(cmd,env=env)
@@ -269,6 +275,9 @@ def session(link=None,requested_mode=None):
                 except Exception as e: print('Album export failed:',e,flush=True)
             if result.returncode: raise RuntimeError("Emulator did not exit cleanly; local save retained, no cartridge write")
             if not has_save: return
+            if port.startswith("azusb:"):
+                status("Save preserved locally; direct USB physical writeback disabled pending hardware validation")
+                return
             if digest(updated)==digest(original): status("Save unchanged");return
             if updated.stat().st_size!=original.stat().st_size:
                 raise RuntimeError("Save layout/size differs; local save retained; refusing unsafe cartridge write")

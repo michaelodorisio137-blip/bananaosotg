@@ -16,7 +16,7 @@ exec /usr/lib/azeez-cart/python/bin/python3 /usr/share/azeez-cart/cartridge.py "
 """)
 p.chmod(0o755)
 share=root/"usr/share/azeez-cart";share.mkdir(parents=True,exist_ok=True)
-for n in ("cartridge.py","camera.py","flash_cli.py","error_screen.py"):
+for n in ("cartridge.py","camera.py","flash_cli.py","error_screen.py","ch340_usb.py"):
     shutil.copyfile(here/n,share/n)
 app=root/"usr/share/banana/apps/cartridge";app.mkdir(parents=True,exist_ok=True)
 for label in ("Play inserted cartridge.app","Play GB or GBC.app","Play GBA.app"):(app/label).touch()

@@ -3,6 +3,13 @@
 import sys
 from FlashGBX.FlashGBX import main
 from FlashGBX.FlashGBX_CLI import FlashGBX_CLI
+if "--device-port" in sys.argv:
+    port=sys.argv[sys.argv.index("--device-port")+1]
+    if port.startswith("azusb:"):
+        from ch340_usb import install
+        if "--action" not in sys.argv or sys.argv[sys.argv.index("--action")+1] not in ("backup-rom","backup-save"):
+            raise SystemExit("Direct USB permits read-only cartridge operations")
+        install(port)
 old_connect=FlashGBX_CLI.ConnectDevice
 def checked_connect(self,*args,**kwargs):
     if not old_connect(self,*args,**kwargs):return False

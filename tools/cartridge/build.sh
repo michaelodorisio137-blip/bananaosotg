@@ -15,16 +15,16 @@ test "$(git -C "$T/flashgbx" rev-parse HEAD)" = 5b2398bb36a0c2de0acbea9982fe6586
 cp -a "$T/flashgbx/FlashGBX" "$DEST/site/"
 cp "$T/flashgbx/LICENSE" "$ROOT/usr/share/azeez-cart/FlashGBX-LICENSE"
 printf '%s\n' 'FlashGBX source: https://github.com/Lesserkuma/FlashGBX/tree/5b2398bb36a0c2de0acbea9982fe65869317b02d' > "$ROOT/usr/share/azeez-cart/SOURCE"
-python3 -m pip install --disable-pip-version-check --only-binary=:all: --platform manylinux2014_aarch64 --platform manylinux_2_28_aarch64 --platform manylinux_2_17_aarch64 --implementation cp --python-version 3.11 --abi cp311 --target "$DEST/site" pyserial==3.5 reedsolo==1.7.0 Pillow==11.3.0 requests==2.32.5 python-dateutil==2.9.0.post0 packaging==25.0
+python3 -m pip install --disable-pip-version-check --only-binary=:all: --platform manylinux2014_aarch64 --platform manylinux_2_28_aarch64 --platform manylinux_2_17_aarch64 --implementation cp --python-version 3.11 --abi cp311 --target "$DEST/site" pyserial==3.5 pyusb==1.3.1 reedsolo==1.7.0 Pillow==11.3.0 requests==2.32.5 python-dateutil==2.9.0.post0 packaging==25.0
 # Remove only non-runtime test and bytecode files; keep package license notices.
 find "$DEST" -type d -name __pycache__ -prune -exec rm -rf {} +
 python3 tools/cartridge/integrate.py "$ROOT"
-python3 -m py_compile tools/cartridge/cartridge.py tools/cartridge/camera.py tools/cartridge/flash_cli.py tools/cartridge/error_screen.py tools/cartridge/integrate.py
+python3 -m py_compile tools/cartridge/ch340_usb.py tools/cartridge/cartridge.py tools/cartridge/camera.py tools/cartridge/flash_cli.py tools/cartridge/error_screen.py tools/cartridge/integrate.py
 # Smoke-test packaged AArch64 interpreter and the actual CLI against target rootfs.
 sudo apt-get install -y qemu-user-static
 sudo env QEMU_LD_PREFIX="$ROOT" PYTHONPATH="$DEST/site" "$DEST/python/bin/python3" -V || true
 sudo cp "$(command -v qemu-aarch64-static)" "$ROOT/tmp/az-cart-qemu"
-sudo chroot "$ROOT" /tmp/az-cart-qemu /usr/lib/azeez-cart/python/bin/python3 -c 'import sys;sys.path.insert(0,"/usr/lib/azeez-cart/site");import serial, PIL, requests, reedsolo;from FlashGBX.FlashGBX import main; print("FlashGBX ARM64 imports passed")'
+sudo chroot "$ROOT" /tmp/az-cart-qemu /usr/lib/azeez-cart/python/bin/python3 -c 'import sys;sys.path.insert(0,"/usr/lib/azeez-cart/site");import serial, PIL, requests, reedsolo, usb.backend.libusb1; assert usb.backend.libusb1.get_backend() is not None, "libusb unavailable";from FlashGBX.FlashGBX import main; print("FlashGBX ARM64 imports passed")'
 # Exercise the actual entrypoint, parser and imports, not only importing main.
 sudo mkdir -p "$ROOT/tmp/az-cart-test"
 sudo chroot "$ROOT" /tmp/az-cart-qemu /usr/lib/azeez-cart/python/bin/python3 -c 'import os,sys;sys.path.insert(0,"/usr/lib/azeez-cart/site");os.environ["HOME"]="/tmp/az-cart-test";sys.argv=["flash_cli.py","--cli","--no-plugins","--help"];import runpy;runpy.run_path("/usr/share/azeez-cart/flash_cli.py",run_name="__main__")' > "$T/cli-help"
