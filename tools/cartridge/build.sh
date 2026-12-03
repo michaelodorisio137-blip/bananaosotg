@@ -33,11 +33,13 @@ printf '%s\n' 'libusb source: https://github.com/libusb/libusb/tree/15a7ebb4d426
 find "$DEST" -type d -name __pycache__ -prune -exec rm -rf {} +
 python3 tools/cartridge/integrate.py "$ROOT"
 python3 -m py_compile tools/cartridge/ch340_usb.py tools/cartridge/cartridge.py tools/cartridge/camera.py tools/cartridge/flash_cli.py tools/cartridge/error_screen.py tools/cartridge/integrate.py
-# Smoke-test packaged AArch64 interpreter and the actual CLI against target rootfs.
+# Smoke-test packaged AArch64 interpreter, libusb ABI and actual CLI against target rootfs.
+# The chroot has no USB bus; Linux libusb built without udev requires usbfs even with discovery disabled.
+# Do not call libusb_init here. Actual hardware discovery remains enabled in the device runtime.
 sudo apt-get install -y qemu-user-static
 sudo env QEMU_LD_PREFIX="$ROOT" PYTHONPATH="$DEST/site" "$DEST/python/bin/python3" -V || true
 sudo cp "$(command -v qemu-aarch64-static)" "$ROOT/tmp/az-cart-qemu"
-sudo chroot "$ROOT" /tmp/az-cart-qemu /usr/lib/azeez-cart/python/bin/python3 -c 'import sys;sys.path.insert(0,"/usr/lib/azeez-cart/site");import ctypes, logging; logging.basicConfig(level=logging.DEBUG); ctypes.CDLL("/usr/lib/azeez-cart/lib/libusb-1.0.so.0"); import serial, PIL, requests, reedsolo, usb.backend.libusb1; usb.backend.libusb1._lib=usb.backend.libusb1._load_library(lambda name: "/usr/lib/azeez-cart/lib/libusb-1.0.so.0"); usb.backend.libusb1._setup_prototypes(usb.backend.libusb1._lib); usb.backend.libusb1._LibUSB(usb.backend.libusb1._lib);from FlashGBX.FlashGBX import main; print("FlashGBX ARM64 imports passed")'
+sudo chroot "$ROOT" /tmp/az-cart-qemu /usr/lib/azeez-cart/python/bin/python3 -c 'import sys;sys.path.insert(0,"/usr/lib/azeez-cart/site");import ctypes, logging; logging.basicConfig(level=logging.DEBUG); ctypes.CDLL("/usr/lib/azeez-cart/lib/libusb-1.0.so.0"); import serial, PIL, requests, reedsolo, usb.backend.libusb1; usb.backend.libusb1._lib=usb.backend.libusb1._load_library(lambda name: "/usr/lib/azeez-cart/lib/libusb-1.0.so.0"); usb.backend.libusb1._setup_prototypes(usb.backend.libusb1._lib); assert usb.backend.libusb1._lib.libusb_get_version();from FlashGBX.FlashGBX import main; print("FlashGBX ARM64 imports and libusb ABI passed; USB discovery requires real hardware")'
 # Exercise the actual entrypoint, parser and imports, not only importing main.
 sudo mkdir -p "$ROOT/tmp/az-cart-test"
 sudo chroot "$ROOT" /tmp/az-cart-qemu /usr/lib/azeez-cart/python/bin/python3 -c 'import os,sys;sys.path.insert(0,"/usr/lib/azeez-cart/site");os.environ["HOME"]="/tmp/az-cart-test";sys.argv=["flash_cli.py","--cli","--no-plugins","--help"];import runpy;runpy.run_path("/usr/share/azeez-cart/flash_cli.py",run_name="__main__")' > "$T/cli-help"
