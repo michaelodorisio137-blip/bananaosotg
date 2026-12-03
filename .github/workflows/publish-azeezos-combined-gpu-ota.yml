@@ -7,6 +7,7 @@ on:
       - 'tools/**'
       - 'apply.py'
       - 'ota-desktop-data.py'
+      - 'ota-museum-data.py'
       - 'ota-sparse-write.c'
       - 'rgds-*'
       - 'assets/**'
@@ -492,6 +493,14 @@ jobs:
           gh run download 46121892659 -n stack-challenge-rgds-prototype -D capture
           tar -xzf capture/stack-challenge-rgds-prototype.tar.gz -C capture
           python3 tools/azeezos-unified-branding.py rootfs capture
+          python3 ota-museum-data.py rootfs
+          test -x rootfs/usr/libexec/banana/museum-auto-import
+          test -x rootfs/usr/lib/azeez-cart/python/bin/python3
+          # Exercise real import with synthetic collection, never private user data.
+          printf 'Platform,Category,UserRecordType,Title,Country,YourPrice\nNES,Games,Owned,Example Game,USA,10.00\nNES,Controllers,Owned,Example Controller,USA,20.00\n' > /tmp/museum-smoke.csv
+          python3 tools/museum-import.py /tmp/museum-smoke.csv /tmp/museum-smoke
+          test "$(find /tmp/museum-smoke -name '*.museum' | wc -l)" = 2
+          grep -Fq 'Example Controller' /tmp/museum-smoke/gamelist.xml
           sh -n rootfs/usr/bin/banana-ui-session
           for marker in dungeon-o-final.png dungeon-o-tiles.png /data/banana/stack-challenge/ move.wav line-clear.wav; do grep -Fq "$marker" /tmp/ui-strings; done
           VERSION="3.0.0-dev.$GITHUB_RUN_ID"
