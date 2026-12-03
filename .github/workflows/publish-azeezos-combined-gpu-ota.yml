@@ -350,6 +350,23 @@ jobs:
           cmp ui-component/usr/bin/banana-ui rootfs/usr/bin/banana-ui
           strings rootfs/usr/bin/bananads > /tmp/ds-strings
           strings rootfs/usr/bin/banana-ui > /tmp/ui-strings
+          install -D -m755 tools/azeez-emmc-preflight rootfs/usr/libexec/banana/azeez-emmc-preflight
+          sh -n rootfs/usr/libexec/banana/azeez-emmc-preflight
+          # Synthetic sysfs: verify source/target identification without accessing any block device.
+          P=$(mktemp -d)
+          mkdir -p "$P/sys/firmware/devicetree/base" "$P/run"
+          printf 'Anbernic RG DS\0' > "$P/sys/firmware/devicetree/base/model"
+          printf '/dev/mmcblk1\n' > "$P/run/disk"
+          for d in mmcblk0 mmcblk1; do mkdir -p "$P/sys/class/block/$d/device"; done
+          printf 'MMC\n' > "$P/sys/class/block/mmcblk0/device/type"
+          printf 'SD\n' > "$P/sys/class/block/mmcblk1/device/type"
+          printf '0\n' > "$P/sys/class/block/mmcblk0/removable"
+          printf '1\n' > "$P/sys/class/block/mmcblk1/removable"
+          printf '61071360\n' > "$P/sys/class/block/mmcblk0/size"
+          printf '2900000000\n' > "$P/sys/class/block/mmcblk1/size"
+          AZ_PREFLIGHT_SYS="$P/sys" AZ_PREFLIGHT_RUN="$P/run" sh rootfs/usr/libexec/banana/azeez-emmc-preflight | grep -Fx 'Internal candidate: /dev/mmcblk0'
+          rm -rf "$P"
+          grep -Fq 'native 480p: no frame discard, no runahead' /tmp/ds-strings
           grep -Fq 'DS 3D requested scale=' /tmp/ds-strings
           grep -Fq 'expanded 3D raster:' /tmp/ds-strings
           grep -Fq '320x240; locked 640x480 output; 4:3' /tmp/ds-strings

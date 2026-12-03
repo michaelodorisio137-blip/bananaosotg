@@ -1,0 +1,30 @@
+#!/bin/sh
+# Read-only RG DS internal installation preflight. Never modifies a disk.
+set -eu
+SYS=${AZ_PREFLIGHT_SYS:-/sys}
+RUN=${AZ_PREFLIGHT_RUN:-/run/banana}
+model=$(tr -d '\000' < "$SYS/firmware/devicetree/base/model" 2>/dev/null || :)
+case "$model" in *"RG DS Plus"*) echo "Unsupported: RG DS Plus"; exit 1;; *"RG DS"*) ;; *) echo "Unknown board: $model"; exit 1;; esac
+active=$(cat "$RUN/disk" 2>/dev/null || :)
+case "$active" in /dev/mmcblk[0-9]*) ;; *) echo "Cannot identify running boot disk"; exit 1;; esac
+n=0
+target=
+for d in "$SYS"/class/block/mmcblk*; do
+    [ -f "$d/device/type" ] || continue
+    name=${d##*/}
+    case "$name" in *p[0-9]*|*boot*|*rpmb*) continue;; esac
+    type=$(cat "$d/device/type")
+    sectors=$(cat "$d/size")
+    removable=$(cat "$d/removable")
+    printf '%s type=%s removable=%s sectors=%s\n' "$name" "$type" "$removable" "$sectors"
+    [ "$type" = MMC ] && [ "$removable" = 0 ] || continue
+    n=$((n+1)); target=$name
+done
+printf 'Running system: %s\n' "$active"
+[ "$n" = 1 ] || { echo "Refused: no unique internal MMC"; exit 1; }
+[ "/dev/$target" != "$active" ] || { echo "Already running from internal MMC"; exit 0; }
+[ "$(cat "$SYS/class/block/${active##*/}/device/type")" = SD ] || { echo "Refused: source is not an SD card"; exit 1; }
+sectors=$(cat "$SYS/class/block/$target/size")
+[ "$sectors" -ge 40000000 ] && [ "$sectors" -le 80000000 ] || { echo "Refused: unexpected internal capacity"; exit 1; }
+printf 'Internal candidate: /dev/%s\n' "$target"
+echo 'Read-only check complete; installation blocked until eMMC-first bootloader and SD fallback are validated.'

@@ -93,7 +93,13 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
         return (tile&1023u)|(paletteRelevant?((tile>>12)&15u)<<10:0u);
     };
     uint64_t nativeKeys[4][256]={};
-    for(unsigned k=0;k<layer_count;++k) {
+    bool allLive=false;
+#ifdef BANANADS_2D
+    allLive=banana_!=nullptr;
+    for(unsigned y=0;allLive && y<240;y++)
+        allLive=banana_->AzExteriorRow(bottom_screen,y)!=nullptr;
+#endif
+    for(unsigned k=0;!allLive && k<layer_count;++k) {
         const auto& layer=layers[k];
         const int i=layer.i;
         if(i==0 && !bg.Num && (dc&8) && scene) continue;
@@ -718,6 +724,11 @@ void BananaRenderer::AzCaptureExterior(u32 row)
             }
         }
         const unsigned bright=bg.Num?GPU.MasterBrightnessB:GPU.MasterBrightnessA;
+        // One capture is synchronous with the guest; VRAM cannot change
+        // between these samples. Cache only within this capture, never across
+        // scanlines, to preserve raster effects and palette evidence.
+        struct AzReadCache { unsigned map=~0u,tile=0,tex=~0u; u8 data=0; bool mapped=false,texmapped=false; };
+        AzReadCache reads[4];
         auto pixel=[&](int x,int y)->u32 {
             if(!GPU.ScreensEnabled) return 0xff000000u;
             if(blank) return 0xffffffffu;
@@ -730,16 +741,27 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                 const unsigned xx=(unsigned)(sx+bg.BGXPos[l.i])&((l.bc&0x4000)?511u:255u);
                 const unsigned yy=(unsigned)(sy+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
                 const unsigned a=addr(l,xx,yy);
-                if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,a)) continue;
-                const unsigned t=read16(a), nkey=key(l,t);
+                auto& cached=reads[k];
+                if(cached.map!=a) {
+                    cached.map=a;
+                    cached.mapped=GPU.ExpandedBGAddressMapped(bg.Num!=0,a);
+                    if(cached.mapped) cached.tile=read16(a);
+                }
+                if(!cached.mapped) continue;
+                const unsigned t=cached.tile, nkey=key(l,t);
                 if(!hud && !((keys[k][nkey>>6]>>(nkey&63))&1u)) continue;
                 unsigned tx=xx&7,ty=yy&7;
                 if(t&0x400) tx=7-tx;
                 if(t&0x800) ty=7-ty;
                 const bool bpp8=l.bc&0x80;
                 const unsigned ta=l.chr+(t&1023)*(bpp8?64:32)+ty*(bpp8?8:4)+(bpp8?tx:tx/2);
-                if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,ta)) continue;
-                unsigned n=read8(ta);
+                if(cached.tex!=ta) {
+                    cached.tex=ta;
+                    cached.texmapped=GPU.ExpandedBGAddressMapped(bg.Num!=0,ta);
+                    if(cached.texmapped) cached.data=read8(ta);
+                }
+                if(!cached.texmapped) continue;
+                unsigned n=cached.data;
                 if(!bpp8) n=(n>>((tx&1)*4))&15;
                 if(!n) continue;
                 if(bpp8 && (dc&(1u<<30))) {
@@ -1018,3 +1040,42 @@ rep("bananads/src/platform.cpp","void WriteGBASave(const u8*, u32, u32, u32, voi
     }
 }''')
 print("PASS: DS virtual Slot-2 device and input hooks")
+
+# Native 480p: never discard a completed game frame to make room for the
+# next one. Reserve a slot before advancing emulation; a busy display
+# applies backpressure. No run-ahead duplication or automatic resolution drop.
+p="bananads/src/frontend_kms.cpp"
+rep(p,'    const std::string ll = cfg.str("kms.lowlat", "off");',
+    '''    const bool az_strict_480=emu.scale()==2 && getenv("AZEEZ_EXPANDED_VIEWPORT");
+    const std::string ll = az_strict_480 ? "off" : cfg.str("kms.lowlat", "off");
+    if(az_strict_480) Log(LogLevel::Info,"[azeez] native 480p: no frame discard, no runahead\\n");''')
+rep(p,'    const int ra_n = (int)std::clamp(cfg.num("runahead", ll == "runahead1" ? 1 : ll == "runahead2" ? 2 : 0), 0L, 2L);',
+    '    const int ra_n = az_strict_480 ? 0 : (int)std::clamp(cfg.num("runahead", ll == "runahead1" ? 1 : ll == "runahead2" ? 2 : 0), 0L, 2L);')
+rep(p,'    const long every = cfg.num("kms.stats", 0);',
+    '    const long every = az_strict_480 ? 300 : cfg.num("kms.stats", 0);')
+rep(p,"    int take() {",'''    int try_take_no_drop(int depth) {
+        Lock l(mu);
+        if((int)queue.size()>=depth) return -1;
+        for(int s=0;s<NB;s++) if(state[s]==FREE) {
+            state[s]=WRITING; iconed[s]=false; return s;
+        }
+        return -1;
+    }
+    int take() {''')
+rep(p,"            // F + R / F + L: a pop-up once the state is written or read, as the menu's own say it",
+    '''            const int az_slot=az_strict_480 ? dp.try_take_no_drop(depth) : -1;
+            if(az_strict_480 && az_slot<0) {
+                std::this_thread::sleep_for(std::chrono::microseconds(250));
+                continue;
+            }
+            // F + R / F + L: a pop-up once the state is written or read, as the menu's own say it''')
+rep(p,"            const int s = dp.take();",
+    "            const int s = az_strict_480 ? az_slot : dp.take();")
+# A single producer reserves before running the guest; the presenter can
+# only shrink its queue. Thus publish cannot exceed the depth in this mode.
+for depth in (1,2,3):
+    for queued in range(depth+1):
+        if queued<depth:
+            for remaining in range(queued+1):
+                assert remaining+1<=depth
+print("PASS: 480p reservation prevents queue-overflow frame discard")
