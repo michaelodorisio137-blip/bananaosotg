@@ -288,6 +288,11 @@ jobs:
           cp vb-component/vboycolor-corresponding-source.tar.gz out/
           python3 tools/gpu-launch-session.py rootfs
           python3 tools/azeezos-2-magazines.py --rootfs rootfs
+          python3 tools/azeezos-2-museum.py --rootfs rootfs
+          install -D -m 0644 tools/museum-import.py rootfs/usr/share/banana/museum/museum-import.py
+          grep -Fxq '[museum]' rootfs/etc/banana/systems.conf
+          strings rootfs/usr/bin/banana-ui > /tmp/museum-ui-strings
+          grep -Fq 'MUSEUM MODE | MY COLLECTION' /tmp/museum-ui-strings
           # Build the selector manifest from the same verified artifacts installed above.
           named_cores=(bananads)
           cmp ui-component/usr/bin/bananads rootfs/usr/bin/bananads
