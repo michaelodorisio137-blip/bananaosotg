@@ -7,7 +7,7 @@ fs=root if sys.argv[1]=="--rootfs" else root/"system/rootfs"
 conf=fs/"etc/banana/systems.conf"
 s=conf.read_text()
 if "[museum]" not in s:
-    conf.write_text(s.rstrip()+"\n\n[museum]\nname = Museum Mode\nmaker = My Collection / GAMEYE\nfolder = museum\next = museum\nrun = banana-museum\nalways = yes\n\n")
+    conf.write_text(s.rstrip()+"\n\n[museum]\nname = Museum Mode\nmaker = My Collection / GAMEYE\nfolder = museum\next = museum\nrun = banana-museum\nalways = yes\n")
 doc=fs/"usr/share/banana/museum/README.txt"
 doc.parent.mkdir(parents=True,exist_ok=True)
 doc.write_text("Museum Mode: import your GAMEYE CSV using museum-import.py into the ROM root's museum directory. Keep your collection data local. Select an exhibit for catalog information and photos. Left/right or L/R changes photos; Y zooms, B exits. Reference photos are not photographs of your own items. No ROMs or emulator changes are required.\n")
