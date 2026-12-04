@@ -169,7 +169,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-aarch64-linux-gnu bison flex bc device-tree-compiler libssl-dev libgnutls28-dev libelf-dev python3-dev python3-setuptools python3-pyelftools python3-pylibfdt python3-cryptography python3-pycryptodome python3-yaml python3-jsonschema swig
+          sudo apt-get install -y gcc-aarch64-linux-gnu bison flex bc device-tree-compiler libssl-dev libgnutls28-dev libelf-dev python3-dev python3-setuptools python3-pyelftools python3-libfdt python3-cryptography python3-pycryptodome python3-yaml python3-jsonschema swig
           curl -fL --retry 3 https://raw.githubusercontent.com/rockchip-linux/rkbin/f43a462e7a1429a9d407ae52b4745033034a6cf9/bin/rk35/rk3568_ddr_1056MHz_v1.23.bin -o "$PWD/ddr.bin"
           export ROCKCHIP_TPL="$PWD/ddr.bin"
           export BL31="$PWD/BananaLinux/buildroot/board/rgds/rkbin/rk3568_bl31_v1.45.elf"
