@@ -366,6 +366,21 @@ jobs:
           (cd rootfs/usr/share/banana/emmc; sha256sum loader.bin.gz > loader.sha256; sha256sum -c loader.sha256)
           install -D -m755 tools/azeez-emmc-install rootfs/usr/libexec/banana/azeez-emmc-install
           sh -n rootfs/usr/libexec/banana/azeez-emmc-install
+          # Exercise the exact production partition writer and kernel label check on a disposable loop disk.
+          (
+            set -e
+            P=$(mktemp -d)
+            LOOP=
+            trap 'if [ -n "$LOOP" ]; then sudo losetup -d "$LOOP"; fi; rm -rf "$P"' EXIT
+            truncate -s 1G "$P/disk.img"
+            LOOP=$(sudo losetup --find --show "$P/disk.img")
+            case "$LOOP" in /dev/loop[0-9]*) ;; *) exit 1;; esac
+            printf '%s\n' 'set -eu' 'T=$1; target=${T##*/}; sys=/sys/class/block/$target' 'fail() { echo "$*" >&2; exit 1; }' > "$P/test.sh"
+            sed -n '/^# BEGIN GPT VALIDATION/,/^# END GPT VALIDATION/p' tools/azeez-emmc-install >> "$P/test.sh"
+            grep -Fq 'checkpart 4 1212416 any azeez-emmc-data' "$P/test.sh"
+            sudo sh "$P/test.sh" "$LOOP"
+            sudo sh "$P/test.sh" "$LOOP"
+          )
           python3 tools/azeezos-emmc-integration.py --rootfs rootfs
           grep -Fq 'Install to internal eMMC' /tmp/ui-strings
           grep -Fq '/usr/libexec/banana/azeez-emmc-install' /tmp/ui-strings

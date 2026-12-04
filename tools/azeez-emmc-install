@@ -32,7 +32,7 @@ status checking
 [ "$(id -u)" = 0 ] || fail "Root required"
 model=$(tr -d '\000' </proc/device-tree/model)
 case "$model" in *"RG DS Plus"*) fail "RG DS Plus not supported";; *"RG DS"*) ;; *) fail "Wrong hardware";; esac
-for cmd in sfdisk partx dd sha256sum cmp mount umount gzip mkfs.exfat cp sync awk grep readlink; do
+for cmd in sfdisk blockdev dd sha256sum cmp mount umount gzip mkfs.exfat cp sync awk grep readlink sed; do
     command -v "$cmd" >/dev/null || fail "Missing $cmd"
 done
 # Resolve the actual mounted root, not the guessed MMC index.
@@ -104,6 +104,7 @@ boothash=$(sha256sum "$src"p1 | awk '{print $1}')
 # From here on every destructive operation has a fixed destination on verified MMC.
 status 'writing 2%'
 dd if=/dev/zero of="$T" bs=1M count=16 conv=fsync
+# BEGIN GPT VALIDATION (also exercised by CI on an isolated loop device)
 sfdisk --wipe always --wipe-partitions always "$T" <<'EOF'
 label: gpt
 unit: sectors
@@ -114,19 +115,46 @@ start=688128, size=524288, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="azee
 start=1212416, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="azeez-emmc-data"
 EOF
 sfdisk --part-attrs "$T" 1 LegacyBIOSBootable
-partx -u "$T" || :
+sync
+# Verify the actual GPT independently before asking the kernel to reload it.
+checkdisklabel() {
+    actual=$(sfdisk --part-label "$T" "$1") || fail "Cannot read internal GPT label p$1"
+    [ "$actual" = "$2" ] || fail "Internal GPT p$1 label expected $2; got $actual"
+}
+checkdisklabel 1 azeez-emmc-boot
+checkdisklabel 2 azeez-emmc-root-a
+checkdisklabel 3 azeez-emmc-root-b
+checkdisklabel 4 azeez-emmc-data
+# BLKPG/partx updates geometry but can leave GPT names/UUIDs stale or absent.
+# BLKRRPART rebuilds the kernel's partition metadata directly from disk.
 i=0
-while [ ! -b "$T"p4 ] && [ "$i" -lt 20 ]; do sleep 1; i=$((i+1)); done
+until blockdev --rereadpt "$T"; do
+    i=$((i+1))
+    [ "$i" -lt 10 ] || fail "Cannot reload internal GPT; reboot from SD and retry"
+    sleep 1
+done
 checkpart() {
     p="$sys/$target"p"$1"
-    [ -b "$T"p"$1" ] && [ -r "$p/start" ] && [ "$(cat "$p/start")" = "$2" ] || fail "Internal partition geometry mismatch"
-    [ "$3" = any ] || [ "$(cat "$p/size")" = "$3" ] || fail "Internal partition size mismatch"
-    grep -Fx "PARTNAME=$4" "$p/uevent" >/dev/null || fail "Internal partition label mismatch"
+    i=0
+    while [ "$i" -lt 20 ]; do
+        if [ -b "$T"p"$1" ] && [ -r "$p/start" ] && [ "$(cat "$p/start")" = "$2" ] &&
+           { [ "$3" = any ] || [ "$(cat "$p/size")" = "$3" ]; } &&
+           grep -Fx "PARTNAME=$4" "$p/uevent" >/dev/null; then
+            return 0
+        fi
+        sleep 1
+        i=$((i+1))
+    done
+    [ -b "$T"p"$1" ] && [ -r "$p/start" ] && [ "$(cat "$p/start")" = "$2" ] || fail "Internal p$1 geometry mismatch"
+    [ "$3" = any ] || [ "$(cat "$p/size")" = "$3" ] || fail "Internal p$1 size mismatch"
+    actual=$(sed -n 's/^PARTNAME=//p' "$p/uevent")
+    fail "Kernel p$1 label expected $4; got ${actual:-missing}"
 }
 checkpart 1 32768 131072 azeez-emmc-boot
 checkpart 2 163840 524288 azeez-emmc-root-a
 checkpart 3 688128 524288 azeez-emmc-root-b
 checkpart 4 1212416 any azeez-emmc-data
+# END GPT VALIDATION
 status 'writing 8%'
 dd if="$src"p1 of="$T"p1 bs=1M count=64 conv=fsync
 [ "$(sha256sum "$T"p1 | awk '{print $1}')" = "$boothash" ] || fail "Boot partition copy mismatch"
