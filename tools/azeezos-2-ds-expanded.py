@@ -1111,10 +1111,10 @@ print("PASS: 480p reservation prevents queue-overflow frame discard")
 # Separate guest execution from final expanded frame composition. The KMS
 # report still measures displayed/emulated FPS and dropped/repeated frames.
 # No per-frame log writes, no instrumentation in inner polygon loops.
-rep(p, "            emu.run_frame();\\n            if (ra_n && emu_frames > 60)", '''            emu.run_frame();
+rep(p, "            emu.run_frame();\n            if (ra_n && emu_frames > 60)", '''            emu.run_frame();
             const long long az_core_end=az_strict_480 ? now_us() : 0;
             if (ra_n && emu_frames > 60)''')
-rep(p, "            uint32_t fence = 0;\\n            const bool fenced = emu.frame_fence(fence);", r'''            if(az_strict_480) {
+rep(p, "            uint32_t fence = 0;\n            const bool fenced = emu.frame_fence(fence);", r'''            if(az_strict_480) {
                 static thread_local unsigned n=0, slow=0;
                 static thread_local long long core_sum=0, present_sum=0, worst=0;
                 const long long end=now_us(), total=end-t_start;
@@ -1122,7 +1122,7 @@ rep(p, "            uint32_t fence = 0;\\n            const bool fenced = emu.fr
                 if(total>worst) worst=total;
                 if(total>16667) ++slow;
                 if(++n==300) {
-                    Log(LogLevel::Info,"[azeez-480p] 300 frames: guest %.3f ms, composition+services %.3f ms, worst %.3f ms, over-budget %u/300\\n",
+                    Log(LogLevel::Info,"[azeez-480p] 300 frames: guest %.3f ms, composition+services %.3f ms, worst %.3f ms, over-budget %u/300\n",
                         core_sum/300000.0,present_sum/300000.0,worst/1000.0,slow);
                     n=slow=0; core_sum=present_sum=worst=0;
                 }
