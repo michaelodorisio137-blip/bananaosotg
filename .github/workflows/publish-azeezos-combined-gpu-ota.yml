@@ -118,7 +118,7 @@ jobs:
           reuse gba mgba-gles-preview-rgds tools/mgba-gles-preview.py tools/mgba-polygon-trace.py .github/workflows/mgba-gles-preview.yml
           reuse nes NES-exterior-seam-RGDS tools/azeezos-2-expanded-source.py tools/azeezos-2-build-components.sh .github/workflows/azeezos-2-nes-seam.yml
           reuse virtualboy VBoyColor-RGDS tools/vboycolor-rgds.sh .github/workflows/vboycolor-rgds.yml
-          reuse ui AzeezOS-Component-Binaries- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml usb-sd2 apply.py ':(glob)rgds-*' our-apps assets
+          reuse ui AzeezOS-Component-Binaries- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml apply.py ':(glob)rgds-*' our-apps assets
           reuse gameman GameMan-AArch64 native-gb .github/workflows/azeezos-native-gb.yml
           reuse desktop AzeezOS-desktop-arm64 tools/desktop .github/workflows/azeezos-desktop-ota.yml
   gba:
@@ -286,7 +286,7 @@ jobs:
           run="${{ needs.plan.outputs.ui }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
           origin=$(cat ui-component/SOURCE-COMMIT)
           test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
-          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml usb-sd2 apply.py ':(glob)rgds-*' our-apps assets
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml apply.py ':(glob)rgds-*' our-apps assets
           (cd ui-component; sha256sum -c SHA256SUMS)
           readelf -h ui-component/usr/bin/banana-ui | grep -q AArch64
           readelf -h gba-component/mgba_gles_preview_libretro.so | grep -q AArch64
@@ -366,6 +366,24 @@ jobs:
           python3 tools/usb-boot-recovery.py rootfs
           sh -n rootfs/usr/libexec/banana/usb-sd2
           cmp usb-sd2 rootfs/usr/libexec/banana/usb-sd2
+          # Check the production SD selector with synthetic sysfs. Never touch host disks.
+          (
+            set -e
+            P=$(mktemp -d)
+            trap 'rm -rf "$P"' EXIT
+            mkdir -p "$P/mmcblk0/device" "$P/mmcblk1/device" "$P/mmcblk2/device"
+            echo MMC > "$P/mmcblk0/device/type"
+            echo 0 > "$P/mmcblk0/removable"
+            echo SD > "$P/mmcblk1/device/type"
+            echo SDIO > "$P/mmcblk2/device/type"
+            sed -n '/^# BEGIN SD DISCOVERY$/,/^# END SD DISCOVERY$/p' usb-sd2 > "$P/selector.sh"
+            . "$P/selector.sh"
+            test "$(internal_rom_sd mmcblk0 "$P")" = mmcblk1
+            ! internal_rom_sd mmcblk1 "$P"
+            ! internal_rom_sd unknown "$P"
+            rm -rf "$P/mmcblk1"
+            ! internal_rom_sd mmcblk0 "$P"
+          )
           cmp gba-component/mgba_gles_preview_libretro.so rootfs/usr/lib/libretro/mgba_gles_preview_libretro.so
           cmp nes-component/usr/lib/libretro/fceumm_libretro.so rootfs/usr/lib/libretro/fceumm_libretro.so
           sh -n rootfs/usr/libexec/banana/run-retroarch

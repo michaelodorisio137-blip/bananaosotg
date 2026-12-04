@@ -10,7 +10,39 @@ IDENT=/run/banana/sd2/disk-identity
 TUNED=/run/banana/sd2/tuned-identity
 ABSENT=/run/banana/sd2/absent-since
 
+# BEGIN SD DISCOVERY
+# Only expose a physical SD card when the running root is on internal MMC.
+# The explicit sysfs directory argument lets CI exercise the same logic without devices.
+internal_rom_sd() {
+    rootdisk=$1
+    sysdir=$2
+    case "$rootdisk" in mmcblk[0-9]|mmcblk[0-9][0-9]) ;; *) return 1;; esac
+    [ "$(cat "$sysdir/$rootdisk/device/type" 2>/dev/null)" = MMC ] || return 1
+    [ "$(cat "$sysdir/$rootdisk/removable" 2>/dev/null)" = 0 ] || return 1
+    for d in "$sysdir"/mmcblk[0-9] "$sysdir"/mmcblk[0-9][0-9]; do
+        [ -e "$d" ] || continue
+        n=${d##*/}
+        [ "$n" != "$rootdisk" ] || continue
+        [ "$(cat "$d/device/type" 2>/dev/null)" = SD ] || continue
+        printf '%s\n' "$n"
+        return 0
+    done
+    return 1
+}
+# END SD DISCOVERY
+running_internal_sd() {
+    rootid=$(awk '$5=="/" {n=$3} END {print n}' /proc/self/mountinfo)
+    [ -n "$rootid" ] || return 1
+    rootpath=$(readlink "/sys/dev/block/$rootid") || return 1
+    rootpart=${rootpath##*/}
+    rootparent=${rootpath%/*}; rootparent=${rootparent##*/}
+    case "$rootpart" in "$rootparent"p2|"$rootparent"p3) ;; *) return 1;; esac
+    [ "$(cat /run/banana/disk 2>/dev/null)" = "/dev/$rootparent" ] || return 1
+    internal_rom_sd "$rootparent" /sys/class/block
+}
 attached_disk() {
+    # On internal eMMC boot the built-in SD slot takes priority over USB.
+    running_internal_sd && return 0
     # Prefer the existing mounted USB disk when multiple devices are attached.
     mounted=$(current_mount)
     for d in /sys/class/block/sd[a-z] /sys/class/block/sd[a-z][a-z]; do
@@ -105,9 +137,9 @@ scan() {
         [ "$(cat "$S/ejected" 2>/dev/null)" != "$identity" ] || { rm -f "$S/roms"; return 0; }
         rm -f "$S/ejected"
     fi
-    tune_disk
+    case "$disk" in sd*) tune_disk;; esac
     if [ -n "$old" ]; then
-        case "$old" in /dev/"$disk"[0-9]*|/dev/"$disk")
+        case "$old" in /dev/"$disk"[0-9]*|/dev/"$disk"p[0-9]*|/dev/"$disk")
             if [ -b "$old" ] && [ "$(cat "$IDENT" 2>/dev/null)" = "$identity" ]; then
                 roms_pointer "${1:-}"
                 return 0
@@ -120,7 +152,12 @@ scan() {
             fi
             ;;
         esac
-        umount "$M" 2>/dev/null || umount -l "$M" 2>/dev/null
+        # Never detach a busy, still-present volume just to switch storage.
+        if [ -b "$old" ]; then
+            umount "$M" 2>/dev/null || return 1
+        else
+            umount "$M" 2>/dev/null || umount -l "$M" 2>/dev/null
+        fi
         rm -f "$S/roms" "$IDENT"
         [ -z "$(current_mount)" ] || return 1
     fi
@@ -128,10 +165,35 @@ scan() {
     : > "$S/busy"
     # Try existing partitions first, then an unpartitioned/superfloppy volume.
     # The base BananaOS kernel already includes USB_STORAGE, VFAT and EXFAT.
-    for volume in /dev/"$disk"[0-9]* /dev/"$disk"; do
+    # SD: prefer a volume with the existing roms directory, including p4 on an
+    # older system card. Probe read-only. No partitioning, fsck or formatting.
+    case "$disk" in
+        mmcblk*)
+            selected=; fallback=
+            for volume in /dev/"$disk"p[0-9]* /dev/"$disk"; do
+                [ -b "$volume" ] || continue
+                # Exclude any partition already mounted elsewhere.
+                v=${volume##*/}
+                vid=$(cat "/sys/class/block/$v/dev" 2>/dev/null)
+                [ -n "$vid" ] || continue
+                if awk -v id="$vid" '$3==id {f=1} END {exit !f}' /proc/self/mountinfo; then continue; fi
+                if mount -t exfat -o ro,noatime "$volume" "$M" 2>/dev/null ||
+                   mount -t vfat -o ro,noatime,utf8 "$volume" "$M" 2>/dev/null; then
+                    [ -n "$fallback" ] || fallback=$volume
+                    [ ! -d "$M/roms" ] || selected=$volume
+                    umount "$M" || return 1
+                    [ -z "$selected" ] || break
+                fi
+            done
+            volumes=${selected:-$fallback}
+            ;;
+        *) volumes=$(printf '%s\n' /dev/"$disk"[0-9]* /dev/"$disk");;
+    esac
+    for volume in $volumes; do
         [ -b "$volume" ] || continue
         if mount -t exfat -o rw,noatime,fmask=0000,dmask=0000 "$volume" "$M" 2>/dev/null ||
-           mount -t vfat -o rw,noatime,fmask=0000,dmask=0000,utf8 "$volume" "$M" 2>/dev/null; then
+           mount -t vfat -o rw,noatime,fmask=0000,dmask=0000,utf8 "$volume" "$M" 2>/dev/null ||
+           { case "$disk" in mmcblk*) mount -t exfat -o ro,noatime "$volume" "$M" 2>/dev/null || mount -t vfat -o ro,noatime,utf8 "$volume" "$M" 2>/dev/null;; *) false;; esac; }; then
             logger -t usb-sd2 "mounted $volume at $M"
             printf '%s\n' "$identity" > "$IDENT"
             rm -f "$S/mount-retry"
@@ -142,7 +204,7 @@ scan() {
     done
     # Enumeration and partition discovery are asynchronous; the watcher retries.
     if [ ! -e "$S/mount-retry" ]; then
-        logger -t usb-sd2 "USB device detected; waiting for a readable FAT32/exFAT volume"
+        logger -t usb-sd2 "Removable device detected; waiting for a readable FAT32/exFAT volume"
         : > "$S/mount-retry"
     fi
     rm -f "$S/roms" "$S/busy"
@@ -153,15 +215,15 @@ eject() {
     mkdir -p "$M" "$S"
     exec 9>"$LOCK"
     flock 9 || return 1
-    [ -n "$(current_mount)" ] || { echo 'No USB drive is mounted'; return 1; }
+    [ -n "$(current_mount)" ] || { echo 'No removable drive is mounted'; return 1; }
     sync
     if umount "$M"; then
         rm -f "$S/roms"
         cat "$IDENT" > "$S/ejected" 2>/dev/null || :
         rm -f "$IDENT"
-        echo 'USB drive ejected. Remove it before inserting another.'
+        echo 'Removable drive ejected. Remove it before inserting another.'
     else
-        echo 'USB drive is busy; close Files or stop your game and retry.' >&2
+        echo 'Removable drive is busy; close Files or stop your game and retry.' >&2
         return 1
     fi
 }
