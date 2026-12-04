@@ -1150,3 +1150,16 @@ for y in range(240):
     after[pitch:pitch+640]=bb
     assert after==before
 print("PASS: 480p staged rows preserve center, exterior, and scanout pitch padding")
+
+# Isolated Mali GPU bring-up; normal gameplay still uses the proven renderer.
+import shutil, subprocess, tempfile
+probe=Path(__file__).with_name("azeez-ds-gpu-probe.h")
+shutil.copyfile(probe,root/"bananads/src/azeez-ds-gpu-probe.h")
+rep("bananads/src/main.cpp",'#include "frontend.h"','#include "frontend.h"\n#include "azeez-ds-gpu-probe.h"')
+rep("bananads/src/main.cpp","int main(int argc, char** argv) {","int main(int argc, char** argv) {\n    if(argc==2 && !strcmp(argv[1],\"--azeez-gpu-test\")) return azgpu::run();")
+# Host compile catches C++ API/type mistakes even before the cross build.
+with tempfile.TemporaryDirectory() as tmp:
+    p=Path(tmp)/"probe.cpp"
+    p.write_text('#include "azeez-ds-gpu-probe.h"\nint main(){return azgpu::run();}\n')
+    subprocess.run(["c++","-std=c++17","-Wall","-Wextra","-Werror","-I",str(probe.parent),str(p),"-ldl","-o",str(Path(tmp)/"probe")],check=True)
+print("PASS: isolated DS GLES compute probe host compilation")

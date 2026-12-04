@@ -48,6 +48,7 @@ rep("ui/src/settings.cpp",'{ "genesis_plus_gx", "Genesis Plus GX" },','{ "genesi
 rep("ui/src/settings.cpp",'{ "bsnes", "bsnes" },','{ "bsnes", "bsnes" }, { "bsnes_hd_beta", "bsnes HD Mode 7" },')
 pkg=root/"buildroot/package/bananads"
 shutil.copyfile(Path(__file__).with_name("azeezos-2-ds-expanded.py"),pkg/"azeezos-2-ds-expanded.py")
+shutil.copyfile(Path(__file__).with_name("azeez-ds-gpu-probe.h"),pkg/"azeez-ds-gpu-probe.h")
 rep("buildroot/package/bananads/bananads.mk","BANANADS_POST_PATCH_HOOKS += BANANADS_MELONDS_PATCH",
     """BANANADS_POST_PATCH_HOOKS += BANANADS_MELONDS_PATCH
 define BANANADS_AZEEZ_EXPANDED

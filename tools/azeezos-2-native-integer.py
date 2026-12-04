@@ -164,6 +164,14 @@ replace(bd,'cd $D\nexec /usr/bin/bananads "$ROM"',
 unset BANANADS_RENDER_SCALE BANANADS_RENDER_EXPANDED_SCALE BANANADS_RENDER_RENDERER BANANADS_RENDER_2D
 export AZEEZ_EXPANDED_VIEWPORT=1 AZEEZ_DS_WIDE3D=1 BANANADS_KMS_SHADER=none
 export MELONDS_GEOMREJECT=0 BANANADS_RENDER_GEOM_REJECT=off
+# Explicit SMB trigger: create banana/gpu-test.request, start a DS game.
+# Separate bounded process; no GPU context, state or settings leak into gameplay.
+if [ -f /data/banana/gpu-test.request ] && command -v timeout >/dev/null 2>&1; then
+    mkdir -p /data/banana/logs
+    rm -f /data/banana/gpu-test.request
+    timeout 20 /usr/bin/bananads --azeez-gpu-test > /data/banana/logs/ds-gpu-test.txt 2>&1
+    printf 'exit=%s\\n' "$?" >> /data/banana/logs/ds-gpu-test.txt
+fi
 cd $D
 exec /usr/bin/bananads "$ROM"''')
 p=root/"etc/banana/settings.conf"
