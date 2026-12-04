@@ -1,0 +1,188 @@
+#!/bin/sh
+# Install the exact running RG DS system to internal eMMC only.
+# No positional disk argument; never write to SD or USB.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+R=/run/banana
+S=$R/update-status
+W=/run/azeez-emmc-install
+status() { printf '%s\n' "$*" > "$S.new" && mv -f "$S.new" "$S"; }
+fail() { status "failed: $*"; exit 1; }
+[ "$#" = 1 ] && [ "$1" = install ] || exit 2
+mkdir -p "$R"
+exec 7>"$R/update-apply.lock"
+flock -n 7 || fail "Another update is running"
+mkdir -p "$W/boot" "$W/data"
+cleanup() {
+    rc=$?
+    trap - EXIT
+    umount "$W/data" 2>/dev/null || :
+    umount "$W/boot" 2>/dev/null || :
+    rm -f "$W/loader"
+    if [ "$(cat "$R/awake.pid" 2>/dev/null || :)" = "$$" ]; then rm -f "$R/awake.pid"; fi
+    if [ "$rc" -ne 0 ]; then
+        case "$(cat "$S" 2>/dev/null || :)" in failed:*) ;; *) status "failed: Internal installation stopped; SD and USB unchanged";; esac
+    fi
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+status checking
+[ "$(id -u)" = 0 ] || fail "Root required"
+model=$(tr -d '\000' </proc/device-tree/model)
+case "$model" in *"RG DS Plus"*) fail "RG DS Plus not supported";; *"RG DS"*) ;; *) fail "Wrong hardware";; esac
+for cmd in sfdisk partx dd sha256sum cmp mount umount gzip mkfs.exfat cp sync awk grep readlink; do
+    command -v "$cmd" >/dev/null || fail "Missing $cmd"
+done
+# Resolve the actual mounted root, not the guessed MMC index.
+dev_of_mount() {
+    id=$(awk -v m="$1" '$5==m {n=$3} END {print n}' /proc/self/mountinfo)
+    [ -n "$id" ] || return 1
+    p=$(readlink "/sys/dev/block/$id") || return 1
+    basename "$p"
+}
+srcpart=$(dev_of_mount /) || fail "Cannot identify running root"
+src=$(cat "$R/disk")
+sn=$(basename "$src")
+case "$sn" in mmcblk[0-9]|mmcblk[0-9][0-9]) ;; *) fail "Running disk is not MMC";; esac
+[ "$src" = "/dev/$sn" ] || fail "Unexpected source path"
+[ "$(cat "/sys/class/block/$sn/device/type")" = SD ] || fail "Already internal or not running from SD"
+case "$srcpart" in "$sn"p2) slot=a;; "$sn"p3) slot=b;; *) fail "Root is not the source A/B slot";; esac
+[ "$(dev_of_mount /boot)" = "$sn"p1 ] || fail "Boot partition is not on the running SD"
+[ "$(dev_of_mount /data)" = "$sn"p4 ] || fail "Running SD data not mounted"
+[ "$(cat "/sys/class/block/$sn"p1/size)" = 131072 ] || fail "Unexpected SD boot size"
+[ "$(cat "/sys/class/block/$srcpart/size")" = 524288 ] || fail "Unexpected system slot size"
+dtb=rk3568-anbernic-rg-ds.dtb
+[ -s "/boot/$slot/Image" ] && [ -s "/boot/$slot/$dtb" ] || fail "Running kernel or board DTB missing"
+target=
+for d in /sys/class/block/mmcblk*; do
+    [ -f "$d/device/type" ] || continue
+    name=$(basename "$d")
+    case "$name" in mmcblk[0-9]|mmcblk[0-9][0-9]) ;; *) continue;; esac
+    [ "$(cat "$d/device/type")" = MMC ] || continue
+    [ "$(cat "$d/removable")" = 0 ] || continue
+    [ -z "$target" ] || fail "Multiple internal MMC candidates"
+    target=$name
+done
+[ -n "$target" ] && [ "$target" != "$sn" ] || fail "No distinct internal MMC"
+T=/dev/$target
+[ -b "$T" ] || fail "Internal block device missing"
+sys=/sys/class/block/$target
+sectors=$(cat "$sys/size")
+[ "$sectors" -ge 40000000 ] && [ "$sectors" -le 80000000 ] || fail "Unexpected internal capacity"
+[ "$(cat "$sys/queue/logical_block_size")" = 512 ] || fail "Unsupported sector size"
+[ "$(cat "$sys/ro")" = 0 ] || fail "Internal MMC is read-only"
+# Check every internal child by kernel major:minor, including aliases and bind mounts.
+for p in "$sys" /sys/class/block/"$target"p*; do
+    [ -r "$p/dev" ] || continue
+    id=$(cat "$p/dev")
+    if awk -v id="$id" '$3==id {f=1} END {exit !f}' /proc/self/mountinfo; then fail "Internal storage is mounted"; fi
+    for h in "$p"/holders/*; do [ ! -e "$h" ] || fail "Internal storage is in use"; done
+    n=$(basename "$p")
+    if grep -q "^/dev/$n " /proc/swaps; then fail "Internal storage is swap"; fi
+done
+# Refuse to begin on a low battery, even when connected to power.
+battery=
+for b in /sys/class/power_supply/*; do
+    [ "$(cat "$b/type" 2>/dev/null || :)" = Battery ] || continue
+    [ -r "$b/capacity" ] && battery=$(cat "$b/capacity")
+done
+case "$battery" in ''|*[!0-9]*) fail "Cannot read battery level";; esac
+[ "$battery" -ge 50 ] || fail "Charge battery above 50 percent first"
+old=$(cat "$R/awake.pid" 2>/dev/null || :)
+if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then fail "Another long operation is running"; fi
+echo $$ > "$R/awake.pid"
+share=/usr/share/banana/emmc
+(cd "$share"; sha256sum -c loader.sha256) || fail "Bootloader checksum failed"
+gzip -dc "$share/loader.bin.gz" > "$W/loader"
+[ "$(wc -c < "$W/loader")" = 16744448 ] || fail "Unexpected bootloader extent"
+sourcehash=$(sha256sum "/dev/$srcpart" | awk '{print $1}')
+boothash=$(sha256sum "$src"p1 | awk '{print $1}')
+[ -n "$sourcehash" ] && [ -n "$boothash" ] || fail "Could not read source system"
+# Everything before this point is read-only with respect to all physical disks.
+# From here on every destructive operation has a fixed destination on verified MMC.
+status 'writing 2%'
+dd if=/dev/zero of="$T" bs=1M count=16 conv=fsync
+sfdisk --wipe always --wipe-partitions always "$T" <<'EOF'
+label: gpt
+unit: sectors
+
+start=32768, size=131072, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="azeez-emmc-boot"
+start=163840, size=524288, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="azeez-emmc-root-a"
+start=688128, size=524288, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="azeez-emmc-root-b"
+start=1212416, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="azeez-emmc-data"
+EOF
+sfdisk --part-attrs "$T" 1 LegacyBIOSBootable
+partx -u "$T" || :
+i=0
+while [ ! -b "$T"p4 ] && [ "$i" -lt 20 ]; do sleep 1; i=$((i+1)); done
+checkpart() {
+    p="$sys/$target"p"$1"
+    [ -b "$T"p"$1" ] && [ -r "$p/start" ] && [ "$(cat "$p/start")" = "$2" ] || fail "Internal partition geometry mismatch"
+    [ "$3" = any ] || [ "$(cat "$p/size")" = "$3" ] || fail "Internal partition size mismatch"
+    grep -Fx "PARTNAME=$4" "$p/uevent" >/dev/null || fail "Internal partition label mismatch"
+}
+checkpart 1 32768 131072 azeez-emmc-boot
+checkpart 2 163840 524288 azeez-emmc-root-a
+checkpart 3 688128 524288 azeez-emmc-root-b
+checkpart 4 1212416 any azeez-emmc-data
+status 'writing 8%'
+dd if="$src"p1 of="$T"p1 bs=1M count=64 conv=fsync
+[ "$(sha256sum "$T"p1 | awk '{print $1}')" = "$boothash" ] || fail "Boot partition copy mismatch"
+mount -t vfat -o rw,noatime "$T"p1 "$W/boot"
+# Both internal slots use the exact kernel from the currently running system.
+rm -rf "$W/boot/a" "$W/boot/b"
+mkdir -p "$W/boot/a" "$W/boot/b" "$W/boot/extlinux"
+for a in a b; do
+    cp "/boot/$slot/Image" "$W/boot/$a/Image"
+    cp "/boot/$slot/$dtb" "$W/boot/$a/$dtb"
+    cmp "/boot/$slot/Image" "$W/boot/$a/Image"
+    cmp "/boot/$slot/$dtb" "$W/boot/$a/$dtb"
+done
+{
+    printf 'DEFAULT a\nTIMEOUT 0\nPROMPT 0\n'
+    for a in a b; do
+        printf 'LABEL %s\n  LINUX /%s/Image\n  FDT /%s/%s\n' "$a" "$a" "$a" "$dtb"
+        printf '  APPEND root=PARTLABEL=azeez-emmc-root-%s rootfstype=squashfs ro rootwait quiet loglevel=3 console=ttyS2,1500000 init=/sbin/init rcupdate.rcu_expedited=1 cpufreq.default_governor=performance driver_async_probe=Goodix-TS\n' "$a"
+    done
+} > "$W/boot/extlinux/extlinux.conf"
+sync
+umount "$W/boot"
+status 'writing 25%'
+dd if="/dev/$srcpart" of="$T"p2 bs=1M count=256 conv=fsync
+status 'writing 50%'
+dd if="/dev/$srcpart" of="$T"p3 bs=1M count=256 conv=fsync
+status verifying
+sync
+echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || :
+[ "$(sha256sum "$T"p2 | awk '{print $1}')" = "$sourcehash" ] || fail "Internal root A checksum mismatch"
+[ "$(sha256sum "$T"p3 | awk '{print $1}')" = "$sourcehash" ] || fail "Internal root B checksum mismatch"
+status 'writing 75%'
+mkfs.exfat -L AZEMMCDATA "$T"p4
+mount -t exfat -o rw,noatime "$T"p4 "$W/data"
+mkdir -p "$W/data/banana" "$W/data/roms" "$W/data/saves" "$W/data/states" "$W/data/bios"
+# Migrate only settings and user saves/BIOS from the running OS card; not ROMs or USB.
+for f in /data/banana/*.conf /data/banana/machine-id; do
+    [ ! -f "$f" ] || cp "$f" "$W/data/banana/"
+done
+for sub in saves states bios; do
+    [ ! -d "/data/$sub" ] || cp -R "/data/$sub/." "$W/data/$sub/"
+done
+sync
+umount "$W/data"
+# Read back the final boot configuration before installing the loader.
+mount -t vfat -o ro,noatime "$T"p1 "$W/boot"
+for a in a b; do
+    grep -q "root=PARTLABEL=azeez-emmc-root-$a " "$W/boot/extlinux/extlinux.conf" || fail "Internal boot config missing"
+    cmp "/boot/$slot/Image" "$W/boot/$a/Image"
+    cmp "/boot/$slot/$dtb" "$W/boot/$a/$dtb"
+done
+umount "$W/boot"
+status 'writing 95%'
+# Last write: previously CI-built RG DS internal-only U-Boot, starting at sector 64.
+dd if="$W/loader" of="$T" bs=512 seek=64 conv=notrunc,fsync
+sync
+echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || :
+[ "$(dd if="$T" bs=512 skip=64 count=32704 2>/dev/null | sha256sum | awk '{print $1}')" = "$(sha256sum "$W/loader" | awk '{print $1}')" ] || fail "Bootloader readback mismatch"
+status 'done internal eMMC'
