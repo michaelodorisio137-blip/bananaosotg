@@ -373,7 +373,7 @@ jobs:
             LOOP=
             trap 'if [ -n "$LOOP" ]; then sudo losetup -d "$LOOP"; fi; rm -rf "$P"' EXIT
             truncate -s 1G "$P/disk.img"
-            LOOP=$(sudo losetup --find --show "$P/disk.img")
+            LOOP=$(sudo losetup --find --show --partscan "$P/disk.img")
             case "$LOOP" in /dev/loop[0-9]*) ;; *) exit 1;; esac
             printf '%s\n' 'set -eu' 'T=$1; target=${T##*/}; sys=/sys/class/block/$target' 'fail() { echo "$*" >&2; exit 1; }' > "$P/test.sh"
             sed -n '/^# BEGIN GPT VALIDATION/,/^# END GPT VALIDATION/p' tools/azeez-emmc-install >> "$P/test.sh"
