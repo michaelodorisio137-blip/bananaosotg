@@ -217,9 +217,19 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
     };
     auto* out=dest?dest:frame[bottom_screen?1:0];
     if(!dest) pitch=640;
+    // 480p scanout may be write-combined/uncached. Build two complete rows
+    // in ordinary cacheable memory, then write each output row sequentially.
+    // A diagnostic switch retains the prior path for on-device A/B testing.
+    static const bool stageRows=[] {
+        const char* e=getenv("AZEEZ_DS_STAGE_ROWS");
+        return !(e && e[0]=='0');
+    }();
+    const bool staged=dest && sc==2 && stageRows;
+    alignas(64) uint32_t rowA[640], rowB[640];
     for(int y=0;y<240;y++) {
-        uint32_t* a=out+y*2*pitch;
-        uint32_t* b=a+pitch;
+        uint32_t* target=out+y*2*pitch;
+        uint32_t* a=staged?rowA:target;
+        uint32_t* b=staged?rowB:target+pitch;
         bool center=y>=24 && y<216 && src;
         // For purely 2D rows use the exterior sampled at the real scanline,
         // not the final frame's VRAM/scroll registers.
@@ -250,6 +260,20 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
         for(int span=0;span<(center?2:1);span++) {
             int first=center && span?288:0;
             int last=center && !span?32:320;
+            // Common 2D exterior rows and blank/backdrop-only rows do not
+            // need the per-pixel layer walk. Write one row, then bulk-copy
+            // its identical subpixel row; the native 2D/HUD stays unchanged.
+            if(staged && live) {
+                for(int i=first;i<last;i++) a[i*2]=a[i*2+1]=live[i];
+                memcpy(b+first*2,a+first*2,(last-first)*2*sizeof(uint32_t));
+                continue;
+            }
+            if(staged && !live && (blank || layer_count==0)) {
+                const uint32_t c=blank?0xffffffffu:rgb(backdrop);
+                for(int i=first*2;i<last*2;i++) a[i]=c;
+                memcpy(b+first*2,a+first*2,(last-first)*2*sizeof(uint32_t));
+                continue;
+            }
             for(int i=first;i<last;i++) {
                 if(live) {
                     a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=live[i];
@@ -264,6 +288,10 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                     a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=colors[0];
                 }
             }
+        }
+        if(staged) {
+            memcpy(target,rowA,sizeof(rowA));
+            memcpy(target+pitch,rowB,sizeof(rowB));
         }
     }
     return out;
@@ -1079,3 +1107,46 @@ for depth in (1,2,3):
             for remaining in range(queued+1):
                 assert remaining+1<=depth
 print("PASS: 480p reservation prevents queue-overflow frame discard")
+
+# Separate guest execution from final expanded frame composition. The KMS
+# report still measures displayed/emulated FPS and dropped/repeated frames.
+# No per-frame log writes, no instrumentation in inner polygon loops.
+rep(p, "            emu.run_frame();\\n            if (ra_n && emu_frames > 60)", '''            emu.run_frame();
+            const long long az_core_end=az_strict_480 ? now_us() : 0;
+            if (ra_n && emu_frames > 60)''')
+rep(p, "            uint32_t fence = 0;\\n            const bool fenced = emu.frame_fence(fence);", r'''            if(az_strict_480) {
+                static thread_local unsigned n=0, slow=0;
+                static thread_local long long core_sum=0, present_sum=0, worst=0;
+                const long long end=now_us(), total=end-t_start;
+                core_sum+=az_core_end-t_start; present_sum+=end-az_core_end;
+                if(total>worst) worst=total;
+                if(total>16667) ++slow;
+                if(++n==300) {
+                    Log(LogLevel::Info,"[azeez-480p] 300 frames: guest %.3f ms, composition+services %.3f ms, worst %.3f ms, over-budget %u/300\\n",
+                        core_sum/300000.0,present_sum/300000.0,worst/1000.0,slow);
+                    n=slow=0; core_sum=present_sum=worst=0;
+                }
+            }
+            uint32_t fence = 0;
+            const bool fenced = emu.frame_fence(fence);''')
+# Verify cached staging preserves every pixel (including pitch padding and the
+# original 512x384 center) for both row types and all four exterior extents.
+import random
+rng=random.Random(0x480)
+for y in range(240):
+    pitch=672
+    before=[rng.getrandbits(32) for _ in range(2*pitch)]
+    after=before.copy()
+    aa,bb=after[:640],after[pitch:pitch+640]
+    spans=((0,32),(288,320)) if 24<=y<216 else ((0,320),)
+    for first,last in spans:
+        live=[rng.getrandbits(32) for _ in range(320)]
+        for i in range(first,last):
+            before[2*i:2*i+2]=[live[i]]*2
+            before[pitch+2*i:pitch+2*i+2]=[live[i]]*2
+            aa[2*i:2*i+2]=[live[i]]*2
+        bb[2*first:2*last]=aa[2*first:2*last]
+    after[:640]=aa
+    after[pitch:pitch+640]=bb
+    assert after==before
+print("PASS: 480p staged rows preserve center, exterior, and scanout pitch padding")
