@@ -1,0 +1,70 @@
+name: AzeezOS 3 internal eMMC candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [azeezos-3-emmc]
+    paths: ['tools/emmc-*', 'tools/EMMC-README.md', '.github/workflows/azeezos-emmc-candidate.yml']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: JorreFog/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - name: Install build and image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools gdisk dosfstools mtools
+      - name: Configure internal MMC boot target
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('BananaLinux/buildroot/board/rgds/uboot-patches/002-boot-order.patch')
+          s=p.read_text()
+          a='u-boot,spl-boot-order = &sdmmc0, &sdhci;'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,'u-boot,spl-boot-order = &sdhci;'))
+          p.with_name('003-emmc-only-target.patch').write_text('\n'.join([
+              'diff --git a/include/configs/quartz64_rk3566.h b/include/configs/quartz64_rk3566.h',
+              '--- a/include/configs/quartz64_rk3566.h',
+              '+++ b/include/configs/quartz64_rk3566.h',
+              '@@ -6,3 +6,4 @@',
+              ' #define ROCKCHIP_DEVICE_SETTINGS',
+              '+#define BOOT_TARGETS "mmc1"',
+              ' ',
+              ' #include <configs/rk3568_common.h>',
+              '']))
+          PY
+          make -C BananaLinux uboot-rgds
+          test -s BananaLinux/output/rgds/images/u-boot-rockchip.bin
+      - name: Fetch verified successful AzeezOS OTA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p baseline
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/47225442465 --jq '.conclusion + " " + .head_sha' | grep -Fx 'success d6047ba17959a2e0b09739d21cb8627eeaa4312b'
+          gh release download v3.0.0-dev.47225442465 --repo "$GITHUB_REPOSITORY" --pattern '*.update.tar' --pattern SHA256SUMS-rgds.txt --dir baseline
+          cd baseline
+          grep 'banana-rgds-3.0.0-dev.47225442465.update.tar$' SHA256SUMS-rgds.txt | sha256sum -c -
+      - name: Assemble internal image without accessing any disks
+        run: |
+          python3 -m py_compile tools/emmc-rootfs.py
+          bash -n tools/emmc-pack.sh
+          bash tools/emmc-pack.sh baseline/*.update.tar BananaLinux/output/rgds/images/u-boot-rockchip.bin emmc-output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS3-RGDS-eMMC-EXPERIMENTAL
+          path: emmc-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
