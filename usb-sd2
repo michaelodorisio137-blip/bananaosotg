@@ -31,14 +31,35 @@ internal_rom_sd() {
 }
 # END SD DISCOVERY
 running_internal_sd() {
-    rootid=$(awk '$5=="/" {n=$3} END {print n}' /proc/self/mountinfo)
-    [ -n "$rootid" ] || return 1
-    rootpath=$(readlink "/sys/dev/block/$rootid") || return 1
-    rootpart=${rootpath##*/}
-    rootparent=${rootpath%/*}; rootparent=${rootparent##*/}
-    case "$rootpart" in "$rootparent"p2|"$rootparent"p3) ;; *) return 1;; esac
-    [ "$(cat /run/banana/disk 2>/dev/null)" = "/dev/$rootparent" ] || return 1
+    # rcS already resolved the real system disk from the kernel root mount.
+    # Check the internal root label and actual data mount independently.
+    grep -Eq '(^| )root=PARTLABEL=azeez-emmc-root-[ab]( |$)' /proc/cmdline || return 1
+    rootdev=$(cat /run/banana/disk 2>/dev/null)
+    case "$rootdev" in /dev/mmcblk[0-9]|/dev/mmcblk[0-9][0-9]) ;; *) return 1;; esac
+    rootparent=${rootdev##*/}
+    awk -v dev="${rootdev}p4" '$1==dev && $2=="/data" {f=1} END {exit !f}' /proc/mounts || return 1
     internal_rom_sd "$rootparent" /sys/class/block
+}
+# Persist only changed diagnostic results, not a continuous polling log.
+storage_report() {
+    [ -d /data/banana/logs ] || mkdir -p /data/banana/logs 2>/dev/null || return 0
+    report=/data/banana/logs/sd-storage.txt
+    {
+        printf 'AzeezOS version: '; cat /etc/banana/version 2>/dev/null
+        printf 'Result: %s\n' "$1"
+        printf 'Boot disk: '; cat /run/banana/disk 2>/dev/null
+        printf 'Boot slot: '; cat /run/banana/slot 2>/dev/null
+        cat /proc/cmdline
+        for node in /sys/class/block/mmcblk[0-9] /sys/class/block/mmcblk[0-9][0-9]; do
+            [ -e "$node" ] || continue
+            printf '%s type=%s removable=%s sectors=%s\n' "${node##*/}" "$(cat "$node/device/type" 2>/dev/null)" "$(cat "$node/removable" 2>/dev/null)" "$(cat "$node/size" 2>/dev/null)"
+        done
+        cat /proc/partitions
+        awk '$2=="/" || $2=="/data" || $2=="/boot" || $2=="/run/sd2"' /proc/mounts
+        if [ -s "$S/mount-errors" ]; then cat "$S/mount-errors"; fi
+    } > "$S/report.new" 2>/dev/null || return 0
+    if ! cmp -s "$S/report.new" "$report"; then cp "$S/report.new" "$report.new" && mv -f "$report.new" "$report"; fi
+    rm -f "$S/report.new"
 }
 attached_disk() {
     # On internal eMMC boot the built-in SD slot takes priority over USB.
@@ -128,7 +149,8 @@ scan() {
             [ $((now-absent)) -ge 5 ] || return 1
             umount "$M" 2>/dev/null || umount -l "$M" 2>/dev/null
         fi
-        rm -f "$S/ejected" "$S/roms" "$IDENT" "$TUNED" "$ABSENT" "$S/mount-retry"
+        rm -f "$S/ejected" "$S/roms" "$IDENT" "$TUNED" "$ABSENT" "$S/mount-retry" "$S/mount-errors"
+        storage_report "No eligible removable disk found"
         return 0
     fi
     rm -f "$ABSENT"
@@ -163,42 +185,45 @@ scan() {
     fi
 
     : > "$S/busy"
-    # Try existing partitions first, then an unpartitioned/superfloppy volume.
-    # The base BananaOS kernel already includes USB_STORAGE, VFAT and EXFAT.
-    # SD: prefer a volume with the existing roms directory, including p4 on an
-    # older system card. Probe read-only. No partitioning, fsck or formatting.
+    # Mount actual data partitions directly. On a multiboot SD, p4 is the
+    # data volume; on the reported 1 TB single-partition SD, p1 is the volume.
+    # Never format, repair, or probe any partition on the internal disk.
+    : > "$S/mount-errors"
     case "$disk" in
         mmcblk*)
-            selected=; fallback=
-            for volume in /dev/"$disk"p[0-9]* /dev/"$disk"; do
-                [ -b "$volume" ] || continue
-                # Exclude any partition already mounted elsewhere.
-                v=${volume##*/}
-                vid=$(cat "/sys/class/block/$v/dev" 2>/dev/null)
-                [ -n "$vid" ] || continue
-                if awk -v id="$vid" '$3==id {f=1} END {exit !f}' /proc/self/mountinfo; then continue; fi
-                if mount -t exfat -o ro,noatime "$volume" "$M" 2>/dev/null ||
-                   mount -t vfat -o ro,noatime,utf8 "$volume" "$M" 2>/dev/null; then
-                    [ -n "$fallback" ] || fallback=$volume
-                    [ ! -d "$M/roms" ] || selected=$volume
-                    umount "$M" || return 1
-                    [ -z "$selected" ] || break
-                fi
+            volumes=
+            if [ -b "/dev/${disk}p4" ] && [ "$(cat "/sys/class/block/${disk}p4/uevent" 2>/dev/null | grep -c '^PARTNAME=banana-data$')" = 1 ]; then
+                volumes="/dev/${disk}p4"
+            fi
+            volumes="$volumes /dev/${disk}p1"
+            for volume in /dev/"$disk"p[0-9]*; do
+                case " $volumes " in *" $volume "*) ;; *) volumes="$volumes $volume";; esac
             done
-            volumes=${selected:-$fallback}
+            volumes="$volumes /dev/$disk"
             ;;
         *) volumes=$(printf '%s\n' /dev/"$disk"[0-9]* /dev/"$disk");;
     esac
     for volume in $volumes; do
         [ -b "$volume" ] || continue
-        if mount -t exfat -o rw,noatime,fmask=0000,dmask=0000 "$volume" "$M" 2>/dev/null ||
-           mount -t vfat -o rw,noatime,fmask=0000,dmask=0000,utf8 "$volume" "$M" 2>/dev/null ||
-           { case "$disk" in mmcblk*) mount -t exfat -o ro,noatime "$volume" "$M" 2>/dev/null || mount -t vfat -o ro,noatime,utf8 "$volume" "$M" 2>/dev/null;; *) false;; esac; }; then
+        v=${volume##*/}
+        vid=$(cat "/sys/class/block/$v/dev" 2>/dev/null)
+        [ -n "$vid" ] || continue
+        if awk -v id="$vid" '$3==id {f=1} END {exit !f}' /proc/self/mountinfo; then
+            echo "$volume already mounted elsewhere" >> "$S/mount-errors"
+            continue
+        fi
+        printf '\nVolume: %s\n' "$volume" >> "$S/mount-errors"
+        if command -v blkid >/dev/null 2>&1; then blkid "$volume" >> "$S/mount-errors" 2>&1 || :; fi
+        if mount -t exfat -o rw,noatime,uid=0,gid=0,fmask=0000,dmask=0000,iocharset=utf8,errors=remount-ro "$volume" "$M" >> "$S/mount-errors" 2>&1 ||
+           mount -t vfat -o rw,noatime,fmask=0000,dmask=0000,utf8 "$volume" "$M" >> "$S/mount-errors" 2>&1 ||
+           mount -t exfat -o ro,noatime "$volume" "$M" >> "$S/mount-errors" 2>&1 ||
+           mount -t vfat -o ro,noatime "$volume" "$M" >> "$S/mount-errors" 2>&1; then
             logger -t usb-sd2 "mounted $volume at $M"
             printf '%s\n' "$identity" > "$IDENT"
             rm -f "$S/mount-retry"
             roms_pointer force
             rm -f "$S/busy"
+            storage_report "Mounted $volume"
             return 0
         fi
     done
@@ -208,6 +233,7 @@ scan() {
         : > "$S/mount-retry"
     fi
     rm -f "$S/roms" "$S/busy"
+    storage_report "Detected $disk but no supported volume mounted"
     return 1
 }
 
