@@ -9,7 +9,8 @@ S=$R/update-status
 W=/run/azeez-emmc-install
 status() { printf '%s\n' "$*" > "$S.new" && mv -f "$S.new" "$S"; }
 fail() { status "failed: $*"; exit 1; }
-[ "$#" = 1 ] && [ "$1" = install ] || exit 2
+[ "$#" = 1 ] || exit 2
+case "$1" in install|repair) mode=$1;; *) exit 2;; esac
 mkdir -p "$R"
 exec 7>"$R/update-apply.lock"
 flock -n 7 || fail "Another update is running"
@@ -32,7 +33,7 @@ status checking
 [ "$(id -u)" = 0 ] || fail "Root required"
 model=$(tr -d '\000' </proc/device-tree/model)
 case "$model" in *"RG DS Plus"*) fail "RG DS Plus not supported";; *"RG DS"*) ;; *) fail "Wrong hardware";; esac
-for cmd in sfdisk blockdev dd sha256sum cmp mount umount gzip mkfs.exfat cp sync awk grep readlink sed; do
+for cmd in sfdisk blockdev dd sha256sum cmp mount umount gzip mkfs.exfat cp sync awk grep readlink sed od; do
     command -v "$cmd" >/dev/null || fail "Missing $cmd"
 done
 # Resolve the actual mounted root, not the guessed MMC index.
@@ -97,6 +98,41 @@ share=/usr/share/banana/emmc
 (cd "$share"; sha256sum -c loader.sha256) || fail "Bootloader checksum failed"
 gzip -dc "$share/loader.bin.gz" > "$W/loader"
 [ "$(wc -c < "$W/loader")" = 16744448 ] || fail "Unexpected bootloader extent"
+write_loader() {
+    status 'writing 95%'
+    # Last write: native RG DS internal-only U-Boot, starting at sector 64.
+    dd if="$W/loader" of="$T" bs=512 seek=64 conv=notrunc,fsync
+    sync
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || :
+    [ "$(dd if="$T" bs=512 skip=64 count=32704 2>/dev/null | sha256sum | awk '{print $1}')" = "$(sha256sum "$W/loader" | awk '{print $1}')" ] || fail "Bootloader readback mismatch"
+    status 'done internal eMMC'
+}
+if [ "$mode" = repair ]; then
+    # Repair must never repartition, format or modify a filesystem.
+    check_existing() {
+        p="$sys/$target"p"$1"
+        [ -b "$T"p"$1" ] && [ -r "$p/start" ] && [ "$(cat "$p/start")" = "$2" ] || fail "Existing internal p$1 geometry mismatch"
+        [ "$3" = any ] || [ "$(cat "$p/size")" = "$3" ] || fail "Existing internal p$1 size mismatch"
+        [ "$(sfdisk --part-label "$T" "$1")" = "$4" ] || fail "Existing internal p$1 GPT label mismatch"
+        grep -Fx "PARTNAME=$4" "$p/uevent" >/dev/null || fail "Existing internal p$1 kernel label mismatch"
+    }
+    check_existing 1 32768 131072 azeez-emmc-boot
+    check_existing 2 163840 524288 azeez-emmc-root-a
+    check_existing 3 688128 524288 azeez-emmc-root-b
+    check_existing 4 1212416 any azeez-emmc-data
+    for n in 2 3; do
+        [ "$(od -An -tx1 -N4 "$T"p"$n" | tr -d ' \n')" = 68737173 ] || fail "Existing internal system p$n is not squashfs"
+    done
+    mount -t vfat -o ro,noatime "$T"p1 "$W/boot" || fail "Existing internal boot partition unreadable"
+    for a in a b; do
+        [ -s "$W/boot/$a/Image" ] && [ -s "$W/boot/$a/$dtb" ] || fail "Existing internal kernel or DTB missing"
+        grep -q "root=PARTLABEL=azeez-emmc-root-$a " "$W/boot/extlinux/extlinux.conf" || fail "Existing internal boot config missing"
+    done
+    umount "$W/boot" || fail "Cannot unmount internal boot partition"
+    # Only the reserved area from 32 KiB to 16 MiB is modified.
+    write_loader
+    exit 0
+fi
 sourcehash=$(sha256sum "/dev/$srcpart" | awk '{print $1}')
 boothash=$(sha256sum "$src"p1 | awk '{print $1}')
 [ -n "$sourcehash" ] && [ -n "$boothash" ] || fail "Could not read source system"
@@ -207,10 +243,4 @@ for a in a b; do
     cmp "/boot/$slot/$dtb" "$W/boot/$a/$dtb"
 done
 umount "$W/boot"
-status 'writing 95%'
-# Last write: previously CI-built RG DS internal-only U-Boot, starting at sector 64.
-dd if="$W/loader" of="$T" bs=512 seek=64 conv=notrunc,fsync
-sync
-echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || :
-[ "$(dd if="$T" bs=512 skip=64 count=32704 2>/dev/null | sha256sum | awk '{print $1}')" = "$(sha256sum "$W/loader" | awk '{print $1}')" ] || fail "Bootloader readback mismatch"
-status 'done internal eMMC'
+write_loader

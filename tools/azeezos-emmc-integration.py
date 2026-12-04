@@ -11,8 +11,9 @@ if mode == "--ui":
     s=p.read_text()
     a='\t\tadd(S, "gear", "Updates", "New versions of Banana: checking, installing, and going back.", "", "sys_updates", {}, {}, Item::PAGE);'
     s=edit(s,a,a+'\n\t\tif (readLine("/etc/banana/board") == "rgds") add(S, "gear", "Install to internal eMMC", "ERASES internal Android. Keeps the running SD and USB storage. Connect power, charge above 50%, then press A twice to install.", "", "azeez_emmc_install", { "" }, { "" }, Item::ACTION);')
+    s=s.replace(a,a+'\n\t\tif (readLine("/etc/banana/board") == "rgds") add(S, "gear", "Repair internal eMMC bootloader", "Repairs only the internal loader. Preserves all existing partitions and files. Connect power, charge above 50%, then press A twice.", "", "azeez_emmc_repair", { "" }, { "" }, Item::ACTION);',1)
     a='\t\t\tif (it.key == "switch")\n'
-    s=edit(s,a,r'''			if (it.key == "azeez_emmc_install")
+    s=edit(s,a,r'''			if (it.key == "azeez_emmc_install" || it.key == "azeez_emmc_repair")
 			{
 				openUpdates();
 				unlink((runDir + "/update-status").c_str());
@@ -20,7 +21,7 @@ if mode == "--ui":
 				applying = true; updated = false; installView = true;
 				installVersion = "Internal eMMC";
 				nextStatus2 = now + 500;
-				spawn("/usr/libexec/banana/azeez-emmc-install", "install");
+				spawn("/usr/libexec/banana/azeez-emmc-install", it.key == "azeez_emmc_repair" ? "repair" : "install");
 				return MOVED;
 			}
 '''+a)
