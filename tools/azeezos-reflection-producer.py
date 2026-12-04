@@ -73,3 +73,12 @@ for rel, old, new in [["src/menu_host.c","#include \"bf.h\"","#include \"bf.h\"\
         raise SystemExit("NES palette patch anchor mismatch: " + rel + ": " + old)
     p.write_text(s.replace(old, new, 1))
 print("NES quick settings: 24 native palettes plus custom and raw; persistent selection")
+
+# The pinned BananaFront core exports these functions but bf.h omits them.
+p = root / "src/bf.h"
+s = p.read_text()
+anchor = "void bf_core_options_load(const char* config_dir, const char* game);"
+declarations = "\nconst char* bf_core_option(const char* key);\nvoid bf_core_option_set(const char* key, const char* val);"
+if declarations not in s:
+    assert s.count(anchor) == 1
+    p.write_text(s.replace(anchor, anchor + declarations, 1))
