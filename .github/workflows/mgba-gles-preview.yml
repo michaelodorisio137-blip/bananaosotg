@@ -7,6 +7,7 @@ on:
     paths:
       - 'tools/mgba-gles-preview.py'
       - 'tools/mgba-polygon-trace.py'
+      - 'tools/t2mgba*'
       - '.github/workflows/mgba-gles-preview.yml'
 permissions:
   contents: read
@@ -36,7 +37,7 @@ jobs:
       - name: Compile native GLES bridge before cross-build
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libgles-dev libegl-dev glslang-tools
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libgles-dev libegl-dev glslang-tools libsdl2-dev
           python3 -m py_compile tools/mgba-gles-preview.py
           python3 - <<'PY'
           import ast
@@ -52,8 +53,11 @@ jobs:
           glslangValidator -S frag /tmp/exterior.frag
           python3 tools/mgba-gles-preview.py mgba-host
           python3 tools/mgba-polygon-trace.py mgba-host
+          python3 tools/t2mgba-integrate.py build mgba-host
           cmake -S mgba-host -B mgba-host/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build mgba-host/build --target mgba_libretro --parallel 4
+          cmake --build mgba-host/build --target mgba_libretro t2mgba --parallel 4
+          mgba-host/build/t2mgba --version
+          ! readelf -Ws mgba-host/build/t2mgba | grep -E ' retro_(run|init|load_game)$'
           test -s mgba-host/build/mgba_libretro.so
           readelf -Ws mgba-host/build/mgba_libretro.so > /tmp/symbols
           grep -q glBlitFramebuffer /tmp/symbols
@@ -61,12 +65,13 @@ jobs:
         run: |
           set -eu
           pkg=BananaLinux/buildroot/package/libretro-mgba
-          cp tools/mgba-gles-preview.py tools/mgba-polygon-trace.py "$pkg/"
+          cp tools/mgba-gles-preview.py tools/mgba-polygon-trace.py tools/t2mgba.c tools/t2mgba-integrate.py "$pkg/"
           cat >> /tmp/mgba-gpu-hook <<'EOF'
-          LIBRETRO_MGBA_DEPENDENCIES += libegl libgles
+          LIBRETRO_MGBA_DEPENDENCIES += libegl libgles sdl2
           define LIBRETRO_MGBA_GLES_PREVIEW
           	python3 $(BR2_EXTERNAL_BANANA_PATH)/package/libretro-mgba/mgba-gles-preview.py $(@D)
           	python3 $(BR2_EXTERNAL_BANANA_PATH)/package/libretro-mgba/mgba-polygon-trace.py $(@D)
+          	python3 $(BR2_EXTERNAL_BANANA_PATH)/package/libretro-mgba/t2mgba-integrate.py build $(@D)
           endef
           LIBRETRO_MGBA_POST_PATCH_HOOKS += LIBRETRO_MGBA_GLES_PREVIEW
           EOF
@@ -81,13 +86,18 @@ jobs:
           make -C BananaLinux libretro-mgba-rgds
           mkdir -p out
           cp BananaLinux/output/rgds/target/usr/lib/libretro/mgba_libretro.so out/mgba_gles_preview_libretro.so
+          native=$(find BananaLinux/output/rgds/build -type f -name t2mgba -print -quit)
+          test -n "$native"
+          install -m755 "$native" out/t2mgba
+          readelf -h out/t2mgba | grep -q AArch64
+          readelf -d out/t2mgba | grep -q libSDL2
           readelf -h out/mgba_gles_preview_libretro.so | grep -q AArch64
           readelf -Ws out/mgba_gles_preview_libretro.so > /tmp/arm-symbols
           grep -q glBlitFramebuffer /tmp/arm-symbols
           strings out/mgba_gles_preview_libretro.so | grep -F "candidate sites only"
           readelf -d out/mgba_gles_preview_libretro.so | grep -q libGLES
           git rev-parse HEAD > out/SOURCE-COMMIT
-          (cd out; sha256sum *.so > SHA256SUMS)
+          (cd out; sha256sum *.so t2mgba > SHA256SUMS)
           echo 'Experimental hardware renderer with live VRAM expanded exterior (320x240 logical, 640x480 output). Hardware testing required; offscreen sprites and unavailable game data are not fabricated.' > out/README.txt
       - uses: actions/upload-artifact@v4
         with:

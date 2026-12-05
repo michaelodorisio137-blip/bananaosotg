@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Native mGBA mCore frontend: no libretro or RetroArch calls. */
+#include <SDL.h>
+#include <GLES3/gl3.h>
+#include <mgba/core/core.h>
+#include <mgba/core/config.h>
+#include <mgba-util/audio-buffer.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+int azGbaAffineFilter;
+extern GLuint azGbaExteriorFramebuffer(void);
+extern unsigned azGbaBatches,azGbaPaletteRows,azGbaVramUploads;
+static volatile sig_atomic_t quit;
+static void stop(int sig){(void)sig;quit=1;}
+static double now(void){return (double)SDL_GetPerformanceCounter()/SDL_GetPerformanceFrequency();}
+static SDL_GameController* pad_open(void){
+    for(int i=0;i<SDL_NumJoysticks();i++)if(SDL_IsGameController(i)){SDL_GameController* p=SDL_GameControllerOpen(i);if(p)return p;}
+    return NULL;
+}
+static unsigned keys(SDL_GameController* p){
+    const Uint8* k=SDL_GetKeyboardState(NULL);unsigned v=0;
+#define K(i,kb,pb) if(k[SDL_SCANCODE_##kb]||(p&&SDL_GameControllerGetButton(p,SDL_CONTROLLER_BUTTON_##pb)))v|=1u<<(i)
+    K(0,X,B);K(1,Z,A);K(2,BACKSPACE,BACK);K(3,RETURN,START);
+    K(4,RIGHT,DPAD_RIGHT);K(5,LEFT,DPAD_LEFT);K(6,UP,DPAD_UP);K(7,DOWN,DPAD_DOWN);
+    K(8,S,RIGHTSHOULDER);K(9,A,LEFTSHOULDER);
+#undef K
+    return v;
+}
+static void present(GLuint fbo,SDL_Window* w){
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glViewport(0,0,640,480);
+    glDisable(GL_SCISSOR_TEST);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);glDisable(GL_CULL_FACE);glColorMask(1,1,1,1);
+    GLuint ext=azGbaExteriorFramebuffer();
+    if(ext){glBindFramebuffer(GL_READ_FRAMEBUFFER,ext);glBlitFramebuffer(0,0,640,480,0,480,640,0,GL_COLOR_BUFFER_BIT,GL_NEAREST);}
+    else{glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);}
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);
+    glBlitFramebuffer(0,0,480,320,80,400,560,80,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glBindVertexArray(0);glActiveTexture(GL_TEXTURE0);
+    SDL_GL_SwapWindow(w);
+}
+int main(int argc,char** argv){
+    if(argc==2&&!strcmp(argv[1],"--version")){puts("T2mGBA native GLES3 480p");return 0;}
+    if(argc<3){fprintf(stderr,"Usage: t2mgba ROM SAVE [BIOS]\n");return 2;}
+    signal(SIGTERM,stop);signal(SIGINT,stop);signal(SIGHUP,stop);
+    int rc=2,init=0,config=0,loaded=0;
+    struct mCore* c=NULL;SDL_Window* w=NULL;SDL_GLContext ctx=NULL;
+    SDL_GameController* pad=NULL;SDL_AudioDeviceID audio=0;SDL_AudioStream* stream=NULL;
+    GLuint tex=0,fbo=0;unsigned rate=0;
+    if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMECONTROLLER))goto done;
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,0);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,0);SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE,0);
+    int count=SDL_GetNumVideoDisplays(),display=count>1?1:0;
+    const char* top=getenv("BANANA_TOP");if(!top)top="DSI-2";
+    for(int i=0;i<count;i++){const char* n=SDL_GetDisplayName(i);if(n&&strstr(n,top)){display=i;break;}}
+    const char* d=getenv("T2MGBA_DISPLAY");if(d&&atoi(d)>=0&&atoi(d)<count)display=atoi(d);
+    w=SDL_CreateWindow("T2mGBA",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
+    if(!w)goto done;
+    ctx=SDL_GL_CreateContext(w);if(!ctx)goto done;
+    int ww,hh;SDL_GL_GetDrawableSize(w,&ww,&hh);if(ww!=640||hh!=480)goto done;
+    SDL_GL_SetSwapInterval(0);
+    fprintf(stderr,"T2mGBA: %s %s swap=%d\n",SDL_GetCurrentVideoDriver(),(const char*)glGetString(GL_VERSION),SDL_GL_GetSwapInterval());
+    c=mCoreFind(argv[1]);if(!c||c->platform(c)!=mPLATFORM_GBA||!c->init(c))goto done;
+    init=1;
+    if(!c->supportsFeature(c,mCORE_FEATURE_OPENGL))goto done;
+    mCoreInitConfig(c,"t2mgba");config=1;
+    struct mCoreOptions opts={0};opts.useBios=true;opts.skipBios=true;opts.volume=256;opts.audioBuffers=4096;
+    if(argc>3&&access(argv[3],R_OK)==0)opts.bios=argv[3];
+    mCoreConfigLoadDefaults(&c->config,&opts);
+    mCoreConfigSetIntValue(&c->config,"hwaccelVideo",1);
+    mCoreConfigSetIntValue(&c->config,"videoScale",2);
+    mCoreConfigSetIntValue(&c->config,"frameskip",0);
+    mCoreConfigSetIntValue(&c->config,"threadedVideo",0);
+    mCoreLoadForeignConfig(c,&c->config);
+    if(!mCoreLoadFile(c,argv[1]))goto done;
+    loaded=1;
+    if(!mCoreLoadSaveFile(c,argv[2],false)){fprintf(stderr,"Save open failed\n");goto done;}
+    glGenTextures(1,&tex);glGenFramebuffers(1,&fbo);c->setVideoGLTex(c,tex);c->reset(c);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex,0);
+    if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){fprintf(stderr,"GLES output FBO incomplete\n");goto done;}
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    SDL_AudioSpec spec={0};spec.freq=48000;spec.channels=2;spec.format=AUDIO_S16SYS;spec.samples=1024;
+    audio=SDL_OpenAudioDevice(NULL,0,&spec,NULL,0);if(!audio)goto done;SDL_PauseAudioDevice(audio,0);
+    pad=pad_open();
+    double period=(double)c->frameCycles(c)/c->frequency(c);if(period<=0||period>0.1)goto done;
+    double deadline=now(),start=deadline,run=0,draw=0,sound=0;unsigned frames=0;rc=0;
+    while(!quit){
+        SDL_Event e;while(SDL_PollEvent(&e)){
+            if(e.type==SDL_QUIT||(e.type==SDL_KEYDOWN&&e.key.keysym.sym==SDLK_ESCAPE))quit=1;
+            if(e.type==SDL_CONTROLLERDEVICEADDED&&!pad)pad=pad_open();
+            if(e.type==SDL_CONTROLLERDEVICEREMOVED&&pad&&!SDL_GameControllerGetAttached(pad)){SDL_GameControllerClose(pad);pad=pad_open();}
+            if(e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_LEFTSTICK)azGbaAffineFilter^=1;
+        }
+        unsigned k=keys(pad);if(quit||(k&12)==12)break;c->setKeys(c,k);
+        double a=now();c->runFrame(c);double b=now();present(fbo,w);double z=now();
+        unsigned r=c->audioSampleRate(c);
+        if(r!=rate){if(stream)SDL_FreeAudioStream(stream);stream=SDL_NewAudioStream(AUDIO_S16SYS,2,r,AUDIO_S16SYS,2,48000);rate=r;if(!stream){rc=1;break;}}
+        int16_t buf[2048];size_t n;int bytes;
+        while((n=mAudioBufferRead(c->getAudioBuffer(c),buf,1024))){if(SDL_AudioStreamPut(stream,buf,(int)n*4)<0){rc=1;break;}}
+        while((bytes=SDL_AudioStreamGet(stream,buf,sizeof buf))>0){
+            while(!quit&&SDL_GetQueuedAudioSize(audio)>24000)SDL_Delay(1);
+            if(SDL_QueueAudio(audio,buf,bytes)<0){rc=1;break;}
+        }
+        if(rc||bytes<0){rc=1;break;}
+        run+=b-a;draw+=z-b;sound+=now()-z;
+        if(++frames==120){
+            fprintf(stderr,"T2mGBA fps=%.2f core_ms=%.2f present_ms=%.2f audio_ms=%.2f batches=%.2f palette_rows=%.2f vram_updates=%.2f\n",
+                frames/(now()-start),1000*run/frames,1000*draw/frames,1000*sound/frames,
+                (double)azGbaBatches/frames,(double)azGbaPaletteRows/frames,(double)azGbaVramUploads/frames);
+            frames=azGbaBatches=azGbaPaletteRows=azGbaVramUploads=0;run=draw=sound=0;start=now();
+        }
+        deadline+=period;double t=now();if(deadline-t>0.001)SDL_Delay((Uint32)((deadline-t)*1000));if(t-deadline>period*3)deadline=t;
+    }
+done:
+    if(rc)fprintf(stderr,"T2mGBA exit %d: %s\n",rc,SDL_GetError());
+    if(stream)SDL_FreeAudioStream(stream);if(audio)SDL_CloseAudioDevice(audio);if(pad)SDL_GameControllerClose(pad);
+    if(init){if(loaded)c->unloadROM(c);if(config)mCoreConfigDeinit(&c->config);c->deinit(c);}else if(c)free(c);
+    if(fbo)glDeleteFramebuffers(1,&fbo);if(tex)glDeleteTextures(1,&tex);
+    if(ctx)SDL_GL_DeleteContext(ctx);if(w)SDL_DestroyWindow(w);SDL_Quit();return rc;
+}

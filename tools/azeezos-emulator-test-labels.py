@@ -36,6 +36,14 @@ s=s.replace(a,'''std::string test=getConfValue("/etc/banana/emulator-tests.conf"
                 // Downloaded binaries override system binaries and must not inherit their test label.
                 if(access((std::string("/data/retroarch/cores/")+c.first+"_libretro.so").c_str(),F_OK)==0) test.clear();
                 names.push_back(test.empty()?c.second:test); values.push_back(c.first);''')
+# Native executable selector, not a fake libretro .so.
+a='{ "gba", "Game Boy Advance", {'
+assert s.count(a)==1
+s=s.replace(a,a+' { "t2mgba", "T2mGBA (standalone)" },')
+a='static bool coreInstalled(const std::string& core)'
+assert s.count(a)==1
+i=s.index('{',s.index(a))+1
+s=s[:i]+'\n        if(core=="t2mgba") return access("/usr/bin/t2mgba", X_OK)==0;\n'+s[i:]
 # Explicitly expose the GPU core when installed, even if the older table did not contain it.
 if '"mgba_gles_preview"' not in s:
     a='{ "gba", "Game Boy Advance", {'

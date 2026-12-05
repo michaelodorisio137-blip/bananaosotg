@@ -115,7 +115,7 @@ jobs:
             done < /tmp/candidates
             echo "$component=$found" >> "$GITHUB_OUTPUT"
           }
-          reuse gba mgba-gles-preview-rgds tools/mgba-gles-preview.py tools/mgba-polygon-trace.py .github/workflows/mgba-gles-preview.yml
+          reuse gba mgba-gles-preview-rgds tools/mgba-gles-preview.py tools/mgba-polygon-trace.py tools/t2mgba.c tools/t2mgba-integrate.py .github/workflows/mgba-gles-preview.yml
           reuse nes NES-exterior-seam-RGDS tools/azeezos-2-expanded-source.py tools/azeezos-2-build-components.sh .github/workflows/azeezos-2-nes-seam.yml
           reuse virtualboy VBoyColor-RGDS tools/vboycolor-rgds.sh .github/workflows/vboycolor-rgds.yml
           reuse ui AzeezOS-Component-Binaries- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml apply.py ':(glob)rgds-*' our-apps assets
@@ -276,7 +276,7 @@ jobs:
           run="${{ needs.plan.outputs.gba }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
           origin=$(cat gba-component/SOURCE-COMMIT)
           test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
-          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools/mgba-gles-preview.py tools/mgba-polygon-trace.py .github/workflows/mgba-gles-preview.yml
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools/mgba-gles-preview.py tools/mgba-polygon-trace.py tools/t2mgba.c tools/t2mgba-integrate.py .github/workflows/mgba-gles-preview.yml
           run="${{ needs.plan.outputs.nes }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
           origin=$(cat nes-component/SOURCE-COMMIT)
           test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
@@ -342,6 +342,13 @@ jobs:
           install -D -m 0644 vb-component/THIRD-PARTY-NOTICES.md rootfs/usr/share/licenses/vboycolor/THIRD-PARTY-NOTICES.md
           cp vb-component/vboycolor-corresponding-source.tar.gz out/
           python3 tools/gpu-launch-session.py rootfs
+          install -D -m755 gba-component/t2mgba rootfs/usr/bin/t2mgba
+          install -D -m755 tools/run-t2mgba rootfs/usr/libexec/banana/run-t2mgba
+          readelf -h rootfs/usr/bin/t2mgba | grep -q AArch64
+          while IFS= read -r needed; do
+            find rootfs/lib rootfs/usr/lib -name "$needed" -print -quit | grep -q . || { echo "Missing T2mGBA runtime: $needed"; exit 1; }
+          done < <(readelf -d rootfs/usr/bin/t2mgba | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+          python3 tools/t2mgba-integrate.py ota rootfs
           python3 tools/azeezos-2-magazines.py --rootfs rootfs
           python3 tools/azeezos-2-museum.py --rootfs rootfs
           install -D -m 0644 tools/museum-import.py rootfs/usr/share/banana/museum/museum-import.py
@@ -618,6 +625,7 @@ jobs:
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf
           unsquashfs -cat "$dir/rootfs.squashfs" usr/lib/libretro/mgba_integer_libretro.so | cmp - ui-component/usr/lib/libretro/mgba_integer_libretro.so
           unsquashfs -cat "$dir/rootfs.squashfs" usr/bin/gameman | cmp gameman-component/gameman -
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/bin/t2mgba | cmp gba-component/t2mgba -
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/azdesktop/SHA256SUMS | cmp desktop-component/SHA256SUMS -
           unsquashfs -cat "$dir/rootfs.squashfs" usr/libexec/banana/prepare-azdesktop | cmp rootfs/usr/libexec/banana/prepare-azdesktop -
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/themes/dungeon_o_badge_preview.svg | cmp assets/dungeon_o_badge_preview.svg -
