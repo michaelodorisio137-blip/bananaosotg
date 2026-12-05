@@ -67,6 +67,39 @@ static void azTraceWriteSummary(void){
     fclose(f);
 }
 static uint32_t azTraceSites[3],azTraceFrame,azTraceCount[3];
+static uint32_t azTrianglePc,azSpanPc,azDispatchPc;
+static FILE* azTriangles;
+static unsigned azTriangleCount,azTriangleFrameCount;
+static uint32_t azReadU32(uint32_t p){return (uint32_t)core->rawRead32(core,p,-1);}
+static uint16_t azReadU16(uint32_t p){return (uint16_t)core->rawRead16(core,p,-1);}
+static bool azReadable(uint32_t a,unsigned n){
+    if(!n)return false;
+    uint64_t end=(uint64_t)a+n;
+    return (a>=0x02000000&&end<=0x02040000)||(a>=0x03000000&&end<=0x03008000)||
+           (a>=0x08000000&&end<=0x08400000)||(a>=0x05000000&&end<=0x05000400);
+}
+static void azCaptureTriangle(struct ARMCore* c){
+    if(!azTriangles||azTriangleCount>=8192||azTriangleFrameCount>=256)return;
+    uint32_t sp=c->gprs[ARM_SP],ctx=c->gprs[0];
+    if(!azReadable(sp,16))return;
+    uint32_t v[3]={c->gprs[1],c->gprs[2],c->gprs[3]};
+    uint32_t desc=azReadU32(sp),uv[3]={azReadU32(sp+4),azReadU32(sp+8),azReadU32(sp+12)};
+    if(!azReadable(desc,8)||!azReadable(ctx,4))return;
+    for(int i=0;i<3;i++)if(!azReadable(v[i],6)||!azReadable(uv[i],2))return;
+    uint16_t format=azReadU16(desc),packed[3];uint32_t texture=azReadU32(desc+4);
+    int16_t x[3],y[3],z[3];
+    for(int i=0;i<3;i++){
+        x[i]=(int16_t)azReadU16(v[i]);y[i]=(int16_t)azReadU16(v[i]+2);z[i]=(int16_t)azReadU16(v[i]+4);
+        packed[i]=azReadU16(uv[i]);
+    }
+    fprintf(azTriangles,"%u,%u,%08x,%08x,%08x,%04x",azTraceFrame,azTriangleCount,ctx,(unsigned)c->gprs[ARM_LR],texture,format);
+    for(int i=0;i<3;i++)fprintf(azTriangles,",%d,%d,%d,%u,%u",x[i],y[i],z[i],packed[i]&255,packed[i]>>8);
+    // Capture native display mode and BG2 transform to resolve half-width span coordinates.
+    fprintf(azTriangles,",%04x,%04x,%04x,%04x,%04x,%08x,%08x\n",
+        azReadU16(0x04000000),azReadU16(0x04000020),azReadU16(0x04000022),
+        azReadU16(0x04000024),azReadU16(0x04000026),azReadU32(0x04000028),azReadU32(0x0400002c));
+    ++azTriangleCount;++azTriangleFrameCount;
+}
 static struct { uint32_t pc,sp,site; uint32_t ptr[4]; } azReturn[16];
 static unsigned azDepth;
 static bool azTraceRam(uint32_t a) {
@@ -88,6 +121,7 @@ static void azTraceRecord(struct ARMCore* c,uint32_t pc,unsigned site,bool ret,c
 }
 static void azTraceCPU(struct ARMCore* c,uint32_t pc) {
     azLastPc=pc;
+    if(pc==azTrianglePc && c->executionMode==MODE_ARM)azCaptureTriangle(c);
     if(azDepth && pc==azReturn[azDepth-1].pc && (uint32_t)c->gprs[ARM_SP]==azReturn[azDepth-1].sp) {
         --azDepth;
         azTraceRecord(c,pc,azReturn[azDepth].site,true,azReturn[azDepth].ptr);
@@ -110,6 +144,7 @@ static void azTraceCPU(struct ARMCore* c,uint32_t pc) {
 }
 static void azTraceStop(void) {
     azPolygonTraceHook=NULL;azPolygonStoreHook=NULL;
+    if(azTriangles){fclose(azTriangles);azTriangles=NULL;fprintf(stderr,"CRIS textured triangle records: %u\n",azTriangleCount);}
     if(azTrace){azTraceWriteSummary();fclose(azTrace);fprintf(stderr,"Polygon capture written: %s and .writes.csv\n",azTracePath);}
     azTrace=NULL;azDepth=0;
 }
@@ -125,7 +160,7 @@ static void azTraceStart(void) {
         char normalized[13]={0};unsigned j=0;
         for(unsigned i=0;i<12;i++){char c=title[i];if(c>='a'&&c<='z')c-=32;if((c>='A'&&c<='Z')||(c>='0'&&c<='9'))normalized[j++]=c;}
         if(strstr(normalized,"TOPGEAR")||strstr(normalized,"TGRALLY"))strcpy(profile,"tgr");
-        else if(strstr(normalized,"MONSTER")||strstr(normalized,"MTMADNESS"))strcpy(profile,"mtm");
+        else if(!strcmp(normalized,"MTM")||strstr(normalized,"MONSTER")||strstr(normalized,"MTMADNESS"))strcpy(profile,"mtm");
         else{fprintf(stderr,"Polygon capture: unrecognized title %.12s; explicit profile marker required\n",title);}
     }
     if(!profile[0]){
@@ -139,9 +174,22 @@ static void azTraceStart(void) {
         azTraceSites[0]=0x080044a0;azTraceSites[1]=0x08004570;azTraceSites[2]=0x08005d7c;
     } else return;
     uint32_t crc=0;core->checksum(core,&crc,mCHECKSUM_CRC32);
+    if(crc==0x4dd90762u&&!strcmp(profile,"tgr")){azTrianglePc=0x080032cc;azSpanPc=0x08003170;azDispatchPc=0x08002e98;}
+    else if(crc==0xdd872538u&&!strcmp(profile,"mtm")){azTrianglePc=0x08002eb0;azSpanPc=0x08002dcc;azDispatchPc=0x08002af4;}
+    else{fprintf(stderr,"CRIS capture refused: unsupported ROM checksum %08x\n",(unsigned)crc);return;}
+    if(azReadU32(azTrianglePc)!=0xe92d4fffu||azReadU32(azDispatchPc)!=0xe92d4ff7u){
+        fprintf(stderr,"CRIS capture refused: function signature mismatch\n");return;
+    }
     snprintf(azTracePath,sizeof azTracePath,"/data/banana/launch-logs/gba-3d-%s-%08x.csv",profile,(unsigned)crc);
     azTrace=fopen(azTracePath,"w");
     if(!azTrace)return;
+    char triPath[600];snprintf(triPath,sizeof triPath,"%s.triangles.csv",azTracePath);
+    azTriangles=fopen(triPath,"w");
+    azTriangleCount=azTriangleFrameCount=0;
+    if(azTriangles){
+        fprintf(azTriangles,"# checksum=%08x triangle_pc=%08x span_pc=%08x dispatch_pc=%08x; static ABI decoded; live coordinate mapping unverified\n",(unsigned)crc,azTrianglePc,azSpanPc,azDispatchPc);
+        fputs("frame,sequence,ctx,lr,texture,format,x0,y0,z0,u0,v0,x1,y1,z1,u1,v1,x2,y2,z2,u2,v2,dispcnt,bg2pa,bg2pb,bg2pc,bg2pd,bg2x,bg2y\n",azTriangles);
+    }
     memset(azWrites,0,sizeof azWrites);azWriteOverflow=azLastPc=0;
     fprintf(stderr,"Polygon trace active: %s (diagnostic only; speed will be reduced)\n",azTracePath);
     fprintf(azTrace,"# profile=%s crc32=%08x romcode=",profile,(unsigned)crc);
@@ -155,7 +203,9 @@ static void azTraceTick(void) {
     if(!azTrace)return;
     ++azTraceFrame;
     fflush(azTrace);
-    if(azTraceFrame>=3600 || (azTraceCount[0]>=128 && azTraceCount[1]>=128 && azTraceCount[2]>=128 && !azDepth))azTraceStop();
+    azTriangleFrameCount=0;
+    if(azTriangles)fflush(azTriangles);
+    if(azTraceFrame>=3600 || azTriangleCount>=8192)azTraceStop();
 }
 """
 (root/"az-polygon-trace.h").write_text(shared)
