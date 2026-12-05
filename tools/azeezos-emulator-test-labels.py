@@ -67,6 +67,9 @@ s=s.replace(a,a+'''
                 add(EM, "gamepad", "DKC SNES color restoration", "Experimental exact USA revision character palette substitutions from SNES Rev 2. Other games unchanged; applies at launch.",
                     menu, "t2mgba_dkc_restore", { "Off", "On" }, { "off", "on" });
                 items.back().def = "off";
+                add(EM, "gamepad", "DKC tile reference capture", "Diagnostic: records decoded graphics, tilemaps, registers and game RAM every two emulated seconds; eight rolling snapshots. Disable for normal play.",
+                    menu, "t2mgba_dkc_capture", { "Off", "On" }, { "off", "on" });
+                items.back().def = "off";
             }
 ''')
 # Existing DS selector entries; keep internal names, only change their displayed names.

@@ -38,6 +38,9 @@ export T2MGBA_POLYGON_TRACE
 T2MGBA_DKC_RESTORE=$(sed -n '/^[[:space:]]*t2mgba_dkc_restore[[:space:]]*=[[:space:]]*/{s///;h;};${x;p;}' /data/banana/settings.conf 2>/dev/null)
 case "$T2MGBA_DKC_RESTORE" in on) ;; *) T2MGBA_DKC_RESTORE=off;; esac
 export T2MGBA_DKC_RESTORE
+T2MGBA_DKC_CAPTURE=$(sed -n '/^[[:space:]]*t2mgba_dkc_capture[[:space:]]*=[[:space:]]*/{s///;h;};${x;p;}' /data/banana/settings.conf 2>/dev/null)
+case "$T2MGBA_DKC_CAPTURE" in on) ;; *) T2MGBA_DKC_CAPTURE=off;; esac
+export T2MGBA_DKC_CAPTURE
 log=/data/banana/launch-logs/t2mgba.log
 printf 'T2mGBA native: %s\n' "$rom" > "$log"
 # Unpack only a single GBA member; never hand off to a different emulator.

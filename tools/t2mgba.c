@@ -15,6 +15,7 @@ static struct mCore* core;
 #include "az-polygon-trace.h"
 #include "az-polygon-raster.h"
 #include <mgba-util/vfs.h>
+#include <mgba/internal/gba/gba.h>
 
 extern GLuint azGbaExteriorTexture(void);
 extern void azGbaSetRasterScale(int scale);
@@ -105,6 +106,42 @@ static int azDkcRestore(struct mCore* c){
     return 1;
 }
 
+
+/* DKC reference capture: dump native decoded tile/map state, not an inferred ROM layout.
+ * Eight rolling snapshots every 120 emulated frames, opt-in, no guest state changes.
+ * Format AZDKC001, little-endian CRC/frame, IO, VRAM, palette, OAM, EWRAM, IWRAM. */
+static int azDkcCaptureEnabled;
+static unsigned azDkcFrame;
+static void azDkcCaptureInit(struct mCore* c){
+    uint32_t crc=0;c->checksum(c,&crc,mCHECKSUM_CRC32);
+    const char* opt=getenv("T2MGBA_DKC_CAPTURE");
+    azDkcCaptureEnabled=crc==0x12f7a968u&&opt&&!strcmp(opt,"on");
+    azDkcFrame=0;
+    if(azDkcCaptureEnabled)fprintf(stderr,"DKC tile capture: eight rolling native snapshots in launch-logs; diagnostic only\n");
+}
+static void azDkcCapture(struct mCore* c){
+    if(!azDkcCaptureEnabled)return;
+    if(++azDkcFrame%120)return;
+    struct GBA* g=(struct GBA*)c->board;
+    if(!g||!g->video.vram||!g->memory.wram||!g->memory.iwram)return;
+    char path[256],tmp[272];
+    snprintf(path,sizeof path,"/data/banana/launch-logs/dkc-tiles-%u.bin",(azDkcFrame/120)%8);
+    snprintf(tmp,sizeof tmp,"%s.tmp",path);
+    FILE* f=fopen(tmp,"wb");if(!f)return;
+    uint32_t meta[2]={0x12f7a968u,azDkcFrame};
+    int ok=fwrite("AZDKC001",1,8,f)==8&&fwrite(meta,1,sizeof meta,f)==sizeof meta;
+#define AZ_CAP(p,n) if(ok)ok=fwrite((p),1,(n),f)==(n)
+    AZ_CAP(g->memory.io,0x400);
+    AZ_CAP(g->video.vram,0x18000);
+    AZ_CAP(g->video.palette,0x400);
+    AZ_CAP(&g->video.oam,0x400);
+    AZ_CAP(g->memory.wram,0x40000);
+    AZ_CAP(g->memory.iwram,0x8000);
+#undef AZ_CAP
+    if(fclose(f))ok=0;
+    if(ok){if(rename(tmp,path))unlink(tmp);}else unlink(tmp);
+}
+
 int main(int argc,char** argv){
     if(argc==2&&!strcmp(argv[1],"--polygon-selftest"))return azPolygonSelfTest();
     if(argc==2&&!strcmp(argv[1],"--version")){puts("T2mGBA native GLES3 240p / 480p");return 0;}
@@ -162,6 +199,7 @@ int main(int argc,char** argv){
     mCoreLoadForeignConfig(c,&c->config);
     if(!mCoreLoadFile(c,argv[1]))goto done;
     loaded=1;
+    azDkcCaptureInit(c);
     if(!azDkcRestore(c))goto done;
     if(!mCoreLoadSaveFile(c,argv[2],false)){fprintf(stderr,"Save open failed\n");goto done;}
     glGenTextures(1,&tex);
@@ -202,7 +240,7 @@ int main(int argc,char** argv){
             if(dual_panels&&((e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSTICK)||(e.type==SDL_KEYDOWN&&!e.key.repeat&&e.key.keysym.sym==SDLK_F4))){primary_panel^=1;azGbaSetPrimaryPanel(primary_panel);azGbaSoftwarePrimary(primary_panel);fprintf(stderr,"Primary panel: %s\n",primary_panel?"bottom":"top");}
         }
         unsigned k=keys(pad);if(quit||(k&12)==12)break;c->setKeys(c,k);
-        double a=now();c->runFrame(c);azTraceTick();double b=now();
+        double a=now();c->runFrame(c);azDkcCapture(c);azTraceTick();double b=now();
         if(raster_scale==1){
             mColor* scene=azGbaSoftwareScene();
             for(int y=0;y<160;++y)memcpy(scene+(240*primary_panel+40+y)*320+40,software_lcd+y*240,240*sizeof(mColor));
