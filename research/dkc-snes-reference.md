@@ -1,0 +1,11 @@
+# DKC cross-port restoration and expanded terrain reference
+GBA USA CRC32 12F7A968, 8 MiB. SNES USA Rev2 CRC32 762AF827, 4 MiB.
+Three strong ordered 15-color palette matches: GBA 09BAEE -> SNES 3C849A (DK active); 09C4EE -> 3C8422 (Diddy active); 09C52E -> 3C845E (Diddy P2 active). 30 bytes per record, 62 byte differences total. Transparent entry before each record preserved. Exact identity in gameplay still needs visual verification. Optional CRC and source-byte gated IPS in memory before reset; no changes to source ROM or other games.
+## Expanded drawing
+SNES reference locations taken from Yoshifanatic1/Donkey-Kong-Country-1-Disassembly AssetPointersAndFiles.asm (U1 table, not a verified full Rev2 map index):
+- Jungle layout 190000–19A3C0; 32x32 metatiles 19A3C0–19ED00.
+- Jungle Hijinxs main sprite placement 3D95DC–3D981C.
+- Forest metatiles 03BD00–03EDA0; snow 20AAD6–20DB16; underwater 100000–104760.
+Static local scan of supplied GBA ROM and 497 candidate aligned BIOS LZ77 blocks (3,568,960 output bytes): 3022 nontrivial 32-byte anchors from six reference ranges. Zero exact raw hits; zero decoded matches for jungle layout, jungle metatiles, jungle objects, forest and underwater; two decoded snow anchors (same source offset 20AAD6; GBA streams 4D9118 and 4E5918 approximately, use actual scan decimal offsets 5083544 and 5134744), insufficient to establish correspondence. False-positive compressed streams possible. This does not prove assets are unrelated; reindexing, different map organization and custom compression can defeat exact matching.
+The original SNES layouts must not be copied directly into the expanded GBA renderer: GBA camera, collision, object activation, tile identifiers and level edits may differ. Next evidence required: establish GBA world coordinate and metatile lookup, compare matching local neighborhoods using graphic tile fingerprints, reconstruct only confirmed missing tiles from native GBA data; SNES reference is a validation aid. Object positions must match live GBA entity state. No production offscreen reconstruction changes in this commit.
+Reference: https://github.com/Yoshifanatic1/Donkey-Kong-Country-1-Disassembly/blob/main/DKC1/AsarScripts/AssetPointersAndFiles.asm

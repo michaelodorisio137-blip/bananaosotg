@@ -64,6 +64,9 @@ s=s.replace(a,a+'''
                 add(EM, "gamepad", "T2mGBA CRIS capture", "Diagnostic for Top Gear Rally and Monster Truck Madness. Records candidate geometry calls and VRAM writers. Slower during capture; turn off afterward.",
                     menu, "t2mgba_polygon_trace", { "Off", "On" }, { "off", "on" });
                 items.back().def = "off";
+                add(EM, "gamepad", "DKC SNES color restoration", "Experimental exact USA revision character palette substitutions from SNES Rev 2. Other games unchanged; applies at launch.",
+                    menu, "t2mgba_dkc_restore", { "Off", "On" }, { "off", "on" });
+                items.back().def = "off";
             }
 ''')
 # Existing DS selector entries; keep internal names, only change their displayed names.
