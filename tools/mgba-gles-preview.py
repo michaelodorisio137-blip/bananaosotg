@@ -131,12 +131,21 @@ rep(p,'\tmCoreConfigDeinit(&core->config);\n\tcore->deinit(core);','''    azCont
 # enlarge the emulated LCD, VRAM stride, sprite budget or timing.
 import json
 vertex=r"""#version 300 es
+uniform int azDualPanels;
+uniform int azPrimaryPanel;
 void main() {
     const vec4 rects[4]=vec4[4](vec4(0,0,320,40),vec4(0,200,320,240),vec4(0,40,40,200),vec4(280,40,320,200));
     const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(0,1),vec2(0,1),vec2(1,0),vec2(1,1));
-    vec4 r=rects[gl_VertexID/6];
+    int i=gl_VertexID/6;
+    float primaryY=float(azPrimaryPanel*240);
+    vec4 r;
+    if(i<4) r=rects[i]+vec4(0,primaryY,0,primaryY);
+    else {
+        float secondY=float((1-azPrimaryPanel)*240);
+        r=vec4(0,secondY,320,secondY+240);
+    }
     vec2 p=mix(r.xy,r.zw,corners[gl_VertexID%6]);
-    gl_Position=vec4(p/vec2(160.0,120.0)-1.0,0,1);
+    gl_Position=vec4(p/vec2(160.0,120.0*float(1+azDualPanels))-1.0,0,1);
 }
 """
 fragment=r"""#version 300 es
@@ -156,6 +165,7 @@ uniform ivec2 batch;
 uniform ivec2 mosaicSize;
 uniform int azAffineFilter;
 uniform float azRasterScale;
+uniform int azPrimaryPanel;
 out vec4 color;
 int rd16(int a) {
     if(a<0 || a>=98304) return 0;
@@ -229,7 +239,7 @@ void main() {
     // Native coordinates: the 240x160 image starts at (40,40).
     // Full 480p sampling: four independent subpixels per logical pixel.
     // Text maps retain integer sampling; affine maps use fractional coordinates.
-    vec2 p=gl_FragCoord.xy/azRasterScale-vec2(40.0);
+    vec2 p=gl_FragCoord.xy/azRasterScale-vec2(40.0,40.0+240.0*float(azPrimaryPanel));
     int y=clamp(int(floor(p.y)),0,159);
     if(y<batch.x || y>batch.y)discard;
     if(p.x>=0.0 && p.x<240.0 && p.y>=0.0 && p.y<160.0)discard;
@@ -264,9 +274,11 @@ def cstr(src):
 ext=r'''
 /* RG DS experimental exterior GPU pass. The native compositor is untouched. */
 static GLuint azExtFbo,azExtTex,azExtProgram,azExtVao,azExtLines;
-static int azRasterScale=2;
+static int azRasterScale=2,azDualPanels=0,azPrimaryPanel=0;
 void azGbaSetRasterScale(int scale) { azRasterScale=scale==1?1:2; }
-static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc;
+void azGbaSetDualPanels(int enabled) { azDualPanels=!!enabled; }
+void azGbaSetPrimaryPanel(int panel) { azPrimaryPanel=azDualPanels&&panel?1:0; }
+static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc,azPrimaryLoc;
 extern int azGbaAffineFilter;
 GLuint azGbaExteriorFramebuffer(void) { return azExtProgram ? azExtFbo : 0; }
 GLuint azGbaExteriorTexture(void) { return azExtProgram ? azExtTex : 0; }
@@ -312,6 +324,8 @@ static void azExteriorInit(void) {
     glUniform1i(glGetUniformLocation(azExtProgram,"pal"),1);
     glUniform1i(glGetUniformLocation(azExtProgram,"lines"),2);
     glUniform1f(glGetUniformLocation(azExtProgram,"azRasterScale"),(float)azRasterScale);
+    glUniform1i(glGetUniformLocation(azExtProgram,"azDualPanels"),azDualPanels);
+    azPrimaryLoc=glGetUniformLocation(azExtProgram,"azPrimaryPanel");
     azCfg=glGetUniformLocation(azExtProgram,"cfg[0]");
     azExtra=glGetUniformLocation(azExtProgram,"extra[0]");
     azOrderLoc=glGetUniformLocation(azExtProgram,"azOrder");
@@ -328,7 +342,7 @@ static void azExteriorInit(void) {
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glGenTextures(1,&azExtTex);
     glBindTexture(GL_TEXTURE_2D,azExtTex);
-    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,320*azRasterScale,240*azRasterScale);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,320*azRasterScale,240*azRasterScale*(1+azDualPanels));
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glGenFramebuffers(1,&azExtFbo);
@@ -369,12 +383,13 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     }
     glBindFramebuffer(GL_FRAMEBUFFER,azExtFbo);
     glDrawBuffers(1,(GLenum[]){GL_COLOR_ATTACHMENT0});
-    glViewport(0,0,320*azRasterScale,240*azRasterScale);
+    glViewport(0,0,320*azRasterScale,240*azRasterScale*(1+azDualPanels));
     glEnable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_BLEND);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-    int bottom=first==0?0:40+first;
-    int end=last==159?240:40+last+1;
+    int origin=40+240*azPrimaryPanel;
+    int bottom=first==0?0:origin+first;
+    int end=last==159?240*(1+azDualPanels):origin+last+1;
     glScissor(0,bottom*azRasterScale,320*azRasterScale,(end-bottom)*azRasterScale);
     glUseProgram(azExtProgram);glBindVertexArray(azExtVao);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,r->vramTex);
@@ -386,9 +401,10 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     glUniform4i(azDisp,mode,GBARegisterDISPCNTIsFrameSelect(r->dispcnt),GBARegisterDISPCNTIsForcedBlank(r->dispcnt),r->target1Bd|(r->target2Bd<<1));
     glUniform4i(azBlend,r->blendEffect,r->blda,r->bldb,r->bldy);
     glUniform2i(azBatch,first,last);
+    glUniform1i(azPrimaryLoc,azPrimaryPanel);
     glUniform1i(azFilter,azGbaAffineFilter);
     glUniform2i(azMosaic,GBAMosaicControlGetBgH(r->mosaic)+1,GBAMosaicControlGetBgV(r->mosaic)+1);
-    glDrawArrays(GL_TRIANGLES,0,24);
+    glDrawArrays(GL_TRIANGLES,0,azDualPanels?30:24);
     glBindVertexArray(0);glActiveTexture(GL_TEXTURE0);
 }
 '''.replace("@VERT@",cstr(vertex)).replace("@FRAG@",cstr(fragment))
