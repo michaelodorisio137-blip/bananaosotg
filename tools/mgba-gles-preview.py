@@ -149,6 +149,7 @@ uniform sampler2D pal;
 uniform isampler2D lines;
 uniform ivec4 cfg[4]; // char base in bytes, map base in bytes, size, flags
 uniform ivec4 extra[4]; // enabledAtY, dmx, dmy, mosaic
+uniform ivec4 azOrder; // front-to-back eligible backgrounds
 uniform ivec4 disp; // mode, frame select, forced blank, backdrop blend flags
 uniform ivec4 blend; // effect, a, b, brightness
 uniform ivec2 batch;
@@ -233,15 +234,21 @@ void main() {
     if(p.x>=0.0 && p.x<240.0 && p.y>=0.0 && p.y<160.0)discard;
     if(disp.z!=0){color=vec4(1.0);return;}
     vec3 top=palette(0,y), second=top;
-    int pri=16, pri2=17, flags=disp.w, flags2=0;
-    for(int i=0;i<4;++i) {
+    int flags=disp.w, flags2=disp.w;
+    bool found=false;
+    for(int k=0;k<4;++k) {
+        int i=azOrder[k];
+        if(i<0)break;
         vec3 c;
         if(!sampleBg(i,p,y,c))continue;
-        int f=cfg[i].w;
-        int z=((f>>3)&3)*4+i;
-        int t=(f>>5)&3;
-        if(z<pri){second=top;pri2=pri;flags2=flags;top=c;pri=z;flags=t;}
-        else if(z<pri2){second=c;pri2=z;flags2=t;}
+        int t=(cfg[i].w>>5)&3;
+        if(!found) {
+            top=c;flags=t;found=true;
+            // A second layer matters only for alpha blending with a first target.
+            if(blend.x!=1 || (flags&1)==0)break;
+        } else {
+            second=c;flags2=t;break;
+        }
     }
     if((flags&1)!=0) {
         if(blend.x==1 && (flags2&2)!=0)top=min(vec3(1),top*float(min(blend.y,16))/16.0+second*float(min(blend.z,16))/16.0);
@@ -256,7 +263,7 @@ def cstr(src):
 ext=r'''
 /* RG DS experimental exterior GPU pass. The native compositor is untouched. */
 static GLuint azExtFbo,azExtTex,azExtProgram,azExtVao,azExtLines;
-static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter;
+static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc;
 extern int azGbaAffineFilter;
 GLuint azGbaExteriorFramebuffer(void) { return azExtProgram ? azExtFbo : 0; }
 static GLuint azCompile(GLenum type,const char* source) {
@@ -302,6 +309,7 @@ static void azExteriorInit(void) {
     glUniform1i(glGetUniformLocation(azExtProgram,"lines"),2);
     azCfg=glGetUniformLocation(azExtProgram,"cfg[0]");
     azExtra=glGetUniformLocation(azExtProgram,"extra[0]");
+    azOrderLoc=glGetUniformLocation(azExtProgram,"azOrder");
     azDisp=glGetUniformLocation(azExtProgram,"disp");
     azBlend=glGetUniformLocation(azExtProgram,"blend");
     azBatch=glGetUniformLocation(azExtProgram,"batch");
@@ -344,6 +352,16 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
             else l[0]=l[1]=l[2]=l[3]=0;
         }
     }
+    GLint order[4]={-1,-1,-1,-1};
+    int count=0;
+    for(int priority=0;priority<4;++priority) {
+        for(int i=0;i<4;++i) {
+            if(!(cfg[i][3]&1) || ((cfg[i][3]>>3)&3)!=priority)continue;
+            if(mode>5 || (mode==1 && i==3) ||
+               (mode==2 && i<2) || (mode>=3 && i!=2))continue;
+            order[count++]=i;
+        }
+    }
     glBindFramebuffer(GL_FRAMEBUFFER,azExtFbo);
     glDrawBuffers(1,(GLenum[]){GL_COLOR_ATTACHMENT0});
     glViewport(0,0,640,480);
@@ -359,6 +377,7 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,azExtLines);
     glTexSubImage2D(GL_TEXTURE_2D,0,0,first,4,last-first+1,GL_RGBA_INTEGER,GL_INT,rows[first]);
     glUniform4iv(azCfg,4,&cfg[0][0]);glUniform4iv(azExtra,4,&extra[0][0]);
+    glUniform4iv(azOrderLoc,1,order);
     glUniform4i(azDisp,mode,GBARegisterDISPCNTIsFrameSelect(r->dispcnt),GBARegisterDISPCNTIsForcedBlank(r->dispcnt),r->target1Bd|(r->target2Bd<<1));
     glUniform4i(azBlend,r->blendEffect,r->blda,r->bldb,r->bldy);
     glUniform2i(azBatch,first,last);
@@ -420,6 +439,22 @@ def edit_shader(name, fn):
 def one(src,a,b):
     if src.count(a)!=1: raise SystemExit("Affine shader anchor mismatch: "+repr(a))
     return src.replace(a,b,1)
+def fast_affine(src):
+    # Preserve the 8.8 hardware row origin. Interpolate within the same live
+    # batch, never across a palette/VRAM change. At the batch edge keep the
+    # current row (no speculative transform from a future scanline).
+    return """ivec2 affineInterpolate() {
+    vec2 p=texCoord;
+    if(mosaic.x>1)p.x=float(MOSAIC(p.x,mosaic.x));
+    if(mosaic.y>1)p.y=float(MOSAIC(p.y,mosaic.y));
+    int y=clamp(int(p.y),0,159);
+    ivec4 a=transform[y];
+    ivec4 b=transform[min(y+1,clamp(range.y,y,159))];
+    vec4 v=mix(vec4(a),vec4(b),fract(p.y));
+    return ivec2(floor(v.xy*p.x+v.zw));
+}
+"""
+edit_shader("_interpolate",fast_affine)
 def tile_fetch(src):
     return src.replace("discard;", "return 0;")
 edit_shader("_fetchTileNoOverflow",tile_fetch)
@@ -465,4 +500,4 @@ anchor="\t_prepareTransform(renderer, background, uniforms, y);"
 assert t.count(anchor)==4
 t=t.replace(anchor,"\tglUniform1i(glGetUniformLocation(shader->program,\"azAffineFilter\"),azGbaAffineFilter);\n"+anchor)
 p.write_text(t)
-print("PASS: L3 affine-only bilinear toggle; native and exterior shaders; 2x affine raster")
+print("PASS: L3 affine-only bilinear toggle; 2x affine raster; two-row interpolation; priority-ordered exterior")
