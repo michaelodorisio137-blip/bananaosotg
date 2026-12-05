@@ -17,6 +17,10 @@ extern void azGbaSetDualPanels(int enabled);
 extern void azGbaSetPrimaryPanel(int panel);
 static int dual_panels,primary_panel;
 static int raster_scale=2;
+static mColor software_lcd[240*160];
+extern void azGbaSoftwareEnable(int enable,int dual);
+extern void azGbaSoftwarePrimary(int panel);
+extern mColor* azGbaSoftwareScene(void);
 extern unsigned azGbaBatches,azGbaPaletteRows,azGbaVramUploads;
 static volatile sig_atomic_t quit;
 static void stop(int sig){(void)sig;quit=1;}
@@ -42,7 +46,7 @@ static GLuint shader(GLenum kind,const char* src){
 }
 static int scanout_init(void){
     const char* vs="#version 300 es\nvoid main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}\n";
-    const char* fs="#version 300 es\nprecision highp float;precision highp int;uniform sampler2D lcd;uniform sampler2D ext;uniform int hasExt;uniform int rasterScale;uniform int panelIndex;uniform int primaryPanel;out vec4 color;void main(){ivec2 p=ivec2(gl_FragCoord.xy)/(3-rasterScale);int margin=40*rasterScale;int right=280*rasterScale;int top=200*rasterScale;if(panelIndex==primaryPanel&&p.x>=margin&&p.x<right&&p.y>=margin&&p.y<top)color=texelFetch(lcd,ivec2(p.x-margin,top-1-p.y),0);else if(hasExt!=0)color=texelFetch(ext,ivec2(p.x,(240*(panelIndex+1))*rasterScale-1-p.y),0);else color=vec4(0,0,0,1);}\n";
+    const char* fs="#version 300 es\nprecision highp float;precision highp int;uniform sampler2D lcd;uniform sampler2D ext;uniform int hasExt;uniform int rasterScale;uniform int panelIndex;uniform int primaryPanel;out vec4 color;void main(){ivec2 p=ivec2(gl_FragCoord.xy)/(3-rasterScale);if(rasterScale==1){color=texelFetch(lcd,ivec2(p.x,240*(panelIndex+1)-1-p.y),0);return;}int margin=40*rasterScale;int right=280*rasterScale;int top=200*rasterScale;if(panelIndex==primaryPanel&&p.x>=margin&&p.x<right&&p.y>=margin&&p.y<top)color=texelFetch(lcd,ivec2(p.x-margin,top-1-p.y),0);else if(hasExt!=0)color=texelFetch(ext,ivec2(p.x,(240*(panelIndex+1))*rasterScale-1-p.y),0);else color=vec4(0,0,0,1);}\n";
     GLuint v=shader(GL_VERTEX_SHADER,vs),f=shader(GL_FRAGMENT_SHADER,fs);if(!v||!f)return 0;
     scanout_program=glCreateProgram();glAttachShader(scanout_program,v);glAttachShader(scanout_program,f);glLinkProgram(scanout_program);glDeleteShader(v);glDeleteShader(f);
     GLint ok=0;glGetProgramiv(scanout_program,GL_LINK_STATUS,&ok);if(!ok)return 0;
@@ -53,7 +57,7 @@ static void present(GLuint tex,SDL_Window* w,GLuint vao,int panel){
     glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,640,480);
     glDisable(GL_SCISSOR_TEST);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);glDisable(GL_CULL_FACE);glColorMask(1,1,1,1);
-    GLuint ext=azGbaExteriorTexture();
+    GLuint ext=raster_scale==1?tex:azGbaExteriorTexture();
     glUseProgram(scanout_program);glBindVertexArray(vao);
     glUniform1i(glGetUniformLocation(scanout_program,"panelIndex"),panel);
     glUniform1i(glGetUniformLocation(scanout_program,"primaryPanel"),primary_panel);
@@ -73,6 +77,7 @@ int main(int argc,char** argv){
     const char* dual=getenv("T2MGBA_DUAL_VIEWPORT");
     dual_panels=dual&&!strcmp(dual,"on");
     azGbaSetDualPanels(dual_panels);
+    azGbaSoftwareEnable(raster_scale==1,dual_panels);
     signal(SIGTERM,stop);signal(SIGINT,stop);signal(SIGHUP,stop);
     int rc=2,init=0,config=0,loaded=0;
     struct mCore* c=NULL;SDL_Window* w=NULL;SDL_GLContext ctx=NULL;
@@ -112,7 +117,7 @@ int main(int argc,char** argv){
     struct mCoreOptions opts={0};opts.useBios=true;opts.skipBios=true;opts.volume=256;opts.audioBuffers=4096;
     if(argc>3&&access(argv[3],R_OK)==0)opts.bios=argv[3];
     mCoreConfigLoadDefaults(&c->config,&opts);
-    mCoreConfigSetIntValue(&c->config,"hwaccelVideo",1);
+    mCoreConfigSetIntValue(&c->config,"hwaccelVideo",raster_scale==2);
     mCoreConfigSetIntValue(&c->config,"videoScale",raster_scale);
     mCoreConfigSetIntValue(&c->config,"frameskip",0);
     mCoreConfigSetIntValue(&c->config,"threadedVideo",0);
@@ -120,15 +125,26 @@ int main(int argc,char** argv){
     if(!mCoreLoadFile(c,argv[1]))goto done;
     loaded=1;
     if(!mCoreLoadSaveFile(c,argv[2],false)){fprintf(stderr,"Save open failed\n");goto done;}
-    glGenTextures(1,&tex);glGenFramebuffers(1,&fbo);c->setVideoGLTex(c,tex);c->reset(c);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex,0);
-    if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){fprintf(stderr,"GLES output FBO incomplete\n");goto done;}
-    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glGenTextures(1,&tex);
+    if(raster_scale==1){
+        glBindTexture(GL_TEXTURE_2D,tex);
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGB565,320,240*(1+dual_panels));
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        c->setVideoBuffer(c,software_lcd,240);
+        c->reset(c);
+        fprintf(stderr,"T2mGBA 240p: native software LCD + live VRAM exterior; one RGB565 upload per frame\n");
+    }else{
+        glGenFramebuffers(1,&fbo);c->setVideoGLTex(c,tex);c->reset(c);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex,0);
+        if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){fprintf(stderr,"GLES output FBO incomplete\n");goto done;}
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+    }
     if(!scanout_init())goto done;
     if(dual_panels){
-        if(!azGbaExteriorTexture()){fprintf(stderr,"Dual viewport exterior texture unavailable\n");goto done;}
+        if(raster_scale==2&&!azGbaExteriorTexture()){fprintf(stderr,"Dual viewport exterior texture unavailable\n");goto done;}
         if(SDL_GL_MakeCurrent(second,second_ctx))goto done;
-        if(!glIsProgram(scanout_program)||!glIsTexture(tex)||!glIsTexture(azGbaExteriorTexture())){fprintf(stderr,"Dual viewport contexts do not share renderer resources\n");goto done;}
+        if(!glIsProgram(scanout_program)||!glIsTexture(tex)||(raster_scale==2&&!glIsTexture(azGbaExteriorTexture()))){fprintf(stderr,"Dual viewport contexts do not share renderer resources\n");goto done;}
         if(SDL_GL_MakeCurrent(w,ctx))goto done;
         fprintf(stderr,"Dual viewport: native %dx%d combined; R3 changes anchor\n",320*raster_scale,480*raster_scale);
     }
@@ -143,10 +159,18 @@ int main(int argc,char** argv){
             if(e.type==SDL_CONTROLLERDEVICEADDED&&!pad)pad=pad_open();
             if(e.type==SDL_CONTROLLERDEVICEREMOVED&&pad&&!SDL_GameControllerGetAttached(pad)){SDL_GameControllerClose(pad);pad=pad_open();}
             if(e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_LEFTSTICK)azGbaAffineFilter^=1;
-            if(dual_panels&&((e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSTICK)||(e.type==SDL_KEYDOWN&&!e.key.repeat&&e.key.keysym.sym==SDLK_F4))){primary_panel^=1;azGbaSetPrimaryPanel(primary_panel);fprintf(stderr,"Primary panel: %s\n",primary_panel?"bottom":"top");}
+            if(dual_panels&&((e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSTICK)||(e.type==SDL_KEYDOWN&&!e.key.repeat&&e.key.keysym.sym==SDLK_F4))){primary_panel^=1;azGbaSetPrimaryPanel(primary_panel);azGbaSoftwarePrimary(primary_panel);fprintf(stderr,"Primary panel: %s\n",primary_panel?"bottom":"top");}
         }
         unsigned k=keys(pad);if(quit||(k&12)==12)break;c->setKeys(c,k);
-        double a=now();c->runFrame(c);double b=now();present(tex,w,scanout_vao,0);
+        double a=now();c->runFrame(c);double b=now();
+        if(raster_scale==1){
+            mColor* scene=azGbaSoftwareScene();
+            for(int y=0;y<160;++y)memcpy(scene+(240*primary_panel+40+y)*320+40,software_lcd+y*240,240*sizeof(mColor));
+            glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,tex);
+            glPixelStorei(GL_UNPACK_ALIGNMENT,2);
+            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,320,240*(1+dual_panels),GL_RGB,GL_UNSIGNED_SHORT_5_6_5,scene);
+        }
+        present(tex,w,scanout_vao,0);
         if(dual_panels){
             GLsync ready=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);glFlush();
             if(SDL_GL_MakeCurrent(second,second_ctx)){if(ready)glDeleteSync(ready);rc=1;break;}

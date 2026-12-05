@@ -589,3 +589,107 @@ rep(p,"\tcore->runFrame(core);\n\tunsigned width, height;",r"""    double azBegi
 rep(p,"        if (!skipFrame) azPresent();\n        else videoCallback(NULL,640,480,0);","        if (!skipFrame) azPresent();\n        else videoCallback(NULL,640,480,0);\n        azPerfTick(azAfter-azBegin,azPerfNow()-azAfter);")
 rep(p,"    azL3Held=false; azGbaAffineFilter=0;","    azL3Held=false; azGbaAffineFilter=0; azPerfReset();")
 print("PASS: in-place dirty palette updates, explicit VRAM texture unit, empty-batch guard and 120-frame timing counters")
+
+
+# Native 240p: software LCD raster, plus actual scanline-time VRAM background extension.
+# The libretro and 480p renderers retain their existing paths.
+p="src/gba/renderers/video-software.c"
+az_sw=r'''
+static mColor azSwScene[320*480];
+static int azSwEnabled,azSwDual,azSwPrimary;
+extern int azGbaAffineFilter;
+void azGbaSoftwareEnable(int enable,int dual) { azSwEnabled=enable;azSwDual=dual;azSwPrimary=0; }
+void azGbaSoftwarePrimary(int panel) { azSwPrimary=azSwDual&&panel?1:0; }
+mColor* azGbaSoftwareScene(void) { return azSwScene; }
+static inline int azMin(int a,int b){return a<b?a:b;}
+static inline int azFloorMultiple(int v,int n){return v>=0?v/n*n:-((-v+n-1)/n*n);}
+static inline uint16_t azRead16(const uint8_t* v,unsigned a){return v[a]|((uint16_t)v[a+1]<<8);}
+static inline bool azSampleAffine(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,mColor* color){
+    const uint8_t* v=(const uint8_t*)r->d.vram;
+    if(mode<=2){
+        int size=128<<b->size;
+        if(b->overflow){x&=size-1;y&=size-1;}
+        if((unsigned)x>=(unsigned)size||(unsigned)y>=(unsigned)size)return false;
+        unsigned a=(b->screenBase+(y>>3)*(size>>3)+(x>>3))&65535;
+        a=b->charBase+v[a]*64+(y&7)*8+(x&7);
+        if(a>=65536||!v[a])return false;
+        *color=r->normalPalette[v[a]];return true;
+    }
+    unsigned w=mode==5?160:240,h=mode==5?128:160;
+    if((unsigned)x>=w||(unsigned)y>=h)return false;
+    unsigned base=mode!=3&&GBARegisterDISPCNTIsFrameSelect(r->dispcnt)?0xA000:0;
+    unsigned a=base+(y*w+x)*(mode==4?1:2);
+    *color=mode==4?r->normalPalette[v[a]]:mColorFrom555(azRead16(v,a));return true;
+}
+static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,int live,mColor* color){
+    const uint8_t* v=(const uint8_t*)r->d.vram;
+    if(b->mosaic){
+        x=azFloorMultiple(x,GBAMosaicControlGetBgH(r->mosaic)+1);
+        y=azFloorMultiple(y,GBAMosaicControlGetBgV(r->mosaic)+1);
+    }
+    if(mode==0||(mode==1&&b->index<2)){
+        int qx=(x+b->x-b->offsetX)&((b->size&1)?511:255);
+        int qy=(y+b->y-b->offsetY)&((b->size&2)?511:255);
+        unsigned page=(qx>>8)+(qy>>8)*((b->size&1)?2:1);
+        unsigned a=(b->screenBase+page*2048+2*(((qy&255)>>3)*32+((qx&255)>>3)))&65535;
+        unsigned t=azRead16(v,a),px=qx&7,py=qy&7;
+        if(t&1024)px=7-px;if(t&2048)py=7-py;
+        a=b->charBase+(t&1023)*(b->multipalette?64:32)+py*(b->multipalette?8:4)+(b->multipalette?px:px/2);
+        if(a>=65536)return false;
+        unsigned n=v[a];
+        if(!b->multipalette){n=(n>>((px&1)*4))&15;if(n)n+=((t>>12)&15)*16;}
+        if(!n)return false;*color=r->normalPalette[n];return true;
+    }
+    int u=b->sx+x*b->dx+(y-live)*b->dmx;
+    int vcoord=b->sy+x*b->dy+(y-live)*b->dmy;
+    int qx=u>>8,qy=vcoord>>8;
+    if(!azSampleAffine(r,b,mode,qx,qy,color))return false;
+    if(azGbaAffineFilter&&!b->mosaic){
+        mColor c10=*color,c01=*color,c11=*color;
+        azSampleAffine(r,b,mode,qx+1,qy,&c10);azSampleAffine(r,b,mode,qx,qy+1,&c01);azSampleAffine(r,b,mode,qx+1,qy+1,&c11);
+        int fx=(u&255)>>4,fy=(vcoord&255)>>4;
+        *color=mColorMix5Bit(16-fy,mColorMix5Bit(16-fx,*color,fx,c10),fy,mColorMix5Bit(16-fx,c01,fx,c11));
+    }
+    return true;
+}
+static void azSoftwareExterior(const struct GBAVideoSoftwareRenderer* r,int live){
+    if(!azSwEnabled)return;
+    int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
+    const struct GBAVideoSoftwareBackground* order[4];int count=0;
+    for(int priority=0;priority<4;++priority)for(int i=0;i<4;++i){
+        const struct GBAVideoSoftwareBackground* b=&r->bg[i];
+        if(b->enabled!=ENABLED_MAX||r->d.disableBG[i]||b->priority!=(unsigned)priority)continue;
+        if(mode>5||(mode==1&&i==3)||(mode==2&&i<2)||(mode>=3&&i!=2))continue;
+        order[count++]=b;
+    }
+    const int origin=40+240*azSwPrimary;
+    const int first=live==0?0:origin+live,last=live==159?240*(1+azSwDual):origin+live+1;
+    const bool blank=GBARegisterDISPCNTIsForcedBlank(r->dispcnt);
+    const int bdflags=(r->target1Bd?1:0)|(r->target2Bd?2:0);
+    const int a=azMin(r->blda,16),b=azMin(r->bldb,16),d=azMin(r->bldy,16);
+    for(int row=first;row<last;++row){
+        int y=row-origin;
+        for(int x=0;x<320;){
+            if(y>=0&&y<160&&x==40){x=280;continue;}
+            if(blank){azSwScene[row*320+x++]=M_COLOR_WHITE;continue;}
+            mColor top=r->normalPalette[0],second=top;int flags=bdflags,flags2=bdflags;bool found=false;
+            for(int k=0;k<count;++k){
+                mColor c;
+                if(!azSampleBg(r,order[k],mode,x-40,y,live,&c))continue;
+                int f=(order[k]->target1?1:0)|(order[k]->target2?2:0);
+                if(!found){top=c;flags=f;found=true;if(r->blendEffect!=1||!(flags&1))break;}
+                else{second=c;flags2=f;break;}
+            }
+            if(flags&1){
+                if(r->blendEffect==1&&(flags2&2))top=mColorMix5Bit(a,top,b,second);
+                else if(r->blendEffect==2)top=mColorMix5Bit(16-d,top,d,M_COLOR_WHITE);
+                else if(r->blendEffect==3)top=mColorMix5Bit(16-d,top,d,0);
+            }
+            azSwScene[row*320+x++]=top;
+        }
+    }
+}
+'''
+a="static void GBAVideoSoftwareRendererDrawScanline(struct GBAVideoRenderer* renderer, int y) {\n\tstruct GBAVideoSoftwareRenderer* softwareRenderer = (struct GBAVideoSoftwareRenderer*) renderer;"
+rep(p,a,az_sw+"\n"+a+"\n\tazSoftwareExterior(softwareRenderer,y);")
+print("Native 240p software LCD and live VRAM exterior capture integrated")
