@@ -32,6 +32,9 @@ export T2MGBA_RESOLUTION
 T2MGBA_DUAL_VIEWPORT=$(sed -n '/^[[:space:]]*azeez_dual_viewport[[:space:]]*=[[:space:]]*/{s///;h;};${x;p;}' /data/banana/settings.conf 2>/dev/null)
 case "$T2MGBA_DUAL_VIEWPORT" in on) ;; *) T2MGBA_DUAL_VIEWPORT=off;; esac
 export T2MGBA_DUAL_VIEWPORT
+T2MGBA_POLYGON_TRACE=$(sed -n '/^[[:space:]]*t2mgba_polygon_trace[[:space:]]*=[[:space:]]*/{s///;h;};${x;p;}' /data/banana/settings.conf 2>/dev/null)
+case "$T2MGBA_POLYGON_TRACE" in on) ;; *) T2MGBA_POLYGON_TRACE=off;; esac
+export T2MGBA_POLYGON_TRACE
 log=/data/banana/launch-logs/t2mgba.log
 printf 'T2mGBA native: %s\n' "$rom" > "$log"
 # Unpack only a single GBA member; never hand off to a different emulator.

@@ -61,6 +61,9 @@ s=s.replace(a,a+'''
                 add(EM, "gamepad", "T2mGBA dual viewport (experimental)", "Extend the live GBA background onto the other panel. R3 switches the primary panel. Applied next launch.",
                     menu, "azeez_dual_viewport", { "Off", "On" }, { "off", "on" });
                 items.back().def = "off";
+                add(EM, "gamepad", "T2mGBA CRIS capture", "Diagnostic for Top Gear Rally and Monster Truck Madness. Records candidate geometry calls and VRAM writers. Slower during capture; turn off afterward.",
+                    menu, "t2mgba_polygon_trace", { "Off", "On" }, { "off", "on" });
+                items.back().def = "off";
             }
 ''')
 # Existing DS selector entries; keep internal names, only change their displayed names.

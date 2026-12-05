@@ -11,6 +11,9 @@
 #include <string.h>
 #include <unistd.h>
 int azGbaAffineFilter;
+static struct mCore* core;
+#include "az-polygon-trace.h"
+#include "az-polygon-raster.h"
 extern GLuint azGbaExteriorTexture(void);
 extern void azGbaSetRasterScale(int scale);
 extern void azGbaSetDualPanels(int enabled);
@@ -69,6 +72,7 @@ static void present(GLuint tex,SDL_Window* w,GLuint vao,int panel){
     SDL_GL_SwapWindow(w);
 }
 int main(int argc,char** argv){
+    if(argc==2&&!strcmp(argv[1],"--polygon-selftest"))return azPolygonSelfTest();
     if(argc==2&&!strcmp(argv[1],"--version")){puts("T2mGBA native GLES3 240p / 480p");return 0;}
     if(argc<3){fprintf(stderr,"Usage: t2mgba ROM SAVE [BIOS]\n");return 2;}
     const char* resolution=getenv("T2MGBA_RESOLUTION");
@@ -140,6 +144,7 @@ int main(int argc,char** argv){
         if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){fprintf(stderr,"GLES output FBO incomplete\n");goto done;}
         glBindFramebuffer(GL_FRAMEBUFFER,0);
     }
+    core=c;azTraceStart();
     if(!scanout_init())goto done;
     if(dual_panels){
         if(raster_scale==2&&!azGbaExteriorTexture()){fprintf(stderr,"Dual viewport exterior texture unavailable\n");goto done;}
@@ -162,7 +167,7 @@ int main(int argc,char** argv){
             if(dual_panels&&((e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSTICK)||(e.type==SDL_KEYDOWN&&!e.key.repeat&&e.key.keysym.sym==SDLK_F4))){primary_panel^=1;azGbaSetPrimaryPanel(primary_panel);azGbaSoftwarePrimary(primary_panel);fprintf(stderr,"Primary panel: %s\n",primary_panel?"bottom":"top");}
         }
         unsigned k=keys(pad);if(quit||(k&12)==12)break;c->setKeys(c,k);
-        double a=now();c->runFrame(c);double b=now();
+        double a=now();c->runFrame(c);azTraceTick();double b=now();
         if(raster_scale==1){
             mColor* scene=azGbaSoftwareScene();
             for(int y=0;y<160;++y)memcpy(scene+(240*primary_panel+40+y)*320+40,software_lcd+y*240,240*sizeof(mColor));
@@ -200,6 +205,7 @@ int main(int argc,char** argv){
         deadline+=period;double t=now();if(deadline-t>0.001)SDL_Delay((Uint32)((deadline-t)*1000));if(t-deadline>period*3)deadline=t;
     }
 done:
+    azTraceStop();core=NULL;
     if(second_ctx&&second&&SDL_GL_MakeCurrent(second,second_ctx)==0&&second_vao)glDeleteVertexArrays(1,&second_vao);
     if(ctx&&w)SDL_GL_MakeCurrent(w,ctx);
     if(rc)fprintf(stderr,"T2mGBA exit %d: %s\n",rc,SDL_GetError());

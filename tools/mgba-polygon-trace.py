@@ -29,11 +29,43 @@ rep(p,"void ARMRunLoop(struct ARMCore* cpu) {",r"""void ARMRunLoop(struct ARMCor
         return;
     }""")
 p="src/platform/libretro/libretro.c"
-rep(p,"static struct mCore* core;\n","static struct mCore* core;\n"+r"""
+shared=r"""
 #include <mgba/internal/arm/arm.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 extern void (*azPolygonTraceHook)(struct ARMCore*,uint32_t);
 static FILE* azTrace;
+static char azTracePath[512];
+static uint32_t azLastPc;
+extern void (*azPolygonStoreHook)(struct ARMCore*,uint32_t,unsigned);
+static struct {uint32_t pc,lr,min,max;uint64_t bytes;unsigned calls;} azWrites[4096];
+static unsigned azWriteOverflow;
+static void azTraceStore(struct ARMCore* c,uint32_t address,unsigned size){
+    uint32_t pc=azLastPc,lr=c->gprs[ARM_LR];
+    if(!pc)return;
+    unsigned slot=((pc>>1)^(lr>>1))&4095;
+    for(unsigned i=0;i<4096;i++,slot=(slot+1)&4095){
+        if(!azWrites[slot].calls){
+            azWrites[slot].pc=pc;azWrites[slot].lr=lr;
+            azWrites[slot].min=address;azWrites[slot].max=address+size-1;
+        }else if(azWrites[slot].pc!=pc||azWrites[slot].lr!=lr)continue;
+        if(address<azWrites[slot].min)azWrites[slot].min=address;
+        if(address+size-1>azWrites[slot].max)azWrites[slot].max=address+size-1;
+        azWrites[slot].calls++;azWrites[slot].bytes+=size;return;
+    }
+    azWriteOverflow++;
+}
+static void azTraceWriteSummary(void){
+    if(!azTrace)return;
+    char path[600];snprintf(path,sizeof path,"%s.writes.csv",azTracePath);
+    FILE* f=fopen(path,"w");if(!f)return;
+    fprintf(f,"# sampled CPU VRAM store sites; DMA/block stores not classified; overflow=%u\n",azWriteOverflow);
+    fputs("pc,lr,min_address,max_address,calls,bytes\n",f);
+    for(unsigned i=0;i<4096;i++)if(azWrites[i].calls)
+        fprintf(f,"%08x,%08x,%08x,%08x,%u,%llu\n",azWrites[i].pc,azWrites[i].lr,azWrites[i].min,azWrites[i].max,azWrites[i].calls,(unsigned long long)azWrites[i].bytes);
+    fclose(f);
+}
 static uint32_t azTraceSites[3],azTraceFrame,azTraceCount[3];
 static struct { uint32_t pc,sp,site; uint32_t ptr[4]; } azReturn[16];
 static unsigned azDepth;
@@ -55,6 +87,7 @@ static void azTraceRecord(struct ARMCore* c,uint32_t pc,unsigned site,bool ret,c
     fputc('\n',azTrace);
 }
 static void azTraceCPU(struct ARMCore* c,uint32_t pc) {
+    azLastPc=pc;
     if(azDepth && pc==azReturn[azDepth-1].pc && (uint32_t)c->gprs[ARM_SP]==azReturn[azDepth-1].sp) {
         --azDepth;
         azTraceRecord(c,pc,azReturn[azDepth].site,true,azReturn[azDepth].ptr);
@@ -76,34 +109,47 @@ static void azTraceCPU(struct ARMCore* c,uint32_t pc) {
     }
 }
 static void azTraceStop(void) {
-    azPolygonTraceHook=NULL;
-    if(azTrace)fclose(azTrace);
+    azPolygonTraceHook=NULL;azPolygonStoreHook=NULL;
+    if(azTrace){azTraceWriteSummary();fclose(azTrace);fprintf(stderr,"Polygon capture written: %s and .writes.csv\n",azTracePath);}
     azTrace=NULL;azDepth=0;
 }
 static void azTraceStart(void) {
     azTraceStop();
     if(core->platform(core)!=mPLATFORM_GBA)return;
     /* Explicit selection: candidate ROM offsets are NOT verified entrypoints. */
-    FILE* marker=fopen("/data/banana/gba-3d-trace.enable","r");
-    if(!marker)return;
     char profile[32]={0};
-    int read=fscanf(marker,"%31s",profile);
-    fclose(marker);
-    if(read!=1)return;
+    const char* opt=getenv("T2MGBA_POLYGON_TRACE");
+    if(opt&&!strcmp(opt,"on")){
+        char title[13]={0};
+        for(int i=0;i<12;i++)title[i]=(char)core->rawRead8(core,0x080000a0+i,-1);
+        char normalized[13]={0};unsigned j=0;
+        for(unsigned i=0;i<12;i++){char c=title[i];if(c>='a'&&c<='z')c-=32;if((c>='A'&&c<='Z')||(c>='0'&&c<='9'))normalized[j++]=c;}
+        if(strstr(normalized,"TOPGEAR")||strstr(normalized,"TGRALLY"))strcpy(profile,"tgr");
+        else if(strstr(normalized,"MONSTER")||strstr(normalized,"MTMADNESS"))strcpy(profile,"mtm");
+        else{fprintf(stderr,"Polygon capture: unrecognized title %.12s; explicit profile marker required\n",title);}
+    }
+    if(!profile[0]){
+        FILE* marker=fopen("/data/banana/gba-3d-trace.enable","r");
+        if(!marker)return;
+        int read=fscanf(marker,"%31s",profile);fclose(marker);if(read!=1)return;
+    }
     if(!strcmp(profile,"tgr")) {
         azTraceSites[0]=0x080048c8;azTraceSites[1]=0x08004998;azTraceSites[2]=0x080061e4;
     } else if(!strcmp(profile,"mtm")) {
         azTraceSites[0]=0x080044a0;azTraceSites[1]=0x08004570;azTraceSites[2]=0x08005d7c;
     } else return;
-    azTrace=fopen("/data/banana/gba-3d-trace.csv","w");
-    if(!azTrace)return;
     uint32_t crc=0;core->checksum(core,&crc,mCHECKSUM_CRC32);
+    snprintf(azTracePath,sizeof azTracePath,"/data/banana/launch-logs/gba-3d-%s-%08x.csv",profile,(unsigned)crc);
+    azTrace=fopen(azTracePath,"w");
+    if(!azTrace)return;
+    memset(azWrites,0,sizeof azWrites);azWriteOverflow=azLastPc=0;
+    fprintf(stderr,"Polygon trace active: %s (diagnostic only; speed will be reduced)\n",azTracePath);
     fprintf(azTrace,"# profile=%s crc32=%08x romcode=",profile,(unsigned)crc);
     for(unsigned i=0;i<4;i++)fprintf(azTrace,"%02x",(unsigned)core->rawRead8(core,0x080000ac+i,-1)&255);
     fputs("\n# candidate sites only; actual ABI and polygon role not yet verified\n",azTrace);
     fputs("frame,event,site,pc,opcode,thumb,r0,r1,r2,r3,r4,r5,r6,r7,r8,r9,r10,r11,r12,sp,lr,pc_prefetch,arg0_ram,arg1_ram,arg2_ram,arg3_ram,stack_ram\n",azTrace);
     azDepth=0;azTraceFrame=0;memset(azTraceCount,0,sizeof(azTraceCount));
-    azPolygonTraceHook=azTraceCPU;
+    azPolygonTraceHook=azTraceCPU;azPolygonStoreHook=azTraceStore;
 }
 static void azTraceTick(void) {
     if(!azTrace)return;
@@ -111,7 +157,16 @@ static void azTraceTick(void) {
     fflush(azTrace);
     if(azTraceFrame>=3600 || (azTraceCount[0]>=128 && azTraceCount[1]>=128 && azTraceCount[2]>=128 && !azDepth))azTraceStop();
 }
-""")
+"""
+(root/"az-polygon-trace.h").write_text(shared)
+rep(p,"static struct mCore* core;\n",'static struct mCore* core;\n#include "../../../az-polygon-trace.h"\n')
+# Record CPU-origin VRAM scalar stores in diagnostic mode only.
+p="src/gba/memory.c"
+for bits in (8,16,32):
+    decl="void GBAStore%d(struct ARMCore* cpu, uint32_t address, int%d_t value, int* cycleCounter) {"%(bits,bits)
+    prefix="void (*azPolygonStoreHook)(struct ARMCore*,uint32_t,unsigned);\n" if bits==8 else ""
+    rep(p,decl,prefix+decl+"\n\tif (azPolygonStoreHook && cycleCounter && (address >> 24)==6) azPolygonStoreHook(cpu,address,%d);"%(bits//8))
+p="src/platform/libretro/libretro.c"
 # Apply AFTER the GLES bridge or integer viewport patch.
 rep(p,"\tcore->loadROM(core, rom);","\tcore->loadROM(core, rom);\n\tazTraceStart();")
 rep(p,"\tcore->runFrame(core);","\tcore->runFrame(core);\n\tazTraceTick();")

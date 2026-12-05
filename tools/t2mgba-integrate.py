@@ -8,6 +8,7 @@ def rep(p,a,b):
     p.write_text(s.replace(a,b,1))
 if mode=="build":
     shutil.copyfile(Path(__file__).with_name("t2mgba.c"),root/"t2mgba.c")
+    shutil.copyfile(Path(__file__).with_name("t2mgba-polygon-raster.h"),root/"az-polygon-raster.h")
     p=root/"CMakeLists.txt"
     a='target_link_libraries(@{BINARY_NAME}_libretro @{AZ_GLES_LIBRARY})'.replace('@','$')
     b='''

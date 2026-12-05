@@ -57,6 +57,7 @@ jobs:
           cmake -S mgba-host -B mgba-host/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build mgba-host/build --target mgba_libretro t2mgba --parallel 4
           mgba-host/build/t2mgba --version
+          mgba-host/build/t2mgba --polygon-selftest
           ! readelf -Ws mgba-host/build/t2mgba | grep -E ' retro_(run|init|load_game)$'
           test -s mgba-host/build/mgba_libretro.so
           readelf -Ws mgba-host/build/mgba_libretro.so > /tmp/symbols
@@ -65,7 +66,7 @@ jobs:
         run: |
           set -eu
           pkg=BananaLinux/buildroot/package/libretro-mgba
-          cp tools/mgba-gles-preview.py tools/mgba-polygon-trace.py tools/t2mgba.c tools/t2mgba-integrate.py "$pkg/"
+          cp tools/mgba-gles-preview.py tools/mgba-polygon-trace.py tools/t2mgba.c tools/t2mgba-integrate.py tools/t2mgba-polygon-raster.h "$pkg/"
           cat >> /tmp/mgba-gpu-hook <<'EOF'
           LIBRETRO_MGBA_DEPENDENCIES += libegl libgles sdl2
           define LIBRETRO_MGBA_GLES_PREVIEW
