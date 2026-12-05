@@ -501,3 +501,70 @@ assert t.count(anchor)==4
 t=t.replace(anchor,"\tglUniform1i(glGetUniformLocation(shader->program,\"azAffineFilter\"),azGbaAffineFilter);\n"+anchor)
 p.write_text(t)
 print("PASS: L3 affine-only bilinear toggle; 2x affine raster; two-row interpolation; priority-ordered exterior")
+
+# Panfrost: avoid reallocating a 160-row texture for each dirty scanline
+# batch. Every native/exterior shader samples the palette row of its own
+# scanline; the upstream final full refresh when dirty clears is preserved.
+p=root/"src/gba/renderers/gl.c"
+t=p.read_text()
+old="\tglTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 512, GBA_VIDEO_VERTICAL_PIXELS, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, glRenderer->shadowPalette);"
+assert t.count(old)==2
+t=t.replace(old,"\tglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, GBA_VIDEO_VERTICAL_PIXELS, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, glRenderer->shadowPalette);",1)
+t=t.replace(old,"\tglTexSubImage2D(GL_TEXTURE_2D, 0, 0, glRenderer->firstY, 512, y - glRenderer->firstY + 1, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, glRenderer->shadowPalette[glRenderer->firstY]);",1)
+# GL texture unit must be explicit after a palette upload or draw batch.
+a="\tif (_needsVramUpload(glRenderer, y)) {\n\t\tint first = -1;\n\t\tglBindTexture(GL_TEXTURE_2D, glRenderer->vramTex);"
+assert t.count(a)==1
+t=t.replace(a,a.replace("\t\tglBindTexture","\t\tglActiveTexture(GL_TEXTURE0);\n\t\tglBindTexture"),1)
+# Count actual batches, uploaded palette rows and VRAM updates without GPU waits.
+a="static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {"
+assert t.count(a)==1
+t=t.replace(a,"unsigned azGbaBatches,azGbaPaletteRows,azGbaVramUploads;\n"+a,1)
+a="\tif (glRenderer->paletteDirty) {\n\t\tglActiveTexture(GL_TEXTURE0);"
+assert t.count(a)==1
+t=t.replace(a,a.replace("\n\t\tglActiveTexture","\n\t\tazGbaPaletteRows += y - glRenderer->firstY + 1;\n\t\tglActiveTexture"),1)
+a="\t\t\tglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, GBA_VIDEO_VERTICAL_PIXELS, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, glRenderer->shadowPalette);"
+assert t.count(a)==1
+t=t.replace(a,"\t\t\tazGbaPaletteRows += GBA_VIDEO_VERTICAL_PIXELS;\n"+a,1)
+a="\tif (_needsVramUpload(glRenderer, y)) {\n\t\tint first = -1;"
+assert t.count(a)==1
+t=t.replace(a,"\tif (_needsVramUpload(glRenderer, y)) {\n\t\t++azGbaVramUploads;\n\t\tint first = -1;",1)
+a="void _drawScanlines(struct GBAVideoGLRenderer* glRenderer, int y) {\n"
+assert t.count(a)==1
+t=t.replace(a,a+"\tif (glRenderer->firstY < 0 || y < glRenderer->firstY) return;\n\t++azGbaBatches;\n",1)
+p.write_text(t)
+# Low-rate wall-clock instrumentation: 120-frame aggregates, no readback or
+# glFinish. runFrame is CPU plus driver submission; present includes frontend
+# callback/blocking. Values are not independent GPU execution timings.
+p="src/platform/libretro/libretro.c"
+rep(p,'#include <GLES3/gl3.h>','#include <GLES3/gl3.h>\n#include <time.h>\n#include <stdio.h>')
+rep(p,"int azGbaAffineFilter;",r"""int azGbaAffineFilter;
+extern unsigned azGbaBatches,azGbaPaletteRows,azGbaVramUploads;
+static unsigned azPerfFrames;
+static double azPerfRun,azPerfPresent,azPerfStart;
+static double azPerfNow(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC,&ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+static void azPerfReset(void) {
+    azPerfFrames=azGbaBatches=azGbaPaletteRows=azGbaVramUploads=0;
+    azPerfRun=azPerfPresent=0;azPerfStart=0;
+}
+static void azPerfTick(double run,double present) {
+    azPerfRun+=run;azPerfPresent+=present;
+    if(++azPerfFrames<120)return;
+    double elapsed=azPerfNow()-azPerfStart;
+    fprintf(stderr,"Azeez GBA perf: fps=%.2f run_ms=%.2f present_ms=%.2f batches/frame=%.2f palette_rows/frame=%.2f vram_updates/frame=%.2f\n",
+        elapsed>0?azPerfFrames/elapsed:0,1000*azPerfRun/azPerfFrames,
+        1000*azPerfPresent/azPerfFrames,(double)azGbaBatches/azPerfFrames,
+        (double)azGbaPaletteRows/azPerfFrames,(double)azGbaVramUploads/azPerfFrames);
+    azPerfReset();
+}""")
+rep(p,"\tcore->runFrame(core);\n\tunsigned width, height;",r"""    double azBegin=azActive?azPerfNow():0;
+    if(azActive && !azPerfFrames)azPerfStart=azBegin;
+	core->runFrame(core);
+    double azAfter=azActive?azPerfNow():0;
+	unsigned width, height;""")
+rep(p,"        if (!skipFrame) azPresent();\n        else videoCallback(NULL,640,480,0);","        if (!skipFrame) azPresent();\n        else videoCallback(NULL,640,480,0);\n        azPerfTick(azAfter-azBegin,azPerfNow()-azAfter);")
+rep(p,"    azL3Held=false; azGbaAffineFilter=0;","    azL3Held=false; azGbaAffineFilter=0; azPerfReset();")
+print("PASS: in-place dirty palette updates, explicit VRAM texture unit, empty-batch guard and 120-frame timing counters")
