@@ -12,6 +12,8 @@
 #include <unistd.h>
 int azGbaAffineFilter;
 extern GLuint azGbaExteriorTexture(void);
+extern void azGbaSetRasterScale(int scale);
+static int raster_scale=2;
 extern unsigned azGbaBatches,azGbaPaletteRows,azGbaVramUploads;
 static volatile sig_atomic_t quit;
 static void stop(int sig){(void)sig;quit=1;}
@@ -37,11 +39,11 @@ static GLuint shader(GLenum kind,const char* src){
 }
 static int scanout_init(void){
     const char* vs="#version 300 es\nvoid main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}\n";
-    const char* fs="#version 300 es\nprecision highp float;precision highp int;uniform sampler2D lcd;uniform sampler2D ext;uniform int hasExt;out vec4 color;void main(){ivec2 p=ivec2(gl_FragCoord.xy);if(p.x>=80&&p.x<560&&p.y>=80&&p.y<400)color=texelFetch(lcd,ivec2(p.x-80,399-p.y),0);else if(hasExt!=0)color=texelFetch(ext,ivec2(p.x,479-p.y),0);else color=vec4(0,0,0,1);}\n";
+    const char* fs="#version 300 es\nprecision highp float;precision highp int;uniform sampler2D lcd;uniform sampler2D ext;uniform int hasExt;uniform int rasterScale;out vec4 color;void main(){ivec2 p=ivec2(gl_FragCoord.xy)/(3-rasterScale);int margin=40*rasterScale;int right=280*rasterScale;int top=200*rasterScale;if(p.x>=margin&&p.x<right&&p.y>=margin&&p.y<top)color=texelFetch(lcd,ivec2(p.x-margin,top-1-p.y),0);else if(hasExt!=0)color=texelFetch(ext,ivec2(p.x,240*rasterScale-1-p.y),0);else color=vec4(0,0,0,1);}\n";
     GLuint v=shader(GL_VERTEX_SHADER,vs),f=shader(GL_FRAGMENT_SHADER,fs);if(!v||!f)return 0;
     scanout_program=glCreateProgram();glAttachShader(scanout_program,v);glAttachShader(scanout_program,f);glLinkProgram(scanout_program);glDeleteShader(v);glDeleteShader(f);
     GLint ok=0;glGetProgramiv(scanout_program,GL_LINK_STATUS,&ok);if(!ok)return 0;
-    glUseProgram(scanout_program);glUniform1i(glGetUniformLocation(scanout_program,"lcd"),0);glUniform1i(glGetUniformLocation(scanout_program,"ext"),1);
+    glUseProgram(scanout_program);glUniform1i(glGetUniformLocation(scanout_program,"lcd"),0);glUniform1i(glGetUniformLocation(scanout_program,"ext"),1);glUniform1i(glGetUniformLocation(scanout_program,"rasterScale"),raster_scale);
     glGenVertexArrays(1,&scanout_vao);return 1;
 }
 static void present(GLuint tex,SDL_Window* w){
@@ -58,8 +60,11 @@ static void present(GLuint tex,SDL_Window* w){
     SDL_GL_SwapWindow(w);
 }
 int main(int argc,char** argv){
-    if(argc==2&&!strcmp(argv[1],"--version")){puts("T2mGBA native GLES3 480p");return 0;}
+    if(argc==2&&!strcmp(argv[1],"--version")){puts("T2mGBA native GLES3 240p / 480p");return 0;}
     if(argc<3){fprintf(stderr,"Usage: t2mgba ROM SAVE [BIOS]\n");return 2;}
+    const char* resolution=getenv("T2MGBA_RESOLUTION");
+    raster_scale=resolution&&!strcmp(resolution,"240")?1:2;
+    azGbaSetRasterScale(raster_scale);
     signal(SIGTERM,stop);signal(SIGINT,stop);signal(SIGHUP,stop);
     int rc=2,init=0,config=0,loaded=0;
     struct mCore* c=NULL;SDL_Window* w=NULL;SDL_GLContext ctx=NULL;
@@ -78,7 +83,7 @@ int main(int argc,char** argv){
     ctx=SDL_GL_CreateContext(w);if(!ctx)goto done;
     int ww,hh;SDL_GL_GetDrawableSize(w,&ww,&hh);if(ww!=640||hh!=480)goto done;
     SDL_GL_SetSwapInterval(0);
-    fprintf(stderr,"T2mGBA: %s %s swap=%d\n",SDL_GetCurrentVideoDriver(),(const char*)glGetString(GL_VERSION),SDL_GL_GetSwapInterval());
+    fprintf(stderr,"T2mGBA: %dp internal=%dx%d LCD=%dx%d physical=640x480 %s %s swap=%d\n",240*raster_scale,320*raster_scale,240*raster_scale,240*raster_scale,160*raster_scale,SDL_GetCurrentVideoDriver(),(const char*)glGetString(GL_VERSION),SDL_GL_GetSwapInterval());
     c=mCoreFind(argv[1]);if(!c||c->platform(c)!=mPLATFORM_GBA||!c->init(c))goto done;
     init=1;
     if(!c->supportsFeature(c,mCORE_FEATURE_OPENGL))goto done;
@@ -87,7 +92,7 @@ int main(int argc,char** argv){
     if(argc>3&&access(argv[3],R_OK)==0)opts.bios=argv[3];
     mCoreConfigLoadDefaults(&c->config,&opts);
     mCoreConfigSetIntValue(&c->config,"hwaccelVideo",1);
-    mCoreConfigSetIntValue(&c->config,"videoScale",2);
+    mCoreConfigSetIntValue(&c->config,"videoScale",raster_scale);
     mCoreConfigSetIntValue(&c->config,"frameskip",0);
     mCoreConfigSetIntValue(&c->config,"threadedVideo",0);
     mCoreLoadForeignConfig(c,&c->config);

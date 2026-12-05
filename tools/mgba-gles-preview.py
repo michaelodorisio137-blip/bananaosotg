@@ -155,6 +155,7 @@ uniform ivec4 blend; // effect, a, b, brightness
 uniform ivec2 batch;
 uniform ivec2 mosaicSize;
 uniform int azAffineFilter;
+uniform float azRasterScale;
 out vec4 color;
 int rd16(int a) {
     if(a<0 || a>=98304) return 0;
@@ -228,7 +229,7 @@ void main() {
     // Native coordinates: the 240x160 image starts at (40,40).
     // Full 480p sampling: four independent subpixels per logical pixel.
     // Text maps retain integer sampling; affine maps use fractional coordinates.
-    vec2 p=gl_FragCoord.xy*0.5-vec2(40.0);
+    vec2 p=gl_FragCoord.xy/azRasterScale-vec2(40.0);
     int y=clamp(int(floor(p.y)),0,159);
     if(y<batch.x || y>batch.y)discard;
     if(p.x>=0.0 && p.x<240.0 && p.y>=0.0 && p.y<160.0)discard;
@@ -263,6 +264,8 @@ def cstr(src):
 ext=r'''
 /* RG DS experimental exterior GPU pass. The native compositor is untouched. */
 static GLuint azExtFbo,azExtTex,azExtProgram,azExtVao,azExtLines;
+static int azRasterScale=2;
+void azGbaSetRasterScale(int scale) { azRasterScale=scale==1?1:2; }
 static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc;
 extern int azGbaAffineFilter;
 GLuint azGbaExteriorFramebuffer(void) { return azExtProgram ? azExtFbo : 0; }
@@ -308,6 +311,7 @@ static void azExteriorInit(void) {
     glUniform1i(glGetUniformLocation(azExtProgram,"vr"),0);
     glUniform1i(glGetUniformLocation(azExtProgram,"pal"),1);
     glUniform1i(glGetUniformLocation(azExtProgram,"lines"),2);
+    glUniform1f(glGetUniformLocation(azExtProgram,"azRasterScale"),(float)azRasterScale);
     azCfg=glGetUniformLocation(azExtProgram,"cfg[0]");
     azExtra=glGetUniformLocation(azExtProgram,"extra[0]");
     azOrderLoc=glGetUniformLocation(azExtProgram,"azOrder");
@@ -324,7 +328,7 @@ static void azExteriorInit(void) {
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glGenTextures(1,&azExtTex);
     glBindTexture(GL_TEXTURE_2D,azExtTex);
-    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,640,480);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,320*azRasterScale,240*azRasterScale);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glGenFramebuffers(1,&azExtFbo);
@@ -365,13 +369,13 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     }
     glBindFramebuffer(GL_FRAMEBUFFER,azExtFbo);
     glDrawBuffers(1,(GLenum[]){GL_COLOR_ATTACHMENT0});
-    glViewport(0,0,640,480);
+    glViewport(0,0,320*azRasterScale,240*azRasterScale);
     glEnable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_BLEND);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     int bottom=first==0?0:40+first;
     int end=last==159?240:40+last+1;
-    glScissor(0,bottom*2,640,(end-bottom)*2);
+    glScissor(0,bottom*azRasterScale,320*azRasterScale,(end-bottom)*azRasterScale);
     glUseProgram(azExtProgram);glBindVertexArray(azExtVao);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,r->vramTex);
     glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,r->paletteTex);

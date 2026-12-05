@@ -49,6 +49,17 @@ if '"mgba_gles_preview"' not in s:
     a='{ "gba", "Game Boy Advance", {'
     assert s.count(a)==1
     s=s.replace(a,a+' { "mgba_gles_preview", "mGBA Hardware (GLES3 Preview)" },')
+# Native GBA raster resolution: persistent settings row, applied at next launch.
+a='const char* EM = "Emulators";'
+assert s.count(a)==1
+s=s.replace(a,a+'''
+            if(coreInstalled("t2mgba")) {
+                add(EM, "gamepad", "T2mGBA resolution", "Internal GBA raster resolution, applied next game launch.",
+                    menu, "t2mgba_resolution", { "240p", "480p" }, { "240", "480" });
+                items.back().def = "480";
+                items.back().hints = { "320x240 native raster; integer doubled to 640x480.", "640x480 native raster; high-resolution affine and rotation." };
+            }
+''')
 # Existing DS selector entries; keep internal names, only change their displayed names.
 a='items.back().hints = { "DraStic: the fastest.'
 i=s.find(a)
