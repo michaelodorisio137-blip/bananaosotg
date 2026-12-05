@@ -28,7 +28,7 @@ extern void azGbaSetPrimaryPanel(int panel);
 
 static int raster_scale=2;
 static int panel_dirty=1,fast_forward=0,screen_filter=0,restart_scale=0;
-static int game_display=0,swap_display=-1,display_count=0;
+
 static int panel_tab=0,slot=1,cheat_page=0;
 static char panel_status[96]="READY",resume_path[4096];
 static struct mCheatDevice* cheat_device;
@@ -245,25 +245,18 @@ static void control_draw(SDL_Window* win){
         }
         tile(16,388,298,42,"PREVIOUS",0);tile(326,388,298,42,"NEXT",0);
     }
-    if(display_count>=2&&panel_tab==0)tile(16,388,608,42,"SWAP SCREENS - R3",0);
     label(16,450,2,panel_status,0xdcecff);
     glDisable(GL_SCISSOR_TEST);SDL_GL_SwapWindow(win);panel_dirty=0;
 }
-/* Both resolution changes and screen swaps rebuild the native display contexts.
- * Snapshot first so no reset or cartridge progress loss is intentional. */
-static int prepare_display_restart(struct mCore* c,const char* save,int scale,int display){
+/* Resolution changes rebuild native display contexts after saving progress. */
+static int prepare_display_restart(struct mCore* c,const char* save,int scale){
     if(restart_scale)return 0;
     if(!file_path(resume_path,sizeof resume_path,save,".resume.XXXXXX"))return 0;
     int fd=mkstemp(resume_path);if(fd<0){resume_path[0]=0;return 0;}close(fd);
     if(!state_atomic(c,resume_path,SAVESTATE_SAVEDATA|SAVESTATE_RTC)){
         unlink(resume_path);resume_path[0]=0;return 0;
     }
-    swap_display=display;restart_scale=scale;return 1;
-}
-static void request_swap(struct mCore* c,const char* save){
-    if(display_count<2||restart_scale)return;
-    if(prepare_display_restart(c,save,raster_scale,game_display==0?1:0))status("SWAPPING SCREENS");
-    else status("SCREEN SWAP FAILED");
+    restart_scale=scale;return 1;
 }
 static void control_touch(struct mCore* c,const char* save,int x,int y){
     if(x<16||x>=624||y<48||y>=430)return;
@@ -273,11 +266,10 @@ static void control_touch(struct mCore* c,const char* save,int x,int y){
         else if(y>=178&&y<236){
             int target=x<320?1:2;
             if(target==raster_scale)return;
-            if(prepare_display_restart(c,save,target,game_display))status("CHANGING RESOLUTION");
+            if(prepare_display_restart(c,save,target))status("CHANGING RESOLUTION");
             else status("RESOLUTION CHANGE FAILED");
         }else if(y>=248&&y<306){azGbaAffineFilter^=1;status(azGbaAffineFilter?"AFFINE BILINEAR":"AFFINE NEAREST");}
         else if(y>=318&&y<376){screen_filter=x<217?0:x<423?1:2;status("DISPLAY FILTER CHANGED");}
-        else if(y>=388&&y<430)request_swap(c,save);
     }else if(panel_tab==1){
         if(y>=108&&y<274){slot=(y-108)/58*3+(x-16)/206+1;panel_dirty=1;}
         else if(y>=292&&y<370){
@@ -327,7 +319,6 @@ int main(int argc,char** argv){
     const char* top=getenv("BANANA_TOP");if(!top)top="DSI-2";
     for(int i=0;i<count;i++){const char* n=SDL_GetDisplayName(i);if(n&&strstr(n,top)){display=i;break;}}
     const char* d=getenv("T2MGBA_DISPLAY");if(d&&atoi(d)>=0&&atoi(d)<count)display=atoi(d);
-    display_count=count;game_display=display;
     w=SDL_CreateWindow("T2mGBA",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
     if(!w)goto done;
     ctx=SDL_GL_CreateContext(w);if(!ctx)goto done;
@@ -401,7 +392,6 @@ int main(int argc,char** argv){
             if(e.type==SDL_CONTROLLERDEVICEADDED&&!pad)pad=pad_open();
             if(e.type==SDL_CONTROLLERDEVICEREMOVED&&pad&&!SDL_GameControllerGetAttached(pad)){SDL_GameControllerClose(pad);pad=pad_open();}
             if(e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_LEFTSTICK){azGbaAffineFilter^=1;panel_dirty=1;fprintf(stderr,"Affine filter: %s\n",azGbaAffineFilter?"bilinear":"nearest");}
-            if((e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSTICK)||(e.type==SDL_KEYDOWN&&!e.key.repeat&&e.key.keysym.sym==SDLK_F4))request_swap(c,argv[2]);
             if(second&&e.type==SDL_FINGERDOWN&&(e.tfinger.windowID==SDL_GetWindowID(second)||(!e.tfinger.windowID&&SDL_GetMouseFocus()==second)))control_touch(c,argv[2],(int)(e.tfinger.x*640),(int)(e.tfinger.y*480));
             if(second&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.which!=SDL_TOUCH_MOUSEID&&e.button.windowID==SDL_GetWindowID(second)&&e.button.button==SDL_BUTTON_LEFT)control_touch(c,argv[2],e.button.x,e.button.y);
             if(second&&e.type==SDL_WINDOWEVENT&&e.window.windowID==SDL_GetWindowID(second)&&e.window.event==SDL_WINDOWEVENT_EXPOSED)panel_dirty=1;
@@ -456,8 +446,7 @@ done:
     if(second_ctx)SDL_GL_DeleteContext(second_ctx);if(second)SDL_DestroyWindow(second);
     if(ctx)SDL_GL_DeleteContext(ctx);if(w)SDL_DestroyWindow(w);SDL_Quit();
     if(restart_scale&&!quit&&rc==0){
-        char display_arg[16];snprintf(display_arg,sizeof display_arg,"%d",swap_display>=0?swap_display:game_display);
-        if(setenv("T2MGBA_DISPLAY",display_arg,1)||setenv("T2MGBA_RESUME",resume_path,1)||setenv("T2MGBA_RESOLUTION",restart_scale==2?"480":"240",1)||
+        if(setenv("T2MGBA_RESUME",resume_path,1)||setenv("T2MGBA_RESOLUTION",restart_scale==2?"480":"240",1)||
            setenv("T2MGBA_AFFINE",azGbaAffineFilter?"1":"0",1)||setenv("T2MGBA_FF",fast_forward?"1":"0",1)||
            setenv("T2MGBA_FILTER",screen_filter==1?"1":screen_filter==2?"2":"0",1)){fprintf(stderr,"Resolution environment failed; state retained at %s\n",resume_path);return 1;}
         execv(argv[0],argv);perror("Display restart");fprintf(stderr,"Resume state retained at %s\n",resume_path);return 1;
