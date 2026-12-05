@@ -596,7 +596,9 @@ print("PASS: in-place dirty palette updates, explicit VRAM texture unit, empty-b
 p="src/gba/renderers/video-software.c"
 az_sw=r'''
 static mColor azSwScene[320*480];
-static int azSwEnabled,azSwDual,azSwPrimary;
+static int azSwEnabled,azSwDual,azSwPrimary,azSwLastFilter;
+extern int azGbaAffineFilter;
+int azGbaSoftwareFilterActive(void) { return azSwEnabled && azGbaAffineFilter; }
 extern int azGbaAffineFilter;
 void azGbaSoftwareEnable(int enable,int dual) { azSwEnabled=enable;azSwDual=dual;azSwPrimary=0; }
 void azGbaSoftwarePrimary(int panel) { azSwPrimary=azSwDual&&panel?1:0; }
@@ -691,5 +693,81 @@ static void azSoftwareExterior(const struct GBAVideoSoftwareRenderer* r,int live
 }
 '''
 a="static void GBAVideoSoftwareRendererDrawScanline(struct GBAVideoRenderer* renderer, int y) {\n\tstruct GBAVideoSoftwareRenderer* softwareRenderer = (struct GBAVideoSoftwareRenderer*) renderer;"
-rep(p,a,az_sw+"\n"+a+"\n\tazSoftwareExterior(softwareRenderer,y);")
+rep(p,a,az_sw+"\n"+a+"\n\tif(azSwEnabled && azSwLastFilter != azGbaAffineFilter) { memset(softwareRenderer->scanlineDirty,0xFF,sizeof(softwareRenderer->scanlineDirty)); azSwLastFilter=azGbaAffineFilter; }\n\tazSoftwareExterior(softwareRenderer,y);")
 print("Native 240p software LCD and live VRAM exterior capture integrated")
+
+
+# Native 240p bilinear filtering of affine backgrounds only, before composition.
+# Keep the original palette/window/priority/alpha path and leave text and OBJ untouched.
+p="src/gba/renderers/software-bg.c"
+az_filter=r'''
+extern int azGbaSoftwareFilterActive(void);
+static inline unsigned azAffineIndex(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,unsigned fallback){
+    const uint8_t* v=(const uint8_t*)r->d.vram;
+    if(mode==2){
+        int size=128<<b->size;
+        if(b->overflow){x&=size-1;y&=size-1;}
+        if((unsigned)x>=(unsigned)size||(unsigned)y>=(unsigned)size)return fallback;
+        unsigned map=(b->screenBase+(y>>3)*(size>>3)+(x>>3))&65535;
+        unsigned addr=b->charBase+v[map]*64+(y&7)*8+(x&7);
+        if(addr>=65536||!v[addr])return fallback;
+        return v[addr];
+    }
+    if((unsigned)x>=240||(unsigned)y>=160)return fallback;
+    unsigned idx=v[(GBARegisterDISPCNTIsFrameSelect(r->dispcnt)?0xA000:0)+y*240+x];
+    return idx?idx:fallback;
+}
+static inline mColor azBilinearMix(mColor c00,mColor c10,mColor c01,mColor c11,int x,int y){
+    unsigned fx=(x&255)>>4,fy=(y&255)>>4;
+    return mColorMix5Bit(16-fy,mColorMix5Bit(16-fx,c00,fx,c10),fy,mColorMix5Bit(16-fx,c01,fx,c11));
+}
+static inline mColor azFilterIndexed(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,const mColor* palette,unsigned idx,int x,int y){
+    mColor c=palette[idx];
+    if(!azGbaSoftwareFilterActive()||b->mosaic||!((x|y)&255))return c;
+    int qx=x>>8,qy=y>>8;
+    return azBilinearMix(c,palette[azAffineIndex(r,b,mode,qx+1,qy,idx)],palette[azAffineIndex(r,b,mode,qx,qy+1,idx)],palette[azAffineIndex(r,b,mode,qx+1,qy+1,idx)],x,y);
+}
+static inline mColor azDirectSample(const struct GBAVideoSoftwareRenderer* r,int mode,int x,int y,mColor fallback){
+    unsigned w=mode==5?160:240,h=mode==5?128:160;
+    if((unsigned)x>=w||(unsigned)y>=h)return fallback;
+    unsigned a=(mode==5&&GBARegisterDISPCNTIsFrameSelect(r->dispcnt)?0xA000:0)+(y*w+x)*2;
+    uint16_t c;LOAD_16(c,a,r->d.vram);return mColorFrom555(c);
+}
+static inline mColor azFilterDirect(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,mColor c){
+    if(!azGbaSoftwareFilterActive()||b->mosaic||!((x|y)&255))return c;
+    int qx=x>>8,qy=y>>8;
+    return azBilinearMix(c,azDirectSample(r,mode,qx+1,qy,c),azDirectSample(r,mode,qx,qy+1,c),azDirectSample(r,mode,qx+1,qy+1,c),x,y);
+}
+/* These overrides apply only to software-bg.c's affine tile loop. */
+#undef COMPOSITE_256_NO_OBJWIN
+#define COMPOSITE_256_NO_OBJWIN(BLEND, IDX) \
+    { \
+        const mColor* azp=((current & (FLAG_IS_BACKGROUND | FLAG_REBLEND)) == FLAG_REBLEND)?renderer->normalPalette:palette; \
+        unsigned azc=azFilterIndexed(renderer,background,2,azp,pixelData,localX,localY); \
+        _composite ## BLEND ## NoObjwin(renderer,&pixel[IDX],azc|flags,current); \
+    }
+#undef COMPOSITE_256_OBJWIN
+#define COMPOSITE_256_OBJWIN(BLEND, IDX) \
+    if(background->objwinForceEnable || (!(current & FLAG_OBJWIN)) == background->objwinOnly) { \
+        unsigned mergedFlags=(current & FLAG_OBJWIN)?objwinFlags:flags; \
+        const mColor* azp=(current & FLAG_OBJWIN)?objwinPalette:((current & (FLAG_IS_BACKGROUND|FLAG_REBLEND))==FLAG_REBLEND?renderer->normalPalette:palette); \
+        unsigned azc=azFilterIndexed(renderer,background,2,azp,pixelData,localX,localY); \
+        _composite ## BLEND ## Objwin(renderer,&pixel[IDX],azc|mergedFlags,current); \
+    }
+'''
+rep(p,'#include <mgba/internal/gba/gba.h>','#include <mgba/internal/gba/gba.h>\n'+az_filter)
+# Filter each direct-color mode at the source, before variant/priority blending.
+sp=root/p
+ss=sp.read_text()
+for mode,nextmode in [(3,4),(5,None)]:
+    a=ss.index('void GBAVideoSoftwareRendererDrawBackgroundMode%d('%mode)
+    z=ss.index('void GBAVideoSoftwareRendererDrawBackgroundMode%d('%nextmode,a) if nextmode else len(ss)
+    block=ss[a:z]
+    needle='\t\tuint32_t current = *pixel;'
+    assert block.count(needle)==1
+    block=block.replace(needle,'\t\tcolor = azFilterDirect(renderer, background, %d, localX, localY, color);\n'%mode+needle)
+    ss=ss[:a]+block+ss[z:]
+ss=ss.replace('palette[color] | flags, current);','azFilterIndexed(renderer, background, 4, palette, color, localX, localY) | flags, current);',1)
+ss=ss.replace('currentPalette[color] | mergedFlags, current);','azFilterIndexed(renderer, background, 4, currentPalette, color, localX, localY) | mergedFlags, current);',1)
+sp.write_text(ss)
+print("Native 240p affine-only bilinear filtering integrated (modes 1-5)")
