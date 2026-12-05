@@ -266,6 +266,7 @@ static GLuint azExtFbo,azExtTex,azExtProgram,azExtVao,azExtLines;
 static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc;
 extern int azGbaAffineFilter;
 GLuint azGbaExteriorFramebuffer(void) { return azExtProgram ? azExtFbo : 0; }
+GLuint azGbaExteriorTexture(void) { return azExtProgram ? azExtTex : 0; }
 static GLuint azCompile(GLenum type,const char* source) {
     GLuint id=glCreateShader(type);
     GLint ok=0;

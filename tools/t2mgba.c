@@ -11,7 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 int azGbaAffineFilter;
-extern GLuint azGbaExteriorFramebuffer(void);
+extern GLuint azGbaExteriorTexture(void);
 extern unsigned azGbaBatches,azGbaPaletteRows,azGbaVramUploads;
 static volatile sig_atomic_t quit;
 static void stop(int sig){(void)sig;quit=1;}
@@ -29,16 +29,32 @@ static unsigned keys(SDL_GameController* p){
 #undef K
     return v;
 }
-static void present(GLuint fbo,SDL_Window* w){
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glViewport(0,0,640,480);
+/* Single-pass scanout compositor: no intermediate 640x480 framebuffer copy. */
+static GLuint scanout_program,scanout_vao;
+static GLuint shader(GLenum kind,const char* src){
+    GLuint id=glCreateShader(kind);GLint ok=0;glShaderSource(id,1,&src,NULL);glCompileShader(id);glGetShaderiv(id,GL_COMPILE_STATUS,&ok);
+    if(!ok){char log[1024];glGetShaderInfoLog(id,sizeof(log),NULL,log);fprintf(stderr,"%s\n",log);glDeleteShader(id);return 0;}return id;
+}
+static int scanout_init(void){
+    const char* vs="#version 300 es\nvoid main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}\n";
+    const char* fs="#version 300 es\nprecision highp float;precision highp int;uniform sampler2D lcd;uniform sampler2D ext;uniform int hasExt;out vec4 color;void main(){ivec2 p=ivec2(gl_FragCoord.xy);if(p.x>=80&&p.x<560&&p.y>=80&&p.y<400)color=texelFetch(lcd,ivec2(p.x-80,399-p.y),0);else if(hasExt!=0)color=texelFetch(ext,ivec2(p.x,479-p.y),0);else color=vec4(0,0,0,1);}\n";
+    GLuint v=shader(GL_VERTEX_SHADER,vs),f=shader(GL_FRAGMENT_SHADER,fs);if(!v||!f)return 0;
+    scanout_program=glCreateProgram();glAttachShader(scanout_program,v);glAttachShader(scanout_program,f);glLinkProgram(scanout_program);glDeleteShader(v);glDeleteShader(f);
+    GLint ok=0;glGetProgramiv(scanout_program,GL_LINK_STATUS,&ok);if(!ok)return 0;
+    glUseProgram(scanout_program);glUniform1i(glGetUniformLocation(scanout_program,"lcd"),0);glUniform1i(glGetUniformLocation(scanout_program,"ext"),1);
+    glGenVertexArrays(1,&scanout_vao);return 1;
+}
+static void present(GLuint tex,SDL_Window* w){
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,640,480);
     glDisable(GL_SCISSOR_TEST);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);glDisable(GL_CULL_FACE);glColorMask(1,1,1,1);
-    GLuint ext=azGbaExteriorFramebuffer();
-    if(ext){glBindFramebuffer(GL_READ_FRAMEBUFFER,ext);glBlitFramebuffer(0,0,640,480,0,480,640,0,GL_COLOR_BUFFER_BIT,GL_NEAREST);}
-    else{glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);}
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);
-    glBlitFramebuffer(0,0,480,320,80,400,560,80,GL_COLOR_BUFFER_BIT,GL_NEAREST);
-    glBindFramebuffer(GL_FRAMEBUFFER,0);glBindVertexArray(0);glActiveTexture(GL_TEXTURE0);
+    GLuint ext=azGbaExteriorTexture();
+    glUseProgram(scanout_program);glBindVertexArray(scanout_vao);
+    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,tex);
+    glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,ext?ext:tex);
+    glUniform1i(glGetUniformLocation(scanout_program,"hasExt"),ext!=0);
+    glDrawArrays(GL_TRIANGLES,0,3);
+    glBindVertexArray(0);glActiveTexture(GL_TEXTURE0);
     SDL_GL_SwapWindow(w);
 }
 int main(int argc,char** argv){
@@ -82,6 +98,7 @@ int main(int argc,char** argv){
     glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex,0);
     if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){fprintf(stderr,"GLES output FBO incomplete\n");goto done;}
     glBindFramebuffer(GL_FRAMEBUFFER,0);
+    if(!scanout_init())goto done;
     SDL_AudioSpec spec={0};spec.freq=48000;spec.channels=2;spec.format=AUDIO_S16SYS;spec.samples=1024;
     audio=SDL_OpenAudioDevice(NULL,0,&spec,NULL,0);if(!audio)goto done;SDL_PauseAudioDevice(audio,0);
     pad=pad_open();
@@ -95,7 +112,7 @@ int main(int argc,char** argv){
             if(e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_LEFTSTICK)azGbaAffineFilter^=1;
         }
         unsigned k=keys(pad);if(quit||(k&12)==12)break;c->setKeys(c,k);
-        double a=now();c->runFrame(c);double b=now();present(fbo,w);double z=now();
+        double a=now();c->runFrame(c);double b=now();present(tex,w);double z=now();
         unsigned r=c->audioSampleRate(c);
         if(r!=rate){if(stream)SDL_FreeAudioStream(stream);stream=SDL_NewAudioStream(AUDIO_S16SYS,2,r,AUDIO_S16SYS,2,48000);rate=r;if(!stream){rc=1;break;}}
         int16_t buf[2048];size_t n;int bytes;
@@ -118,6 +135,7 @@ done:
     if(rc)fprintf(stderr,"T2mGBA exit %d: %s\n",rc,SDL_GetError());
     if(stream)SDL_FreeAudioStream(stream);if(audio)SDL_CloseAudioDevice(audio);if(pad)SDL_GameControllerClose(pad);
     if(init){if(loaded)c->unloadROM(c);if(config)mCoreConfigDeinit(&c->config);c->deinit(c);}else if(c)free(c);
+    if(scanout_program)glDeleteProgram(scanout_program);if(scanout_vao)glDeleteVertexArrays(1,&scanout_vao);
     if(fbo)glDeleteFramebuffers(1,&fbo);if(tex)glDeleteTextures(1,&tex);
     if(ctx)SDL_GL_DeleteContext(ctx);if(w)SDL_DestroyWindow(w);SDL_Quit();return rc;
 }

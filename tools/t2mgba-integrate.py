@@ -30,22 +30,21 @@ elif mode=="ota":
     a='AZ_SELECTED=$(setting "core.$BANANA_SYSTEM")'
     rep(p,a,a+'''
 if [ "$BANANA_SYSTEM" = gba ] && [ "$AZ_SELECTED" = t2mgba ]; then
-    if [ "@{AZ_T2_FALLBACK:-0}" = 1 ]; then
-        AZ_SELECTED=mgba_gles_preview
-    else
-        exec /usr/libexec/banana/run-t2mgba "$@"
-    fi
-fi'''.replace('@{','$'+'{'))
+    exec /usr/libexec/banana/run-t2mgba "$2"
+fi''')
     p=root/"usr/libexec/banana/azeez-updated-core-defaults"
     a=r"""printf '%s\n' 'nds_emulator = bananads' 'core.gba = mgba_gles_preview' >> "$tmp" """
     rep(p,a.rstrip(),r"""printf '%s\n' 'nds_emulator = bananads' >> "$tmp"
-if [ -x /usr/bin/t2mgba ] && [ ! -e "$D/.t2mgba-default-v1" ]; then
+if [ -x /usr/bin/t2mgba ] && [ ! -e "$D/.t2mgba-default-v2" ]; then
     printf '%s\n' 'core.gba = t2mgba' >> "$tmp"
-    touch "$D/.t2mgba-default-v1"
+    touch "$D/.t2mgba-default-v2"
 else
     old=$(sed -n '/^ *core\.gba *= */{s///;h};@{x;p}' "$C")
     printf '%s\n' "core.gba = @{old:-mgba_gles_preview}" >> "$tmp"
 fi""".replace('@{','$'+'{'))
+    native=(root/"usr/libexec/banana/run-t2mgba").read_text()
+    assert "run-retroarch" not in native and "fallback" not in native
+    assert 'exec /usr/libexec/banana/run-t2mgba "$2"' in p.with_name("run-retroarch").read_text()
     for name in ("run-retroarch","run-t2mgba","azeez-updated-core-defaults"):
         subprocess.run(["sh","-n",str(root/"usr/libexec/banana"/name)],check=True)
 else:raise SystemExit("unknown mode")

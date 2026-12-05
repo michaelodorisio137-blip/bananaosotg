@@ -349,6 +349,8 @@ jobs:
             find rootfs/lib rootfs/usr/lib -name "$needed" -print -quit | grep -q . || { echo "Missing T2mGBA runtime: $needed"; exit 1; }
           done < <(readelf -d rootfs/usr/bin/t2mgba | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
           python3 tools/t2mgba-integrate.py ota rootfs
+          ! grep -Eq "run-retroarch|fallback" rootfs/usr/libexec/banana/run-t2mgba
+          test -x rootfs/usr/bin/t2mgba
           python3 tools/azeezos-2-magazines.py --rootfs rootfs
           python3 tools/azeezos-2-museum.py --rootfs rootfs
           install -D -m 0644 tools/museum-import.py rootfs/usr/share/banana/museum/museum-import.py

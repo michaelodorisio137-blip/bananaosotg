@@ -1,13 +1,13 @@
 #!/bin/sh
 set -u
-legacy=/usr/libexec/banana/run-retroarch
-fallback() { export AZ_T2_FALLBACK=1; exec "$legacy" "$@"; }
-[ "$#" -eq 2 ] || exit 2
-rom=$2
-[ -x /usr/bin/t2mgba ] || fallback "$@"
-[ -z "${BANANA_DRM_LEASE_FD:-}" ] || fallback "$@"
-case "$rom" in *.[gG][bB][aA]) ;; *) fallback "$@";; esac
-mkdir -p /data/saves/gba /data/banana/launch-logs /data/banana/t2mgba-cache || fallback "$@"
+fail() { printf "T2mGBA: %s\n" "$*" >&2; exit 2; }
+[ "$#" -eq 1 ] || fail "Expected ROM path"
+rom=$1
+[ -x /usr/bin/t2mgba ] || fail "Native executable missing"
+[ -z "${BANANA_DRM_LEASE_FD:-}" ] || fail "Display not released by menu"
+[ -r "$rom" ] || fail "ROM not readable"
+case "$rom" in *.[gG][bB][aA]|*.[zZ][iI][pP]) ;; *) fail "Unsupported GBA file format";; esac
+mkdir -p /data/saves/gba /data/banana/launch-logs /data/banana/t2mgba-cache || fail "Storage initialization failed"
 name=${rom##*/}; name=${name%.*}
 save="/data/saves/gba/$name.srm"
 if [ ! -f "$save" ]; then
@@ -19,7 +19,7 @@ if [ ! -f "$save" ]; then
         [ "$(tr -d '\000' < "$f" | head -c 1 | wc -c)" = 0 ] && continue
         if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best=$f; fi
     done
-    if [ -n "$best" ]; then cp -p "$best" "$save.new" && mv "$save.new" "$save" || fallback "$@"; fi
+    if [ -n "$best" ]; then cp -p "$best" "$save.new" && mv "$save.new" "$save" || fail "Storage initialization failed"; fi
 fi
 bios=$(sed -n '/^ *bios_folder *= */{s///;h};${x;p}' /data/banana/settings.conf 2>/dev/null)
 [ -d "$bios" ] || bios=/data/bios
@@ -28,12 +28,25 @@ bios=$(sed -n '/^ *bios_folder *= */{s///;h};${x;p}' /data/banana/settings.conf 
 export SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=alsa MESA_SHADER_CACHE_DIR=/data/banana/t2mgba-cache
 log=/data/banana/launch-logs/t2mgba.log
 printf 'T2mGBA native: %s\n' "$rom" > "$log"
+# Unpack only a single GBA member; never hand off to a different emulator.
+temp=
+case "$rom" in
+    *.[zZ][iI][pP])
+        temp=$(mktemp /data/banana/t2mgba-cache/rom.XXXXXX) || fail "Cache unavailable"
+        if ! unzip -p "$rom" '*.[gG][bB][aA]' > "$temp" 2>> "$log" || [ ! -s "$temp" ]; then
+            rm -f "$temp"; fail "Could not extract GBA ROM"
+        fi
+        [ "$(wc -c < "$temp")" -le 33554432 ] || { rm -f "$temp"; fail "Extracted ROM too large"; }
+        rom=$temp
+        ;;
+esac
 /usr/bin/t2mgba "$rom" "$save" "$bios/gba_bios.bin" >> "$log" 2>&1 &
 p=$!
 trap 'kill -TERM "$p" 2>/dev/null || :' TERM HUP INT
 wait "$p"; rc=$?
 while kill -0 "$p" 2>/dev/null; do wait "$p"; rc=$?; done
 trap - TERM HUP INT
-[ "$rc" != 2 ] || { echo 'Native startup failed; fallback' >> "$log"; unset SDL_VIDEODRIVER SDL_AUDIODRIVER; fallback "$@"; }
+[ -z "$temp" ] || rm -f "$temp"
+[ "$rc" -eq 0 ] || printf "Native emulator exited: %s\n" "$rc" >> "$log"
 sync
 exit "$rc"

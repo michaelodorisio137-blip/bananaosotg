@@ -69,4 +69,21 @@ s=s[:end]+'''
 '''+s[end:]
 s=s.replace('const std::string emuValue = pgEmu ?', 'std::string emuValue = pgEmu ?')
 p.write_text(s)
+# Direct standalone launch: do not create a RetroArch panel lease.
+p=root/"ui/src/main.cpp"
+s=p.read_text()
+a='std::string cmd = replaceAll(replaceAll(sd.run, "%ROM%", shellQuote(rom)), "%SYSTEM%", shellQuote(sd.id));'
+assert s.count(a)==1
+s=s.replace(a,a+'''
+        const bool t2native = sd.id == "gba" &&
+            getConfValue(o.data + "/settings.conf", "core.gba", "t2mgba") == "t2mgba";
+        if(t2native) cmd = "/usr/libexec/banana/run-t2mgba " + shellQuote(rom);
+''')
+a='bool panel = ra && settings["retroarch_panel"] != "off" && disp.isOpen();'
+assert s.count(a)==1
+s=s.replace(a,'if(t2native) ra=false;\n        '+a)
+a='std::string how = sd.run.substr(0, sd.run.find(\' \'));'
+assert s.count(a)==1
+s=s.replace(a,'std::string how = t2native ? "run-t2mgba" : sd.run.substr(0, sd.run.find(\' \'));')
+p.write_text(s)
 print("PASS: runtime test labels in emulator Settings, installed binary identities preserved")
