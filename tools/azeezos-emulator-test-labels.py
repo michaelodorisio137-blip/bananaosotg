@@ -56,7 +56,7 @@ s=s.replace(a,a+'''
             if(coreInstalled("t2mgba")) {
                 add(EM, "gamepad", "T2mGBA resolution", "Internal GBA raster resolution, applied next game launch.",
                     menu, "t2mgba_resolution", { "240p", "480p" }, { "240", "480" });
-                items.back().def = "480";
+                items.back().def = "240";
                 items.back().hints = { "320x240 native raster; integer doubled to 640x480.", "640x480 native raster; high-resolution affine and rotation." };
             }
 ''')

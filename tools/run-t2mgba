@@ -27,7 +27,7 @@ bios=$(sed -n '/^ *bios_folder *= */{s///;h};${x;p}' /data/banana/settings.conf 
 /usr/libexec/banana/azeez-perf-snapshot gba /usr/bin/t2mgba
 export SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=alsa MESA_SHADER_CACHE_DIR=/data/banana/t2mgba-cache
 T2MGBA_RESOLUTION=$(sed -n '/^[[:space:]]*t2mgba_resolution[[:space:]]*=[[:space:]]*/{s///;h;};${x;p;}' /data/banana/settings.conf 2>/dev/null)
-case "$T2MGBA_RESOLUTION" in 240|480) ;; *) T2MGBA_RESOLUTION=480;; esac
+case "$T2MGBA_RESOLUTION" in 240|480) ;; *) T2MGBA_RESOLUTION=240;; esac
 export T2MGBA_RESOLUTION
 log=/data/banana/launch-logs/t2mgba.log
 printf 'T2mGBA native: %s\n' "$rom" > "$log"

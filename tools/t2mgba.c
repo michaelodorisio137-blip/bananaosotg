@@ -63,7 +63,7 @@ int main(int argc,char** argv){
     if(argc==2&&!strcmp(argv[1],"--version")){puts("T2mGBA native GLES3 240p / 480p");return 0;}
     if(argc<3){fprintf(stderr,"Usage: t2mgba ROM SAVE [BIOS]\n");return 2;}
     const char* resolution=getenv("T2MGBA_RESOLUTION");
-    raster_scale=resolution&&!strcmp(resolution,"240")?1:2;
+    raster_scale=resolution&&!strcmp(resolution,"480")?2:1;
     azGbaSetRasterScale(raster_scale);
     signal(SIGTERM,stop);signal(SIGINT,stop);signal(SIGHUP,stop);
     int rc=2,init=0,config=0,loaded=0;
