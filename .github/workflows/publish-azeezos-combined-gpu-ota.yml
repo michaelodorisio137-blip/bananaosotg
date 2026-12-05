@@ -351,7 +351,13 @@ jobs:
           python3 tools/t2mgba-integrate.py ota rootfs
           ! grep -Eq "run-retroarch|fallback" rootfs/usr/libexec/banana/run-t2mgba
           test -x rootfs/usr/bin/t2mgba
+          install -D -m755 ui-component/usr/libexec/banana/pdfinfo rootfs/usr/libexec/banana/pdfinfo
+          install -D -m755 ui-component/usr/libexec/banana/pdftoppm rootfs/usr/libexec/banana/pdftoppm
+          cp -a ui-component/usr/lib/azeez-pdf rootfs/usr/lib/
+          cp -a ui-component/usr/share/azeez-pdf rootfs/usr/share/
+          readelf -h rootfs/usr/libexec/banana/pdftoppm | grep -q AArch64
           python3 tools/azeezos-2-magazines.py --rootfs rootfs
+          grep -Fxq 'ext = pdf guide' rootfs/etc/banana/systems.conf
           python3 tools/azeezos-2-museum.py --rootfs rootfs
           install -D -m 0644 tools/museum-import.py rootfs/usr/share/banana/museum/museum-import.py
           grep -Fxq '[museum]' rootfs/etc/banana/systems.conf
