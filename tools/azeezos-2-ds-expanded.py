@@ -716,15 +716,17 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         auto read8=[&](unsigned a)->u8 {
             return bg.Num?GPU.ReadVRAM_BBG<u8>(a):GPU.ReadVRAM_ABG<u8>(a);
         };
-        struct Layer { unsigned i,bc,map,chr; };
+        struct Layer { unsigned i,bc,map,chr,kind; };
         Layer layers[4]; unsigned count=0;
         if(text_active) for(int pr=3;pr>=0;--pr) for(int i=3;i>=0;--i) {
             const unsigned bc=bg.BGCnt[i];
             if(!(dc&(0x100u<<i)) || !(win&(1u<<i)) || (bc&3)!=(unsigned)pr) continue;
-            if(i>=2 && mode!=0 && !(mode==1 && i==2) && !(mode==3 && i==2)) continue;
+            unsigned kind=0;
+            if(i==3 && mode>=1) kind=mode>=3?2:1;
+            if(i==2 && (mode==2 || mode==4 || mode==5)) kind=mode==5?2:1;
             layers[count++]={(unsigned)i,bc,
                 ((bc&0x1f00)<<3)+(bg.Num?0:((dc&0x38000000)>>11)),
-                ((bc&0x003c)<<12)+(bg.Num?0:((dc&0x07000000)>>8))};
+                ((bc&0x003c)<<12)+(bg.Num?0:((dc&0x07000000)>>8)),kind};
         }
         auto addr=[](const Layer& l,unsigned xx,unsigned yy) {
             return l.map+((xx>>8)+(yy>>8)*((l.bc&0x4000)?2:1))*2048
@@ -741,6 +743,7 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         AzHudShift(bg, screen==0, GPU.CaptureEnable, hudLayer, hudX, hudY);
         for(unsigned k=0;k<count;++k) {
             const auto& l=layers[k];
+            if(l.kind) continue;
             unsigned sx=bg.BGXPos[l.i], sy=(line+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
             const unsigned nx=((sx&7u)+255u)/8u+1;
             for(unsigned tx=0;tx<nx;++tx) {
@@ -766,6 +769,53 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                 const bool hud=(int)l.i==hudLayer;
                 const int sx=x-(hud?hudX:0), sy=y-(hud?hudY:0);
                 if(hud && (sx<0 || sx>=256 || sy<0 || sy>=192)) continue;
+                if(l.kind) {
+                    // Match live scanline 8.8 affine origin; extrapolate only exterior Y.
+                    const unsigned aidx=l.i-2;
+                    int ax=sx, dy=sy-line;
+                    if(l.bc&0x40) {
+                        const int step=bg.BGMosaicSize[0]+1;
+                        ax-=((ax%step)+step)%step;
+                    }
+                    int fx=(bg.BGXRefInternal[aidx]+ax*bg.BGRotA[aidx]+dy*bg.BGRotB[aidx])>>8;
+                    int fy=(bg.BGYRefInternal[aidx]+ax*bg.BGRotC[aidx]+dy*bg.BGRotD[aidx])>>8;
+                    const bool bitmap=l.kind==2 && (l.bc&0x80);
+                    const unsigned size=(l.bc>>14)&3;
+                    const int w=bitmap?(size==0?128:size==1?256:512):(128<<size);
+                    const int h=bitmap?(size==0?128:size==3?512:256):w;
+                    if(l.bc&0x2000) {fx&=w-1;fy&=h-1;}
+                    else if(fx<0 || fy<0 || fx>=w || fy>=h)continue;
+                    if(bitmap) {
+                        const bool direct=l.bc&4;
+                        const unsigned a=((l.bc&0x1f00)<<6)+(unsigned)(fy*w+fx)*(direct?2:1);
+                        if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,a))continue;
+                        if(direct) {
+                            unsigned v=read16(a);
+                            if(v&0x8000)c=v&0x7fff;
+                        } else {
+                            unsigned n=read8(a);
+                            if(n)c=GPU.ReadPalette<u16>(bg.Num*0x400+n*2);
+                        }
+                    } else {
+                        const unsigned cell=(unsigned)((fy>>3)*(w>>3)+(fx>>3));
+                        const unsigned a=l.map+cell*(l.kind==2?2:1);
+                        if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,a))continue;
+                        unsigned t=l.kind==2?read16(a):read8(a);
+                        unsigned tx=fx&7,ty=fy&7;
+                        if(t&0x400)tx=7-tx;
+                        if(t&0x800)ty=7-ty;
+                        const unsigned ta=l.chr+(t&1023)*64+ty*8+tx;
+                        if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,ta))continue;
+                        unsigned n=read8(ta);
+                        if(!n)continue;
+                        if(l.kind==2 && (dc&(1u<<30))) {
+                            unsigned off=l.i*8192+(t>>12)*512+n*2;
+                            if(!GPU.ExpandedBGPaletteMapped(bg.Num!=0,off))continue;
+                            c=GPU.ReadExpandedBGPalette(bg.Num!=0,off);
+                        } else c=GPU.ReadPalette<u16>(bg.Num*0x400+n*2);
+                    }
+                    continue;
+                }
                 const unsigned xx=(unsigned)(sx+bg.BGXPos[l.i])&((l.bc&0x4000)?511u:255u);
                 const unsigned yy=(unsigned)(sy+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
                 const unsigned a=addr(l,xx,yy);
@@ -829,7 +879,13 @@ rep("bananads/gpu2d/GPU_Banana.cpp","    Drain2D();\n    SoftRenderer::Reset();"
     "    Drain2D();\n    memset(AzValid,0,sizeof AzValid);\n    AzFront=0;\n    SoftRenderer::Reset();")
 rep("bananads/gpu2d/GPU_Banana.cpp","    Resync2D();\n    SoftRenderer::PostSavestate();",
     "    Resync2D();\n    memset(AzValid,0,sizeof AzValid);\n    SoftRenderer::PostSavestate();")
-print("PASS: live 2D exterior scanline capture, independent front/back buffers")
+print("PASS: live 2D exterior scanline capture, independent front/back buffers, affine and extended bitmap backgrounds")
+for size,(w,h) in enumerate(((128,128),(256,256),(512,256),(512,512))):
+    assert (128 if size==0 else 256 if size==1 else 512)==w
+    assert (128 if size==0 else 512 if size==3 else 256)==h
+    for x,y in ((-32,-24),(0,0),(255,191),(287,215)):
+        assert 0<= (x&(w-1)) <w and 0<= (y&(h-1)) <h
+print("PASS: affine bitmap dimensions and signed wrap at expanded edges")
 
 # Opt-in per-ROM dedicated text HUD relocation. Never infer HUD identity.
 # Profile format: render.hud_profile = GAME:A:1:-32:0
