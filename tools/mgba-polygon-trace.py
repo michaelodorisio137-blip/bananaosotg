@@ -214,7 +214,7 @@ rep(p,"static struct mCore* core;\n",'static struct mCore* core;\n#include "../.
 p="src/gba/memory.c"
 for bits in (8,16,32):
     decl="void GBAStore%d(struct ARMCore* cpu, uint32_t address, int%d_t value, int* cycleCounter) {"%(bits,bits)
-    prefix="void (*azPolygonStoreHook)(struct ARMCore*,uint32_t,unsigned);\n" if bits==8 else ""
+    prefix="void (*azPolygonStoreHook)(struct ARMCore*,uint32_t,unsigned);\n" if bits==32 else ""
     rep(p,decl,prefix+decl+"\n\tif (azPolygonStoreHook && cycleCounter && (address >> 24)==6) azPolygonStoreHook(cpu,address,%d);"%(bits//8))
 p="src/platform/libretro/libretro.c"
 # Apply AFTER the GLES bridge or integer viewport patch.
