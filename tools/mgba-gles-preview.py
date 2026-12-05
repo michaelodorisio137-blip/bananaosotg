@@ -142,7 +142,7 @@ void main() {
     if(i<4) r=rects[i]+vec4(0,primaryY,0,primaryY);
     else {
         float secondY=float((1-azPrimaryPanel)*240);
-        r=vec4(0,secondY,320,secondY+240);
+        r=vec4(0,secondY,320,secondY+240.0);
     }
     vec2 p=mix(r.xy,r.zw,corners[gl_VertexID%6]);
     gl_Position=vec4(p/vec2(160.0,120.0*float(1+azDualPanels))-1.0,0,1);
