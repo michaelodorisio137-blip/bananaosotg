@@ -1333,6 +1333,87 @@ rep(p,"static void mh_opt_set(void* c, int i, int v) {",
     '''static void mh_opt_set(void* c, int i, int v) {
     if(i==4){g_opts.az_edge_aa=v!=0;save_opt("render.azeez_edge_aa",v?"on":"off");return;}''')
 
+# WFC: validate guest packet lengths and send a valid UDP checksum for
+# older DS networking stacks. Keep the selected service and console identity.
+p="bananads/src/wifi.cpp"
+rep(p,'    if (len < 14 + 20 + 8 + 12) return false;',
+      '    if (!f || len < 14 + 20 + 8 + 12 || len > 1514) return false;')
+rep(p,'    if (ip[9] != 17) return false;',
+    '''    const int iplen=rd16(ip+2);
+    if(iplen<ihl+8+12 || iplen>len-14 || (rd16(ip+6)&0x3fff))return false;
+    if (ip[9] != 17) return false;''')
+rep(p,'    return rd16(udp + 2) == 53;',
+    '''    const int udplen=rd16(udp+4);
+    return rd16(udp+2)==53 && udplen>=20 && udplen<=iplen-ihl &&
+           !(rd16(udp+10)&0x8000);''')
+rep(p,'    int total = 14 + 20 + 8 + dnslen;\n    if (dnslen <= 0 || total > cap) return 0;',
+    '''    if(!out || !ds_mac || !dns || dnslen<12 || dnslen>1472)return 0;
+    int total = 14 + 20 + 8 + dnslen;
+    if(total>cap)return 0;''')
+rep(p,'    wr16(udp + 6, 0);  // no UDP checksum (allowed on IPv4)\n    memcpy(udp + 8, dns, dnslen);',
+    '''    wr16(udp + 6, 0);
+    memcpy(udp + 8, dns, dnslen);
+    // Some Nintendo DS sgIP releases require a UDP checksum, even on IPv4.
+    uint32_t us=17+8+dnslen;
+    for(int i=12;i<20;i+=2)us+=rd16(ip+i);
+    for(int i=0;i+1<8+dnslen;i+=2)us+=rd16(udp+i);
+    if(dnslen&1)us+=uint32_t(udp[8+dnslen-1])<<8;
+    while(us>>16)us=(us&0xffff)+(us>>16);
+    uint16_t uc=(uint16_t)~us;
+    wr16(udp+6,uc?uc:0xffff);''')
+rep(p,'    if (sock_ < 0 || upstream_ == 0 || !is_dns_query(data, len)) return inner_->SendPacket(data, len);',
+    '''    if(!data || len<14 || len>1514)return 0;
+    if (sock_ < 0 || upstream_ == 0 || !is_dns_query(data, len)) return inner_?inner_->SendPacket(data,len):0;''')
+rep(p,'    inner_->RecvCheck();',
+    '    if(inner_)inner_->RecvCheck();')
+rep(p,'    for (;;) {\n        sockaddr_in from{};',
+    '''    // Bound work per guest poll. Bad datagrams cannot monopolize emulation.
+    for (unsigned budget=0;budget<8;budget++) {
+        sockaddr_in from{};''')
+rep(p,'        ssize_t n = recvfrom(sock_, buf, sizeof buf, 0, (sockaddr*)&from, &fl);\n        if (n < 12) break;\n        if (ntohl(from.sin_addr.s_addr) != upstream_) continue;',
+    '''        ssize_t n = recvfrom(sock_, buf, sizeof buf, MSG_TRUNC, (sockaddr*)&from, &fl);
+        if(n<0)break;
+        if(n<12 || n>1472 || fl<sizeof from || from.sin_family!=AF_INET ||
+            ntohs(from.sin_port)!=53 || !(rd16(buf+2)&0x8000))continue;
+        if (ntohl(from.sin_addr.s_addr) != upstream_) continue;''')
+# Remove the legacy synchronous DNS handler from the system-resolver route.
+# libslirp already owns virtual DNS and handles UDP/TCP, DHCP and guest NAT.
+p="melonds/src/net/Net_Slirp.cpp"
+rep(p,'    if (len > 2048)\n    {\n        Log(LogLevel::Error, "Net_SendPacket: error: packet too long (%d)\\n", len);',
+    '''    if (!data || len<14 || len>1514)
+    {
+        Log(LogLevel::Error, "Net_SendPacket: invalid Ethernet frame length (%d)\\n", len);''')
+a=root/p
+v=a.read_text()
+start=v.index("    u16 ethertype = ntohs(*(u16*)&data[0xC]);",v.index("int Net_Slirp::SendPacket"))
+end=v.index("    slirp_input(Ctx, data, len);",start)
+v=v[:start]+"    // Let libslirp's validated NAT/DNS path handle guest-specified DNS too.\n"+v[end:]
+a.write_text(v)
+rep(p,'    if (len > 2048)\n    {\n        Log(LogLevel::Warn, "slirp: packet too big (%zu)\\n", len);',
+    '''    if (!buf || len<14 || len>1514)
+    {
+        Log(LogLevel::Warn, "slirp: invalid Ethernet frame (%zu)\\n", len);''')
+rep(p,'int res = poll(PollList, PollListSize, timeout);',
+    'int res = poll(PollList, PollListSize, 0); // Never stall the emulation thread on a socket.')
+p="bananads/tests/tests.cpp"
+rep(p,'    ip[0] = 0x45;\n    ip[9] = 17;',
+    '    ip[0] = 0x45;\n    ip[3] = 40;\n    ip[9] = 17;')
+rep(p,'    CHECK(WfcDns::is_dns_query(q, sizeof q));',
+    '''    CHECK(WfcDns::is_dns_query(q, sizeof q));
+    ip[3]=41; CHECK(!WfcDns::is_dns_query(q,sizeof q)); ip[3]=40;
+    udp[5]=21; CHECK(!WfcDns::is_dns_query(q,sizeof q)); udp[5]=20;
+    ip[6]=0x20; CHECK(!WfcDns::is_dns_query(q,sizeof q)); ip[6]=0;
+    udp[10]=0x80; CHECK(!WfcDns::is_dns_query(q,sizeof q)); udp[10]=0;''')
+rep(p,'    CHECK(!memcmp(f + 42, answer, 40));',
+    '''    CHECK(!memcmp(f + 42, answer, 40));
+    uint32_t us=17+48;
+    for(int i=26;i<34;i+=2)us+=be16(f+i);
+    for(int i=34;i<n;i+=2)us+=be16(f+i);
+    while(us>>16)us=(us&0xffff)+(us>>16);
+    CHECK(us==0xffff);
+    CHECK(WfcDns::build_reply(f,sizeof f,dsmac,1,1,answer,11)==0);''')
+print("WFC: bounded DNS forwarding, UDP checksums, packet guards and nonblocking libslirp")
+
 # Isolated Mali GPU bring-up; normal gameplay still uses the proven renderer.
 import shutil, subprocess, tempfile
 probe=Path(__file__).with_name("azeez-ds-gpu-probe.h")
