@@ -202,9 +202,14 @@ static int state_atomic(struct mCore* c,const char* path,int flags){
     if(!ok)unlink(tmp);
     return ok;
 }
+static int cheat_path(char* path,size_t n,const char* save){
+    const char* pinned=getenv("T2MGBA_CHEAT_FILE");
+    if(pinned&&*pinned){int v=snprintf(path,n,"%s",pinned);return v>=0&&(size_t)v<n;}
+    return file_path(path,n,save,".cht");
+}
 static void cheat_load(struct mCore* c,const char* save){
     cheat_device=c->cheatDevice(c);if(!cheat_device)return;
-    char path[4096];if(!file_path(path,sizeof path,save,".cht"))return;
+    char path[4096];if(!cheat_path(path,sizeof path,save))return;
     struct VFile* vf=VFileOpen(path,O_RDONLY);
     int bundled=0;
     if(!vf){
@@ -229,7 +234,7 @@ static void cheat_load(struct mCore* c,const char* save){
 }
 static int cheat_save(const char* save){
     char path[4096],tmp[4096];
-    if(!file_path(path,sizeof path,save,".cht")||!file_path(tmp,sizeof tmp,path,".XXXXXX"))return 0;
+    if(!cheat_path(path,sizeof path,save)||!file_path(tmp,sizeof tmp,path,".XXXXXX"))return 0;
     int fd=mkstemp(tmp);if(fd<0)return 0;close(fd);
     struct VFile* vf=VFileOpen(tmp,O_WRONLY|O_TRUNC);
     int ok=0;if(vf){ok=mCheatSaveFile(cheat_device,vf);ok=vf->close(vf)&&ok;}

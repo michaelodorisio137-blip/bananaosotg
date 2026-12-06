@@ -3,24 +3,13 @@ set -u
 fail() { printf "T2mGBA: %s\n" "$*" >&2; exit 2; }
 [ "$#" -eq 1 ] || fail "Expected ROM path"
 rom=$1
+original_rom=$rom
 [ -x /usr/bin/t2mgba ] || fail "Native executable missing"
 [ -z "${BANANA_DRM_LEASE_FD:-}" ] || fail "Display not released by menu"
 [ -r "$rom" ] || fail "ROM not readable"
 case "$rom" in *.[gG][bB][aA]|*.[zZ][iI][pP]) ;; *) fail "Unsupported GBA file format";; esac
 mkdir -p /data/saves/gba /data/banana/launch-logs /data/banana/t2mgba-cache || fail "Storage initialization failed"
 name=${rom##*/}; name=${name%.*}
-save="/data/saves/gba/$name.srm"
-if [ ! -f "$save" ]; then
-    best=
-    for d in gpSP mGBA "VBA Next" "VBA-M" Meteor; do
-        f="/data/saves/$d/$name.srm"
-        [ -s "$f" ] || continue
-        [ "$(tr -d '\377' < "$f" | head -c 1 | wc -c)" = 0 ] && continue
-        [ "$(tr -d '\000' < "$f" | head -c 1 | wc -c)" = 0 ] && continue
-        if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best=$f; fi
-    done
-    if [ -n "$best" ]; then cp -p "$best" "$save.new" && mv "$save.new" "$save" || fail "Storage initialization failed"; fi
-fi
 bios=$(sed -n '/^ *bios_folder *= */{s///;h};${x;p}' /data/banana/settings.conf 2>/dev/null)
 [ -d "$bios" ] || bios=/data/bios
 /usr/bin/banana-perf performance
@@ -52,6 +41,75 @@ case "$rom" in
         rom=$temp
         ;;
 esac
+# ROM-specific metadata. Never execute profile text.
+original_name=$name
+rom_hash=$(sha256sum "$rom") || fail "ROM identity unavailable"
+rom_hash=$(printf '%s\n' "$rom_hash" | cut -d ' ' -f 1)
+profile_dir=/data/banana/rom-profiles/gba
+mkdir -p "$profile_dir" /data/banana/gba-cheat-profiles || fail "Profile storage unavailable"
+profile="$profile_dir/$rom_hash.conf"
+if [ -f "$original_rom.azeez-profile" ]; then
+    profile="$original_rom.azeez-profile"
+fi
+save_name=$original_name
+cheat_name=$original_name
+database_name=$original_name
+pin_value() {
+    [ -r "$profile" ] || return 0
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$profile" | tail -n 1
+}
+valid_name() {
+    case "$1" in ""|.|..|*/*|*\\*) return 1;; esac
+    [ "$(printf '%s' "$1" | wc -c)" -le 220 ] &&
+    ! printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]'
+}
+pinned_save=$(pin_value save)
+pinned_cheats=$(pin_value cheats)
+pinned_database=$(pin_value database)
+for v in "$pinned_save" "$pinned_cheats" "$pinned_database"; do
+    [ -z "$v" ] || valid_name "$v" || fail "Invalid ROM profile name"
+done
+[ -z "$pinned_save" ] || save_name=$pinned_save
+[ -z "$pinned_cheats" ] || { cheat_name=$pinned_cheats; database_name=$pinned_cheats; }
+[ -z "$pinned_database" ] || database_name=$pinned_database
+name=$save_name
+save="/data/saves/gba/$name.srm"
+if [ ! -f "$save" ]; then
+    best=
+    for d in gpSP mGBA "VBA Next" "VBA-M" Meteor; do
+        f="/data/saves/$d/$name.srm"
+        [ -s "$f" ] || continue
+        [ "$(tr -d '\377' < "$f" | head -c 1 | wc -c)" = 0 ] && continue
+        [ "$(tr -d '\000' < "$f" | head -c 1 | wc -c)" = 0 ] && continue
+        if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best=$f; fi
+    done
+    if [ -n "$best" ]; then cp -p "$best" "$save.new" && mv "$save.new" "$save" || fail "Storage initialization failed"; fi
+fi
+# Existing custom files always win; pinned cheats are separate from saves.
+if [ -n "$pinned_cheats" ]; then
+    T2MGBA_CHEAT_FILE="/data/banana/gba-cheat-profiles/$cheat_name.cht"
+else
+    T2MGBA_CHEAT_FILE="/data/saves/gba/$original_name.srm.cht"
+fi
+export T2MGBA_CHEAT_FILE
+if [ ! -e "$T2MGBA_CHEAT_FILE" ]; then
+    db=/usr/share/banana/gba-cheats/native
+    candidate=
+    if [ -f "$db/$database_name.cht" ]; then
+        candidate="$db/$database_name.cht"
+    else
+        for f in "$db/$database_name (Code Breaker).cht" "$db/$database_name (CodeBreaker).cht" "$db/$database_name (Gameshark).cht"; do
+            [ -f "$f" ] || continue
+            if [ -n "$candidate" ]; then candidate=; break; fi
+            candidate=$f
+        done
+    fi
+    if [ -n "$candidate" ]; then
+        cp "$candidate" "$T2MGBA_CHEAT_FILE.new" && mv "$T2MGBA_CHEAT_FILE.new" "$T2MGBA_CHEAT_FILE" || fail "Cheat import failed"
+        printf 'Imported disabled cheat database: %s\n' "$candidate" >> "$log"
+    fi
+fi
+printf 'ROM SHA256=%s\nSave=%s\nCheats=%s\nProfile=%s\n' "$rom_hash" "$save" "$T2MGBA_CHEAT_FILE" "$profile" >> "$log"
 /usr/bin/t2mgba "$rom" "$save" "$bios/gba_bios.bin" >> "$log" 2>&1 &
 p=$!
 trap 'kill -TERM "$p" 2>/dev/null || :' TERM HUP INT

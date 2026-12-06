@@ -366,6 +366,16 @@ jobs:
           fi
           printf '%s  %s\n' c83b7bf40e6d8f8f483e4236b155a67236abe96de8e15ccd6468d2e46977b94a nds-cheat-source/usrcheat.dat | sha256sum -c -
           test "$(stat -c %s nds-cheat-source/usrcheat.dat)" = 44533108
+      - uses: actions/checkout@v4
+        with:
+          repository: libretro/libretro-database
+          ref: f89f09cbe13f9f7863ecf20d0ebf2c5ce53be029
+          path: upstream-gba-cheats
+          sparse-checkout: |
+            cht/Nintendo - Game Boy Advance
+            LICENSE
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Preserve baseline and install combined component binaries
         shell: bash
         run: |
@@ -722,12 +732,17 @@ jobs:
           PY
           sh -n rootfs/usr/bin/banana-perf
           sh -n rootfs/usr/libexec/banana/azeez-dmc-performance
+          sh -n rootfs/usr/libexec/banana/run-t2mgba
+          python3 ota-gba-cheats.py upstream-gba-cheats rootfs
+          python3 ota-pro-performance.py rootfs
           rm "$dir/rootfs.squashfs"
           mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
           # Actual RG DS A/B slot capacity, not GitHub asset limit.
           root_bytes=$(stat -c %s "$dir/rootfs.squashfs")
           echo "RG DS rootfs: $root_bytes / 268435456 bytes"
           test "$root_bytes" -le 268435456
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/gba-cheats/SOURCE | cmp - rootfs/usr/share/banana/gba-cheats/SOURCE
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/bin/banana-perf | cmp - rootfs/usr/bin/banana-perf
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/azeez-gba-cheats/SOURCE | cmp - rootfs/usr/share/azeez-gba-cheats/SOURCE
           unsquashfs -cat "$dir/rootfs.squashfs" usr/libexec/banana/azeez-dmc-performance | cmp - azeez-dmc-performance
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/drastic/usrcheat.dat | cmp - nds-cheat-source/usrcheat.dat
