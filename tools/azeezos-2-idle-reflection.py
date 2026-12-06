@@ -304,7 +304,7 @@ rep("main.cpp","\t\t\t\t\t\tbottomIdle.activity(nowMs());\n\t\t\t\t\t\tSettings:
 rep("main.cpp","\t\t\t\t\t\t\tsettingsView.gameTouchMove(ev.x, ev.y);",
     "\t\t\t\t\t\t\tif(!azWakeTouch && azAlpha==0) { settingsView.gameTouchMove(ev.x, ev.y); if(azReflectionEnabled)azMenuWake(nowMs()); }")
 rep("main.cpp","poll(fds, nf, compLink.waiting() ? 10 : 100)",
-    "poll(fds, nf, compLink.waiting() ? 10 : (azAnimating ? 50 : 100))")
+    "poll(fds, nf, compLink.waiting() ? 10 : ((azAlpha>0 && azAlpha<1) || (azAlpha>0 && nowMs()-azRippleAt<850) ? 50 : 100))")
 rep("main.cpp","if (pidFd >= 0) ::close(pidFd);",r"""unlink("/run/banana/az-reflect-request");
         unlink("/run/banana/az-reflect-frame");
         if (pidFd >= 0) ::close(pidFd);""")
