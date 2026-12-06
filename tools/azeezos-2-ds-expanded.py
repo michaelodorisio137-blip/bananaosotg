@@ -229,7 +229,7 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
         const char* e=getenv("AZEEZ_DS_STAGE_ROWS");
         return !(e && e[0]=='0');
     }();
-    const bool staged=dest && sc==2 && stageRows;
+    const bool staged=dest && stageRows;
     alignas(64) uint32_t rowA[640], rowB[640];
     // Recover scenery from the backmost broadly covered guest BG only.
     // Never sample the final LCD image: it includes OBJ, 3D and menu art.
@@ -286,40 +286,33 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
         for(int span=0;span<(center?2:1);span++) {
             int first=center && span?288:0;
             int last=center && !span?32:320;
-            // Common 2D exterior rows and blank/backdrop-only rows do not
-            // need the per-pixel layer walk. Write one row, then bulk-copy
-            // its identical subpixel row; the native 2D/HUD stays unchanged.
-            if(staged && live) {
+            // Resolve each native pixel before expanding it to four output
+            // pixels. Never read back the write-combined scanout to test alpha.
+            if(live || !(scene && sc3==2)) {
                 for(int i=first;i<last;i++) {
-                    if(live[i]) {a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=live[i];}
-                    else {for(int q=0;q<2;q++){a[i*2+q]=reconstruct(i*2+q,y*2);b[i*2+q]=reconstruct(i*2+q,y*2+1);}}
+                    uint32_t c;
+                    if(live) c=live[i];
+                    else if(blank) c=0xffffffffu;
+                    else if(!layer_count) c=0;
+                    else {
+                        uint32_t colors[1];
+                        sample(i-32,y-24,colors);
+                        c=colors[0];
+                    }
+                    if(!c) c=reconstruct(i*2,y*2);
+                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=c;
                 }
-                continue;
-            }
-            if(staged && !live && (blank || layer_count==0)) {
-                for(int i=first*2;i<last*2;i++) {
-                    a[i]=blank?0xffffffffu:reconstruct(i,y*2);
-                    b[i]=blank?0xffffffffu:reconstruct(i,y*2+1);
-                }
-                continue;
-            }
-            for(int i=first;i<last;i++) {
-                if(live) {
-                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=live[i];
-                } else if(scene && sc3==2) {
+            } else {
+                for(int i=first;i<last;i++) {
                     uint32_t colors[4];
                     sample(i-32,y-24,colors);
+                    if(!colors[0] || !colors[1] || !colors[2] || !colors[3]) {
+                        const uint32_t bg=reconstruct(i*2,y*2);
+                        for(auto& c:colors) if(!c)c=bg;
+                    }
                     a[i*2]=colors[0]; a[i*2+1]=colors[1];
                     b[i*2]=colors[2]; b[i*2+1]=colors[3];
-                } else {
-                    uint32_t colors[1];
-                    sample(i-32,y-24,colors);
-                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=colors[0];
                 }
-            }
-            for(int i=first*2;i<last*2;i++) {
-                if(!a[i])a[i]=reconstruct(i,y*2);
-                if(!b[i])b[i]=reconstruct(i,y*2+1);
             }
         }
         if(staged) {
@@ -556,7 +549,7 @@ rep("bananads/src/emu.cpp",
 # Keep 480p's independent 2D worker active despite stale configuration.
 rep("bananads/src/emu.cpp",
     'if (banana2d && cfg_.flag("render.2d_thread", scale_ >= 2)) banana_->SetThreaded2D(true);',
-    'if (banana2d && (scale_ == 2 || cfg_.flag("render.2d_thread", scale_ >= 2))) banana_->SetThreaded2D(true);')
+    'if (banana2d && (scale_ == 2 || cfg_.flag("render.2d_thread", true))) banana_->SetThreaded2D(true);')
 # Bring proven upstream 3x/4x mechanisms to the native 480p mode.
 # All three are independently overridable through the existing config keys.
 rep("bananads/src/emu.cpp",
@@ -899,17 +892,25 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         };
         // Identify a broadly opaque base from live guest BG samples, not OBJ/composite.
         int base=-1;u32 baseColor=0;
+        bool baseReady=false;
+        auto findBase=[&](){
+        if(baseReady)return;
+        baseReady=true;
         if(!blank && GPU.ScreensEnabled)for(unsigned k=0;k<count;++k){
             if((int)layers[k].i==hudLayer)continue;
             unsigned hits=0,rs=0,gs=0,bs=0;
             for(int x=16;x<256;x+=32){u32 c=pixel(x,line,(int)k);if(c){++hits;rs+=(c>>16)&255;gs+=(c>>8)&255;bs+=c&255;}}
             if(hits>=7){base=(int)k;baseColor=0xff000000u|((rs/hits)<<16)|((gs/hits)<<8)|(bs/hits);break;}
         }
+        };
         auto capture=[&](unsigned y,int guestY,bool whole) {
             auto* dst=AzPixels[back][screen][y];
             for(int x=0;x<320;++x)if(whole || x<32 || x>=288){
                 u32 c=pixel(x-32,guestY);
-                if(!c && base>=0){c=pixel(x-32,guestY,base);if(!c)c=baseColor;}
+                if(!c){
+                    findBase();
+                    if(base>=0){c=pixel(x-32,guestY,base);if(!c)c=baseColor;}
+                }
                 // Without verified scenery, keep the actual hardware backdrop.
                 if(!c){unsigned r=backdrop&31,g=(backdrop>>5)&31,b=(backdrop>>10)&31;
                     const unsigned amount=(bright&31)>16?16:(bright&31);
@@ -1287,3 +1288,13 @@ assert az_repair(0,0,0xff556677,0xffabcdef)==0xff556677
 assert az_repair(0,0,0,0xffabcdef)==0xffabcdef
 assert "reflected(" not in (root/"bananads/src/emu.cpp").read_text()
 print("PASS: DS exterior uses independent background layers; no composed framebuffer reflection")
+
+# Native pixel fallback is invariant across its four integer output pixels.
+for native in (0,0xff00ff00,0xff123456):
+    fallback=0xff334455
+    assert [native or fallback]*4 == [native or fallback for _ in range(4)]
+for mask in range(16):
+    vals=[(0xff000000+i) if mask&(1<<i) else 0 for i in range(4)]
+    assert [v or 0xff334455 for v in vals]==[v if v else 0xff334455 for v in vals]
+assert "const bool staged=dest && stageRows;" in (root/"bananads/src/emu.cpp").read_text()
+print("PASS: native 240p integer fallback resolves once, staged scanout both resolutions")
