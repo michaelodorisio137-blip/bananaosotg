@@ -308,4 +308,61 @@ rep("main.cpp","poll(fds, nf, compLink.waiting() ? 10 : 100)",
 rep("main.cpp","if (pidFd >= 0) ::close(pidFd);",r"""unlink("/run/banana/az-reflect-request");
         unlink("/run/banana/az-reflect-frame");
         if (pidFd >= 0) ::close(pidFd);""")
+# Always show a live battery percentage, including settings and game menus.
+# Use the existing power cache and a compact pixel-font overlay, not a new daemon.
+rep("settings_defaults.cpp",'{ "battery", "icon", TEXT, nullptr, 0, 0 },',
+    '{ "battery", "percent", TEXT, nullptr, 0, 0 },')
+p=root/"main.cpp"
+s=p.read_text()
+old='lib.batteryShown = settings["battery"] == "percent" ? "text" : "icon";'
+assert s.count(old)==2
+s=s.replace(old,'lib.batteryShown = "text";')
+p.write_text(s)
+rep("main.cpp",'\tbe.overlay = [&](int screen)\n\t{\n\t\tif (screen != 0) return;',r'''
+    // Azeez persistent battery percentage: fixed-size overlay on either menu.
+    int azBatteryLast=-2;
+    double azBatteryPoll=0;
+    auto azBatteryDraw=[&](){
+        double t=nowMs();
+        if(t>=azBatteryPoll){
+            azBatteryLast=lib.power().percent;
+            azBatteryPoll=t+5000;
+        }
+        std::string str=azBatteryLast>=0 && azBatteryLast<=100 ?
+            std::to_string(azBatteryLast)+"%" : "--%";
+        static const unsigned short glyph[]={0x7b6f,0x2492,0x73e7,0x73cf,0x5bc9,
+            0x79cf,0x79ef,0x7249,0x7bef,0x7bcf};
+        const int z=std::max(1,int(disp.height()/240));
+        const int w=(int(str.size())*4+3)*z,h=9*z;
+        const int x=disp.width()-w-12*z,y=4*z;
+        be.fill(x,y,w,h,rnds::Color::hex(0x202028));
+        for(size_t i=0;i<str.size();i++){
+            char c=str[i];
+            unsigned bits=c>='0'&&c<='9'?glyph[c-'0']:
+                c=='%'?0x52a5:0x01c0;
+            for(int j=0;j<5;j++)for(int k=0;k<3;k++)
+                if(bits&(1u<<(14-j*3-k)))
+                    be.fill(x+(2+4*int(i)+k)*z,y+(2+j)*z,z,z,rnds::Color::hex(0xffffff));
+        }
+    };
+    logf("Azeez persistent battery percentage");
+	be.overlay = [&](int screen)
+	{
+        azBatteryDraw();
+		if (screen != 0) return;''')
+# Redraw the in-game menu periodically even when its controls are idle.
+rep("main.cpp",'                const bool azIdle=azReflectionEnabled && t-azLastMenu>=5000;',
+    '''                const bool azIdle=azReflectionEnabled && t-azLastMenu>=5000;
+                if(azAlpha<1 && t>=azBatteryPoll)want=true;''')
+# Reflection remains artwork-only once menu is fully faded.
+rep("main.cpp",'''                        be.beginScreen(panelScreen);
+                        be.draw(azReflection,0,0,disp.width(),disp.height(),rnds::Color(1,1,1,1));
+                        be.endScreen();''',
+    '''                        auto savedOverlay=be.overlay;
+                        be.overlay=nullptr;
+                        be.beginScreen(panelScreen);
+                        be.draw(azReflection,0,0,disp.width(),disp.height(),rnds::Color(1,1,1,1));
+                        be.endScreen();
+                        be.overlay=savedOverlay;''')
+
 print("Idle water reflection: 90% brightness, five-second timeout, single-tap ripple, double-tap menu; DS excluded.")

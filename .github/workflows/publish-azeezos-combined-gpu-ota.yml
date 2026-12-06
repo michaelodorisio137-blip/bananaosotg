@@ -573,7 +573,13 @@ jobs:
           grep -Fq 'setting bios_folder' rootfs/usr/libexec/banana/run-retroarch
           sh -n rootfs/usr/libexec/banana/azeez-updated-core-defaults
           grep -Fq 'azeez-updated-core-defaults' rootfs/usr/bin/banana-ui-session
-          grep -Fq 'Azeez reflection: capture active' /tmp/ui-strings
+          # Validate both ends of the actual producer/consumer protocol.
+          grep -Fq '/run/banana/az-reflect-frame' /tmp/ui-strings
+          grep -Fq '/run/banana/az-reflect-request' /tmp/ui-strings
+          strings rootfs/usr/bin/bananafront > /tmp/reflection-producer-strings
+          grep -Fq '/run/banana/az-reflect-frame' /tmp/reflection-producer-strings
+          grep -Fq '/run/banana/az-reflect-request' /tmp/reflection-producer-strings
+          grep -Fq 'Azeez persistent battery percentage' /tmp/ui-strings
           grep -Fq 'Read-only live diagnostic snapshot' /tmp/ui-strings
           grep -Fq 'Observe sends one available game frame' /tmp/ui-strings
           # Install both required components before generating the only publishable OTA.
