@@ -338,46 +338,12 @@ rep(p,"        if (!hw) return false;\n        for (auto& pb : buf)",
     """        if (!hw || az_expanded) return false;
         for (auto& pb : buf)""")
 rep(p,"        const std::string sh = cfg.str(\"kms.shader\", \"none\");",
-    """        const std::string aa = cfg.str("kms.azeez_aa", "none");
-        const std::string sh = dp.az_expanded ? (aa=="azeez-edge-aa" ? aa : "none") : cfg.str("kms.shader", "none");""")
+    """        const std::string sh = dp.az_expanded ? "none" : cfg.str("kms.shader", "none");""")
 # Do not let a menu shader turn exact scanout into a second scaling pass.
 rep(p,"        std::string want;\n        bool asked = false;",
-    """        std::string want;
+    """        if (az_expanded) return;
+        std::string want;
         bool asked = false;""")
-# Optional, cheap 1:1 GPU smoothing; not geometric MSAA.
-rep(p,'        if (asked) {\n            if (grid_cpu)', '''        if (az_expanded && asked && want!="none" && want!="azeez-edge-aa") asked=false;
-        if (asked) {
-            if (grid_cpu)''')
-rep(p,'    o.shader = 0;\n    for (size_t i = 0;', '''    if(dp.az_expanded) o.shaders={"none","azeez-edge-aa"};
-    o.shader = 0;
-    for (size_t i = 0;''')
-rep(p,'{"none", "None"}, {"ds-crisp", "Crisp"}', '{"none", "None"}, {"azeez-edge-aa", "GPU smoothing (2 taps)"}, {"ds-crisp", "Crisp"}')
-rep(p,'        set_kv("/data/banana/superdrastic.conf", "DSFLIP_SHADER", g_opts.shaders[v], "=");',
-    '''        if(h->dp->az_expanded) save_opt("kms.azeez_aa",g_opts.shaders[v]);
-        else set_kv("/data/banana/superdrastic.conf", "DSFLIP_SHADER", g_opts.shaders[v], "=");''')
-# Built-in shader: one nearest centre tap plus one hardware bilinear tap.
-# A slight diagonal subpixel offset and a bounded blend soften high contrast
-# without enlarging the framebuffer or adding samples to the CPU rasterizer.
-aa_src = r'''
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec2 v_texcoord;
-uniform sampler2D u_texture;
-uniform vec2 u_texture_size;
-void main() {
-    vec2 p=(floor(v_texcoord*u_texture_size)+0.5)/u_texture_size;
-    vec4 c=SWIZ(texture2D(u_texture,p));
-    vec2 parity=mod(floor(v_texcoord*u_texture_size),2.0)*2.0-1.0;
-    vec4 n=SWIZ(texture2D(u_texture,p+parity*0.25/u_texture_size));
-    gl_FragColor=vec4(mix(c.rgb,n.rgb,0.5),c.a);
-}
-'''
-import json
-rep("bananads/src/shader.c",'char *fs = drastouch_source(name, 0), *vs = drastouch_source(name, 1);',
-    'char *fs = !strcmp(name,"azeez-edge-aa") ? strdup('+json.dumps(aa_src)+') : drastouch_source(name, 0), *vs = drastouch_source(name, 1);')
 rep(p,"if (!dp.direct) dp.write(s, emu.top(), emu.bottom());",
     """if (!dp.direct) dp.write_game(s, emu);""")
 rep(p,"if (!shown_ahead) dp.write(s, emu.top(), emu.bottom());",
@@ -1301,6 +1267,71 @@ for y in range(240):
     after[pitch:pitch+640]=bb
     assert after==before
 print("PASS: 480p staged rows preserve center, exterior, and scanout pitch padding")
+
+# Polygon-only two-tap resolve. The CPU rasterizer has the authentic per-pixel
+# polygon IDs and depth; a full-screen GPU shader cannot distinguish 2D HUD
+# or texture detail from geometry. Keep this off until hardware profiling.
+rep("bananads/gengis/gx.h","void gx_init(void);",
+    "extern int gx_az_edge_aa;\nvoid gx_init(void);")
+rep("bananads/src/emu.cpp",'        const bool defer = cfg_.flag("render.gengis_defer", false);',
+    '''        gx_az_edge_aa = cfg_.flag("render.azeez_edge_aa", false) ? 1 : 0;
+        Log(LogLevel::Info, "[azeez] polygon-only 2-tap AA=%d (CPU resolve)\\n", gx_az_edge_aa);
+        const bool defer = cfg_.flag("render.gengis_defer", false);''')
+# One global shared by the rasterizer variants. Only write before workers start.
+rep("bananads/gengis/gx.c",'static const uint32_t *gx_resolve(gx_t *H, const gx_frame *f) {',r'''#if GX_SCALE == 1 && !defined(GX_NATIVE_WIDE)
+int gx_az_edge_aa = 0;
+#endif
+#ifdef GX_NATIVE_WIDE
+static inline int az_edge_far(uint32_t c,uint32_t n) {
+    return ((c^n)&0x3f000000u) && (n&0xffffffu)>(c&0xffffffu);
+}
+static inline uint32_t az_edge_mix(uint32_t c,uint32_t n) {
+    const unsigned ca=(c>>24)&31,na=(n>>24)&31;
+    if(ca!=31)return c;
+    // A transparent farther pixel: keep polygon RGB, soften only coverage.
+    if(!na)return (c&~0x1f000000u)|(23u<<24);
+    if(na!=31)return c;
+    // A fully opaque farther polygon: 75/25 RGB, unchanged coverage.
+    return (c&0xff000000u)|
+        (((3*(c&63)+(n&63)+2)>>2))|
+        (((3*((c>>8)&63)+((n>>8)&63)+2)>>2)<<8)|
+        (((3*((c>>16)&63)+((n>>16)&63)+2)>>2)<<16);
+}
+static void az_polygon_edge_resolve(gx_t *H,const uint32_t *res) {
+    // Only the current row; no additional bin halos, VRAM copies or GPU waits.
+    // Source snapshot prevents cascading blur. Never blend texture-only edges.
+    uint32_t saved[GX_W];
+    for(int y=0;y<GX_BL;y++){
+        uint32_t *row=(uint32_t*)res+y*GX_W;
+        const uint32_t *at=(const uint32_t*)(H->ctx+GX_ATTR+(y+1)*GX_LSTRIDE);
+        memcpy(saved,row,sizeof saved);
+        for(int x=1;x<GX_W-1;x++){
+            const uint32_t a=at[x];
+            if(az_edge_far(a,at[x-1]))row[x]=az_edge_mix(saved[x],saved[x-1]);
+            else if(az_edge_far(a,at[x+1]))row[x]=az_edge_mix(saved[x],saved[x+1]);
+        }
+    }
+}
+#endif
+static const uint32_t *gx_resolve(gx_t *H, const gx_frame *f) {''')
+rep("bananads/gengis/gx.c","    const uint32_t *res = gx_resolve(H, f);",
+    '''    const uint32_t *res = gx_resolve(H, f);
+#ifdef GX_NATIVE_WIDE
+    if(gx_az_edge_aa)az_polygon_edge_resolve(H,res);
+#endif''')
+# Dedicated quick-menu option, persisted for the next game start.
+p="bananads/src/frontend_kms.cpp"
+rep(p,"    bool edge = true, fog = true;","    bool edge = true, fog = true, az_edge_aa = false;")
+rep(p,'    o.edge = cfg.flag("render.edge_marking", true);',
+    '    o.az_edge_aa = cfg.flag("render.azeez_edge_aa", false);\n    o.edge = cfg.flag("render.edge_marking", true);')
+rep(p,"static int mh_opt_count(void*) { return 4; }","static int mh_opt_count(void*) { return 5; }")
+rep(p,'    static const char* const l[4] = {"Shader", "3D effects", "FPS counter", "Fast-forward"};\n    return i >= 0 && i < 4 ? l[i] : "?";',
+    '    static const char* const l[5] = {"Shader", "3D effects", "FPS counter", "Fast-forward", "Polygon AA (restart)"};\n    return i >= 0 && i < 5 ? l[i] : "?";')
+rep(p,"i == 2 ? 2 : 4;","(i == 2 || i == 4) ? 2 : 4;")
+rep(p,"static int mh_opt_get(void*, int i) {","static int mh_opt_get(void*, int i) {\n    if(i==4)return g_opts.az_edge_aa;")
+rep(p,"static void mh_opt_set(void* c, int i, int v) {",
+    '''static void mh_opt_set(void* c, int i, int v) {
+    if(i==4){g_opts.az_edge_aa=v!=0;save_opt("render.azeez_edge_aa",v?"on":"off");return;}''')
 
 # Isolated Mali GPU bring-up; normal gameplay still uses the proven renderer.
 import shutil, subprocess, tempfile
