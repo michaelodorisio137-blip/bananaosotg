@@ -1,0 +1,24 @@
+#!/bin/sh
+# Existing supported operating points only. Never write voltages or thermal trips.
+case "$1" in
+performance)
+    for d in /sys/class/devfreq/*; do
+        [ -d "$d" ] || continue
+        case "$d" in *dmc*|*DMC*|*memory-controller*) ;; *) continue;; esac
+        [ -w "$d/governor" ] && [ -r "$d/available_governors" ] || continue
+        case " $(cat "$d/available_governors") " in *" performance "*) ;; *) continue;; esac
+        mkdir -p /run/azeez-perf
+        f=/run/azeez-perf/$(basename "$d")
+        if [ ! -e "$f" ]; then cat "$d/governor" > "$f" || continue; fi
+        echo performance > "$d/governor" 2>/dev/null || :
+    done
+    ;;
+ui|balanced|powersave|steady|superdrastic)
+    for f in /run/azeez-perf/*; do
+        [ -f "$f" ] || continue
+        d=/sys/class/devfreq/$(basename "$f")
+        if [ -w "$d/governor" ]; then cat "$f" > "$d/governor" 2>/dev/null && rm -f "$f"; fi
+    done
+    ;;
+esac
+exit 0

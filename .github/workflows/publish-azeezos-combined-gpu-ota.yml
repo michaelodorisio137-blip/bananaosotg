@@ -304,6 +304,17 @@ jobs:
           origin=$(cat desktop-component/SOURCE-COMMIT)
           test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
           git diff --exit-code "$origin" "$GITHUB_SHA" -- tools/desktop .github/workflows/azeezos-desktop-ota.yml
+      - uses: actions/checkout@v4
+        with:
+          repository: libretro/libretro-database
+          ref: f89f09cbe13f9f7863ecf20d0ebf2c5ce53be029
+          path: gba-cheat-source
+          sparse-checkout: |
+            cht/Nintendo - Game Boy Advance
+            metadat/no-intro/Nintendo - Game Boy Advance.dat
+            LICENSE
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Retrieve and verify exact October 2026 DS cheat database
         shell: bash
         run: |
@@ -699,12 +710,26 @@ jobs:
           PY
           sh -n rootfs/usr/libexec/banana/run-drastic
           cmp nds-cheat-source/usrcheat.dat rootfs/usr/share/drastic/usrcheat.dat
+          python3 ota-gba-cheats.py gba-cheat-source rootfs
+          install -D -m755 azeez-dmc-performance rootfs/usr/libexec/banana/azeez-dmc-performance
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("rootfs/usr/bin/banana-perf")
+          s=p.read_text()
+          anchor="case $1 in"
+          assert s.count(anchor)==1
+          p.write_text(s.replace(anchor,'/usr/libexec/banana/azeez-dmc-performance "$1"\n'+anchor))
+          PY
+          sh -n rootfs/usr/bin/banana-perf
+          sh -n rootfs/usr/libexec/banana/azeez-dmc-performance
           rm "$dir/rootfs.squashfs"
           mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
           # Actual RG DS A/B slot capacity, not GitHub asset limit.
           root_bytes=$(stat -c %s "$dir/rootfs.squashfs")
           echo "RG DS rootfs: $root_bytes / 268435456 bytes"
           test "$root_bytes" -le 268435456
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/azeez-gba-cheats/SOURCE | cmp - rootfs/usr/share/azeez-gba-cheats/SOURCE
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/libexec/banana/azeez-dmc-performance | cmp - azeez-dmc-performance
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/drastic/usrcheat.dat | cmp - nds-cheat-source/usrcheat.dat
           test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
           unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf

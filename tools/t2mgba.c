@@ -206,8 +206,25 @@ static void cheat_load(struct mCore* c,const char* save){
     cheat_device=c->cheatDevice(c);if(!cheat_device)return;
     char path[4096];if(!file_path(path,sizeof path,save,".cht"))return;
     struct VFile* vf=VFileOpen(path,O_RDONLY);
+    int bundled=0;
+    if(!vf){
+        uint32_t crc=0;
+        c->checksum(c,&crc,mCHECKSUM_CRC32);
+        snprintf(path,sizeof path,"/usr/share/azeez-gba-cheats/%08X.cht",(unsigned)crc);
+        vf=VFileOpen(path,O_RDONLY);
+        bundled=1;
+    }
     if(!vf)return;
-    if(!mCheatParseFile(cheat_device,vf)){mCheatDeviceClear(cheat_device);status("CHEAT FILE INVALID");}
+    if(!mCheatParseFile(cheat_device,vf)){
+        mCheatDeviceClear(cheat_device);status("CHEAT FILE INVALID");
+    }else if(bundled){
+        for(size_t i=0;i<mCheatSetsSize(&cheat_device->cheats);i++){
+            struct mCheatSet* set=*mCheatSetsGetPointer(&cheat_device->cheats,i);
+            set->enabled=false;
+            mCheatRefresh(cheat_device,set);
+        }
+        fprintf(stderr,"GBA: loaded %zu bundled cheats for ROM CRC\n",mCheatSetsSize(&cheat_device->cheats));
+    }
     vf->close(vf);
 }
 static int cheat_save(const char* save){
