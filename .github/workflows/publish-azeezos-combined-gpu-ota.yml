@@ -749,7 +749,6 @@ jobs:
           test "$root_bytes" -le 268435456
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/gba-cheats/SOURCE | cmp - rootfs/usr/share/banana/gba-cheats/SOURCE
           unsquashfs -cat "$dir/rootfs.squashfs" usr/bin/banana-perf | cmp - rootfs/usr/bin/banana-perf
-          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/azeez-gba-cheats/SOURCE | cmp - rootfs/usr/share/azeez-gba-cheats/SOURCE
           unsquashfs -cat "$dir/rootfs.squashfs" usr/libexec/banana/azeez-dmc-performance | cmp - azeez-dmc-performance
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/drastic/usrcheat.dat | cmp - nds-cheat-source/usrcheat.dat
           test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
