@@ -28,27 +28,93 @@ if mode=="--source":
     rep(p,'   retro_base_dir /= "PPSSPP";','''   retro_base_dir /= "PPSSPP";
    if (!File::Exists(Path(retro_base_dir / "compat.ini")))
       retro_base_dir = Path("/usr/share/banana/PPSSPP");''')
-    # Restore upstream geometry and context negotiation: do not force desktop GL,
-    # direct framebuffer dimensions or per-game JIT settings at runtime.
-    # Fill without anisotropic scaling: a centered 4:3 camera crop.
-    # Applies to both the direct GE viewport and buffered presentation.
+    # Panel dimensions are independent of guest framebuffer and VRAM stride.
+    rep(p,'   info->geometry.aspect_ratio = (float)info->geometry.base_width / (float)info->geometry.base_height;',
+        '''   if (backend != RETRO_HW_CONTEXT_NONE) {
+      info->geometry.base_width = info->geometry.max_width = 640;
+      info->geometry.base_height = info->geometry.max_height = 480;
+   }
+   info->geometry.aspect_ratio = (float)info->geometry.base_width / (float)info->geometry.base_height;''')
+    rep(p,'''   PSP_CoreParameter().pixelWidth  = PSP_CoreParameter().renderWidth  = info->geometry.base_width;
+   PSP_CoreParameter().pixelHeight = PSP_CoreParameter().renderHeight = info->geometry.base_height;''',
+        '''   PSP_CoreParameter().pixelWidth = info->geometry.base_width;
+   PSP_CoreParameter().pixelHeight = info->geometry.base_height;
+   PSP_CoreParameter().renderWidth = g_Config.iInternalResolution * NATIVEWIDTH;
+   PSP_CoreParameter().renderHeight = g_Config.iInternalResolution * NATIVEHEIGHT;''')
+    rep(p,'''      coreParam.pixelWidth  = coreParam.renderWidth  = g_Config.iInternalResolution * NATIVEWIDTH;
+      coreParam.pixelHeight = coreParam.renderHeight = g_Config.iInternalResolution * NATIVEHEIGHT;''',
+        '''      coreParam.pixelWidth = 640;
+      coreParam.pixelHeight = 480;
+      coreParam.renderWidth = g_Config.iInternalResolution * NATIVEWIDTH;
+      coreParam.renderHeight = g_Config.iInternalResolution * NATIVEHEIGHT;''')
+    rep("libretro/libretro_core_options.h",'''   {
+      "ppsspp_skip_buffer_effects",''',
+        '''   {
+      "ppsspp_azeez_4x3",
+      "Azeez native 4:3 (experimental)",
+      NULL,
+      "Direct 640x480 GE rendering with expanded vertical perspective. Disable for games requiring framebuffer effects.",
+      NULL,
+      "hacks",
+      BOOL_OPTIONS,
+      "enabled"
+   },
+   {
+      "ppsspp_skip_buffer_effects",''')
+    rep(p,'   var.key = "ppsspp_disable_range_culling";',
+        '''   var.key = "ppsspp_azeez_4x3";
+   if (backend != RETRO_HW_CONTEXT_NONE &&
+       (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) || !var.value || strcmp(var.value, "disabled"))) {
+      g_Config.bSkipBufferEffects = true;
+      g_Config.bDisplayCropTo16x9 = false;
+      g_Config.iInternalResolution = 1;
+   }
+   var.key = "ppsspp_disable_range_culling";''')
+    # Remove former camera crop; preserve all source pixels in buffered fallback.
     rep("GPU/Common/PresentationCommon.cpp",
         'void CalculateDisplayOutputRect(const DisplayLayoutConfig &config, FRect *rc, float origW, float origH, const FRect &frame, int rotation) {',
         '''void CalculateDisplayOutputRect(const DisplayLayoutConfig &config, FRect *rc, float origW, float origH, const FRect &frame, int rotation) {
-#ifdef __LIBRETRO__
-    if (frame.w > 0 && frame.h > 0 && origW == 480.0f && origH == 272.0f &&
-        rotation == ROTATION_LOCKED_HORIZONTAL &&
-        fabsf(frame.w/frame.h-4.0f/3.0f)<0.02f) {
-        const float w=frame.h*origW/origH;
-        rc->x=frame.x+(frame.w-w)*0.5f;
-        rc->y=frame.y;
-        rc->w=w;
-        rc->h=frame.h;
+    if (frame.w == 640.0f && frame.h == 480.0f && origW == 480.0f && origH == 272.0f &&
+        rotation == ROTATION_LOCKED_HORIZONTAL) {
+        rc->w=640.0f;
+        rc->h=272.0f*(640.0f/480.0f);
+        rc->x=frame.x;
+        rc->y=frame.y+(frame.h-rc->h)*0.5f;
         return;
+    }''')
+    p="GPU/Common/GPUStateUtils.cpp"
+    rep(p,'#include <algorithm>','#include <algorithm>\n#include <cmath>')
+    rep(p,'\t\t// The depth viewport parameters are the same, but we handle it a bit differently.',
+        '''        // Expand the vertical clip volume from 272 to 360 guest units.
+        // Equal X/Y magnification preserves geometry. HUD and orthographic
+        // draws retain their original centered rectangle.
+        const bool azFull = !useBufferedRendering &&
+            PSP_CoreParameter().pixelWidth==640 && PSP_CoreParameter().pixelHeight==480 &&
+            scissorX1==0 && scissorY1==0 && scissorX2==480 && scissorY2==272 &&
+            renderX==0 && renderY==0;
+        const bool azPerspective = azFull && !gstate.isModeClear() &&
+            std::fabs(gstate.projMatrix[15])<0.0001f && std::fabs(gstate.projMatrix[11])>0.0001f &&
+            std::fabs(vpWidth-480.0f)<1.0f && std::fabs(vpHeight-272.0f)<1.0f &&
+            std::fabs(vpX0)<1.0f && std::fabs(vpY0)<1.0f;
+        if (azPerspective) {
+            out.viewportX=0; out.viewportY=0;
+            out.viewportW=640; out.viewportH=480;
+            out.scissorX=0; out.scissorY=0; out.scissorW=640; out.scissorH=480;
+            out.widthScale=1.0f; out.xOffset=0.0f;
+            out.heightScale=272.0f/360.0f; out.yOffset=0.0f;
+        }
+\t\t// The depth viewport parameters are the same, but we handle it a bit differently.''')
+    rep(p,'\tint curRTWidth = gstate_c.curRTWidth;',
+        '''    if (!useBufferedRendering && gstate.isModeClear() &&
+        PSP_CoreParameter().pixelWidth==640 && PSP_CoreParameter().pixelHeight==480 &&
+        scissorX1==0 && scissorY1==0 && scissorX2==480 && scissorY2==272 &&
+        renderX==0 && renderY==0) {
+        out.scissorX=0; out.scissorY=0; out.scissorW=640; out.scissorH=480;
     }
-#endif'''.replace("#ifdef __LIBRETRO__\n","").replace("#endif",""))
-    # Upstream buffered rendering default; direct mode remains an optional core setting.
-    print("PPSSPP upstream GLES context, native render geometry and buffered default restored")
+\tint curRTWidth = gstate_c.curRTWidth;''')
+    for x,y in [(0,0),(-1,-1),(1,1),(0.25,-0.5)]:
+        assert abs((240+y*272*2/3)-(240+y*(272/360)*240))<1e-6
+    print("PSP: native 640x480 hardware output, experimental direct vertical expansion, uncropped buffered fallback")
     sys.exit(0)
 
 def install_menu(r):
