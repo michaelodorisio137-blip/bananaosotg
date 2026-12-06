@@ -6,6 +6,7 @@ on:
       - '.github/workflows/azeezos-viewport-validation.yml'
       - 'tools/azeezos-2-ds-expanded.py'
       - 'tools/azeezos-2-expanded-source.py'
+      - 'tools/azeezos-reverse-widescreen.py'
       - 'tools/azeezos-2-bananads-filter.py'
   workflow_dispatch:
 permissions:
@@ -37,6 +38,8 @@ jobs:
           repository: libretro/libretro-fceumm
           ref: 7a542dab1e87679921962a9f056186eca425c0c2
           path: FCEUmm
+      - name: Test reverse-widescreen authoring helpers
+        run: python3 tools/azeezos-reverse-widescreen.py -v
       - name: Verify patches against pinned actual source
         run: |
           set -eux
