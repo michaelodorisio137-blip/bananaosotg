@@ -549,7 +549,7 @@ rep("bananads/src/emu.cpp",
 # Keep 480p's independent 2D worker active despite stale configuration.
 rep("bananads/src/emu.cpp",
     'if (banana2d && cfg_.flag("render.2d_thread", scale_ >= 2)) banana_->SetThreaded2D(true);',
-    'if (banana2d && (scale_ == 2 || cfg_.flag("render.2d_thread", true))) banana_->SetThreaded2D(true);')
+    'if (banana2d) banana_->SetThreaded2D(true);')
 # Bring proven upstream 3x/4x mechanisms to the native 480p mode.
 # All three are independently overridable through the existing config keys.
 rep("bananads/src/emu.cpp",
@@ -784,7 +784,7 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         // One capture is synchronous with the guest; VRAM cannot change
         // between these samples. Cache only within this capture, never across
         // scanlines, to preserve raster effects and palette evidence.
-        struct AzReadCache { unsigned map=~0u,tile=0,tex=~0u; u8 data=0; bool mapped=false,texmapped=false; };
+        struct AzReadCache { unsigned map=~0u,tile=0,tex=~0u; u8 data=0; bool mapped=false,texmapped=false,verified=false; };
         AzReadCache reads[4];
         auto pixel=[&](int x,int y,int only=-1)->u32 {
             if(!GPU.ScreensEnabled) return 0xff000000u;
@@ -853,11 +853,14 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                 if(cached.map!=a) {
                     cached.map=a;
                     cached.mapped=GPU.ExpandedBGAddressMapped(bg.Num!=0,a);
-                    if(cached.mapped) cached.tile=read16(a);
+                    if(cached.mapped) {
+                        cached.tile=read16(a);
+                        const unsigned nkey=key(l,cached.tile);
+                        cached.verified=((keys[k][nkey>>6]>>(nkey&63))&1u)!=0;
+                    }
                 }
-                if(!cached.mapped) continue;
-                const unsigned t=cached.tile, nkey=key(l,t);
-                if(!hud && !((keys[k][nkey>>6]>>(nkey&63))&1u)) continue;
+                if(!cached.mapped || (!hud && !cached.verified)) continue;
+                const unsigned t=cached.tile;
                 unsigned tx=xx&7,ty=yy&7;
                 if(t&0x400) tx=7-tx;
                 if(t&0x800) ty=7-ty;
@@ -905,7 +908,8 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         };
         auto capture=[&](unsigned y,int guestY,bool whole) {
             auto* dst=AzPixels[back][screen][y];
-            for(int x=0;x<320;++x)if(whole || x<32 || x>=288){
+            // Visit only the exterior spans, never the 256 native pixels.
+            for(int x=0;x<320;x=(!whole && x==31)?288:x+1){
                 u32 c=pixel(x-32,guestY);
                 if(!c){
                     findBase();
@@ -1186,13 +1190,14 @@ print("PASS: DS virtual Slot-2 device and input hooks")
 # applies backpressure. No run-ahead duplication or automatic resolution drop.
 p="bananads/src/frontend_kms.cpp"
 rep(p,'    const std::string ll = cfg.str("kms.lowlat", "off");',
-    '''    const bool az_strict_480=emu.scale()==2 && getenv("AZEEZ_EXPANDED_VIEWPORT");
-    const std::string ll = az_strict_480 ? "off" : cfg.str("kms.lowlat", "off");
+    '''    const bool az_profile=getenv("AZEEZ_EXPANDED_VIEWPORT")!=nullptr;
+    const bool az_strict_480=emu.scale()==2 && az_profile;
+    const std::string ll = az_profile ? "off" : cfg.str("kms.lowlat", "off");
     if(az_strict_480) Log(LogLevel::Info,"[azeez] native 480p: no frame discard, no runahead\\n");''')
 rep(p,'    const int ra_n = (int)std::clamp(cfg.num("runahead", ll == "runahead1" ? 1 : ll == "runahead2" ? 2 : 0), 0L, 2L);',
-    '    const int ra_n = az_strict_480 ? 0 : (int)std::clamp(cfg.num("runahead", ll == "runahead1" ? 1 : ll == "runahead2" ? 2 : 0), 0L, 2L);')
+    '    const int ra_n = az_profile ? 0 : (int)std::clamp(cfg.num("runahead", ll == "runahead1" ? 1 : ll == "runahead2" ? 2 : 0), 0L, 2L);')
 rep(p,'    const long every = cfg.num("kms.stats", 0);',
-    '    const long every = az_strict_480 ? 300 : cfg.num("kms.stats", 0);')
+    '    const long every = az_profile ? 300 : cfg.num("kms.stats", 0);')
 rep(p,"    int take() {",'''    int try_take_no_drop(int depth) {
         Lock l(mu);
         if((int)queue.size()>=depth) return -1;
@@ -1224,9 +1229,9 @@ print("PASS: 480p reservation prevents queue-overflow frame discard")
 # report still measures displayed/emulated FPS and dropped/repeated frames.
 # No per-frame log writes, no instrumentation in inner polygon loops.
 rep(p, "            emu.run_frame();\n            if (ra_n && emu_frames > 60)", '''            emu.run_frame();
-            const long long az_core_end=az_strict_480 ? now_us() : 0;
+            const long long az_core_end=az_profile ? now_us() : 0;
             if (ra_n && emu_frames > 60)''')
-rep(p, "            uint32_t fence = 0;\n            const bool fenced = emu.frame_fence(fence);", r'''            if(az_strict_480) {
+rep(p, "            uint32_t fence = 0;\n            const bool fenced = emu.frame_fence(fence);", r'''            if(az_profile) {
                 static thread_local unsigned n=0, slow=0;
                 static thread_local long long core_sum=0, present_sum=0, worst=0;
                 const long long end=now_us(), total=end-t_start;
@@ -1234,8 +1239,8 @@ rep(p, "            uint32_t fence = 0;\n            const bool fenced = emu.fra
                 if(total>worst) worst=total;
                 if(total>16667) ++slow;
                 if(++n==300) {
-                    Log(LogLevel::Info,"[azeez-480p] 300 frames: guest %.3f ms, composition+services %.3f ms, worst %.3f ms, over-budget %u/300\n",
-                        core_sum/300000.0,present_sum/300000.0,worst/1000.0,slow);
+                    Log(LogLevel::Info,"[azeez-%s] 300 frames: guest %.3f ms, composition+services %.3f ms, worst %.3f ms, over-budget %u/300\n",
+                        emu.scale()==2?"480p":"240p",core_sum/300000.0,present_sum/300000.0,worst/1000.0,slow);
                     n=slow=0; core_sum=present_sum=worst=0;
                 }
             }
@@ -1298,3 +1303,15 @@ for mask in range(16):
     assert [v or 0xff334455 for v in vals]==[v if v else 0xff334455 for v in vals]
 assert "const bool staged=dest && stageRows;" in (root/"bananads/src/emu.cpp").read_text()
 print("PASS: native 240p integer fallback resolves once, staged scanout both resolutions")
+
+# Exact scanline exterior coverage, no native pixel sampling in the capture loop.
+for whole in (False,True):
+    actual=[]
+    x=0
+    while x<320:
+        actual.append(x)
+        x=288 if not whole and x==31 else x+1
+    assert actual==[x for x in range(320) if whole or x<32 or x>=288]
+assert 'const int ra_n = az_profile ? 0' in (root/'bananads/src/frontend_kms.cpp').read_text()
+assert 'if (banana2d) banana_->SetThreaded2D(true);' in (root/'bananads/src/emu.cpp').read_text()
+print('PASS: exact exterior spans, threaded 2D and no speculative runahead in both native modes')
