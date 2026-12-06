@@ -4,6 +4,59 @@ from pathlib import Path
 import sys, subprocess
 mode, root = sys.argv[1], Path(sys.argv[2])
 
+def patch_source(root):
+    p = root / "yabause/src/libretro/libretro.c"
+    s = p.read_text()
+    if "AZEEZ_SATURN_INIT_GUARD" in s:
+        return
+    edits = [
+    [
+        "static int first_ctx_reset = 1;",
+        "static int first_ctx_reset = 1;\n/* AZEEZ_SATURN_INIT_GUARD: never run partially initialized Saturn hardware. */\nstatic bool azeez_init_failed = false;"
+    ],
+    [
+        "static void context_reset(void)\n{",
+        "static void context_reset(void)\n{\n   if (azeez_init_failed)\n      return;"
+    ],
+    [
+        "      YabauseInit(&yinit);\n      renderer_running = true;",
+        "      int init_result = YabauseInit(&yinit);\n      if (init_result != 0)\n      {\n         azeez_init_failed = true;\n         if (log_cb)\n            log_cb(RETRO_LOG_ERROR, \"Azeez Saturn: YabauseInit failed (%d); stopping before frame execution\\n\", init_result);\n         environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);\n         return;\n      }\n      if (log_cb)\n         log_cb(RETRO_LOG_INFO, \"Azeez Saturn: hardware initialization succeeded\\n\");\n      renderer_running = true;"
+    ],
+    [
+        "   if (!retro_init_hw_context())\n      return false;",
+        "   if (!retro_init_hw_context())\n   {\n      if (log_cb)\n         log_cb(RETRO_LOG_ERROR, \"Azeez Saturn: frontend rejected required hardware context\\n\");\n      return false;\n   }"
+    ],
+    [
+        "void retro_unload_game(void)\n{",
+        "void retro_unload_game(void)\n{\n   /* Failed partial initialization cannot safely enter normal teardown. */\n   if (azeez_init_failed)\n      return;"
+    ],
+    [
+        "void retro_reset(void)\n{",
+        "void retro_reset(void)\n{\n   if (azeez_init_failed)\n      return;"
+    ],
+    [
+        "   bool updated  = false;\n   rendering_started = true;",
+        "   bool updated  = false;\n   if (azeez_init_failed)\n   {\n      environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);\n      return;\n   }\n   rendering_started = true;"
+    ],
+    [
+        "void retro_cheat_reset(void)\n{",
+        "void retro_cheat_reset(void)\n{\n   if (azeez_init_failed)\n      return;"
+    ],
+    [
+        "void retro_cheat_set(unsigned index, bool enabled, const char *code)\n{",
+        "void retro_cheat_set(unsigned index, bool enabled, const char *code)\n{\n   if (azeez_init_failed)\n      return;"
+    ]
+]
+    for old, new in edits:
+        if s.count(old) != 1:
+            raise SystemExit("Saturn source anchor mismatch: " + repr(old))
+        s = s.replace(old, new, 1)
+    p.write_text(s)
+
+if mode == "--source":
+    patch_source(root)
+    sys.exit(0)
+
 def install_menu(root):
     p=root/"etc/banana/systems.conf"
     s=p.read_text()
@@ -37,11 +90,14 @@ if mode!="--build": raise SystemExit("unknown Saturn integration mode")
 install_menu(root/"system/rootfs")
 pkg=root/"buildroot/package/libretro-yabasanshiro"
 pkg.mkdir(exist_ok=True)
+(pkg/"azeezos-2-saturn.py").write_text(Path(__file__).read_text())
 (pkg/"libretro-yabasanshiro.mk").write_text("""LIBRETRO_YABASANSHIRO_VERSION = 10f50efbbfed745757ce20d34ced7c80f06c68dd
 LIBRETRO_YABASANSHIRO_SITE = $(call github,libretro,yabause,$(LIBRETRO_YABASANSHIRO_VERSION))
 LIBRETRO_YABASANSHIRO_LICENSE = GPL-2.0
+LIBRETRO_YABASANSHIRO_DEPENDENCIES = host-pkgconf libegl libgles
 
 define LIBRETRO_YABASANSHIRO_BUILD_CMDS
+	python3 $(BR2_EXTERNAL_BANANA_PATH)/package/libretro-yabasanshiro/azeezos-2-saturn.py --source $(@D)
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D)/yabause/src/libretro platform=arm64_cortex_a53_gles3 CC="$(TARGET_CC)" CXX="$(TARGET_CXX)" CC_AS="$(TARGET_CC)" AR="$(TARGET_AR)"
 endef
 
