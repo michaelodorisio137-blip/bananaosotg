@@ -176,7 +176,11 @@ rep("kms.cpp","\tint Display::lease(int s)",r"""
 	int Display::lease(int s)""")
 # Install the pinned producer-side capture patch for BananaFront.
 pkg=base/"buildroot/package/bananafront"
-shutil.copyfile(Path(__file__).with_name("azeezos-reflection-producer.py"),pkg/"azeezos-reflection-producer.py")
+producer=Path(__file__).with_name("azeezos-reflection-producer.py").read_text()
+for a,b in [("40x30 at 5Hz","80x60 at 5Hz"),("out[40*30]","out[80*60]"),("y<30;y++","y<60;y++"),("x<40;x++","x<80;x++"),("(2*x+1)*b->w/80, sy=(59-2*y)*b->h/60","(2*x+1)*b->w/160, sy=(119-2*y)*b->h/120"),("out[y*40+x]","out[y*80+x]")]:
+    assert producer.count(a)==1, a
+    producer=producer.replace(a,b,1)
+(pkg/"azeezos-reflection-producer.py").write_text(producer)
 mk=pkg/"bananafront.mk"
 m=mk.read_text()
 a="define BANANAFRONT_BUILD_CMDS\n"
@@ -187,77 +191,121 @@ rep("main.cpp","bool linkSeen = false, pipeWarned = false;",r"""bool linkSeen = 
         bool azReflecting=false, azWakeTouch=false, azRequestedReflection=false;
         unlink("/run/banana/az-reflect-request");
         unlink("/run/banana/az-reflect-frame");
-        double azReflectionAt=0;
-        const bool azReflectionEnabled=getConfValue(o.data+"/settings.conf","azeez_idle_reflection","on")!="off";
+        const bool azReflectionEnabled=panelScreen==1 && gameSysId!="nds" && gameSysId!="ds" &&
+            gameSysId!="nintendods" && getConfValue(o.data+"/settings.conf","azeez_idle_reflection","on")!="off";
+        double azLastMenu=nowMs(), azCaptureAt=0, azDrawAt=0, azLastTap=-10000, azRippleAt=-10000;
+        float azTapX=0,azTapY=0,azRippleX=0,azRippleY=0,azAlpha=0;
+        constexpr int azW=80,azH=60;
+        rnds::Bitmap azBase;
         rnds::TexPtr azReflection;
         auto azCaptureReflection=[&]() {
-            constexpr int w=40,h=30;
-            uint32_t src[w*h];
-            bool producer=false;
-            {
-                std::ifstream f("/run/banana/az-reflect-frame",std::ios::binary);
-                producer=bool(f.read(reinterpret_cast<char*>(src),sizeof src));
-            }
-            // Never map or wait on a GPU-owned scanout during emulation.
-            // Use the nonblocking producer tap; no producer means no reflection.
-            if(!producer)return false;
-            rnds::Bitmap b;b.w=w;b.h=h;b.px.resize(w*h*4);
-            // 3x3 low-resolution blur, with a darkening factor; backlight supplies the rest.
-            for(int y=0;y<h;y++)for(int x=0;x<w;x++){
-                unsigned r=0,g=0,bl=0;
+            uint32_t src[azW*azH];
+            std::ifstream f("/run/banana/az-reflect-frame",std::ios::binary);
+            if(!f.read(reinterpret_cast<char*>(src),sizeof src))return false;
+            azBase.w=azW;azBase.h=azH;azBase.px.resize(azW*azH*4);
+            // Small blur and 90% RGB brightness, without changing the user's backlight.
+            for(int y=0;y<azH;y++)for(int x=0;x<azW;x++){
+                unsigned r=0,g=0,b=0;
                 for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
-                    unsigned v=src[std::max(0,std::min(h-1,y+dy))*w+std::max(0,std::min(w-1,x+dx))];
-                    r+=(v>>16)&255;g+=(v>>8)&255;bl+=v&255;
+                    unsigned v=src[std::max(0,std::min(azH-1,y+dy))*azW+std::max(0,std::min(azW-1,x+dx))];
+                    unsigned wt=(dx==0?2:1)*(dy==0?2:1);
+                    r+=((v>>16)&255)*wt;g+=((v>>8)&255)*wt;b+=(v&255)*wt;
                 }
-                size_t k=(y*w+x)*4;
-                b.px[k]=r*3/45;b.px[k+1]=g*3/45;b.px[k+2]=bl*3/45;b.px[k+3]=255;
+                size_t k=(y*azW+x)*4;
+                azBase.px[k]=r*9/160;azBase.px[k+1]=g*9/160;azBase.px[k+2]=b*9/160;azBase.px[k+3]=255;
+            }
+            return true;
+        };
+        auto azRippleTexture=[&](double t){
+            if(azBase.empty())return;
+            const float age=float((t-azRippleAt)/1000.0);
+            if(age<0 || age>=0.8f){azReflection=be.upload(azBase,true);return;}
+            rnds::Bitmap b=azBase;
+            for(int y=0;y<azH;y++)for(int x=0;x<azW;x++){
+                float dx=x+0.5f-azRippleX,dy=y+0.5f-azRippleY;
+                float d=std::sqrt(dx*dx+dy*dy),q=d-age*95.0f;
+                if(d<0.01f || std::abs(q)>9.0f)continue;
+                float a=2.2f*(1-age/0.8f)*(1-std::abs(q)/9.0f);
+                float v=std::sin(q*0.7f)*a/d;
+                int sx=std::max(0,std::min(azW-1,int(std::round(x+dx*v))));
+                int sy=std::max(0,std::min(azH-1,int(std::round(y+dy*v))));
+                size_t k=(y*azW+x)*4,j=(sy*azW+sx)*4;
+                for(int c=0;c<3;c++)b.px[k+c]=azBase.px[j+c];
             }
             azReflection=be.upload(b,true);
-            return !!azReflection;
+        };
+        auto azMenuWake=[&](double t){
+            azLastMenu=t;azLastTap=-10000;azRippleAt=-10000;want=true;
         };""")
-rep("main.cpp","\t\t\t\tif (want && !disp.flipPending())\n\t\t\t\t{\n\t\t\t\t\tsettingsView.gameRender();",r"""                const bool azIdle=azReflectionEnabled && panelScreen==1 && bottomIdle.dimmed && bottomIdle.percent>0;
+rep("main.cpp","bottomIdle.tick(t);", "if (!azReflectionEnabled) bottomIdle.tick(t);")
+rep("main.cpp","if (settingsView.gameWake()) bottomIdle.activity(t);",
+    "if (settingsView.gameWake()) { bottomIdle.activity(t); if(azReflectionEnabled) azMenuWake(t); }")
+rep("main.cpp","\t\t\t\tif (want && !disp.flipPending())\n\t\t\t\t{\n\t\t\t\t\tsettingsView.gameRender();",r"""                // Five seconds after the last panel interaction, crossfade the menu to the water mirror.
+                const bool azIdle=azReflectionEnabled && t-azLastMenu>=5000;
                 if(azIdle && !azRequestedReflection){
                     unlink("/run/banana/az-reflect-frame");
                     std::ofstream("/run/banana/az-reflect-request") << "1\n";
-                    azRequestedReflection=true;azReflectionAt=0;
-                    logf("Azeez reflection: producer requested");
+                    azRequestedReflection=true;azCaptureAt=0;
                 }
-                if(azIdle && t>=azReflectionAt && !disp.flipPending()){
+                if(azIdle && t>=azCaptureAt && !disp.flipPending()){
                     bool captured=azCaptureReflection();
-                    azReflectionAt=t+(captured?200:1500);
-                    if(captured){if(!azReflecting)logf("Azeez reflection: capture active");azReflecting=true;want=true;}
-                    else if(azReflecting){azReflecting=false;azReflection.reset();want=true;}
+                    azCaptureAt=t+(captured?200:1000);
+                    if(captured){azRippleTexture(t);want=true;azReflecting=true;}
                 }
-                if(!azIdle){
-                    if(azRequestedReflection){
-                        unlink("/run/banana/az-reflect-request");
-                        unlink("/run/banana/az-reflect-frame");
-                        azRequestedReflection=false;
-                    }
-                    if(azReflecting){azReflecting=false;azReflection.reset();want=true;}
-                    azReflectionAt=0;
+                const float azTarget=azIdle && azReflecting ? 1.0f:0.0f;
+                const bool azAnimating=azAlpha!=azTarget || (azAlpha>0 && t-azRippleAt<850);
+                if(azAnimating && t>=azDrawAt && !disp.flipPending()){
+                    azAlpha=azTarget>azAlpha?std::min(azTarget,azAlpha+0.125f):std::max(azTarget,azAlpha-0.125f);
+                    if(!azBase.empty() && t-azRippleAt<850)azRippleTexture(t);
+                    azDrawAt=t+50;want=true;
                 }
-				if (want && !disp.flipPending())
-				{
-                    if(azReflecting && azReflection){
+                if(!azIdle && azRequestedReflection){
+                    unlink("/run/banana/az-reflect-request");
+                    unlink("/run/banana/az-reflect-frame");
+                    azRequestedReflection=false;
+                }
+                if(!azIdle && azAlpha==0){azReflecting=false;azReflection.reset();azBase=rnds::Bitmap();}
+                // The menu's CPU renderer supports straight-alpha compositing; only the bottom panel is affected.
+                if (want && !disp.flipPending())
+                {
+                    if(azAlpha>=1 && azReflection){
                         be.beginScreen(panelScreen);
                         be.draw(azReflection,0,0,disp.width(),disp.height(),rnds::Color(1,1,1,1));
                         be.endScreen();
+                    }else if(azAlpha>0 && azReflection){
+                        auto overlay=be.overlay;
+                        be.overlay=[&](int screen){
+                            if(overlay)overlay(screen);
+                            if(screen==panelScreen)be.draw(azReflection,0,0,disp.width(),disp.height(),rnds::Color(1,1,1,azAlpha));
+                        };
+                        settingsView.gameRender();
+                        be.overlay=overlay;
                     }else settingsView.gameRender();""")
 rep("main.cpp","if (settingsView.gameButton(ev.code, nowMs())) want = true;",
-    """if (settingsView.gameButton(ev.code, nowMs())) { bottomIdle.activity(nowMs()); want = true; }""")
-rep("main.cpp","\t\t\t\t\t\tbottomIdle.activity(nowMs());\n\t\t\t\t\t\tSettings::GameAction a;",r"""                        // First touch wakes the reflection without activating a hidden menu tile.
-                        if(azReflecting && ev.type==InputEvent::TOUCH_DOWN){
-                            azWakeTouch=true;bottomIdle.activity(nowMs());want=true;return;
+    """if (settingsView.gameButton(ev.code, nowMs())) { bottomIdle.activity(nowMs()); if(azReflectionEnabled)azMenuWake(nowMs()); want = true; }""")
+rep("main.cpp","\t\t\t\t\t\tbottomIdle.activity(nowMs());\n\t\t\t\t\t\tSettings::GameAction a;",r"""                        // While the water is visible a single tap only distorts the reflection.
+                        // A second tap within 350ms and near the first restores controls. Never click through.
+                        if(azReflectionEnabled && ev.type==InputEvent::TOUCH_DOWN && azAlpha>0){
+                            azWakeTouch=true;
+                            double at=nowMs();
+                            float dx=(ev.x-azTapX)*640.0f/disp.width(),dy=(ev.y-azTapY)*480.0f/disp.height();
+                            if(at-azLastTap<=350 && dx*dx+dy*dy<=40*40){azMenuWake(at);}
+                            else{
+                                azLastTap=at;azTapX=ev.x;azTapY=ev.y;
+                                azRippleAt=at;azRippleX=ev.x*azW/disp.width();azRippleY=ev.y*azH/disp.height();
+                                azDrawAt=0;want=true;
+                            }
+                            return;
                         }
-                        if(azWakeTouch && ev.type==InputEvent::TOUCH_UP){
-                            azWakeTouch=false;bottomIdle.activity(nowMs());want=true;return;
-                        }
+                        if(azWakeTouch && ev.type==InputEvent::TOUCH_UP){azWakeTouch=false;return;}
+                        if(azReflectionEnabled)azMenuWake(nowMs());
 						bottomIdle.activity(nowMs());
 						Settings::GameAction a;""")
 rep("main.cpp","\t\t\t\t\t\t\tsettingsView.gameTouchMove(ev.x, ev.y);",
-    "\t\t\t\t\t\t\tif(!azWakeTouch) settingsView.gameTouchMove(ev.x, ev.y);")
+    "\t\t\t\t\t\t\tif(!azWakeTouch && azAlpha==0) { settingsView.gameTouchMove(ev.x, ev.y); if(azReflectionEnabled)azMenuWake(nowMs()); }")
+rep("main.cpp","poll(fds, nf, compLink.waiting() ? 10 : 100)",
+    "poll(fds, nf, compLink.waiting() ? 10 : (azAnimating ? 50 : 100))")
 rep("main.cpp","if (pidFd >= 0) ::close(pidFd);",r"""unlink("/run/banana/az-reflect-request");
         unlink("/run/banana/az-reflect-frame");
         if (pidFd >= 0) ::close(pidFd);""")
-print("Idle reflection integrated: 5 Hz producer tap plus linear scanout fallback.")
+print("Idle water reflection: 90% brightness, five-second timeout, single-tap ripple, double-tap menu; DS excluded.")
