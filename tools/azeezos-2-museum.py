@@ -51,11 +51,11 @@ sub("settings.cpp","if(magazineBook) { magazineBookDraw(0); magazineBookDraw(1);
 sub("settings_gamepanel.cpp","if(k==Key::X) { magazineBook=!magazineBook;magazineZoom=1;magazineBookClear();return MOVED; }",'''if(museumMode && (k==Key::X || k==Key::A)) { magazineZoom=magazineZoom==1?2:1;return MOVED; }
         if(k==Key::X) { magazineBook=!magazineBook;magazineZoom=1;magazineBookClear();return MOVED; }''')
 sub("settings_gamepanel.cpp",'const char* read[]={"Previous","Next","Play game","Back"};', '''const char* read[]={"Previous","Next",museumMode?"Zoom":"Play game","Back"};''')
-sub("settings_gamepanel.cpp",'else text("Guide page unavailable",true,22,24,190,p.ink);','''else text(museumMode?"No exhibit photo available":"Guide page unavailable",true,22,24,190,p.ink);''')
+sub("settings_gamepanel.cpp",'else text(azmag::isPdf(magazineManifest)?"PDF page unavailable":"Guide page unavailable",true,22,24,190,p.ink);','''else text(museumMode?"No exhibit photo available":(azmag::isPdf(magazineManifest)?"PDF page unavailable":"Guide page unavailable"),true,22,24,190,p.ink);''')
 sub("settings_gamepanel.cpp",'text("Magazines  |  Page "+std::to_string(magazinePages.empty()?0:magazinePage+1)+" / "+std::to_string(magazinePages.size()),true,16,12,3,p.accent);','''text(std::string(museumMode?"Museum | Photo ":"Magazines  |  Page ")+std::to_string(magazinePages.empty()?0:magazinePage+1)+" / "+std::to_string(magazinePages.size()),true,16,12,3,p.accent);''')
-sub("settings_gamepanel.cpp","magazineLoaded=true;const auto& path=magazinePages[magazinePage];\n            if(azmag::regular(path,16*1024*1024)) {","""magazineLoaded=true;const auto& path=magazinePages[magazinePage];
+sub("settings_gamepanel.cpp","magazineLoaded=true;const auto& path=magazinePages[magazinePage];\n            if(azmag::pageReady(magazineManifest,magazinePage,path)) {","""magazineLoaded=true;const auto& path=magazinePages[magazinePage];
             int iw=0,ih=0;
-            if(azmag::regular(path,16*1024*1024) && rnds::imageSize(path,iw,ih) && iw>0 && ih>0 &&
+            if(azmag::pageReady(magazineManifest,magazinePage,path) && rnds::imageSize(path,iw,ih) && iw>0 && ih>0 &&
                 iw<=4096 && ih<=4096 && static_cast<long long>(iw)*ih<=8000000) {""")
 sub("main.cpp",'if(lib.systemOf(g).id=="magazines") {','''if(lib.systemOf(g).id=="museum") {
                 std::lock_guard<std::mutex> l(worker.uiLock);
