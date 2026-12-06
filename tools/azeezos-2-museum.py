@@ -292,3 +292,44 @@ sub("main.cpp","int g = lib.pendingLaunch();\n        if (g >= 0)",'''if(setting
         int g = lib.pendingLaunch();
         if (g >= 0)''')
 print("PASS: asynchronous lossless PDF raster, prefetch, dual-touch magazine cover grid")
+
+# Visible controls on either touchscreen. Keep legacy Museum and guide controls intact.
+sub("settings.h","void magazineGridDraw(int screen);","void magazineGridDraw(int screen);\n        void magazineToolbar();")
+p=ui/"settings_gamepanel.cpp";s=p.read_text()
+a=s.index("    Settings::Result Settings::magazineScreenTouch(")
+b=s.index("    void Settings::openMagazineGrid(",a)
+part=s[a:b]
+# Both modes use the same explicit touch targets, and retain swipe navigation.
+part=part.replace("if(cy>=430)return magazinePress(cx<160?Key::L:cx<320?Key::R:cx<480?Key::Y:Key::B);","if(cy>=430 && azmag::isPdf(magazineManifest))return magazinePress(cx<128?Key::L:cx<256?Key::R:cx<384?Key::Y:cx<512?Key::X:Key::B);\n            if(cy>=430)return magazinePress(cx<160?Key::L:cx<320?Key::R:cx<480?Key::Y:Key::B);")
+anchor="if(cx<0 || cx>=640 || cy<0 || cy>=480) return NONE;"
+if part.count(anchor)!=1: raise SystemExit("PDF touch bounds mismatch")
+part=part.replace(anchor,anchor+"\n        if(azmag::isPdf(magazineManifest) && cy>=430)return magazinePress(cx<128?Key::L:cx<256?Key::R:cx<384?Key::Y:cx<512?Key::X:Key::B);")
+# Only the explicit Back control should close a PDF; zoomed panning must not exit.
+part=part.replace("if(cx>580){return magazinePress(Key::B);}","if(cx>580 && !azmag::isPdf(magazineManifest)){return magazinePress(Key::B);}")
+s=s[:a]+part+s[b:]
+p.write_text(s)
+sub("settings_gamepanel.cpp","void Settings::magazineBookDraw(int screen)",'''void Settings::magazineToolbar(){
+        SPal p=pal(light);
+        box("screen",false,0,430,640,50);
+        const char* labels[]={"Previous","Next","Zoom","View","Back"};
+        for(int i=0;i<5;i++){box("slot",false,3+i*128,432,122,44);text(labels[i],true,16,9+i*128,445,p.ink);}
+    }
+    void Settings::magazineBookDraw(int screen)''')
+p=ui/"settings_gamepanel.cpp";s=p.read_text();a=s.index("    void Settings::magazineBookDraw(int screen)");b=s.index("    void Settings::magazineDraw(int screen,bool playing)",a)
+part=s[a:b]
+part=part.replace("        be->endScreen();","        if(azmag::isPdf(magazineManifest))magazineToolbar();\n        be->endScreen();",1)
+# Fit within the visible area at 1x, rather than obscure the last 50 pixels.
+part=part.replace("float k=magazineZoom*std::min(640.f/t->w,480.f/t->h);","float viewH=azmag::isPdf(magazineManifest)?430.f:480.f;\n            float k=magazineZoom*std::min(640.f/t->w,viewH/t->h);")
+part=part.replace("float y=h<=480?(480-h)/2:(magazinePanY?480-h:0);","float y=h<=viewH?(viewH-h)/2:(magazinePanY?viewH-h:0);")
+s=s[:a]+part+s[b:];p.write_text(s)
+sub("settings_gamepanel.cpp","int n=playing?6:4;float step=640.f/n;","if(!playing && !museumMode && azmag::isPdf(magazineManifest)){magazineToolbar();be->endScreen();return;}\n        int n=playing?6:4;float step=640.f/n;")
+p=ui/"settings.cpp";s=p.read_text()
+a=s.index("if(page==MAGAZINE) {\n            if(magazineGrid)")
+b=s.index("magazineDraw(1,false);return;",a)
+# There are two paths: Museum and upright. Add the toolbar only to the latter.
+b=s.index("magazineDraw(1,false);return;",b+1)
+k=s.rfind("be->endScreen();",a,b)
+if k<0: raise SystemExit("upright toolbar anchor")
+s=s[:k]+"if(azmag::isPdf(magazineManifest))magazineToolbar();\n            "+s[k:]
+p.write_text(s)
+print("PASS: visible Previous / Next / Zoom / View / Back on both PDF screens")
