@@ -304,6 +304,57 @@ jobs:
           origin=$(cat desktop-component/SOURCE-COMMIT)
           test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
           git diff --exit-code "$origin" "$GITHUB_SHA" -- tools/desktop .github/workflows/azeezos-desktop-ota.yml
+      - name: Retrieve and verify exact October 2026 DS cheat database
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-pycryptodome megatools
+          mkdir -p nds-cheat-source
+          if ! /usr/bin/python3 - <<'PY'
+          import base64,json,hashlib,pathlib,urllib.request,urllib.parse,os
+          from Crypto.Cipher import AES
+          def dec(x): return base64.urlsafe_b64decode(x+"="*((-len(x))%4))
+          share=dec("s__L5mln48N5gUJsWwsMZQ")
+          expected="c83b7bf40e6d8f8f483e4236b155a67236abe96de8e15ccd6468d2e46977b94a"
+          def api(cmd):
+              url="https://g.api.mega.co.nz/cs?"+urllib.parse.urlencode({"id":int.from_bytes(os.urandom(4),"big"),"n":"UNwxET6K"})
+              req=urllib.request.Request(url,data=json.dumps([cmd]).encode(),headers={"Content-Type":"application/json"})
+              with urllib.request.urlopen(req,timeout=45) as r: result=json.load(r)[0]
+              if not isinstance(result,dict): raise RuntimeError(str(result))
+              return result
+          for node in api({"a":"f","c":1,"r":1}).get("f",[]):
+              if node.get("t")!=0 or node.get("s")!=44533108: continue
+              for entry in node.get("k","").split("/"):
+                  try:
+                      enc=dec(entry.split(":",1)[1])
+                      if len(enc)!=32: continue
+                      raw=AES.new(share,AES.MODE_ECB).decrypt(enc)
+                      key=bytes(a^b for a,b in zip(raw[:16],raw[16:]))
+                      attr=AES.new(key,AES.MODE_CBC,iv=bytes(16)).decrypt(dec(node["a"])).rstrip(b"\0")
+                      if not attr.startswith(b"MEGA") or json.loads(attr[4:]).get("n","").lower()!="usrcheat.dat": continue
+                  except (ValueError,KeyError,IndexError): continue
+                  link=api({"a":"g","g":1,"n":node["h"],"ssl":1})["g"]
+                  if not link.startswith("https://"): raise RuntimeError("non-HTTPS download")
+                  with urllib.request.urlopen(link,timeout=120) as r: enc=r.read(44533109)
+                  data=AES.new(key,AES.MODE_CTR,nonce=raw[16:24],initial_value=0).decrypt(enc)
+                  if len(data)!=44533108 or hashlib.sha256(data).hexdigest()!=expected: raise RuntimeError("database mismatch")
+                  pathlib.Path("nds-cheat-source/usrcheat.dat").write_bytes(data)
+                  raise SystemExit(0)
+          raise SystemExit("Exact database not found")
+          PY
+          then
+            mkdir -p nds-cheat-fallback
+            timeout 900 megatools dl --no-progress --path nds-cheat-fallback 'https://mega.nz/#F!UNwxET6K!s__L5mln48N5gUJsWwsMZQ'
+            while IFS= read -r -d '' p; do
+              if printf '%s  %s\n' c83b7bf40e6d8f8f483e4236b155a67236abe96de8e15ccd6468d2e46977b94a "$p" | sha256sum -c -; then
+                cp "$p" nds-cheat-source/usrcheat.dat
+                break
+              fi
+            done < <(find nds-cheat-fallback -type f -iname usrcheat.dat -print0)
+          fi
+          printf '%s  %s\n' c83b7bf40e6d8f8f483e4236b155a67236abe96de8e15ccd6468d2e46977b94a nds-cheat-source/usrcheat.dat | sha256sum -c -
+          test "$(stat -c %s nds-cheat-source/usrcheat.dat)" = 44533108
       - name: Preserve baseline and install combined component binaries
         shell: bash
         run: |
@@ -622,12 +673,39 @@ jobs:
           VERSION="3.0.0-dev.$GITHUB_RUN_ID"
           printf '%s\n' "$VERSION" > rootfs/etc/banana/version
           printf '%s\n' "$VERSION" > "$dir/VERSION"
+          # Install exact database and migrate existing DraStic installs without losing custom data.
+          install -D -m644 nds-cheat-source/usrcheat.dat rootfs/usr/share/drastic/usrcheat.dat
+          install -d rootfs/usr/share/banana/cheats/nds
+          ln -sfn ../../../drastic/usrcheat.dat rootfs/usr/share/banana/cheats/nds/usrcheat.dat
+          printf '%s\n' 'DeadSkullzJr NDS(i) Cheat Database (20261031)' 'https://gbatemp.net/threads/deadskullzjrs-nds-i-cheat-databases.488711/' > rootfs/usr/share/drastic/usrcheat.SOURCE
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          p=Path("rootfs/usr/libexec/banana/run-drastic")
+          s=p.read_text()
+          anchor="cd $D\n"
+          assert s.count(anchor)==1
+          migrate='''# Update DS cheats once; retain previous custom database.
+          if [ -s /usr/share/drastic/usrcheat.dat ] && [ ! -f "$D/.azeez-cheats-20261031" ]; then
+              mkdir -p "$D"
+              if [ -s "$D/usrcheat.dat" ] && [ ! -e "$D/usrcheat.dat.pre-20261031" ]; then
+                  cp -p "$D/usrcheat.dat" "$D/usrcheat.dat.pre-20261031" || exit 1
+              fi
+              cp /usr/share/drastic/usrcheat.dat "$D/usrcheat.dat.new" &&
+                  mv "$D/usrcheat.dat.new" "$D/usrcheat.dat" &&
+                  touch "$D/.azeez-cheats-20261031" || exit 1
+          fi
+          '''
+          p.write_text(s.replace(anchor,migrate+anchor,1))
+          PY
+          sh -n rootfs/usr/libexec/banana/run-drastic
+          cmp nds-cheat-source/usrcheat.dat rootfs/usr/share/drastic/usrcheat.dat
           rm "$dir/rootfs.squashfs"
           mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
           # Actual RG DS A/B slot capacity, not GitHub asset limit.
           root_bytes=$(stat -c %s "$dir/rootfs.squashfs")
           echo "RG DS rootfs: $root_bytes / 268435456 bytes"
           test "$root_bytes" -le 268435456
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/share/drastic/usrcheat.dat | cmp - nds-cheat-source/usrcheat.dat
           test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
           unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf
           unsquashfs -cat "$dir/rootfs.squashfs" usr/share/banana/emulator-tests.conf | cmp - rootfs/etc/banana/emulator-tests.conf
