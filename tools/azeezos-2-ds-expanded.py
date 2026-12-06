@@ -73,7 +73,6 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             if(scene) layers[layer_count++]={i,bc,0,0};
             continue;
         }
-        if (!(exteriorTextMask & (1u<<i))) continue;
         if ((i>=2 && mode!=0 &&
             !(mode==1 && i==2) && !(mode==3 && i==2))) continue;
         layers[layer_count++]={i,bc,((bc&0x1f00)<<3)+(bg.Num?0:((dc&0x38000000)>>11)),
@@ -131,7 +130,7 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
     ExteriorCache cache[4];
     // One text-layer walk per native pixel, even with four 3D subpixels.
     // Array extent specializes the 240p and 480p paths at compile time.
-    auto sample=[&](int x,int y,auto& colors) {
+    auto sample=[&](int x,int y,auto& colors,int only=-1) {
         constexpr unsigned count=sizeof(colors)/sizeof(colors[0]);
         for(unsigned q=0;q<count;++q) colors[q]=blank?0xffffffffu:backdrop;
         if(blank) return;
@@ -140,7 +139,9 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             const auto& layer=layers[k];
             const int i=layer.i;
             const unsigned bc=layer.bc;
+            if(only>=0 && (int)k!=only)continue;
             if(i==0 && !bg.Num && (dc&8) && scene) {
+                if(only>=0)continue;
                 // Native and HD expanded rasters share the same camera.
                 // HD is stored in quarter rows: each row's even pixels, then odd.
                 const unsigned sx=(unsigned)(x+32), sy=(unsigned)(y+24);
@@ -164,6 +165,7 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                 }
                 continue;
             }
+            if(only<0 && !(exteriorTextMask & (1u<<i)))continue;
             unsigned xx=(unsigned)(x+bg.BGXPos[i]) & ((bc&0x4000)?511:255);
             unsigned yy=(unsigned)(y+bg.BGYPos[i]) & ((bc&0x8000)?511:255);
             const unsigned chr=layer.chr;
@@ -229,26 +231,26 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
     }();
     const bool staged=dest && sc==2 && stageRows;
     alignas(64) uint32_t rowA[640], rowB[640];
-    // Reconstruct only uncovered exterior pixels from the nearest inward
-    // native texture strip. Reflection preserves local texture continuity
-    // instead of drawing a constant-color border. Genuine mapped layer
-    // pixels, even if their RGB equals the palette backdrop, are untouched.
-    // Use output-subpixel coordinates so 240p stays exactly integer and
-    // 480p retains its distinct native subpixels.
-    auto reflected=[](int p,int extent) {
-        if(p<0)return -p-1;
-        if(p>=extent)return 2*extent-p-1;
-        return p;
-    };
-    auto reconstruct=[&](int ox,int oy)->uint32_t {
-        if(!src)return rgb(backdrop);
-        const int x=reflected(ox-64,512), yy=reflected(oy-48,384);
-        if(sc==2)return src[yy*512+x]|0xff000000u;
-        if(sc>=3) {
-            const int lo=sc/4,hi=(3*sc)/4;
-            return src[((yy/2)*sc+((yy&1)?hi:lo))*256*sc+(x/2)*sc+((x&1)?hi:lo)]|0xff000000u;
+    // Recover scenery from the backmost broadly covered guest BG only.
+    // Never sample the final LCD image: it includes OBJ, 3D and menu art.
+    int base=-1;
+    uint32_t baseColor=0;
+    if(!allLive && !blank) for(unsigned k=0;k<layer_count;k++) {
+        const auto& l=layers[k];
+        if(l.i==0 && !bg.Num && (dc&8) && scene)continue;
+        unsigned hits=0,rs=0,gs=0,bs=0;
+        for(int yy=16;yy<192;yy+=32)for(int xx=16;xx<256;xx+=32){
+            uint32_t c[1];sample(xx,yy,c,(int)k);
+            if(c[0]){++hits;rs+=(c[0]>>16)&255;gs+=(c[0]>>8)&255;bs+=c[0]&255;}
         }
-        return src[(yy/2)*256+x/2]|0xff000000u;
+        if(hits>=42){base=(int)k;baseColor=0xff000000u|((rs/hits)<<16)|((gs/hits)<<8)|(bs/hits);break;}
+    }
+    auto reconstruct=[&](int ox,int oy)->uint32_t {
+        if(base<0)return rgb(backdrop);
+        uint32_t c[1];sample(ox/2-32,oy/2-24,c,base);
+        // Genuine tile/texel first; if absent, use only the measured base
+        // layer's color, never a mirrored or clamped composite image.
+        return c[0]?c[0]:baseColor;
     };
     for(int y=0;y<240;y++) {
         uint32_t* target=out+y*2*pitch;
@@ -751,7 +753,7 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         Layer layers[4]; unsigned count=0;
         if(text_active) for(int pr=3;pr>=0;--pr) for(int i=3;i>=0;--i) {
             const unsigned bc=bg.BGCnt[i];
-            if(!(dc&(0x100u<<i)) || !(win&(1u<<i)) || (bc&3)!=(unsigned)pr) continue;
+            if(!(dc&(0x100u<<i)) || (bc&3)!=(unsigned)pr) continue;
             unsigned kind=0;
             if(i==3 && mode>=1) kind=mode>=3?2:1;
             if(i==2 && (mode==2 || mode==4 || mode==5)) kind=mode==5?2:1;
@@ -791,7 +793,7 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         // scanlines, to preserve raster effects and palette evidence.
         struct AzReadCache { unsigned map=~0u,tile=0,tex=~0u; u8 data=0; bool mapped=false,texmapped=false; };
         AzReadCache reads[4];
-        auto pixel=[&](int x,int y)->u32 {
+        auto pixel=[&](int x,int y,int only=-1)->u32 {
             if(!GPU.ScreensEnabled) return 0xff000000u;
             if(blank) return 0xffffffffu;
             unsigned c=backdrop;
@@ -799,6 +801,8 @@ void BananaRenderer::AzCaptureExterior(u32 row)
             for(unsigned k=0;k<count;++k) {
                 const auto& l=layers[k];
                 const bool hud=(int)l.i==hudLayer;
+                if(only>=0) {if((int)k!=only || hud)continue;}
+                else if(!(win&(1u<<l.i)))continue;
                 const int sx=x-(hud?hudX:0), sy=y-(hud?hudY:0);
                 if(hud && (sx<0 || sx>=256 || sy<0 || sy>=192)) continue;
                 if(l.kind) {
@@ -893,10 +897,26 @@ void BananaRenderer::AzCaptureExterior(u32 row)
             }
             return 0xff000000u|(rgb[0]<<16)|(rgb[1]<<8)|rgb[2];
         };
+        // Identify a broadly opaque base from live guest BG samples, not OBJ/composite.
+        int base=-1;u32 baseColor=0;
+        if(!blank && GPU.ScreensEnabled)for(unsigned k=0;k<count;++k){
+            if((int)layers[k].i==hudLayer)continue;
+            unsigned hits=0,rs=0,gs=0,bs=0;
+            for(int x=16;x<256;x+=32){u32 c=pixel(x,line,(int)k);if(c){++hits;rs+=(c>>16)&255;gs+=(c>>8)&255;bs+=c&255;}}
+            if(hits>=7){base=(int)k;baseColor=0xff000000u|((rs/hits)<<16)|((gs/hits)<<8)|(bs/hits);break;}
+        }
         auto capture=[&](unsigned y,int guestY,bool whole) {
             auto* dst=AzPixels[back][screen][y];
-            for(int x=0;x<320;++x)
-                if(whole || x<32 || x>=288) dst[x]=pixel(x-32,guestY);
+            for(int x=0;x<320;++x)if(whole || x<32 || x>=288){
+                u32 c=pixel(x-32,guestY);
+                if(!c && base>=0){c=pixel(x-32,guestY,base);if(!c)c=baseColor;}
+                // Without verified scenery, keep the actual hardware backdrop.
+                if(!c){unsigned r=backdrop&31,g=(backdrop>>5)&31,b=(backdrop>>10)&31;
+                    const unsigned amount=(bright&31)>16?16:(bright&31);
+                    auto channel=[&](unsigned v){if((bright>>14)==1)v+=((31-v)*amount)>>4;else if((bright>>14)==2)v-=(v*amount)>>4;return v*255/31;};
+                    c=0xff000000u|(channel(r)<<16)|(channel(g)<<8)|channel(b);}
+                dst[x]=c;
+            }
             AzValid[back][screen][y]=true;
         };
         capture(row+24,line,false);
@@ -1256,20 +1276,14 @@ with tempfile.TemporaryDirectory() as tmp:
 print("PASS: isolated DS GLES compute probe host compilation")
 
 
-# Regression: reconstruction samples only native pixels, never guest RAM
-# outside the valid frame, and maps 240p pairs identically.
-def az_reflect(p,n):
-    return -p-1 if p<0 else 2*n-p-1 if p>=n else p
-for extent,pad in ((512,64),(384,48)):
-    for i in range(extent+2*pad):
-        q=az_reflect(i-pad,extent)
-        assert 0<=q<extent
-        if pad<=i<pad+extent: assert q==i-pad
-        if i%2==0: assert q//2==az_reflect(i+1-pad,extent)//2
-# Black and saturated green are valid rendered colors, not chroma keys.
-def az_repair(pixel,covered,native):
-    return pixel if covered else native
+# Regression: legitimate content, including green/pink, always wins.
+# Reconstruction can only use the independently sampled base BG.
+def az_repair(rendered,base,base_average,backdrop):
+    return rendered or base or base_average or backdrop
 for c in (0xff000000,0xff00ff00,0xffff00ff,0xff123456):
-    assert az_repair(c,True,0xff112233)==c
-    assert az_repair(c,False,0xff112233)==0xff112233
-print("PASS: DS coverage-driven exterior texture reconstruction, unchanged native center and integer pairing")
+    assert az_repair(c,0xff112233,0xff556677,0xffabcdef)==c
+    assert az_repair(0,c,0xff556677,0xffabcdef)==c
+assert az_repair(0,0,0xff556677,0xffabcdef)==0xff556677
+assert az_repair(0,0,0,0xffabcdef)==0xffabcdef
+assert "reflected(" not in (root/"bananads/src/emu.cpp").read_text()
+print("PASS: DS exterior uses independent background layers; no composed framebuffer reflection")
