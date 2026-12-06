@@ -338,12 +338,46 @@ rep(p,"        if (!hw) return false;\n        for (auto& pb : buf)",
     """        if (!hw || az_expanded) return false;
         for (auto& pb : buf)""")
 rep(p,"        const std::string sh = cfg.str(\"kms.shader\", \"none\");",
-    """        const std::string sh = dp.az_expanded ? "none" : cfg.str("kms.shader", "none");""")
+    """        const std::string aa = cfg.str("kms.azeez_aa", "none");
+        const std::string sh = dp.az_expanded ? (aa=="azeez-edge-aa" ? aa : "none") : cfg.str("kms.shader", "none");""")
 # Do not let a menu shader turn exact scanout into a second scaling pass.
 rep(p,"        std::string want;\n        bool asked = false;",
-    """        if (az_expanded) return;
-        std::string want;
+    """        std::string want;
         bool asked = false;""")
+# Optional, cheap 1:1 GPU smoothing; not geometric MSAA.
+rep(p,'        if (asked) {\n            if (grid_cpu)', '''        if (az_expanded && asked && want!="none" && want!="azeez-edge-aa") asked=false;
+        if (asked) {
+            if (grid_cpu)''')
+rep(p,'    o.shader = 0;\n    for (size_t i = 0;', '''    if(dp.az_expanded) o.shaders={"none","azeez-edge-aa"};
+    o.shader = 0;
+    for (size_t i = 0;''')
+rep(p,'{"none", "None"}, {"ds-crisp", "Crisp"}', '{"none", "None"}, {"azeez-edge-aa", "GPU smoothing (2 taps)"}, {"ds-crisp", "Crisp"}')
+rep(p,'        set_kv("/data/banana/superdrastic.conf", "DSFLIP_SHADER", g_opts.shaders[v], "=");',
+    '''        if(h->dp->az_expanded) save_opt("kms.azeez_aa",g_opts.shaders[v]);
+        else set_kv("/data/banana/superdrastic.conf", "DSFLIP_SHADER", g_opts.shaders[v], "=");''')
+# Built-in shader: one nearest centre tap plus one hardware bilinear tap.
+# A slight diagonal subpixel offset and a bounded blend soften high contrast
+# without enlarging the framebuffer or adding samples to the CPU rasterizer.
+aa_src = r'''
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 v_texcoord;
+uniform sampler2D u_texture;
+uniform vec2 u_texture_size;
+void main() {
+    vec2 p=(floor(v_texcoord*u_texture_size)+0.5)/u_texture_size;
+    vec4 c=SWIZ(texture2D(u_texture,p));
+    vec2 parity=mod(floor(v_texcoord*u_texture_size),2.0)*2.0-1.0;
+    vec4 n=SWIZ(texture2D(u_texture,p+parity*0.25/u_texture_size));
+    gl_FragColor=vec4(mix(c.rgb,n.rgb,0.5),c.a);
+}
+'''
+import json
+rep("bananads/src/shader.c",'char *fs = drastouch_source(name, 0), *vs = drastouch_source(name, 1);',
+    'char *fs = !strcmp(name,"azeez-edge-aa") ? strdup('+json.dumps(aa_src)+') : drastouch_source(name, 0), *vs = drastouch_source(name, 1);')
 rep(p,"if (!dp.direct) dp.write(s, emu.top(), emu.bottom());",
     """if (!dp.direct) dp.write_game(s, emu);""")
 rep(p,"if (!shown_ahead) dp.write(s, emu.top(), emu.bottom());",
