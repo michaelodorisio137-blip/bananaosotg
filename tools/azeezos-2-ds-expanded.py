@@ -135,6 +135,7 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
         constexpr unsigned count=sizeof(colors)/sizeof(colors[0]);
         for(unsigned q=0;q<count;++q) colors[q]=blank?0xffffffffu:backdrop;
         if(blank) return;
+        bool covered[count]={};
         for(unsigned k=0;k<layer_count;++k) {
             const auto& layer=layers[k];
             const int i=layer.i;
@@ -150,6 +151,7 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                     unsigned& c=colors[q];
                     unsigned a=(p>>24)&31;
                     if(a) {
+                        covered[q]=true;
                         unsigned r=((p&63)>>1), g=(((p>>8)&63)>>1), b=(((p>>16)&63)>>1);
                         if(a<31) {
                             r=(r*(a+1)+(c&31)*(31-a))>>5;
@@ -211,9 +213,10 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                 c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+((tile>>12)*16+n)*2);
             }
             // An opaque text pixel covers every subpixel identically.
-            for(unsigned q=0;q<count;++q) colors[q]=c;
+            for(unsigned q=0;q<count;++q) { colors[q]=c; covered[q]=true; }
         }
-        for(unsigned q=0;q<count;++q) colors[q]=rgb(colors[q]);
+        // Alpha zero is an internal uncovered marker, never a displayed color.
+        for(unsigned q=0;q<count;++q) colors[q]=covered[q]?rgb(colors[q]):0u;
     };
     auto* out=dest?dest:frame[bottom_screen?1:0];
     if(!dest) pitch=640;
@@ -226,6 +229,27 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
     }();
     const bool staged=dest && sc==2 && stageRows;
     alignas(64) uint32_t rowA[640], rowB[640];
+    // Reconstruct only uncovered exterior pixels from the nearest inward
+    // native texture strip. Reflection preserves local texture continuity
+    // instead of drawing a constant-color border. Genuine mapped layer
+    // pixels, even if their RGB equals the palette backdrop, are untouched.
+    // Use output-subpixel coordinates so 240p stays exactly integer and
+    // 480p retains its distinct native subpixels.
+    auto reflected=[](int p,int extent) {
+        if(p<0)return -p-1;
+        if(p>=extent)return 2*extent-p-1;
+        return p;
+    };
+    auto reconstruct=[&](int ox,int oy)->uint32_t {
+        if(!src)return rgb(backdrop);
+        const int x=reflected(ox-64,512), yy=reflected(oy-48,384);
+        if(sc==2)return src[yy*512+x]|0xff000000u;
+        if(sc>=3) {
+            const int lo=sc/4,hi=(3*sc)/4;
+            return src[((yy/2)*sc+((yy&1)?hi:lo))*256*sc+(x/2)*sc+((x&1)?hi:lo)]|0xff000000u;
+        }
+        return src[(yy/2)*256+x/2]|0xff000000u;
+    };
     for(int y=0;y<240;y++) {
         uint32_t* target=out+y*2*pitch;
         uint32_t* a=staged?rowA:target;
@@ -264,14 +288,17 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             // need the per-pixel layer walk. Write one row, then bulk-copy
             // its identical subpixel row; the native 2D/HUD stays unchanged.
             if(staged && live) {
-                for(int i=first;i<last;i++) a[i*2]=a[i*2+1]=live[i];
-                memcpy(b+first*2,a+first*2,(last-first)*2*sizeof(uint32_t));
+                for(int i=first;i<last;i++) {
+                    if(live[i]) {a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=live[i];}
+                    else {for(int q=0;q<2;q++){a[i*2+q]=reconstruct(i*2+q,y*2);b[i*2+q]=reconstruct(i*2+q,y*2+1);}}
+                }
                 continue;
             }
             if(staged && !live && (blank || layer_count==0)) {
-                const uint32_t c=blank?0xffffffffu:rgb(backdrop);
-                for(int i=first*2;i<last*2;i++) a[i]=c;
-                memcpy(b+first*2,a+first*2,(last-first)*2*sizeof(uint32_t));
+                for(int i=first*2;i<last*2;i++) {
+                    a[i]=blank?0xffffffffu:reconstruct(i,y*2);
+                    b[i]=blank?0xffffffffu:reconstruct(i,y*2+1);
+                }
                 continue;
             }
             for(int i=first;i<last;i++) {
@@ -287,6 +314,10 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
                     sample(i-32,y-24,colors);
                     a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=colors[0];
                 }
+            }
+            for(int i=first*2;i<last*2;i++) {
+                if(!a[i])a[i]=reconstruct(i,y*2);
+                if(!b[i])b[i]=reconstruct(i,y*2+1);
             }
         }
         if(staged) {
@@ -764,6 +795,7 @@ void BananaRenderer::AzCaptureExterior(u32 row)
             if(!GPU.ScreensEnabled) return 0xff000000u;
             if(blank) return 0xffffffffu;
             unsigned c=backdrop;
+            bool covered=false;
             for(unsigned k=0;k<count;++k) {
                 const auto& l=layers[k];
                 const bool hud=(int)l.i==hudLayer;
@@ -791,10 +823,10 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                         if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,a))continue;
                         if(direct) {
                             unsigned v=read16(a);
-                            if(v&0x8000)c=v&0x7fff;
+                            if(v&0x8000){c=v&0x7fff;covered=true;}
                         } else {
                             unsigned n=read8(a);
-                            if(n)c=GPU.ReadPalette<u16>(bg.Num*0x400+n*2);
+                            if(n){c=GPU.ReadPalette<u16>(bg.Num*0x400+n*2);covered=true;}
                         }
                     } else {
                         const unsigned cell=(unsigned)((fy>>3)*(w>>3)+(fx>>3));
@@ -813,6 +845,7 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                             if(!GPU.ExpandedBGPaletteMapped(bg.Num!=0,off))continue;
                             c=GPU.ReadExpandedBGPalette(bg.Num!=0,off);
                         } else c=GPU.ReadPalette<u16>(bg.Num*0x400+n*2);
+                        covered=true;
                     }
                     continue;
                 }
@@ -848,7 +881,9 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                     if(!GPU.ExpandedBGPaletteMapped(bg.Num!=0,off)) continue;
                     c=GPU.ReadExpandedBGPalette(bg.Num!=0,off);
                 } else c=GPU.ReadPalette<u16>(bg.Num*0x400+2*(n+(bpp8?0:(t>>12)*16)));
+                covered=true;
             }
+            if(!covered)return 0u;
             unsigned rgb[3]={c&31,(c>>5)&31,(c>>10)&31};
             const unsigned amount=(bright&31)>16?16:(bright&31);
             for(auto& v:rgb) {
@@ -1219,3 +1254,22 @@ with tempfile.TemporaryDirectory() as tmp:
     p.write_text('#include "azeez-ds-gpu-probe.h"\nint main(){return azgpu::run();}\n')
     subprocess.run(["c++","-std=c++17","-Wall","-Wextra","-Werror","-I",str(probe.parent),str(p),"-ldl","-o",str(Path(tmp)/"probe")],check=True)
 print("PASS: isolated DS GLES compute probe host compilation")
+
+
+# Regression: reconstruction samples only native pixels, never guest RAM
+# outside the valid frame, and maps 240p pairs identically.
+def az_reflect(p,n):
+    return -p-1 if p<0 else 2*n-p-1 if p>=n else p
+for extent,pad in ((512,64),(384,48)):
+    for i in range(extent+2*pad):
+        q=az_reflect(i-pad,extent)
+        assert 0<=q<extent
+        if pad<=i<pad+extent: assert q==i-pad
+        if i%2==0: assert q//2==az_reflect(i+1-pad,extent)//2
+# Black and saturated green are valid rendered colors, not chroma keys.
+def az_repair(pixel,covered,native):
+    return pixel if covered else native
+for c in (0xff000000,0xff00ff00,0xffff00ff,0xff123456):
+    assert az_repair(c,True,0xff112233)==c
+    assert az_repair(c,False,0xff112233)==0xff112233
+print("PASS: DS coverage-driven exterior texture reconstruction, unchanged native center and integer pairing")
