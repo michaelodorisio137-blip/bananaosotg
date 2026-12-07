@@ -282,6 +282,18 @@ if [ "$BANANA_SYSTEM" = saturn ] && [ "${CORE##*/}" = yabasanshiro_libretro.so ]
     }
     az_sat_opt "$AZ_SATOPT/YabaSanshiro.opt"
     find "$AZ_SATOPT" -type f -name '*.opt' | while IFS= read -r az_opt; do az_sat_opt "$az_opt"; done
+    # Native Saturn raster avoids 2x/4x GPU fill cost; panel output remains 4:3.
+    # RBG compute offloads rotation layers to GLES 3.1; CPU fallback remains selectable.
+    AZ_SAT_COMPUTE=enabled
+    [ ! -f /data/banana/saturn-cpu-rbg.enable ] || AZ_SAT_COMPUTE=disabled
+    az_sat_perf_opt() {
+        [ -f "$1" ] || touch "$1"
+        sed -i -E '/^[[:space:]]*yabasanshiro_(frameskip|sh2coretype|resolution_mode|rbg_resolution_mode|rbg_use_compute_shader)[[:space:]]*=/d' "$1"
+        printf '%s\\n' 'yabasanshiro_frameskip = "disabled"' 'yabasanshiro_sh2coretype = "dynarec"' 'yabasanshiro_resolution_mode = "original"' 'yabasanshiro_rbg_resolution_mode = "original"' "yabasanshiro_rbg_use_compute_shader = \"$AZ_SAT_COMPUTE\"" >> "$1"
+    }
+    az_sat_perf_opt "$AZ_SATOPT/YabaSanshiro.opt"
+    find "$AZ_SATOPT" -type f -name '*.opt' | while IFS= read -r az_opt; do az_sat_perf_opt "$az_opt"; done
+    printf '%s\\n' "Saturn native raster / dynarec / no frameskip / RBG compute=$AZ_SAT_COMPUTE" >> "$AZ_GPU_LOG"
     printf '%s\n' 'savestate_auto_load = "false"' 'video_shared_context = "false"' >> "$AZ_FAST"
     if [ -f /data/banana/saturn-unthreaded-test.enable ]; then
         sed -i 's/^video_threaded = "true"/video_threaded = "false"/' "$AZ_FAST"

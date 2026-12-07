@@ -52,6 +52,15 @@ def patch_source(root):
             raise SystemExit("Saturn source anchor mismatch: " + repr(old))
         s = s.replace(old, new, 1)
     p.write_text(s)
+    # Target the actual RG DS CPU rather than the generic A53 preset.
+    mk = root / "yabause/src/libretro/Makefile"
+    m = mk.read_text()
+    a = "-march=armv8-a+crc+fp+simd -mcpu=cortex-a53 -mtune=cortex-a53"
+    b = "-march=armv8-a+crc+fp+simd -mcpu=cortex-a55 -mtune=cortex-a55"
+    if b not in m:
+        if m.count(a) != 1:
+            raise SystemExit("Saturn CPU tuning anchor mismatch")
+        mk.write_text(m.replace(a, b, 1))
 
 if mode == "--source":
     patch_source(root)
