@@ -118,7 +118,7 @@ jobs:
           reuse gba mgba-gles-preview-rgds tools/mgba-gles-preview.py tools/mgba-polygon-trace.py tools/t2mgba.c tools/t2mgba-integrate.py .github/workflows/mgba-gles-preview.yml
           reuse nes NES-exterior-seam-RGDS tools/azeezos-2-expanded-source.py tools/azeezos-2-build-components.sh .github/workflows/azeezos-2-nes-seam.yml
           reuse virtualboy VBoyColor-RGDS tools/vboycolor-rgds.sh .github/workflows/vboycolor-rgds.yml
-          reuse ui AzeezOS-Component-Binaries- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml apply.py ':(glob)rgds-*' our-apps assets
+          reuse ui AzeezOS-Component-Binaries- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml .github/workflows/publish-azeezos-combined-gpu-ota.yml apply.py ':(glob)rgds-*' our-apps assets
           reuse gameman GameMan-AArch64 native-gb .github/workflows/azeezos-native-gb.yml
           reuse desktop AzeezOS-desktop-arm64 tools/desktop .github/workflows/azeezos-desktop-ota.yml
   gba:
@@ -138,7 +138,7 @@ jobs:
     if: needs.plan.outputs.ui == '0'
     uses: ./.github/workflows/azeezos-2-components.yml
     with:
-      component: ui-reflection
+      component: ui-reflection saturn
     permissions:
       contents: read
   virtualboy:
@@ -286,7 +286,7 @@ jobs:
           run="${{ needs.plan.outputs.ui }}"; [ "$run" != 0 ] || run="$GITHUB_RUN_ID"
           origin=$(cat ui-component/SOURCE-COMMIT)
           test "$origin" = "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)"
-          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml apply.py ':(glob)rgds-*' our-apps assets
+          git diff --exit-code "$origin" "$GITHUB_SHA" -- tools ':(exclude)tools/cartridge/**' .github/workflows/azeezos-2-components.yml .github/workflows/publish-azeezos-combined-gpu-ota.yml apply.py ':(glob)rgds-*' our-apps assets
           (cd ui-component; sha256sum -c SHA256SUMS)
           readelf -h ui-component/usr/bin/banana-ui | grep -q AArch64
           readelf -h gba-component/mgba_gles_preview_libretro.so | grep -q AArch64
@@ -389,12 +389,15 @@ jobs:
           readelf -h ui-component/usr/lib/libretro/mupen64plus_next_libretro.so | grep -q AArch64
           install -m 0644 ui-component/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
           cmp ui-component/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
-          for core in bananasnes pcsx_rearmed; do
+          for core in bananasnes pcsx_rearmed yabasanshiro; do
             binary="ui-component/usr/lib/libretro/${core}_libretro.so"
             readelf -h "$binary" | grep -q AArch64
             install -m 0644 "$binary" "rootfs/usr/lib/libretro/${core}_libretro.so"
             cmp "$binary" "rootfs/usr/lib/libretro/${core}_libretro.so"
           done
+          strings rootfs/usr/lib/libretro/yabasanshiro_libretro.so > /tmp/saturn-core-strings
+          grep -Fq 'Azeez Saturn: YabauseInit failed' /tmp/saturn-core-strings
+          grep -Fq 'Azeez Saturn: hardware initialization succeeded' /tmp/saturn-core-strings
           install -m 0755 ui-component/usr/bin/banana-ui rootfs/usr/bin/banana-ui
           install -m 0755 ui-component/usr/bin/bananafront rootfs/usr/bin/bananafront
           install -m 0644 ui-component/usr/lib/libretro/ppsspp_azeez_libretro.so rootfs/usr/lib/libretro/ppsspp_azeez_libretro.so
