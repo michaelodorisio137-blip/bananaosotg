@@ -21,7 +21,7 @@ jobs:
           path: noods
           persist-credentials: false
       - name: Install AArch64 cross compiler and execution test runner
-        run: sudo apt-get update -qq && sudo apt-get install -y g++-aarch64-linux-gnu qemu-user
+        run: sudo apt-get update -qq && sudo apt-get install -y g++-aarch64-linux-gnu qemu-user gdb
       - name: Apply DSPro shared native renderer primitives
         run: python3 dspro/prepare.py noods
       - name: Compile host and Cortex-A55 cores
@@ -29,7 +29,7 @@ jobs:
           set -eu
           mkdir -p output
           sources=$(find noods/src/core -name '*.cpp' -print)
-          g++ -std=c++17 -O3 -DLOG_LEVEL=0 -pthread -I noods/src/core dspro/main.cpp $sources -o /tmp/dspro-host
+          g++ -std=c++17 -O3 -g -DLOG_LEVEL=0 -pthread -I noods/src/core dspro/main.cpp $sources -o /tmp/dspro-host
           aarch64-linux-gnu-g++ -std=c++17 -O3 -flto -mcpu=cortex-a55 -DLOG_LEVEL=0 -pthread -I noods/src/core dspro/main.cpp $sources -o output/dspro
           readelf -h output/dspro | grep AArch64
       - name: Pixel equivalence on host and AArch64 NEON
@@ -43,7 +43,11 @@ jobs:
           mkdir -p saves states cheats
           for rom in smoke/loop.gba smoke/loop.nds; do
             for res in 240p 480p; do
-              timeout 60 /tmp/dspro-host --benchmark "$rom" 3 "$res"
+              echo "Host smoke: $rom $res"
+              if timeout 60 /tmp/dspro-host --benchmark "$rom" 3 "$res"; then :; else
+                timeout 90 gdb -batch -ex run -ex "thread apply all bt full" --args /tmp/dspro-host --benchmark "$rom" 3 "$res" || true
+                exit 1
+              fi
               timeout 60 qemu-aarch64 -L /usr/aarch64-linux-gnu output/dspro --benchmark "$rom" 3 "$res"
             done
           done
