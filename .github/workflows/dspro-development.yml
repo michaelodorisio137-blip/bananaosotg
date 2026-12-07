@@ -1,0 +1,60 @@
+name: DSPro native development
+on:
+  workflow_dispatch:
+  push:
+    branches: [azeezos-2.0]
+    paths:
+      - 'dspro/**'
+      - '.github/workflows/dspro-development.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Hydr8gon/NooDS
+          ref: 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0
+          path: noods
+          persist-credentials: false
+      - name: Install AArch64 cross compiler and execution test runner
+        run: sudo apt-get update -qq && sudo apt-get install -y g++-aarch64-linux-gnu qemu-user
+      - name: Apply DSPro shared native renderer primitives
+        run: python3 dspro/prepare.py noods
+      - name: Compile host and Cortex-A55 cores
+        run: |
+          set -eu
+          mkdir -p output
+          sources=$(find noods/src/core -name '*.cpp' -print)
+          g++ -std=c++17 -O3 -DLOG_LEVEL=0 -pthread -I noods/src/core dspro/main.cpp $sources -o /tmp/dspro-host
+          aarch64-linux-gnu-g++ -std=c++17 -O3 -flto -mcpu=cortex-a55 -DLOG_LEVEL=0 -pthread -I noods/src/core dspro/main.cpp $sources -o output/dspro
+          readelf -h output/dspro | grep AArch64
+      - name: Pixel equivalence on host and AArch64 NEON
+        run: |
+          /tmp/dspro-host --self-test
+          qemu-aarch64 -L /usr/aarch64-linux-gnu output/dspro --self-test
+      - name: Boot and advance both guest CPUs
+        run: |
+          set -eu
+          python3 dspro/smoke_roms.py
+          mkdir -p saves states cheats
+          for rom in smoke/loop.gba smoke/loop.nds; do
+            for res in 240p 480p; do
+              timeout 60 /tmp/dspro-host --benchmark "$rom" 3 "$res"
+              timeout 60 qemu-aarch64 -L /usr/aarch64-linux-gnu output/dspro --benchmark "$rom" 3 "$res"
+            done
+          done
+      - name: Retain native executable and source provenance
+        run: |
+          cp noods/LICENSE output/LICENSE.NooDS
+          cp dspro/README.md output/README.md
+          git -C noods diff > output/noods-dspro.patch
+          cp dspro/pixels.h output/pixels.h
+          sha256sum output/dspro > output/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DSPro-AArch64-development
+          path: output/
