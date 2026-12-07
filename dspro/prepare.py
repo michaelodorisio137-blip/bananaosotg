@@ -32,3 +32,11 @@ for t in ("uint8_t","uint16_t","uint32_t"):
     s+=f"template {t} Memory::readFallback<{t}>(bool, uint32_t);\n"
     s+=f"template void Memory::writeFallback<{t}>(bool, uint32_t, {t});\n"
 p.write_text(s)
+
+# DS/GBA never open DSi NAND or SD. Upstream destructor calls fclose(NULL).
+# Preserve normal DSi shutdown and handle absent files / partial construction.
+p=root/"src/core/memory/sd_mmc.cpp"
+s=p.read_text()
+rep("    fclose(nand);\n    fclose(sd);","    if (nand) fclose(nand);\n    if (sd) fclose(sd);")
+p.write_text(s)
+print("DSPro optional SD/NAND handles guarded")
