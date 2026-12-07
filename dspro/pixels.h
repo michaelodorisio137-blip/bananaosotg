@@ -23,9 +23,13 @@ template<bool GBA> inline uint32x4_t convert(uint32x4_t v) {
     auto r=vandq_u32(v,mask);
     auto g=vandq_u32(vshrq_n_u32(v,GBA?5:6),mask);
     auto b=vandq_u32(vshrq_n_u32(v,GBA?10:12),mask);
-    if(GBA){r=vshlq_n_u32(r,1);g=vshlq_n_u32(g,1);b=vshlq_n_u32(b,1);}
-    return vorrq_u32(vdupq_n_u32(0xff000000u),vorrq_u32(expand6(r),
-      vorrq_u32(vshlq_n_u32(expand6(g),8),vshlq_n_u32(expand6(b),16))));
+    // Fold RGB5-to-RGB6 doubling into the exact expansion multiplier.
+    const auto expand=[](uint32x4_t c) {
+        if constexpr (GBA) return vshrq_n_u32(vmulq_n_u32(c,8290),10);
+        else return expand6(c);
+    };
+    return vorrq_u32(vdupq_n_u32(0xff000000u),vorrq_u32(expand(r),
+      vorrq_u32(vshlq_n_u32(expand(g),8),vshlq_n_u32(expand(b),16))));
 }
 #endif
 template<bool GBA, bool Double=false> inline void row(uint32_t* dst,const uint32_t* src,size_t n) {
