@@ -15,10 +15,8 @@ template<bool GBA> inline uint32_t scalar(uint32_t v) {
 #if defined(__aarch64__)
 inline uint32x4_t expand6(uint32x4_t x) {
     // Exactly floor(x*255/63), not approximate bit replication.
-    const auto t1=vshrq_n_u32(vcgeq_u32(x,vdupq_n_u32(21)),31);
-    const auto t2=vshrq_n_u32(vcgeq_u32(x,vdupq_n_u32(42)),31);
-    const auto t3=vshrq_n_u32(vcgeq_u32(x,vdupq_n_u32(63)),31);
-    return vaddq_u32(vshlq_n_u32(x,2),vaddq_u32(vaddq_u32(t1,t2),t3));
+    // Exact for all 64 input values; no approximate bit replication.
+    return vshrq_n_u32(vmulq_n_u32(x,4145),10);
 }
 template<bool GBA> inline uint32x4_t convert(uint32x4_t v) {
     const auto mask=vdupq_n_u32(GBA?31:63);
