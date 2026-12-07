@@ -22,3 +22,13 @@ rep('            for (int i = 0; i < 256 * 192 * 2; i++)\n                out[i]
 p.write_text(s)
 shutil.copyfile(here/"pixels.h",p.parent/"dspro_pixels.h")
 print("DSPro shared NEON scanout integrated")
+
+# NooDS normally relies on whole-program LTO to materialize these
+# private template functions. Explicitly instantiate all bus widths.
+p=root/"src/core/memory/memory.cpp"
+s=p.read_text()
+s+="\n// DSPro standalone linkage: all guest bus widths.\n"
+for t in ("uint8_t","uint16_t","uint32_t"):
+    s+=f"template {t} Memory::readFallback<{t}>(bool, uint32_t);\n"
+    s+=f"template void Memory::writeFallback<{t}>(bool, uint32_t, {t});\n"
+p.write_text(s)
