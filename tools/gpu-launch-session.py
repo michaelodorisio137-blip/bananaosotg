@@ -288,8 +288,10 @@ if [ "$BANANA_SYSTEM" = saturn ] && [ "${CORE##*/}" = yabasanshiro_libretro.so ]
     [ ! -f /data/banana/saturn-cpu-rbg.enable ] || AZ_SAT_COMPUTE=disabled
     az_sat_perf_opt() {
         [ -f "$1" ] || touch "$1"
+        AZ_SAT_RES=$(sed -n 's/^[[:space:]]*yabasanshiro_resolution_mode[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | tail -n 1)
+        case "$AZ_SAT_RES" in 480p|2x) AZ_SAT_RES=480p ;; *) AZ_SAT_RES=240p ;; esac
         sed -i -E '/^[[:space:]]*yabasanshiro_(frameskip|sh2coretype|resolution_mode|rbg_resolution_mode|rbg_use_compute_shader)[[:space:]]*=/d' "$1"
-        printf '%s\n' 'yabasanshiro_frameskip = "disabled"' 'yabasanshiro_sh2coretype = "dynarec"' 'yabasanshiro_resolution_mode = "original"' 'yabasanshiro_rbg_resolution_mode = "original"' "yabasanshiro_rbg_use_compute_shader = \"$AZ_SAT_COMPUTE\"" >> "$1"
+        printf '%s\n' 'yabasanshiro_frameskip = "disabled"' 'yabasanshiro_sh2coretype = "dynarec"' "yabasanshiro_resolution_mode = \"$AZ_SAT_RES\"" 'yabasanshiro_rbg_resolution_mode = "original"' "yabasanshiro_rbg_use_compute_shader = \"$AZ_SAT_COMPUTE\"" >> "$1"
     }
     az_sat_perf_opt "$AZ_SATOPT/YabaSanshiro.opt"
     find "$AZ_SATOPT" -type f -name '*.opt' | while IFS= read -r az_opt; do az_sat_perf_opt "$az_opt"; done

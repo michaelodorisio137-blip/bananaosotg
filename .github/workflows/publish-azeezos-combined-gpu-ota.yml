@@ -398,6 +398,7 @@ jobs:
           strings rootfs/usr/lib/libretro/yabasanshiro_libretro.so > /tmp/saturn-core-strings
           grep -Fq 'Azeez Saturn: YabauseInit failed' /tmp/saturn-core-strings
           grep -Fq 'Azeez Saturn: hardware initialization succeeded' /tmp/saturn-core-strings
+          grep -Fq 'AZEEZ_SATURN_EXPANDED_RASTER:' /tmp/saturn-core-strings
           install -m 0755 ui-component/usr/bin/banana-ui rootfs/usr/bin/banana-ui
           install -m 0755 ui-component/usr/bin/bananafront rootfs/usr/bin/bananafront
           install -m 0644 ui-component/usr/lib/libretro/ppsspp_azeez_libretro.so rootfs/usr/lib/libretro/ppsspp_azeez_libretro.so
