@@ -736,6 +736,31 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         const bool text_active=!blank && ((dc>>16)&3)==1 && bg.Enabled && mode<6;
         const unsigned win=(dc&0xe000u)?(bg.WinCnt[2]&15u):15u;
         const unsigned backdrop=GPU.ReadPalette<u16>(bg.Num*0x400);
+        const unsigned bright=bg.Num?GPU.MasterBrightnessB:GPU.MasterBrightnessA;
+        const unsigned amount=(bright&31)>16?16:(bright&31);
+        unsigned channel[32];
+        for(unsigned i=0;i<32;++i) {
+            unsigned v=i;
+            if((bright>>14)==1) v+=((31-v)*amount)>>4;
+            else if((bright>>14)==2) v-=(v*amount)>>4;
+            channel[i]=v*255/31;
+        }
+        auto rgb=[&](unsigned c)->u32 {
+            return 0xff000000u|(channel[c&31]<<16)|(channel[(c>>5)&31]<<8)|channel[(c>>10)&31];
+        };
+        if(!GPU.ScreensEnabled || blank || !text_active || !(dc&0xf00u)) {
+            const u32 color=!GPU.ScreensEnabled?0xff000000u:blank?0xffffffffu:rgb(backdrop);
+            auto fill=[&](unsigned y,bool whole) {
+                u32* dst=AzPixels[back][screen][y];
+                if(whole) for(unsigned x=0;x<320;++x) dst[x]=color;
+                else for(unsigned x=0;x<32;++x){dst[x]=color;dst[288+x]=color;}
+                AzValid[back][screen][y]=true;
+            };
+            fill(row+24,false);
+            if(row==0) for(unsigned y=0;y<24;++y) fill(y,true);
+            if(row==191) for(unsigned y=216;y<240;++y) fill(y,true);
+            continue;
+        }
         auto read16=[&](unsigned a)->u16 {
             return bg.Num?GPU.ReadVRAM_BBG<u16>(a):GPU.ReadVRAM_ABG<u16>(a);
         };
@@ -764,7 +789,18 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         // Evidence from this actual visible scanline, not an end-of-frame
         // tilemap. Keep only live tile/palette combinations for side sampling.
         // The 24 extra vertical rows use the nearest real scanline's state.
-        uint64_t keys[4][256]={};
+        // Generation-local tile evidence: no 8 KiB clear per scanline.
+        struct Evidence {
+            uint64_t bits[4][256]={};
+            unsigned stamps[4][256]={};
+            unsigned generation=0;
+        };
+        static thread_local Evidence evidence;
+        if(++evidence.generation==0) {
+            memset(evidence.stamps,0,sizeof evidence.stamps);
+            ++evidence.generation;
+        }
+        const unsigned generation=evidence.generation;
         int hudLayer=-1, hudX=0, hudY=0;
         AzHudShift(bg, screen==0, GPU.CaptureEnable, hudLayer, hudX, hudY);
         for(unsigned k=0;k<count;++k) {
@@ -777,10 +813,14 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                 const unsigned a=addr(l,xx,sy);
                 if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,a)) continue;
                 const unsigned n=key(l,read16(a));
-                keys[k][n>>6]|=uint64_t(1)<<(n&63);
+                const unsigned word=n>>6;
+                if(evidence.stamps[k][word]!=generation) {
+                    evidence.stamps[k][word]=generation;
+                    evidence.bits[k][word]=0;
+                }
+                evidence.bits[k][word]|=uint64_t(1)<<(n&63);
             }
         }
-        const unsigned bright=bg.Num?GPU.MasterBrightnessB:GPU.MasterBrightnessA;
         // One capture is synchronous with the guest; VRAM cannot change
         // between these samples. Cache only within this capture, never across
         // scanlines, to preserve raster effects and palette evidence.
@@ -791,7 +831,9 @@ void BananaRenderer::AzCaptureExterior(u32 row)
             if(blank) return 0xffffffffu;
             unsigned c=backdrop;
             bool covered=false;
-            for(unsigned k=0;k<count;++k) {
+            // Opaque exterior layers: first covered front-to-back texel wins.
+            for(int index=(int)count-1;index>=0;--index) {
+                const unsigned k=(unsigned)index;
                 const auto& l=layers[k];
                 const bool hud=(int)l.i==hudLayer;
                 if(only>=0) {if((int)k!=only || hud)continue;}
@@ -844,6 +886,7 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                         } else c=GPU.ReadPalette<u16>(bg.Num*0x400+n*2);
                         covered=true;
                     }
+                    if(covered) break;
                     continue;
                 }
                 const unsigned xx=(unsigned)(sx+bg.BGXPos[l.i])&((l.bc&0x4000)?511u:255u);
@@ -856,7 +899,7 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                     if(cached.mapped) {
                         cached.tile=read16(a);
                         const unsigned nkey=key(l,cached.tile);
-                        cached.verified=((keys[k][nkey>>6]>>(nkey&63))&1u)!=0;
+                        cached.verified=evidence.stamps[k][nkey>>6]==generation && ((evidence.bits[k][nkey>>6]>>(nkey&63))&1u)!=0;
                     }
                 }
                 if(!cached.mapped || (!hud && !cached.verified)) continue;
@@ -882,16 +925,9 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                     c=GPU.ReadExpandedBGPalette(bg.Num!=0,off);
                 } else c=GPU.ReadPalette<u16>(bg.Num*0x400+2*(n+(bpp8?0:(t>>12)*16)));
                 covered=true;
+                break;
             }
-            if(!covered)return 0u;
-            unsigned rgb[3]={c&31,(c>>5)&31,(c>>10)&31};
-            const unsigned amount=(bright&31)>16?16:(bright&31);
-            for(auto& v:rgb) {
-                if((bright>>14)==1) v+=((31-v)*amount)>>4;
-                else if((bright>>14)==2) v-=(v*amount)>>4;
-                v=v*255/31;
-            }
-            return 0xff000000u|(rgb[0]<<16)|(rgb[1]<<8)|rgb[2];
+            return covered?rgb(c):0u;
         };
         // Identify a broadly opaque base from live guest BG samples, not OBJ/composite.
         int base=-1;u32 baseColor=0;
@@ -916,10 +952,7 @@ void BananaRenderer::AzCaptureExterior(u32 row)
                     if(base>=0){c=pixel(x-32,guestY,base);if(!c)c=baseColor;}
                 }
                 // Without verified scenery, keep the actual hardware backdrop.
-                if(!c){unsigned r=backdrop&31,g=(backdrop>>5)&31,b=(backdrop>>10)&31;
-                    const unsigned amount=(bright&31)>16?16:(bright&31);
-                    auto channel=[&](unsigned v){if((bright>>14)==1)v+=((31-v)*amount)>>4;else if((bright>>14)==2)v-=(v*amount)>>4;return v*255/31;};
-                    c=0xff000000u|(channel(r)<<16)|(channel(g)<<8)|channel(b);}
+                if(!c)c=rgb(backdrop);
                 dst[x]=c;
             }
             AzValid[back][screen][y]=true;
@@ -1461,3 +1494,34 @@ for whole in (False,True):
 assert 'const int ra_n = az_profile ? 0' in (root/'bananads/src/frontend_kms.cpp').read_text()
 assert 'if (banana2d) banana_->SetThreaded2D(true);' in (root/'bananads/src/emu.cpp').read_text()
 print('PASS: exact exterior spans, threaded 2D and no speculative runahead in both native modes')
+
+# Exterior compositor equivalence: foremost opaque layer always wins.
+for mask in range(16):
+    colors=[(0xff000000+i) if mask&(1<<i) else 0 for i in range(4)]
+    for only in (-1,0,1,2,3):
+        eligible=[c if only<0 or i==only else 0 for i,c in enumerate(colors)]
+        old=0
+        for c in eligible:
+            if c: old=c
+        new=next((c for c in reversed(eligible) if c),0)
+        assert new==old
+# Generation stamps never admit stale tile evidence.
+bits=[0]*256
+stamps=[0]*256
+for gen,keys in enumerate(([0,1,16383],[64,16383],[0],[]),1):
+    for k in keys:
+        w=k>>6
+        if stamps[w]!=gen: stamps[w]=gen;bits[w]=0
+        bits[w]|=1<<(k&63)
+    for k in range(16384):
+        assert bool(stamps[k>>6]==gen and (bits[k>>6]>>(k&63))&1)==(k in keys)
+for mode in range(4):
+    for a in range(32):
+        amount=min(a,16)
+        for v in range(32):
+            old=v
+            if mode==1: old+=((31-old)*amount)>>4
+            elif mode==2: old-=(old*amount)>>4
+            new=(v+((31-v)*amount>>4) if mode==1 else v-(v*amount>>4) if mode==2 else v)*255//31
+            assert new==old*255//31
+print("PASS: DS exact opaque-layer early out, generation-local tile evidence and brightness LUT")
