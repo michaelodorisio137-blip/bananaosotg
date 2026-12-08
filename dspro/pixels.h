@@ -37,7 +37,10 @@ template<bool GBA, bool Double=false> inline void row(uint32_t* dst,const uint32
 #if defined(__aarch64__)
     for(;i+4<=n;i+=4){
         auto c=convert<GBA>(vld1q_u32(src+i));
-        if(Double){vst1q_u32(dst+2*i,vzip1q_u32(c,c));vst1q_u32(dst+2*i+4,vzip2q_u32(c,c));}
+        if constexpr (Double) {
+            const uint32x4x2_t pair = {{c,c}};
+            vst2q_u32(dst+2*i,pair);
+        }
         else vst1q_u32(dst+i,c);
     }
 #endif
