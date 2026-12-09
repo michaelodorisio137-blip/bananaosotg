@@ -104,6 +104,39 @@ edit("src/platform/sdl/main.c",
      "\t\trenderer.core->deinit(renderer.core);\n"
      "\t\tSDL_Quit();\n\t\treturn 1;\n\t}\n"
      "\tmSDLGLES2Create(&renderer);")
+
+# Print the actual GPU driver and reject Mesa's CPU renderers.
+edit("src/platform/sdl/gl-common.c",
+     '#include "main.h"\n',
+     '#include "main.h"\n#include <GLES2/gl2.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdint.h>\n')
+edit("src/platform/sdl/gl-common.c",
+     "\tSDL_GL_SetSwapInterval(1);\n",
+     "\tconst char* gpu = (const char*) glGetString(GL_RENDERER);\n"
+     "\tfprintf(stderr, \"RG DS mGBA GPU: %s\\n\", gpu ? gpu : \"unknown\");\n"
+     "\tif (!gpu || strstr(gpu, \"llvmpipe\") || strstr(gpu, \"softpipe\") || strstr(gpu, \"swrast\") || strstr(gpu, \"Software Rasterizer\")) {\n"
+     "\t\tSDL_GL_DeleteContext(renderer->glCtx);\n"
+     "\t\tSDL_DestroyWindow(renderer->window);\n"
+     "\t\treturn false;\n\t}\n"
+     "\tSDL_GL_SetSwapInterval(1);\n")
+# Measure submitted new frames and presentation cadence independently.
+edit("src/platform/sdl/gl-common.c",
+     "\twhile (mCoreThreadIsActive(context)) {",
+     "\tuint64_t start = SDL_GetPerformanceCounter();\n"
+     "\tuint64_t frames = 0, swaps = 0;\n"
+     "\twhile (mCoreThreadIsActive(context)) {")
+edit("src/platform/sdl/gl-common.c",
+     "\t\t\tv->setImage(v, VIDEO_LAYER_IMAGE, renderer->outputBuffer);\n",
+     "\t\t\tv->setImage(v, VIDEO_LAYER_IMAGE, renderer->outputBuffer);\n"
+     "\t\t\t++frames;\n")
+edit("src/platform/sdl/gl-common.c",
+     "\t\tv->drawFrame(v);\n\t\tv->swap(v);\n",
+     "\t\tv->drawFrame(v);\n\t\tv->swap(v);\n"
+     "\t\t++swaps;\n"
+     "\t\tuint64_t now = SDL_GetPerformanceCounter();\n"
+     "\t\tdouble elapsed = (double)(now - start) / SDL_GetPerformanceFrequency();\n"
+     "\t\tif (elapsed >= 5.0) {\n"
+     "\t\t\tfprintf(stderr, \"RG DS mGBA: %.2f submitted FPS, %.2f presentation FPS\\n\", frames / elapsed, swaps / elapsed);\n"
+     "\t\t\tstart = now; frames = swaps = 0;\n\t\t}\n")
 ''')
 # The pinned source's post-patch hook has a host-python3 dependency.
 replace("buildroot/package/libretro-mgba/libretro-mgba.mk",
