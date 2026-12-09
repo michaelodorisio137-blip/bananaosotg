@@ -69,7 +69,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: JorreFog/BananaLinux
-          ref: main
+          # Last successful full firmware build (#60); keep the existing audio,
+          # UI and emulator patches on their validated upstream baseline.
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
           path: BananaLinux
           fetch-depth: 1
           persist-credentials: false
