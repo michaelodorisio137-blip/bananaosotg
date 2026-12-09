@@ -24,6 +24,7 @@ on:
       - 'rgds-cpad-patch.py'
       - 'rgds-mgba-viewport-patch.py'
       - 'rgds-mgba-viewport-source.py'
+      - 'rgds-mgba-standalone-patch.py'
       - 'superdrastic-cpad.patch'
       - 'rgds-ds-classic.json'
       - 'verify-preservation.py'
@@ -59,7 +60,7 @@ jobs:
 
       - name: Validate patch scripts
         run: |
-          python3 -m py_compile rgds-our-appstore-patch.py apply.py rgds-audio-patch.py rgds-menu-patch.py rgds-eq-patch.py rgds-boot-patch.py rgds-filter-patch.py rgds-texture-patch.py rgds-system-filter-patch.py rgds-superdrastic-3point.py rgds-analog-patch.py rgds-cpad-patch.py rgds-mgba-viewport-patch.py rgds-mgba-viewport-source.py rgds-bananafront-shoulders.py verify-preservation.py
+          python3 -m py_compile rgds-our-appstore-patch.py apply.py rgds-audio-patch.py rgds-menu-patch.py rgds-eq-patch.py rgds-boot-patch.py rgds-filter-patch.py rgds-texture-patch.py rgds-system-filter-patch.py rgds-superdrastic-3point.py rgds-analog-patch.py rgds-cpad-patch.py rgds-mgba-viewport-patch.py rgds-mgba-viewport-source.py rgds-mgba-standalone-patch.py rgds-bananafront-shoulders.py verify-preservation.py
           sh -n usb-sd2
 
       # actions/checkout uses authenticated GitHub API/git transport and can
@@ -80,6 +81,8 @@ jobs:
         run: |
           python3 apply.py BananaLinux
           python3 verify-preservation.py BananaLinux
+          python3 -m py_compile BananaLinux/buildroot/package/rgds-mgba-standalone/require-gles.py
+          sh -n BananaLinux/system/rootfs/usr/libexec/banana/run-rgds-mgba
           sh -n BananaLinux/system/rootfs/usr/libexec/banana/usb-sd2
           sh -n BananaLinux/system/rootfs/usr/libexec/banana/sd2
           sh -n BananaLinux/system/rootfs/etc/init.d/rcS
@@ -106,6 +109,8 @@ jobs:
 
       - name: Validate firmware image
         run: |
+          test -x BananaLinux/output/rgds/target/usr/bin/rgds-mgba
+          file BananaLinux/output/rgds/target/usr/bin/rgds-mgba
           test -s BananaLinux/output/rgds/images/banana-rgds.img.gz
           gzip -t BananaLinux/output/rgds/images/banana-rgds.img.gz
           sha256sum BananaLinux/output/rgds/images/banana-rgds.img.gz > SHA256SUMS.txt
