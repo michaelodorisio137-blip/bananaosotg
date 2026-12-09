@@ -40,7 +40,7 @@ RGDS_MGBA_STANDALONE_CONF_OPTS = \
 	-DLIBMGBA_ONLY=OFF -DBUILD_LIBRETRO=OFF \
 	-DBUILD_SDL=ON -DSDL_VERSION=2 -DBUILD_QT=OFF \
 	-DBUILD_STATIC=ON -DBUILD_SHARED=OFF \
-	-DBUILD_GL=OFF -DBUILD_GLES2=ON -DBUILD_GLES3=OFF -DUSE_EPOXY=OFF \
+	-DBUILD_GL=OFF -DBUILD_GLES2=ON -DBUILD_GLES3=ON -DUSE_EPOXY=OFF \
 	-DUSE_ZLIB=ON -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=OFF \
 	-DUSE_FFMPEG=OFF -DUSE_LUA=OFF -DUSE_ELF=OFF -DUSE_EDITLINE=OFF \
 	-DUSE_SQLITE3=OFF -DUSE_DISCORD_RPC=OFF -DUSE_FREETYPE=OFF \
@@ -54,6 +54,7 @@ RGDS_MGBA_STANDALONE_POST_PATCH_HOOKS += RGDS_MGBA_STANDALONE_PATCH_GPU
 
 define RGDS_MGBA_STANDALONE_CHECK_GPU
 	grep -qx 'BUILD_GLES2:BOOL=ON' $(@D)/buildroot-build/CMakeCache.txt
+	grep -qx 'BUILD_GLES3:BOOL=ON' $(@D)/buildroot-build/CMakeCache.txt
 endef
 RGDS_MGBA_STANDALONE_POST_CONFIGURE_HOOKS += RGDS_MGBA_STANDALONE_CHECK_GPU
 
@@ -83,7 +84,7 @@ edit("src/platform/sdl/gl-common.c",
      "bool mSDLGLCommonInit(struct mSDLRenderer* renderer) {\n"
      "#if defined(BUILD_GLES2) && !defined(BUILD_GL)\n"
      "\tSDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);\n"
-     "\tSDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);\n"
+     "\tSDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);\n"
      "\tSDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);\n"
      "#endif\n")
 # If EGL initialization fails, report it instead of running an unvalidated
@@ -108,7 +109,7 @@ edit("src/platform/sdl/main.c",
 # Print the actual GPU driver and reject Mesa's CPU renderers.
 edit("src/platform/sdl/gl-common.c",
      '#include "main.h"\n',
-     '#include "main.h"\n#include <GLES2/gl2.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdint.h>\n')
+     '#include "main.h"\n#include <GLES3/gl3.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdint.h>\n')
 edit("src/platform/sdl/gl-common.c",
      "\tSDL_GL_SetSwapInterval(1);\n",
      "\tconst char* gpu = (const char*) glGetString(GL_RENDERER);\n"
@@ -137,6 +138,123 @@ edit("src/platform/sdl/gl-common.c",
      "\t\tif (elapsed >= 5.0) {\n"
      "\t\t\tfprintf(stderr, \"RG DS mGBA: %.2f submitted FPS, %.2f presentation FPS\\n\", frames / elapsed, swaps / elapsed);\n"
      "\t\t\tstart = now; frames = swaps = 0;\n\t\t}\n")
+
+# The existing SDL frontend normally uploads CPU-rendered pixels. Wire the
+# existing GLES3 GBA renderer to a texture instead. Keep the context on the
+# emulation thread throughout reset, rendering, and per-frame GPU presentation.
+edit("src/platform/sdl/main.c",
+     '#include <SDL.h>\n',
+     '#include <SDL.h>\n#include <GLES3/gl3.h>\n#include <stdlib.h>\n')
+edit("src/platform/sdl/main.c",
+     'static struct VFile* _state = NULL;\n',
+     '''static struct VFile* _state = NULL;
+
+static GLuint rgdsGpuTexture, rgdsGpuReadFbo;
+static uint64_t rgdsGpuStart, rgdsGpuFrames;
+
+static void rgdsGpuStartThread(struct mCoreThread* thread) {
+	struct mSDLRenderer* r = thread->userData;
+	if (SDL_GL_MakeCurrent(r->window, r->glCtx) != 0) {
+		fprintf(stderr, "RG DS mGBA GPU: could not acquire context: %s\\n", SDL_GetError());
+		/* Fail closed: continuing would call GL with no context. */
+		abort();
+	}
+	SDL_GL_SetSwapInterval(1);
+	glGenTextures(1, &rgdsGpuTexture);
+	glGenFramebuffers(1, &rgdsGpuReadFbo);
+	thread->core->setVideoGLTex(thread->core, rgdsGpuTexture);
+	rgdsGpuStart = SDL_GetPerformanceCounter();
+	rgdsGpuFrames = 0;
+}
+
+static void rgdsGpuFrame(struct mCoreThread* thread) {
+	struct mSDLRenderer* r = thread->userData;
+	int w, h;
+	SDL_GL_GetDrawableSize(r->window, &w, &h);
+	/* GBA GL renderer stores scanline zero at texture y=0. Flip Y once. */
+	int scale = w / 240;
+	if (h / 160 < scale) scale = h / 160;
+	if (scale < 1) scale = 1;
+	int x = (w - 240 * scale) / 2;
+	int y = (h - 160 * scale) / 2;
+	glDisable(GL_SCISSOR_TEST);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+	glViewport(0, 0, w, h);
+	glClearColor(0, 0, 0, 1);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, rgdsGpuReadFbo);
+	glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rgdsGpuTexture, 0);
+	if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+		fprintf(stderr, "RG DS mGBA GPU: incomplete render target\\n");
+		abort();
+	}
+	glBlitFramebuffer(0, 0, 240, 160, x, y + 160 * scale, x + 240 * scale, y,
+		GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	SDL_GL_SwapWindow(r->window);
+	++rgdsGpuFrames;
+	uint64_t now = SDL_GetPerformanceCounter();
+	double elapsed = (double)(now - rgdsGpuStart) / SDL_GetPerformanceFrequency();
+	if (elapsed >= 5.0) {
+		fprintf(stderr, "RG DS mGBA GLES3: %.2f emulated/presented FPS\\n", rgdsGpuFrames / elapsed);
+		rgdsGpuStart = now;
+		rgdsGpuFrames = 0;
+	}
+}
+
+static void rgdsGpuEndThread(struct mCoreThread* thread) {
+	struct mSDLRenderer* r = thread->userData;
+	glDeleteFramebuffers(1, &rgdsGpuReadFbo);
+	/* Core renderer is torn down on the main thread after joining. */
+	SDL_GL_MakeCurrent(r->window, NULL);
+}
+
+static void rgdsGpuEventLoop(struct mSDLRenderer* r, struct mCoreThread* thread) {
+	SDL_Event event;
+	while (mCoreThreadIsActive(thread)) {
+		while (SDL_PollEvent(&event)) {
+			mSDLHandleEvent(thread, &r->player, &event);
+		}
+		SDL_Delay(1);
+	}
+}
+''')
+edit("src/platform/sdl/main.c",
+     '\tbool didFail = !mCoreThreadStart(&thread);',
+     '''	const bool gpu = getenv("RGDS_MGBA_GPU") &&
+		renderer->core->platform(renderer->core) == mPLATFORM_GBA;
+	if (gpu) {
+		mCoreConfigSetOverrideIntValue(&renderer->core->config, "hwaccelVideo", 1);
+		mCoreConfigSetOverrideIntValue(&renderer->core->config, "videoScale", 1);
+		/* The GPU context belongs to the emulation thread, not the
+		 * software renderer proxy. Frame callback presents synchronously. */
+		mCoreConfigSetOverrideIntValue(&renderer->core->config, "threadedVideo", 0);
+		renderer->core->opts.videoSync = false;
+		thread.userData = renderer;
+		thread.startCallback = rgdsGpuStartThread;
+		thread.frameCallback = rgdsGpuFrame;
+		thread.cleanCallback = rgdsGpuEndThread;
+		if (SDL_GL_MakeCurrent(renderer->window, NULL) != 0) return 1;
+		fprintf(stderr, "RG DS mGBA: hardware GBA GLES3 renderer enabled\\n");
+	}
+	bool didFail = !mCoreThreadStart(&thread);''')
+edit("src/platform/sdl/main.c",
+     '\t\trenderer->runloop(renderer, &thread);',
+     '\t\tif (gpu) rgdsGpuEventLoop(renderer, &thread);\n\t\telse renderer->runloop(renderer, &thread);')
+edit("src/platform/sdl/main.c",
+     '\t\t\tprintf("Could not initialize audio.\\n");',
+     '\t\t\tprintf("Could not initialize audio.\\n");\n\t\t\tmCoreThreadEnd(&thread);')
+edit("src/platform/sdl/main.c",
+     '\trenderer->core->unloadROM(renderer->core);',
+     '''	if (gpu) {
+		if (SDL_GL_MakeCurrent(renderer->window, renderer->glCtx) != 0) abort();
+	}
+	renderer->core->unloadROM(renderer->core);
+	if (gpu && rgdsGpuTexture) glDeleteTextures(1, &rgdsGpuTexture);''')
+# Tear down GL resources before destroying the SDL window.
+edit("src/platform/sdl/main.c",
+     '\tSDL_DestroyWindow(renderer->window);\n#endif\n\n\trenderer->deinit(renderer);',
+     '\trenderer->deinit(renderer);\n\tSDL_DestroyWindow(renderer->window);\n#else\n\trenderer->deinit(renderer);\n#endif')
 ''')
 # The pinned source's post-patch hook has a host-python3 dependency.
 replace("buildroot/package/libretro-mgba/libretro-mgba.mk",
@@ -149,6 +267,7 @@ add("system/rootfs/usr/libexec/banana/run-rgds-mgba", r'''#!/bin/sh
 # Experimental native-timing performance baseline. No RetroArch or Libretro.
 set -eu
 rom=$1
+if [ "${2:-}" = gpu ]; then export RGDS_MGBA_GPU=1; fi
 [ -f "$rom" ] || { echo "mGBA: ROM not found" >&2; exit 1; }
 [ -x /usr/bin/rgds-mgba ] || { echo "mGBA: standalone binary missing" >&2; exit 1; }
 # Independent saves/states for the first hardware test; never overwrite shared
@@ -185,18 +304,22 @@ exit "$status"
 replace("ui/src/settings.cpp",
         '{ "mgba_expanded", "mGBA Expanded 320x204 (experimental)" },',
         '{ "mgba_expanded", "mGBA Expanded 320x204 (experimental)" }, '
-        '{ "mgba_standalone", "mGBA Standalone 480p (test)" },')
+        '{ "mgba_standalone", "mGBA Standalone 480p (test)" }, '
+        '{ "mgba_gpu", "mGBA Standalone GPU 480p (test)" },')
 replace("ui/src/settings.cpp",
         'static bool coreInstalled(const std::string& core)\n\t{',
         'static bool coreInstalled(const std::string& core)\n\t{\n'
-        '\t\tif (core == "mgba_standalone") return access("/usr/bin/rgds-mgba", X_OK) == 0;')
+        '\t\tif (core == "mgba_standalone" || core == "mgba_gpu") return access("/usr/bin/rgds-mgba", X_OK) == 0;')
 
 # Route before either legacy frontend can load a core.
 replace("system/rootfs/usr/libexec/banana/run-retroarch",
         'BF_SYSTEMS="gb gbc gba megadrive pico-8 nes snes"',
         '# RG DS standalone mGBA: explicit core selection only.\n'
-        'if [ "$BANANA_SYSTEM" = gba ] && [ "$(setting core.gba)" = mgba_standalone ]; then\n'
-        '    exec /usr/libexec/banana/run-rgds-mgba "$2"\n'
+        'if [ "$BANANA_SYSTEM" = gba ]; then\n'
+        '    case "$(setting core.gba)" in\n'
+        '        mgba_standalone) exec /usr/libexec/banana/run-rgds-mgba "$2" ;;\n'
+        '        mgba_gpu) exec /usr/libexec/banana/run-rgds-mgba "$2" gpu ;;\n'
+        '    esac\n'
         'fi\n'
         'BF_SYSTEMS="gb gbc gba megadrive pico-8 nes snes"')
 
