@@ -50,6 +50,7 @@ allowed_changed = {
     "buildroot/package/bananafront/bananafront.mk",  # GBA shoulder extract hook
     "buildroot/package/superdrastic/superdrastic.mk",
     "buildroot/package/libretro-mgba/libretro-mgba.mk",
+    "buildroot/package/libretro-mgba/Config.in",  # exact additive standalone dependency, checked below
     "buildroot/package/rocknixds-store/rocknixds-store.mk",  # separate Our Apps catalog binary
     "system/rootfs/etc/banana/systems.conf",  # Our Apps shelf entry
 }
@@ -57,6 +58,19 @@ changed = set(git("diff", "--name-only").splitlines())
 unexpected = sorted(changed - allowed_changed)
 if unexpected:
     sys.exit("Unexpected BananaOS source modifications: " + ", ".join(unexpected))
+
+# Accept only the exact Kconfig additions required by the standalone target.
+mgba_config_path = "buildroot/package/libretro-mgba/Config.in"
+mgba_config_original = upstream(mgba_config_path)
+mgba_config_header = "config BR2_PACKAGE_LIBRETRO_MGBA\n"
+mgba_config_expected = mgba_config_original.replace(
+    mgba_config_header, mgba_config_header + "\tselect BR2_PACKAGE_RGDS_MGBA_STANDALONE\n", 1
+) + ("\nconfig BR2_PACKAGE_RGDS_MGBA_STANDALONE\n"
+     "\tbool\n"
+     "\tselect BR2_PACKAGE_SDL2\n"
+     "\tselect BR2_PACKAGE_ZLIB\n")
+if mgba_config_original.count(mgba_config_header) != 1 or patched(mgba_config_path) != mgba_config_expected:
+    sys.exit("Unexpected standalone mGBA Kconfig changes")
 
 # Verify the GBA-specific source transformation is installed before the
 # strict Buildroot package-patch phase and the obsolete patch is absent.

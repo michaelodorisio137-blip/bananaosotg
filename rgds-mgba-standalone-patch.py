@@ -262,6 +262,25 @@ edit("src/platform/sdl/main.c",
      '\tSDL_DestroyWindow(renderer->window);\n#endif\n\n\trenderer->deinit(renderer);',
      '\trenderer->deinit(renderer);\n\tSDL_DestroyWindow(renderer->window);\n#else\n\trenderer->deinit(renderer);\n#endif')
 ''')
+# Buildroot checks that every target package dependency is selected in Kconfig.
+# Keep the standalone package private to the existing mGBA selection.
+config_path = root / "buildroot/package/libretro-mgba/Config.in"
+config_header = "config BR2_PACKAGE_LIBRETRO_MGBA\n"
+config_select = "\tselect BR2_PACKAGE_RGDS_MGBA_STANDALONE\n"
+config_definition = ("\nconfig BR2_PACKAGE_RGDS_MGBA_STANDALONE\n"
+                     "\tbool\n"
+                     "\tselect BR2_PACKAGE_SDL2\n"
+                     "\tselect BR2_PACKAGE_ZLIB\n")
+config_text = config_path.read_text()
+if config_text.count(config_header) != 1:
+    sys.exit("Standalone mGBA Kconfig anchor changed")
+if config_select not in config_text:
+    if "config BR2_PACKAGE_RGDS_MGBA_STANDALONE\n" in config_text:
+        sys.exit("Standalone mGBA Kconfig symbol already defined unexpectedly")
+    config_path.write_text(config_text.replace(config_header, config_header + config_select, 1) + config_definition)
+elif not config_text.endswith(config_definition):
+    sys.exit("Standalone mGBA Kconfig definition mismatch")
+
 # The pinned source's post-patch hook has a host-python3 dependency.
 replace("buildroot/package/libretro-mgba/libretro-mgba.mk",
         "$(eval $(cmake-package))",
