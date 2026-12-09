@@ -65,7 +65,7 @@ endef
 $(eval $(cmake-package))
 ''')
 add(pkg + "require-gles.py", r'''#!/usr/bin/env python3
-"""Guard the pinned standalone SDL2 frontend against silent CPU fallback."""
+"""Guard the pinned standalone SDL2 GLES3 frontend against silent CPU fallback."""
 from pathlib import Path
 import sys
 root = Path(sys.argv[1])
@@ -99,7 +99,7 @@ edit("src/platform/sdl/main.c",
      "#if !defined(BUILD_GLES2) || defined(BUILD_GL)\n"
      "#error RG DS standalone requires GLES2\n#endif\n"
      "\tif (!mSDLGLCommonInit(&renderer)) {\n"
-     "\t\tfprintf(stderr, \"RG DS mGBA: GLES2 initialization failed: %s\\n\", SDL_GetError());\n"
+     "\t\tfprintf(stderr, \"RG DS mGBA: GLES initialization failed: %s\\n\", SDL_GetError());\n"
      "\t\tmArgumentsDeinit(&args);\n"
      "\t\tmCoreConfigDeinit(&renderer.core->config);\n"
      "\t\trenderer.core->deinit(renderer.core);\n"
@@ -147,7 +147,7 @@ edit("src/platform/sdl/main.c",
      '#include <SDL.h>\n#include <GLES3/gl3.h>\n#include <stdlib.h>\n')
 edit("src/platform/sdl/main.c",
      'static struct VFile* _state = NULL;\n',
-     '''static struct VFile* _state = NULL;
+     """static struct VFile* _state = NULL;
 
 static GLuint rgdsGpuTexture, rgdsGpuReadFbo;
 static uint64_t rgdsGpuStart, rgdsGpuFrames;
@@ -218,10 +218,10 @@ static void rgdsGpuEventLoop(struct mSDLRenderer* r, struct mCoreThread* thread)
 		SDL_Delay(1);
 	}
 }
-''')
+""")
 edit("src/platform/sdl/main.c",
      '\tbool didFail = !mCoreThreadStart(&thread);',
-     '''	const bool gpu = getenv("RGDS_MGBA_GPU") &&
+     """	const bool gpu = getenv("RGDS_MGBA_GPU") &&
 		renderer->core->platform(renderer->core) == mPLATFORM_GBA;
 	if (gpu) {
 		mCoreConfigSetOverrideIntValue(&renderer->core->config, "hwaccelVideo", 1);
@@ -237,7 +237,7 @@ edit("src/platform/sdl/main.c",
 		if (SDL_GL_MakeCurrent(renderer->window, NULL) != 0) return 1;
 		fprintf(stderr, "RG DS mGBA: hardware GBA GLES3 renderer enabled\\n");
 	}
-	bool didFail = !mCoreThreadStart(&thread);''')
+	bool didFail = !mCoreThreadStart(&thread);""")
 edit("src/platform/sdl/main.c",
      '\t\trenderer->runloop(renderer, &thread);',
      '\t\tif (gpu) rgdsGpuEventLoop(renderer, &thread);\n\t\telse renderer->runloop(renderer, &thread);')
@@ -246,11 +246,11 @@ edit("src/platform/sdl/main.c",
      '\t\t\tprintf("Could not initialize audio.\\n");\n\t\t\tmCoreThreadEnd(&thread);')
 edit("src/platform/sdl/main.c",
      '\trenderer->core->unloadROM(renderer->core);',
-     '''	if (gpu) {
+     """	if (gpu) {
 		if (SDL_GL_MakeCurrent(renderer->window, renderer->glCtx) != 0) abort();
 	}
 	renderer->core->unloadROM(renderer->core);
-	if (gpu && rgdsGpuTexture) glDeleteTextures(1, &rgdsGpuTexture);''')
+	if (gpu && rgdsGpuTexture) glDeleteTextures(1, &rgdsGpuTexture);""")
 # Tear down GL resources before destroying the SDL window.
 edit("src/platform/sdl/main.c",
      '\tSDL_DestroyWindow(renderer->window);\n#endif\n\n\trenderer->deinit(renderer);',
@@ -285,7 +285,7 @@ else
 fi
 # Emulation uses 240x160, centered at 2x in a fullscreen 640x480 panel.
 # No extra geometry, rewind work, CPU scaling, or frameskip.
-echo "RG DS mGBA: standalone GLES2; native 240x160; fullscreen integer 2x" >&2
+echo "RG DS mGBA: standalone; native 240x160; fullscreen integer 2x; GPU core mode ${RGDS_MGBA_GPU:-0}" >&2
 /usr/bin/rgds-mgba -f -2 -s 0 \
     -C "savegamePath=$base/saves" -C "savestatePath=$base/states" \
     -C lockAspectRatio=1 -C lockIntegerScaling=1 -C resampleVideo=0 \
