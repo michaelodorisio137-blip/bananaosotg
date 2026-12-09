@@ -250,7 +250,13 @@ edit("src/platform/sdl/main.c",
 		if (SDL_GL_MakeCurrent(renderer->window, renderer->glCtx) != 0) abort();
 	}
 	renderer->core->unloadROM(renderer->core);
-	if (gpu && rgdsGpuTexture) glDeleteTextures(1, &rgdsGpuTexture);""")
+	if (gpu && rgdsGpuTexture) {
+		/* Destroy the GBA hardware renderer while its context is current. */
+		mCoreConfigSetOverrideIntValue(&renderer->core->config, "hwaccelVideo", 0);
+		renderer->core->reloadConfigOption(renderer->core, "hwaccelVideo", NULL);
+		renderer->core->setVideoGLTex(renderer->core, (unsigned) -1);
+		glDeleteTextures(1, &rgdsGpuTexture);
+	}""")
 # Tear down GL resources before destroying the SDL window.
 edit("src/platform/sdl/main.c",
      '\tSDL_DestroyWindow(renderer->window);\n#endif\n\n\trenderer->deinit(renderer);',
