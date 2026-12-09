@@ -50,7 +50,7 @@ allowed_changed = {
     "buildroot/package/bananafront/bananafront.mk",  # GBA shoulder extract hook
     "buildroot/package/superdrastic/superdrastic.mk",
     "buildroot/package/libretro-mgba/libretro-mgba.mk",
-    "buildroot/package/libretro-mgba/Config.in",  # exact additive standalone dependency, checked below
+    "buildroot/package/retroarch/cores.in",  # exact additive standalone dependency, checked below
     "buildroot/package/rocknixds-store/rocknixds-store.mk",  # separate Our Apps catalog binary
     "system/rootfs/etc/banana/systems.conf",  # Our Apps shelf entry
 }
@@ -60,9 +60,9 @@ if unexpected:
     sys.exit("Unexpected BananaOS source modifications: " + ", ".join(unexpected))
 
 # Accept only the exact Kconfig additions required by the standalone target.
-mgba_config_path = "buildroot/package/libretro-mgba/Config.in"
+mgba_config_path = "buildroot/package/retroarch/cores.in"
 mgba_config_original = upstream(mgba_config_path)
-mgba_config_header = "config BR2_PACKAGE_LIBRETRO_MGBA\n"
+mgba_config_header = "config BR2_PACKAGE_LIBRETRO_MGBA\n\tbool \"libretro-mgba\"\n\tdefault y\n"
 mgba_config_expected = mgba_config_original.replace(
     mgba_config_header, mgba_config_header + "\tselect BR2_PACKAGE_RGDS_MGBA_STANDALONE\n", 1
 ) + ("\nconfig BR2_PACKAGE_RGDS_MGBA_STANDALONE\n"

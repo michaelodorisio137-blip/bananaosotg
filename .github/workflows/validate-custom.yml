@@ -23,6 +23,7 @@ on:
       - 'rgds-cpad-patch.py'
       - 'rgds-mgba-viewport-patch.py'
       - 'rgds-mgba-viewport-source.py'
+      - 'rgds-mgba-standalone-patch.py'
       - 'superdrastic-cpad.patch'
       - 'rgds-ds-classic.json'
       - 'usb-sd2'
@@ -41,9 +42,13 @@ jobs:
       - name: Checkout modifications
         uses: actions/checkout@v4
       - name: Obtain upstream BananaOS
-        run: git clone --depth=1 https://github.com/JorreFog/BananaLinux.git upstream
+        run: |
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/JorreFog/BananaLinux.git
+          git -C upstream fetch -q --depth=1 origin 54123092f4cb8195d01b82ad12c880d35de059d0
+          git -C upstream checkout -q FETCH_HEAD
       - name: Validate Python scripts
-        run: python3 -m py_compile install-preserve-fat32.py rgds-our-appstore-patch.py apply.py rgds-audio-patch.py rgds-menu-patch.py rgds-eq-patch.py rgds-boot-patch.py rgds-filter-patch.py rgds-texture-patch.py rgds-system-filter-patch.py rgds-superdrastic-3point.py rgds-analog-patch.py rgds-cpad-patch.py rgds-mgba-viewport-patch.py rgds-mgba-viewport-source.py rgds-bananafront-shoulders.py verify-preservation.py
+        run: python3 -m py_compile install-preserve-fat32.py rgds-our-appstore-patch.py apply.py rgds-audio-patch.py rgds-menu-patch.py rgds-eq-patch.py rgds-boot-patch.py rgds-filter-patch.py rgds-texture-patch.py rgds-system-filter-patch.py rgds-superdrastic-3point.py rgds-analog-patch.py rgds-cpad-patch.py rgds-mgba-viewport-patch.py rgds-mgba-viewport-source.py rgds-mgba-standalone-patch.py rgds-bananafront-shoulders.py verify-preservation.py
       - name: Apply all RG DS modifications
         run: |
           python3 apply.py upstream

@@ -264,8 +264,8 @@ edit("src/platform/sdl/main.c",
 ''')
 # Buildroot checks that every target package dependency is selected in Kconfig.
 # Keep the standalone package private to the existing mGBA selection.
-config_path = root / "buildroot/package/libretro-mgba/Config.in"
-config_header = "config BR2_PACKAGE_LIBRETRO_MGBA\n"
+config_path = root / "buildroot/package/retroarch/cores.in"
+config_header = "config BR2_PACKAGE_LIBRETRO_MGBA\n\tbool \"libretro-mgba\"\n\tdefault y\n"
 config_select = "\tselect BR2_PACKAGE_RGDS_MGBA_STANDALONE\n"
 config_definition = ("\nconfig BR2_PACKAGE_RGDS_MGBA_STANDALONE\n"
                      "\tbool\n"
