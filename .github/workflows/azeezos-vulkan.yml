@@ -1,0 +1,142 @@
+name: AzeezOS system-wide Vulkan and preservation OTA
+on:
+  push:
+    branches: [azeezos-vulkan]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  arm64-vulkan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - name: Prepare build host
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev glslang-tools libvulkan-dev mesa-vulkan-drivers
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-vk-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-vk-
+            rgds-dl-v2-
+            otg-dl-
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.buildroot-ccache
+          key: rgds-ccache-vk-${{ github.sha }}
+          restore-keys: |
+            rgds-ccache-vk-
+            rgds-ccache-v2-
+      - name: Integrate existing AzeezOS baseline
+        run: bash tools/azeezos-2-integrate-build.sh
+      - name: Compile independent PanVK, Vulkan loader, RetroArch and N64
+        run: bash tools/azeezos-vulkan-build.sh
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: dl
+          key: rgds-dl-vk-${{ github.sha }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.buildroot-ccache
+          key: rgds-ccache-vk-${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Vulkan-ARM64
+          path: vk-component/
+          if-no-files-found: error
+  preservation-ota:
+    needs: arm64-vulkan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_RUN: '49108278279'
+      BASE_SHA: 23704de12367ce0152c7592f90c387deac39ca1c
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published rollback baseline and new binaries
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-vulkan" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RUN" --jq '.conclusion + " " + .head_sha' | grep -Fx "success $BASE_SHA"
+          BASE_TAG="v3.0.0-dev.$BASE_RUN"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$BASE_TAG" --jq '(.draft|tostring) + " " + .target_commitish' | grep -Fx "false $BASE_SHA"
+          mkdir -p base component original out overlay
+          gh release download "$BASE_TAG" -D base
+          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
+          gh run download "$GITHUB_RUN_ID" -n AzeezOS-Vulkan-ARM64 -D component
+          (cd component; sha256sum -c SHA256SUMS)
+          test "$(cat component/SOURCE-COMMIT)" = "$GITHUB_SHA"
+          tar -xf component/vulkan-overlay.tar -C overlay
+      - name: Preserve firmware, install Vulkan overlay and verify runtime dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y squashfs-tools
+          BASE_VERSION="3.0.0-dev.$BASE_RUN"
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          sudo tar --numeric-owner -xf "base/banana-rgds-$BASE_VERSION.update.tar" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "$BASE_VERSION"
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
+          sudo python3 tools/azeezos-vulkan-overlay.py rootfs overlay
+          printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo mv "$dir/rootfs.squashfs" baseline-rootfs.squashfs
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          sudo unsquashfs -d verified-rootfs "$dir/rootfs.squashfs"
+          sudo unsquashfs -d old-rootfs baseline-rootfs.squashfs
+          sudo python3 tools/azeezos-vulkan-overlay.py --verify old-rootfs verified-rootfs overlay
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          sudo tar --numeric-owner -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "out/banana-rgds-$VERSION.update.tar"
+          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -le 268435456
+          cp base/desktop-runtime.part-* base/desktop-home.ext4.gz base/vboycolor-corresponding-source.tar.gz out/
+          (cd out; sha256sum *.update.tar desktop-runtime.part-* desktop-home.ext4.gz vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          printf 'Baseline: %s\nVulkan source: %s\nMesa PanVK: 26.3.0\nHardware Vulkan validation: required\n' "$BASE_SHA" "$GITHUB_SHA" > out/VULKAN-PROVENANCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Vulkan-OTA
+          path: out/*
+          compression-level: 0
+      - name: Publish checksum-verified Vulkan OTA
+        run: |
+          set -euo pipefail
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          TAG="v$VERSION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-vulkan" --jq .commit.sha)" = "$GITHUB_SHA"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - system-wide Vulkan" --notes "Mesa 26.3.0 PanVK installed alongside original Panfrost EGL/GLES, Vulkan loader, real compute diagnostic, dual-backend RetroArch and N64 ParaLLEl-RDP option. Existing renderer defaults and DS/GBA binaries preserved. Explicit Vulkan opt-in via azeez-vulkan; Bifrost driver non-conformant. ARM64 builds and host compute test are not proof of RG DS hardware functionality or speed. Native standalone DS/GBA Vulkan ports are not included. Prior release retained." --prerelease --draft
+          fi
+          mkdir -p verify
+          gh release download "$TAG" -D verify
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          for f in out/*; do cmp "$f" "verify/$(basename "$f")"; done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-vulkan" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh release edit "$TAG" --draft=false --prerelease
