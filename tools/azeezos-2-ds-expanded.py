@@ -1461,6 +1461,15 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["c++","-std=c++17","-Wall","-Wextra","-Werror","-I",str(probe.parent),"-I",str(root/"melonds/src"),str(p),"-ldl","-o",str(Path(tmp)/"probe")],check=True)
 print("PASS: isolated DS GLES compute probe host compilation")
 
+# The upstream shader header was originally included in one translation unit.
+# Our probe and live backend share it across several; give all shader sources
+# C++17 inline linkage so there is exactly one ODR-safe definition.
+shader_header=root/"melonds/src/GPU3D_Compute_shaders.h"
+shader_text=shader_header.read_text()
+assert shader_text.count("const char* Common =")==1
+shader_text=shader_text.replace("const char* Common =", "inline const char* const Common =")
+shader_text=shader_text.replace("const std::string ", "inline const std::string ")
+shader_header.write_text(shader_text)
 # Live GPU hybrid: use real guest polygons and the validated compute raster
 # shaders. The default remains CPU until target-hardware parity is verified.
 for name in ("azeez-ds-gpu-live.h",):
