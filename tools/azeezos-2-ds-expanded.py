@@ -1475,7 +1475,8 @@ shader_header.write_text(shader_text)
 for name in ("azeez-ds-gpu-live.h",):
     shutil.copyfile(probe.with_name(name),root/"bananads/src"/name)
 rep("bananads/src/gengis_renderer.h",'#include "GPU3D.h"','#include "GPU3D.h"\n#include "azeez-ds-gpu-live.h"')
-rep("bananads/src/gengis_renderer.h","    bool Wide3D=false;",'''    inline static int AzMaliMode=0; // 0 CPU, 1 compare, 2 first eight frames compare then GPU
+rep("bananads/src/gengis_renderer.h","    bool Wide3D=false;",'''    inline static std::atomic<int> AzMaliMode{0};
+    int AzFrameMaliMode=0; // 0 CPU, 1 compare, 2 first eight frames compare then GPU
     bool Wide3D=false;
     bool AzGpuReady=false,AzGpuCompare=false;
     unsigned AzGpuFrames=0,AzGpuFallback=0;
@@ -1484,7 +1485,7 @@ rep("bananads/src/gengis_renderer.h","    bool Wide3D=false;",'''    inline stat
     std::vector<uint32_t> AzGpuPixels;
     void TryAzGpu();''')
 # AzMaliMode is a private member; provide a narrow public configuration setter.
-rep("bananads/src/gengis_renderer.h","    int Scale() const { return Scale_; }",'''    static void SetAzMaliMode(int mode) { AzMaliMode=mode; }
+rep("bananads/src/gengis_renderer.h","    int Scale() const { return Scale_; }",'''    static void SetAzMaliMode(int mode) { AzMaliMode.store(mode,std::memory_order_release); }
     int Scale() const { return Scale_; }''')
 rep("bananads/src/emu.cpp","        GengisRenderer3D::Help = (int)cfg_.num(\"render.gengis_help\", 1);",'''        const std::string azMali=cfg_.str("render.azeez_mali","off");
         GengisRenderer3D::SetAzMaliMode(azMali=="verify"?1:azMali=="on"?2:0);
@@ -1506,7 +1507,7 @@ rep("bananads/src/gengis_renderer.cpp","    if (BinReuse[b / Sub] && Reuse != 2)
 # no CPU reuse of GPU-produced pixels, or stale keys after a fallback.
 rep("bananads/src/gengis_renderer.cpp","void GengisRenderer3D::RenderFrame() {",r'''void GengisRenderer3D::TryAzGpu() {
     AzGpuReady=false;AzGpuCompare=false;
-    if(!AzMaliMode || !Wide3D || Verify || Reuse==2)return;
+    if(!AzFrameMaliMode || !Wide3D || Verify || Reuse==2)return;
     for(auto& reuse:BinReuse)reuse=false;
     if(AzGpuMismatch.load())return;
     if(!AzGpu)AzGpu=std::make_unique<azlive::Renderer>();
@@ -1528,7 +1529,7 @@ rep("bananads/src/gengis_renderer.cpp","void GengisRenderer3D::RenderFrame() {",
         AzGpuReady=AzGpu->render(GPU3D.RenderPolygonRAM.data(),GPU3D.RenderNumPolygons,meta,Scale_,AzGpuPixels)
                    && AzGpuPixels.size()==OutWords();
         if(AzGpuReady) {
-            AzGpuCompare=AzMaliMode==1 || AzGpuFrames<8;
+            AzGpuCompare=AzFrameMaliMode==1 || AzGpuFrames<8;
             ++AzGpuFrames;
             if(AzGpuFrames<=8||AzGpuFrames%300==0) {
                 const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
@@ -1548,6 +1549,49 @@ void GengisRenderer3D::RenderFrame() {''')
 rep("bananads/src/gengis_renderer.cpp","    Presented=nullptr;\n    Textures.clear();",'''    Presented=nullptr;
     AzGpuFrames=0;AzGpuReady=false;AzGpuCompare=false;
     Textures.clear();''')
+# Latch renderer choice only after the old frame's workers have completed.
+# Force redraw on mode transitions even if the guest submits identical geometry.
+rep("bananads/src/gengis_renderer.cpp","    if(Wide3D) Presented=Out;",'''    if(Wide3D) Presented=Out;
+    const int azRequested=AzMaliMode.load(std::memory_order_acquire);
+    const bool azModeChanged=azRequested!=AzFrameMaliMode;
+    if(azModeChanged){
+        AzFrameMaliMode=azRequested;
+        AzGpuFrames=0;
+        AzGpuReady=false;AzGpuCompare=false;
+        for(auto& key:BinKey)key.clear();
+        for(auto& key:NewKey)key.clear();
+        for(auto& reuse:BinReuse)reuse=false;
+        Platform::Log(Platform::LogLevel::Info,"[az-mali] renderer selected: %s\\n",azRequested?"GPU (Mali)":"CPU");
+    }''')
+rep("bananads/src/gengis_renderer.cpp","    if (!(textureChanged || texPalChanged) && GPU3D.RenderFrameIdentical) return;",
+    "    if (!azModeChanged && !(textureChanged || texPalChanged) && GPU3D.RenderFrameIdentical) return;")
+# Use the existing persisted menu options and expose only CPU / GPU.
+p="bananads/src/frontend_kms.cpp"
+rep(p,"bool edge = true, fog = true, az_edge_aa = false;","bool edge = true, fog = true, az_edge_aa = false, az_mali = false;")
+rep(p,'    o.az_edge_aa = cfg.flag("render.azeez_edge_aa", false);',
+    '    o.az_mali = cfg.str("render.azeez_mali", "off") != "off";\n    o.az_edge_aa = cfg.flag("render.azeez_edge_aa", false);')
+rep(p,"static int mh_opt_count(void*) { return 5; }","static int mh_opt_count(void*) { return 6; }")
+rep(p,'    static const char* const l[5] = {"Shader", "3D effects", "FPS counter", "Fast-forward", "Polygon AA (restart)"};\n    return i >= 0 && i < 5 ? l[i] : "?";',
+    '    static const char* const l[6] = {"Shader", "3D effects", "FPS counter", "Fast-forward", "Polygon AA (restart)", "3D Renderer"};\n    return i >= 0 && i < 6 ? l[i] : "?";')
+rep(p,"(i == 2 || i == 4) ? 2 : 4;","(i == 2 || i == 4 || i == 5) ? 2 : 4;")
+rep(p,"static const char* mh_opt_value_name(void*, int i, int v) {",
+    'static const char* mh_opt_value_name(void*, int i, int v) {\n    if(i==5)return v?"GPU (Mali)":"CPU";')
+rep(p,"    if(i==4)return g_opts.az_edge_aa;","    if(i==5)return g_opts.az_mali;\n    if(i==4)return g_opts.az_edge_aa;")
+rep(p,"static void mh_opt_set(void* c, int i, int v) {",'''static void mh_opt_set(void* c, int i, int v) {
+    if(i==5){
+        if(v<0||v>1)return;
+        g_opts.az_mali=v!=0;
+#ifdef BANANADS_GENGIS
+        GengisRenderer3D::SetAzMaliMode(v?2:0);
+#endif
+        save_opt("render.azeez_mali",v?"on":"off");
+        return;
+    }''')
+menu=(root/p).read_text()
+assert 'return 6;' in menu and '"3D Renderer"' in menu
+assert 'if(i==5)return g_opts.az_mali;' in menu
+assert 'SetAzMaliMode(v?2:0)' in menu and 'save_opt("render.azeez_mali",v?"on":"off")' in menu
+print("PASS: 3D Renderer CPU/GPU quick-menu option, persisted choice and frame-boundary transition")
 print("Integrated opt-in live Mali hybrid at Gengis conversion boundary; reference compare and CPU fallback")
 
 

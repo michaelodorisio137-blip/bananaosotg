@@ -103,8 +103,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      BASE_RUN: '49060052042'
-      BASE_SHA: e8a951101517501d13c1122adfdb0b3d7fe2c551
+      BASE_RUN: '49085688106'
+      BASE_SHA: e26e8585b91230ae4292c916edf28767ee431513
       DS_BASE: cffb8e5361022d2d49f900669f8cf6fcf5cf8117
       DS_RUN: ${{ github.run_id }}
       DS_SHA: ${{ github.sha }}
@@ -216,7 +216,7 @@ jobs:
           TAG="v$VERSION"
           test "$(gh api "repos/$GH_REPO/branches/azeezos-melonds-gpu" --jq .commit.sha)" = "$DS_SHA"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - experimental melonDS Mali integration" --notes "Experimental opt-in Mali gameplay backend. ARM64 compile, shader validation and synthetic Mesa execution passed; no RG DS performance or boot verification. CPU default preserved. In bananads.conf set render.azeez_mali = verify to compare every eligible frame, or on to compare the first eight then use GPU for eligible untextured scenes. Unsupported or failed comparisons fall back to Gengis. Textured rendering not yet offloaded. Prior releases retained." --prerelease --draft
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - experimental melonDS Mali integration" --notes "Experimental opt-in Mali gameplay backend. ARM64 compile, shader validation and synthetic Mesa execution passed; no RG DS performance or boot verification. CPU default preserved. Use the DS quick menu > Options > 3D Renderer to switch CPU / GPU (Mali) live. GPU compares the first eight eligible frames, then accelerates supported untextured scenes; verify remains available for diagnostics. Unsupported or failed comparisons fall back to Gengis. Textured rendering not yet offloaded. Prior releases retained." --prerelease --draft
           fi
           mkdir -p verify
           gh release download "$TAG" --dir verify
