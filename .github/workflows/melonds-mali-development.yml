@@ -1,7 +1,7 @@
-name: AzeezOS melonDS Mali GLES development
+name: AzeezOS t3melondsgpu upstream merge and OTA
 on:
   push:
-    branches: [azeezos-melonds-gpu]
+    branches: [t3melondsgpu]
   workflow_dispatch:
 permissions:
   contents: write
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: melonDS-emu/melonDS
-          ref: 906e9ebb27da8c6a715cd7abab4abfe8a8d29427
+          ref: 068ef39083b4983819ee4ee25c748ff4be59f049
           path: upstream-melonds
           persist-credentials: false
       - name: Compile expanded GLES shader source generator
@@ -118,10 +118,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$DS_SHA"
-          test "$(gh api "repos/$GH_REPO/branches/azeezos-melonds-gpu" --jq .commit.sha)" = "$DS_SHA"
+          test "$(gh api "repos/$GH_REPO/branches/t3melondsgpu" --jq .commit.sha)" = "$DS_SHA"
           git merge-base --is-ancestor "$DS_BASE" "$DS_SHA"
           gh api "repos/$GH_REPO/actions/runs/$BASE_RUN" --jq '.conclusion + " " + .head_sha' | grep -Fx "success $BASE_SHA"
-          git diff --name-only "$DS_BASE" "$DS_SHA" | grep -vE '^(\.github/workflows/melonds-mali-development\.yml|tools/azeez-ds-(gpu-probe\.h|gles-shaders\.h|gles-dump\.cpp|gpu-live\.h|gpu-live-test\.cpp)|tools/azeezos-2-(ds-expanded|expanded-integration)\.py)$' > /tmp/unexpected || true
+          git diff --name-only "$DS_BASE" "$DS_SHA" | grep -vE '^(\.github/workflows/melonds-mali-development\.yml|tools/azeez-ds-(gpu-probe\.h|gles-shaders\.h|gles-dump\.cpp|gpu-live\.h|gpu-live-test\.cpp)|tools/(azeezos-2-(ds-expanded|expanded-integration)|azeezos-emulator-test-labels)\.py)$' > /tmp/unexpected || true
           test ! -s /tmp/unexpected
           BASE_TAG="v3.0.0-dev.$BASE_RUN"
           gh api "repos/$GH_REPO/releases/tags/$BASE_TAG" --jq '(.draft|tostring) + " " + .target_commitish' | grep -Fx "false $BASE_SHA"
@@ -160,6 +160,16 @@ jobs:
           test ! -s /tmp/extra-needed
           # Keep the original filesystem ownership, permissions and all other contents.
           sudo install -m "$(stat -c %a rootfs/usr/bin/bananads)" -o "$(stat -c %u rootfs/usr/bin/bananads)" -g "$(stat -c %g rootfs/usr/bin/bananads)" component/usr/bin/bananads rootfs/usr/bin/bananads
+          # Change only the installed DS test label; preserve every other line.
+          sudo python3 - <<'PY'
+          import re
+          from pathlib import Path
+          p=Path('rootfs/etc/banana/emulator-tests.conf')
+          s=p.read_text()
+          s,n=re.subn(r'(?m)^bananads[ \t]*=[^\n]*$', 'bananads = t3melondsgpu', s)
+          assert n==1, 'Expected existing standalone DS label'
+          p.write_text(s)
+          PY
           printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
           sudo mv "$dir/rootfs.squashfs" baseline-rootfs.squashfs
           sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
@@ -172,7 +182,7 @@ jobs:
           sudo python3 - <<'PY'
           import hashlib, os, stat
           from pathlib import Path
-          allowed = {'usr/bin/bananads', 'etc/banana/version'}
+          allowed = {'usr/bin/bananads', 'etc/banana/version', 'etc/banana/emulator-tests.conf'}
           def manifest(root):
               root=Path(root)
               result={}
@@ -190,10 +200,15 @@ jobs:
                       data=None
                   result[rel]=(attrs,data)
               return result
+          import re
+          old=Path('old-rootfs/etc/banana/emulator-tests.conf').read_text()
+          new=Path('verify-rootfs/etc/banana/emulator-tests.conf').read_text()
+          expected,n=re.subn(r'(?m)^bananads[ \t]*=[^\n]*$', 'bananads = t3melondsgpu', old)
+          assert n==1 and new==expected
           a=manifest('old-rootfs')
           b=manifest('verify-rootfs')
           assert a==b, [k for k in a.keys()|b.keys() if a.get(k)!=b.get(k)][:30]
-          print('PASS: only bananads and firmware version content changed')
+          print('PASS: only bananads, DS display label and firmware version content changed')
           PY
           (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
           sudo tar --numeric-owner -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
@@ -201,7 +216,7 @@ jobs:
           test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -le 268435456
           cp base/desktop-runtime.part-* base/desktop-home.ext4.gz base/vboycolor-corresponding-source.tar.gz out/
           (cd out; sha256sum *.update.tar desktop-runtime.part-* desktop-home.ext4.gz vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
-          printf 'Baseline: %s\nDS source: %s\nDS artifact run: %s\n' "$BASE_SHA" "$DS_SHA" "$DS_RUN" > out/MELONDS-PROVENANCE.txt
+          printf 'Baseline: %s\nDS source: %s\nDS artifact run: %s\nUpstream melonDS: 068ef39083b4983819ee4ee25c748ff4be59f049\nDisplay name: t3melondsgpu\n' "$BASE_SHA" "$DS_SHA" "$DS_RUN" > out/MELONDS-PROVENANCE.txt
       - uses: actions/upload-artifact@v4
         with:
           name: AzeezOS-melonDS-experimental-Mali-OTA
@@ -214,9 +229,9 @@ jobs:
           set -euo pipefail
           VERSION="3.0.0-dev.$GITHUB_RUN_ID"
           TAG="v$VERSION"
-          test "$(gh api "repos/$GH_REPO/branches/azeezos-melonds-gpu" --jq .commit.sha)" = "$DS_SHA"
+          test "$(gh api "repos/$GH_REPO/branches/t3melondsgpu" --jq .commit.sha)" = "$DS_SHA"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - experimental melonDS Mali integration" --notes "Experimental opt-in Mali gameplay backend. ARM64 compile, shader validation and synthetic Mesa execution passed; no RG DS performance or boot verification. CPU default preserved. Use the DS quick menu > Options > 3D Renderer to switch CPU / GPU (Mali) live. GPU compares the first eight eligible frames, then accelerates supported untextured scenes; verify remains available for diagnostics. Unsupported or failed comparisons fall back to Gengis. Textured rendering not yet offloaded. Prior releases retained." --prerelease --draft
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - t3melondsgpu" --notes "t3melondsgpu: upstream melonDS December 10, 2026 revision, merged with the standalone expanded viewport and Mali backend. ARM64 compile, shader validation and synthetic Mesa execution passed; no RG DS performance or boot verification. CPU default preserved. Use the DS quick menu > Options > 3D Renderer to switch CPU / GPU (Mali) live. GPU compares the first eight eligible frames, then accelerates supported untextured scenes; verify remains available for diagnostics. Unsupported or failed comparisons fall back to Gengis. Textured rendering not yet offloaded. Prior releases retained." --prerelease --draft
           fi
           mkdir -p verify
           gh release download "$TAG" --dir verify
@@ -224,6 +239,6 @@ jobs:
           cmp out/SHA256SUMS-rgds.txt verify/SHA256SUMS-rgds.txt
           cmp out/MELONDS-PROVENANCE.txt verify/MELONDS-PROVENANCE.txt
           cmp "out/banana-rgds-$VERSION.update.tar" "verify/banana-rgds-$VERSION.update.tar"
-          test "$(gh api "repos/$GH_REPO/branches/azeezos-melonds-gpu" --jq .commit.sha)" = "$DS_SHA"
+          test "$(gh api "repos/$GH_REPO/branches/t3melondsgpu" --jq .commit.sha)" = "$DS_SHA"
           gh release edit "$TAG" --draft=false --prerelease
           gh release view "$TAG" --json tagName,isDraft,isPrerelease,url

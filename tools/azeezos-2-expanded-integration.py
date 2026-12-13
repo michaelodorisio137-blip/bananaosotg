@@ -46,6 +46,11 @@ $(eval $(generic-package))
 p.write_text(s)
 rep("ui/src/settings.cpp",'{ "genesis_plus_gx", "Genesis Plus GX" },','{ "genesis_plus_gx", "Genesis Plus GX" }, { "genesis_plus_gx_wide", "Genesis Plus GX Wide" },')
 rep("ui/src/settings.cpp",'{ "bsnes", "bsnes" },','{ "bsnes", "bsnes" }, { "bsnes_hd_beta", "bsnes HD Mode 7" },')
+# t3melondsgpu: update the pinned upstream core, preserving all existing
+# BananaDS patches and our expanded native renderer.
+rep("buildroot/package/bananads/bananads.mk",
+    "BANANADS_MELONDS_VERSION = 906e9ebb27da8c6a715cd7abab4abfe8a8d29427",
+    "BANANADS_MELONDS_VERSION = 068ef39083b4983819ee4ee25c748ff4be59f049")
 pkg=root/"buildroot/package/bananads"
 shutil.copyfile(Path(__file__).with_name("azeezos-2-ds-expanded.py"),pkg/"azeezos-2-ds-expanded.py")
 shutil.copyfile(Path(__file__).with_name("azeez-ds-gpu-probe.h"),pkg/"azeez-ds-gpu-probe.h")
