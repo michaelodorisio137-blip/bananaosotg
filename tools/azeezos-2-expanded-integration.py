@@ -51,6 +51,15 @@ rep("ui/src/settings.cpp",'{ "bsnes", "bsnes" },','{ "bsnes", "bsnes" }, { "bsne
 rep("buildroot/package/bananads/bananads.mk",
     "BANANADS_MELONDS_VERSION = 906e9ebb27da8c6a715cd7abab4abfe8a8d29427",
     "BANANADS_MELONDS_VERSION = 068ef39083b4983819ee4ee25c748ff4be59f049")
+# Upstream unified macOS JIT allocation in December. Rebase the BananaDS
+# huge-page patch's context without removing its Linux huge-page optimization.
+rep("buildroot/package/bananads/bananads.mk",
+    "BANANADS_POST_EXTRACT_HOOKS += BANANADS_MELONDS_EXTRACT",
+    """BANANADS_POST_EXTRACT_HOOKS += BANANADS_MELONDS_EXTRACT
+define BANANADS_T3_REBASE_JIT
+	sed -i 's@// Apple aarch64 always uses dynamic allocation@// these platforms always use dynamic allocation@; s/!defined(APPLE_AARCH64)/!defined(__APPLE__)/g' $(@D)/bananads/patches/melonds/0085-ARMJIT-the-code-memory-on-2-MB-huge-pages-MELONDS_JI.patch
+endef
+BANANADS_POST_EXTRACT_HOOKS += BANANADS_T3_REBASE_JIT""")
 pkg=root/"buildroot/package/bananads"
 shutil.copyfile(Path(__file__).with_name("azeezos-2-ds-expanded.py"),pkg/"azeezos-2-ds-expanded.py")
 shutil.copyfile(Path(__file__).with_name("azeez-ds-gpu-probe.h"),pkg/"azeez-ds-gpu-probe.h")
