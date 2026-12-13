@@ -88,7 +88,7 @@ jobs:
           path: ~/.buildroot-ccache
           key: rgds-ccache-v2-${{ github.sha }}
           restore-keys: rgds-ccache-v2-
-      - name: Compile native ARM64 live hybrid renderer
+      - name: Compile standalone ARM64 t3melondsgpu with updated upstream core
         run: bash tools/azeezos-2-build-components.sh ds
       - uses: actions/upload-artifact@v4
         with:
@@ -231,7 +231,7 @@ jobs:
           TAG="v$VERSION"
           test "$(gh api "repos/$GH_REPO/branches/t3melondsgpu" --jq .commit.sha)" = "$DS_SHA"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - t3melondsgpu" --notes "t3melondsgpu: upstream melonDS December 10, 2026 revision, merged with the standalone expanded viewport and Mali backend. ARM64 compile, shader validation and synthetic Mesa execution passed; no RG DS performance or boot verification. CPU default preserved. Use the DS quick menu > Options > 3D Renderer to switch CPU / GPU (Mali) live. GPU compares the first eight eligible frames, then accelerates supported untextured scenes; verify remains available for diagnostics. Unsupported or failed comparisons fall back to Gengis. Textured rendering not yet offloaded. Prior releases retained." --prerelease --draft
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - t3melondsgpu" --notes "t3melondsgpu: upstream melonDS December 10, 2026 revision, merged with the standalone expanded viewport and Mali backend. ARM64 compile, shader validation and synthetic Mesa execution passed; no RG DS performance or boot verification. CPU default preserved. Use the DS Quick settings > 3D Renderer to switch CPU / GPU (Mali) live. GPU compares the first eight eligible frames, then accelerates supported untextured scenes; verify remains available for diagnostics. Unsupported or failed comparisons fall back to Gengis. Textured rendering not yet offloaded. Prior releases retained." --prerelease --draft
           fi
           mkdir -p verify
           gh release download "$TAG" --dir verify
