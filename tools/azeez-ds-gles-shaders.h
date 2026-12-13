@@ -169,6 +169,23 @@ inline std::string source(unsigned index,int width,int height) {
     fix("uint attr = 0;","uint attr = 0u;");
     fix("uint stencil = 0;","uint stencil = 0u;");
     fix("stencil = 0;","stencil = 0u;");
+    fix("32U-YFactorShift","32u-uint(YFactorShift)");
+    fix("uint densityid = 0, densityfrac = 0u;","uint densityid = 0u, densityfrac = 0u;");
+    fix("(attr & (1U<<15)) == 0)","(attr & (1U<<15)) == 0u)");
+    fix("dstA != 0)","dstA != 0u)");
+    fix("dstDepth - tileDepth + 0xFFU <= 0x1FE","dstDepth - tileDepth + 0xFFU <= 0x1FEu");
+    fix("depth.y - tileDepth + 0xFFU <= 0x1FE","depth.y - tileDepth + 0xFFU <= 0x1FEu");
+    fix("depth.x - tileDepth + 0xFFU <= 0x1FE","depth.x - tileDepth + 0xFFU <= 0x1FEu");
+    fix("tileDepth + 0x200 <= 0x400","tileDepth + 0x200u <= 0x400u");
+    fix("(polygonAttr & (1U<<11)) != 0;","(polygonAttr & (1U<<11)) != 0u;");
+    fix("(DispCnt & (1<<14)) != 0U","(DispCnt & (1u<<14)) != 0U");
+    fix("1.0 / ScreenWidth","1.0 / float(ScreenWidth)");
+    fix("if ((attr.x & 0xFU) != 0 &&","if ((attr.x & 0xFU) != 0u &&");
+    fix("(attr.x & 0x3U) != 0)","(attr.x & 0x3U) != 0u)");
+    fix("coverage != 0)","coverage != 0u)");
+    fix("botA > 0)","botA > 0u)");
+    fix("if ((polyalpha == 0)","if ((polyalpha == 0u)");
+    // Keep native DS arithmetic signed where upstream uses signed coordinates.
     // Padded coarse groups in 240/480 tall rasters must never index beyond the fine tile grid.
     fix("int linearTile = fineTile.x + fineTile.y * TilesPerLine + coarseTile.x * CoarseTileCountX + coarseTile.y * TilesPerLine * CoarseTileCountY;","ivec2 azTile=fineTile+coarseTile*ivec2(CoarseTileCountX,CoarseTileCountY);\n    if(azTile.x>=TilesPerLine || azTile.y>=TileLines)return;\n    int linearTile=azTile.x+azTile.y*TilesPerLine;");
     return s;
