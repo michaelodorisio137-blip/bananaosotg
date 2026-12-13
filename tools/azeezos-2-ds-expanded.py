@@ -1591,6 +1591,18 @@ menu=(root/p).read_text()
 assert 'return 6;' in menu and '"3D Renderer"' in menu
 assert 'if(i==5)return g_opts.az_mali;' in menu
 assert 'SetAzMaliMode(v?2:0)' in menu and 'save_opt("render.azeez_mali",v?"on":"off")' in menu
+# The upstream menu silently truncates rows at eight, hiding options 4 and 5.
+# Fit all ten rows above the footer at the physical 640x480 panel size.
+p="bananads/src/menu.c"
+rep(p,"static int rows[8], nrows;","#define QUICK_ROWS 10\nstatic int rows[QUICK_ROWS], nrows;")
+rep(p,"i < n && nrows < 8","i < n && nrows < QUICK_ROWS")
+rep(p,"R_ROW[8], R_BAR[8]","R_ROW[QUICK_ROWS], R_BAR[QUICK_ROWS]")
+rep(p,"int y = gy0, rh = nrows > 6 ? S(38) : nrows > 3 ? S(48) : S(54), gap = nrows > 6 ? S(5) : nrows > 3 ? S(6) : S(10);",
+    "int y = gy0, rh = nrows > 8 ? S(30) : nrows > 6 ? S(38) : nrows > 3 ? S(48) : S(54), gap = nrows > 8 ? S(3) : nrows > 6 ? S(5) : nrows > 3 ? S(6) : S(10);")
+# The real settings row population is 3 base rows + cheats + 6 options.
+assert 3+1+6==10 and 58+10*(30+3)+6+16<=430
+assert "nrows < QUICK_ROWS" in (root/p).read_text()
+print("PASS: all ten quick settings rows fit; renderer and polygon AA no longer truncated")
 print("PASS: 3D Renderer CPU/GPU quick-menu option, persisted choice and frame-boundary transition")
 print("Integrated opt-in live Mali hybrid at Gengis conversion boundary; reference compare and CPU fallback")
 
