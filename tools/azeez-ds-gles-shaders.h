@@ -76,6 +76,101 @@ inline std::string source(unsigned index,int width,int height) {
            "uvec2 packedIndices=SetupIndicesPacked[gl_GlobalInvocationID.x];\n"
            "    uvec4 setup=uvec4(packedIndices.x & 65535u, packedIndices.x >> 16u, packedIndices.y & 65535u, packedIndices.y >> 16u);");
     }
+    // GLSL ES does not have the desktop language's implicit int/uint conversion.
+    // Keep integer arithmetic and explicitly preserve unsigned wraparound.
+    const auto begin=s.find("const uint startTable[256] = uint[256](");
+    if(begin!=std::string::npos) {
+        const auto end=s.find(");",begin);
+        const auto first=s.find("uint[256](",begin)+10;
+        std::string table;
+        unsigned count=0;
+        for(size_t i=first;i<end;) {
+            if(s[i]>='0'&&s[i]<='9') {
+                while(i<end&&s[i]>='0'&&s[i]<='9')table+=s[i++];
+                table+='u'; ++count;
+            } else table+=s[i++];
+        }
+        if(count!=256)throw std::runtime_error("reciprocal table count");
+        s.replace(first,end-first,table);
+    }
+    auto fix=[&](const std::string& a,const std::string& b) {
+        for(size_t p=0;(p=s.find(a,p))!=std::string::npos;p+=b.size())s.replace(p,a.size(),b);
+    };
+    fix("uint k = 31 - findMSB(y);","uint k = uint(31 - findMSB(y));");
+    fix("uint shift = 31 - findMSB(den);","uint shift = uint(31 - findMSB(den));");
+    fix("startTable[ty - 256] + 256","startTable[ty - 256u] + 256u");
+    fix("(32 - k - 1)","(32u - k - 1u)");
+    fix("uint my = 0 - y;","uint my = 0u - y;");
+    fix("q = q + 1;","q = q + 1u;");
+    fix("? 2 : 1;","? 2u : 1u;");
+    fix("uaddCarry(mulLo, 3<<24,","uaddCarry(mulLo, 3u<<24,");
+    fix("return z0;","return uint(z0);");
+    fix("disp > 0x3FF)","disp > 0x3FFu)");
+    fix("umulExtended(disp * factor, abs(irecip) >> 8,","umulExtended(disp * factor, uint(abs(irecip) >> 8),");
+    fix("uint(z0) + (((z1-z0) * ifactor) >> YFactorShift)","uint(z0) + uint(((z1-z0) * ifactor) >> YFactorShift)");
+    fix("uint(z1) + (((z0-z1) * ((1<<YFactorShift)-ifactor)) >> YFactorShift)","uint(z1) + uint(((z0-z1) * ((1<<YFactorShift)-ifactor)) >> YFactorShift)");
+    fix("umulExtended(z1-z0, ifactor,","umulExtended(uint(z1-z0), uint(ifactor),");
+    fix("umulExtended(z0-z1, (1<<YFactorShift)-ifactor,","umulExtended(uint(z0-z1), uint((1<<YFactorShift)-ifactor),");
+    fix("* span.W1d;","* uint(span.W1d);");
+    fix("polyalpha < 31 ||","polyalpha < 31u ||");
+    fix("const uint WorkDescsUnsortedStart = 0;","const uint WorkDescsUnsortedStart = 0u;");
+    fix("WorkDescsUnsortedStart+MaxWorkTiles","WorkDescsUnsortedStart+uint(MaxWorkTiles)");
+    fix("const uint ResultColorStart = 0;","const int ResultColorStart = 0;");
+    fix("const uint ResultDepthStart","const int ResultDepthStart");
+    fix("const uint ResultAttrStart","const int ResultAttrStart");
+    fix("BinningCoarseMaskStart + gl_GlobalInvocationID.x*CoarseBinStride+","BinningCoarseMaskStart + int(gl_GlobalInvocationID.x)*CoarseBinStride+");
+    fix("] = 0;","] = 0u;");
+    fix("gl_GlobalInvocationID.x == 0)","gl_GlobalInvocationID.x == 0u)");
+    fix("(VariantWorkCount[0].w + 31) / 32","(VariantWorkCount[0].w + 31u) / 32u");
+    fix("polygonIdx < NumPolygons","uint(polygonIdx) < NumPolygons");
+    fix("bitfieldInsert(fineTileTopLeft.x, fineTileTopLeft.y, 16, 16)","uint(bitfieldInsert(fineTileTopLeft.x, fineTileTopLeft.y, 16, 16))");
+    fix("VariantWorkCount[variantIdx].z, 1)","VariantWorkCount[variantIdx].z, 1u)");
+    fix("WorkDescsUnsortedStart + workOffset + idx","WorkDescsUnsortedStart + workOffset + uint(idx)");
+    fix("uvec2(tilePositionCombined, bitfieldInsert(polygonIdx, inVariantOffset, 11, 21))","uvec2(tilePositionCombined, uint(bitfieldInsert(polygonIdx, inVariantOffset, 11, 21)))");
+    fix("WorkDescsSortedStart + sortedIndex","WorkDescsSortedStart + uint(sortedIndex)");
+    fix("z = xspan.Z0;","z = uint(xspan.Z0);");
+    fix("a = int(polyalpha);","a = polyalpha;");
+    fix("r = vr;","r = uint(vr);");fix("g = vg;","g = uint(vg);");fix("b = vb;","b = uint(vb);");
+    for(const auto c: {"r","g","b"}) {
+        const std::string channel=c, vertex="v"+channel;
+        fix(channel+" = int(texcolor."+channel+");",channel+" = texcolor."+channel+";");
+        fix(channel+" = int((texcolor."+channel+" * texcolor.a) + ("+vertex+" * (31-texcolor.a))) >> 5;",channel+" = ((texcolor."+channel+" * texcolor.a) + (uint("+vertex+") * (31u-texcolor.a))) >> 5;");
+        fix(channel+" = int((texcolor."+channel+"+1) * ("+vertex+"+1) - 1) >> 6;",channel+" = ((texcolor."+channel+"+1u) * uint("+vertex+"+1) - 1u) >> 6;");
+        const std::string bit=channel=="r"?"0":channel=="g"?"8":"16";
+        fix(channel+" = min("+channel+" + int(bitfieldExtract(tooncolor, "+bit+", 8)), 63);",channel+" = min("+channel+" + bitfieldExtract(tooncolor, "+bit+", 8), 63u);");
+    }
+    fix("a = int((texcolor.a+1) * (polyalpha+1) - 1) >> 5;","a = ((texcolor.a+1u) * (polyalpha+1u) - 1u) >> 5;");
+    fix("texcolor.a == 31)","texcolor.a == 31u)");
+    fix("texcolor.a > 0)","texcolor.a > 0u)");
+    fix("polyalpha == 0)","polyalpha == 0u)");
+    fix("a = 31;","a = 31u;");
+    fix("a > AlphaRef","int(a) > AlphaRef");
+    fix("color = 0xFFFFFFFF;","color = 0xFFFFFFFFu;");
+    fix("uint coarseBit = findLSB(coarseMask);","uint coarseBit = uint(findLSB(coarseMask));");
+    fix("uint fineIdx = findLSB(fineMask);","uint fineIdx = uint(findLSB(fineMask));");
+    fix("uint tileOffset = linearTile * BinStride + coarseBit + coarseOffset;","uint tileOffset = uint(linearTile * BinStride) + coarseBit + coarseOffset;");
+    fix("BinningMaskStart + tileOffset","uint(BinningMaskStart) + tileOffset");
+    fix("BinningWorkOffsetsStart + tileOffset","uint(BinningWorkOffsetsStart) + tileOffset");
+    fix("uint pixelindex = tileInnerOffset + workIdx * TileSize * TileSize;","uint pixelindex = uint(tileInnerOffset) + workIdx * uint(TileSize * TileSize);");
+    fix("(coarseBit + coarseOffset) * 32;","(coarseBit + coarseOffset) * 32u;");
+    fix("uint alpha = (srcA >> 24) + 1;","uint alpha = (srcA >> 24) + 1u;");
+    fix("32-alpha","32u-alpha");fix("128-density","128u-density");fix("32-coverage","32u-coverage");
+    fix("gl_WorkGroupID.y * TilesPerLine","gl_WorkGroupID.y * uint(TilesPerLine)");
+    fix("ProcessCoarseMask(linearTile, coarseMaskLo, 0,","ProcessCoarseMask(linearTile, coarseMaskLo, 0u,");
+    fix("ProcessCoarseMask(linearTile, coarseMaskHi, BinStride/2,","ProcessCoarseMask(linearTile, coarseMaskHi, uint(BinStride/2),");
+    fix("srcX > 0U","srcX > 0");
+    fix("gl_GlobalInvocationID.y < ScreenHeight-1","gl_GlobalInvocationID.y < uint(ScreenHeight-1)");
+    fix("densityid >= 32)","densityid >= 32u)");
+    fix("densityid = 32;","densityid = 32u;");
+    fix("densityfrac = 0;","densityfrac = 0u;");
+    fix("uint densityid = 0, densityfrac = 0;","uint densityid = 0u, densityfrac = 0u;");
+    fix("densityid+1]","densityid+1u]");
+    fix("uint color = 0;","uint color = 0u;");
+    fix("uint attr = 0;","uint attr = 0u;");
+    fix("uint stencil = 0;","uint stencil = 0u;");
+    fix("stencil = 0;","stencil = 0u;");
+    // Padded coarse groups in 240/480 tall rasters must never index beyond the fine tile grid.
+    fix("int linearTile = fineTile.x + fineTile.y * TilesPerLine + coarseTile.x * CoarseTileCountX + coarseTile.y * TilesPerLine * CoarseTileCountY;","ivec2 azTile=fineTile+coarseTile*ivec2(CoarseTileCountX,CoarseTileCountY);\n    if(azTile.x>=TilesPerLine || azTile.y>=TileLines)return;\n    int linearTile=azTile.x+azTile.y*TilesPerLine;");
     return s;
 }
 }
