@@ -402,8 +402,12 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
     bool initGL() {
         if(buffers[0])return true;
         const char* gpu=(const char*)glGetString(0x1F01);
+#ifndef AZ_MALI_HOST_TEST
         if(!gpu||(!strstr(gpu,"Mali")&&!strstr(gpu,"mali")&&!strstr(gpu,"Panfrost")))
             return fail("hardware Mali/Panfrost required");
+#else
+        if(!gpu)return fail("CI GL renderer missing");
+#endif
         I major=0,minor=0,blocks=0,bindings=0,threads=0;
         glGetIntegerv(0x821B,&major);glGetIntegerv(0x821C,&minor);
         glGetIntegerv(0x90DB,&blocks);glGetIntegerv(0x90DD,&bindings);glGetIntegerv(0x90EB,&threads);
@@ -433,10 +437,10 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
     }
     void upload(Buf b,size_t bytes,const void* data=nullptr) {
         const U target=b==META?UBO:SSBO;
-        bytes=std::max<size_t>(bytes,16);
+        const size_t allocation=std::max<size_t>(bytes,16);
         glBindBuffer(target,buffers[b]);
         // Don't overread a small caller buffer when allocating a minimum-size SSBO.
-        if(capacity[b]<bytes){glBufferData(target,Z(bytes),nullptr,0x88E8);capacity[b]=bytes;}
+        if(capacity[b]<allocation){glBufferData(target,Z(allocation),nullptr,0x88E8);capacity[b]=allocation;}
         if(data)glBufferSubData(target,0,Z(bytes),data);
     }
     void bind(Buf b,U index){glBindBufferBase(b==META?UBO:SSBO,index,buffers[b]);}
