@@ -47,6 +47,27 @@ static inline uint32_t az_bilinear(const poly_t *p, uint16_t u, uint16_t v,
 static inline uint32_t az_texel(const poly_t *p, uint16_t u, uint16_t v) {
     return az_texel_index(p,texcoord(u,p->ms,p->tw)+(uint32_t)texcoord(v,p->mt,p->th)*p->tw);
 }
+static inline uint32_t az_threepoint(const poly_t *p, uint16_t u, uint16_t v,
+                                     unsigned x, unsigned y, uint32_t nearest) {
+    const unsigned alpha=nearest>>24;
+    const unsigned sum=x+y;
+    const unsigned upper=sum>256;
+    const unsigned w0=upper?sum-256:256-sum;
+    const unsigned w1=upper?256-y:x;
+    const unsigned w2=upper?256-x:y;
+    const unsigned u0=texcoord(u,p->ms,p->tw);
+    const unsigned v0=(unsigned)texcoord(v,p->mt,p->th)*p->tw;
+    const unsigned u1=(upper||w1)?texcoord((uint16_t)(u+1),p->ms,p->tw):u0;
+    const unsigned v1=(upper||w2)?(unsigned)texcoord((uint16_t)(v+1),p->mt,p->th)*p->tw:v0;
+    const unsigned i0=upper?v1+u1:v0+u0, i1=v0+u1, i2=v1+u0;
+    uint32_t c0=0,c1=0,c2=0;
+    if(w0) { c0=az_texel_index(p,i0); if((c0>>24)!=alpha) return nearest; }
+    if(w1) { c1=w0&&i1==i0?c0:az_texel_index(p,i1); if((c1>>24)!=alpha) return nearest; }
+    if(w2) { c2=w0&&i2==i0?c0:w1&&i2==i1?c1:az_texel_index(p,i2); if((c2>>24)!=alpha) return nearest; }
+    const uint64_t rb=az_rb(c0)*w0+az_rb(c1)*w1+az_rb(c2)*w2+((uint64_t)128<<32)+128;
+    const unsigned g=((c0>>8)&63u)*w0+((c1>>8)&63u)*w1+((c2>>8)&63u)*w2+128;
+    return (alpha<<24)|((unsigned)(rb>>8)&63u)|((g>>8)<<8)|(((unsigned)(rb>>40)&63u)<<16);
+}
 static inline uint32_t az_filtered(const poly_t *p, uint32_t U, uint32_t V, uint32_t nearest) {
     /* Preserve hardware alpha test and transparent cutouts. Interpolate
        RGB only between texels with identical nonzero alpha. */
@@ -57,6 +78,7 @@ static inline uint32_t az_filtered(const poly_t *p, uint32_t U, uint32_t V, uint
     uint16_t v = (uint16_t)((int16_t)(V >> 16) >> 3);
     unsigned x=(U>>11)&255u, y=(V>>11)&255u;
     if (gx_texture_filter==1) return az_bilinear(p,u,v,x,y,nearest);
+    if (gx_texture_filter==3) return az_threepoint(p,u,v,x,y,nearest);
     unsigned w[4], div;
     if (gx_texture_filter==3) {
         div=256;
@@ -195,10 +217,10 @@ int main(void) {
     uint32_t tex[64],pal[64],seed=0x52a8c1u;
     uint8_t idx[64];
     p.tw=p.th=8;p.texels32=tex;p.pal=pal;p.idx8=idx;
-    gx_texture_filter=1;
-    for(unsigned n=0;n<200000;n++) {
+    for(unsigned n=0;n<400000;n++) {
+        gx_texture_filter=(n&1)?1:3;
         seed=seed*1664525u+1013904223u;
-        unsigned mode=n%9; p.ms=mode%3;p.mt=mode/3;p.paletted=(n/9)&1;
+        unsigned mode=(n/2)%9; p.ms=mode%3;p.mt=mode/3;p.paletted=(n/18)&1;
         unsigned alpha=1+(n%31);
         for(unsigned i=0;i<64;i++){
             seed=seed*1664525u+1013904223u;
@@ -211,6 +233,11 @@ int main(void) {
         seed=seed*1664525u+1013904223u; uint32_t V=seed;
         if(n%7==0) U=(U&~(F-1u))+H;
         if(n%11==0) V=(V&~(F-1u))+H;
+        if(n%13==0) {
+            unsigned frac=1+(n%255);
+            U=((U-H)&~(F-1u))+(frac<<11)+H;
+            V=((V-H)&~(F-1u))+((256-frac)<<11)+H;
+        }
         uint32_t nearest=(alpha<<24)|(seed&0x003f3f3fu);
         assert(az_filtered(&p,U,V,nearest)==az_reference(&p,U,V,nearest));
     }
