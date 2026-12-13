@@ -57,7 +57,7 @@ rep("buildroot/package/bananads/bananads.mk",
     "BANANADS_POST_EXTRACT_HOOKS += BANANADS_MELONDS_EXTRACT",
     """BANANADS_POST_EXTRACT_HOOKS += BANANADS_MELONDS_EXTRACT
 define BANANADS_T3_REBASE_JIT
-	sed -i 's@// Apple aarch64 always uses dynamic allocation@// these platforms always use dynamic allocation@; s/!defined(APPLE_AARCH64)/!defined(__APPLE__)/g' $(@D)/bananads/patches/melonds/0085-ARMJIT-the-code-memory-on-2-MB-huge-pages-MELONDS_JI.patch
+	sed -i 's@// Apple aarch64 always uses dynamic allocation@// these platforms always use dynamic allocation@; s/!defined(APPLE_AARCH64)/!defined(__APPLE__)/g' $(@D)/bananads/patches/melonds/0085-ARMJIT-the-code-memory-on-2-MB-huge-pages-MELONDS_JI.patch $(@D)/bananads/patches/melonds/0090-ARMJIT-no-zeroing-and-filling-of-memory-a-DS-never-us.patch
 endef
 BANANADS_POST_EXTRACT_HOOKS += BANANADS_T3_REBASE_JIT""")
 pkg=root/"buildroot/package/bananads"
