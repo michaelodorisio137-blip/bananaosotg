@@ -186,6 +186,8 @@ inline std::string source(unsigned index,int width,int height) {
     fix("botA > 0)","botA > 0u)");
     fix("if ((polyalpha == 0)","if ((polyalpha == 0u)");
     // Keep native DS arithmetic signed where upstream uses signed coordinates.
+    fix("if (den == 0)","if (den == 0u)");
+    fix("(DispCnt & (1U<<6)) != 0","(DispCnt & (1U<<6)) != 0u");
     // Padded coarse groups in 240/480 tall rasters must never index beyond the fine tile grid.
     fix("int linearTile = fineTile.x + fineTile.y * TilesPerLine + coarseTile.x * CoarseTileCountX + coarseTile.y * TilesPerLine * CoarseTileCountY;","ivec2 azTile=fineTile+coarseTile*ivec2(CoarseTileCountX,CoarseTileCountY);\n    if(azTile.x>=TilesPerLine || azTile.y>=TileLines)return;\n    int linearTile=azTile.x+azTile.y*TilesPerLine;");
     return s;
