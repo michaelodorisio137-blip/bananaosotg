@@ -1,0 +1,145 @@
+name: AzeezOS melonDS preservation OTA
+on:
+  push:
+    branches: [azeezos-melonds-ota-recovery]
+    paths: ['.github/workflows/melonds-preservation-ota.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: azeezos-melonds-preservation-ota
+  cancel-in-progress: false
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BASE_RUN: '47724294708'
+      BASE_SHA: dc20bcc821c122a3d6b445ff7c77d16d25935718
+      DS_RUN: '49058364909'
+      DS_SHA: cffb8e5361022d2d49f900669f8cf6fcf5cf8117
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release and component provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$DS_SHA"
+          test "$(gh api "repos/$GH_REPO/branches/azeezos-2.0" --jq .commit.sha)" = "$DS_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$DS_SHA"
+          for spec in "$BASE_RUN:$BASE_SHA" "$DS_RUN:$DS_SHA" "49058364950:$DS_SHA" "49058364890:$DS_SHA"; do
+            gh api "repos/$GH_REPO/actions/runs/${spec%:*}" --jq '.conclusion + " " + .head_sha' | grep -Fx "success ${spec#*:}"
+          done
+          # Only the DS changes may affect the baseline emulator build.
+          git diff --name-only "$BASE_SHA" "$DS_SHA" | grep -vE '^(.github/workflows/dspro-development.yml|dspro/[^/]+|tools/azeezos-2-bananads-filter.py|tools/azeezos-2-ds-expanded.py)$' > /tmp/unexpected || true
+          test ! -s /tmp/unexpected
+          BASE_TAG="v3.0.0-dev.$BASE_RUN"
+          gh api "repos/$GH_REPO/releases/tags/$BASE_TAG" --jq '(.draft|tostring) + " " + .target_commitish' | grep -Fx "false $BASE_SHA"
+          mkdir -p base component original out
+          gh release download "$BASE_TAG" --dir base
+          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
+          gh run download "$DS_RUN" -n "AzeezOS-Component-Binaries-$DS_RUN" -D component
+          test "$(cat component/SOURCE-COMMIT)" = "$DS_SHA"
+          (cd component; sha256sum -c SHA256SUMS)
+          test -s component/usr/bin/bananads
+          readelf -h component/usr/bin/bananads | grep -q AArch64
+      - name: Preserve latest firmware and replace only the DS renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          BASE_VERSION="3.0.0-dev.$BASE_RUN"
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          sudo tar --numeric-owner -xf "base/banana-rgds-$BASE_VERSION.update.tar" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "$BASE_VERSION"
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
+          test "$(cat rootfs/etc/banana/version)" = "$BASE_VERSION"
+          test -f rootfs/usr/bin/bananads
+          test ! -L rootfs/usr/bin/bananads
+          # Check that the new executable does not introduce new dynamic dependencies.
+          needed() { readelf -d "$1" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | sort -u; }
+          needed rootfs/usr/bin/bananads > /tmp/old-needed
+          needed component/usr/bin/bananads > /tmp/new-needed
+          comm -13 /tmp/old-needed /tmp/new-needed > /tmp/extra-needed
+          test ! -s /tmp/extra-needed
+          # Keep the original filesystem ownership, permissions and all other contents.
+          sudo install -m "$(stat -c %a rootfs/usr/bin/bananads)" -o "$(stat -c %u rootfs/usr/bin/bananads)" -g "$(stat -c %g rootfs/usr/bin/bananads)" component/usr/bin/bananads rootfs/usr/bin/bananads
+          printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo mv "$dir/rootfs.squashfs" baseline-rootfs.squashfs
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          unsquashfs -cat "$dir/rootfs.squashfs" usr/bin/bananads | cmp - component/usr/bin/bananads
+          test "$(unsquashfs -cat "$dir/rootfs.squashfs" etc/banana/version)" = "$VERSION"
+          # Verify that no other file data or filesystem metadata changed.
+          sudo unsquashfs -d verify-rootfs "$dir/rootfs.squashfs"
+          sudo unsquashfs -d old-rootfs baseline-rootfs.squashfs
+          sudo python3 - <<'PY'
+          import hashlib, os, stat
+          from pathlib import Path
+          allowed = {'usr/bin/bananads', 'etc/banana/version'}
+          def manifest(root):
+              root=Path(root)
+              result={}
+              for p in root.rglob('*'):
+                  s=p.lstat()
+                  rel=str(p.relative_to(root))
+                  attrs=(s.st_mode,s.st_uid,s.st_gid)
+                  if stat.S_ISREG(s.st_mode):
+                      data=None if rel in allowed else hashlib.file_digest(p.open('rb'),'sha256').hexdigest()
+                  elif stat.S_ISLNK(s.st_mode):
+                      data=os.readlink(p)
+                  elif stat.S_ISCHR(s.st_mode) or stat.S_ISBLK(s.st_mode):
+                      data=s.st_rdev
+                  else:
+                      data=None
+                  result[rel]=(attrs,data)
+              return result
+          a=manifest('old-rootfs')
+          b=manifest('verify-rootfs')
+          assert a==b, [k for k in a.keys()|b.keys() if a.get(k)!=b.get(k)][:30]
+          print('PASS: only bananads and firmware version content changed')
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          sudo tar --numeric-owner -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "out/banana-rgds-$VERSION.update.tar"
+          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -le 268435456
+          cp base/desktop-runtime.part-* base/desktop-home.ext4.gz base/vboycolor-corresponding-source.tar.gz out/
+          (cd out; sha256sum *.update.tar desktop-runtime.part-* desktop-home.ext4.gz vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          printf 'Baseline: %s\nDS source: %s\nDS artifact run: %s\n' "$BASE_SHA" "$DS_SHA" "$DS_RUN" > out/MELONDS-PROVENANCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-melonDS-preservation-OTA
+          path: out/*
+          compression-level: 0
+          if-no-files-found: error
+      - name: Publish verified preservation OTA
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          TAG="v$VERSION"
+          test "$(gh api "repos/$GH_REPO/branches/azeezos-2.0" --jq .commit.sha)" = "$DS_SHA"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - melonDS renderer optimization" --notes "Preservation update based on published firmware $BASE_RUN. Replaces bananads with the verified ARM64 component from $DS_RUN; all other baseline file contents, ownership and permissions retained, except version metadata. Existing eMMC and SD update layout retained. Actual hardware FPS and boot behavior untested. Prior firmware releases retained." --prerelease --draft
+          fi
+          mkdir -p verify
+          gh release download "$TAG" --dir verify
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          cmp out/SHA256SUMS-rgds.txt verify/SHA256SUMS-rgds.txt
+          cmp out/MELONDS-PROVENANCE.txt verify/MELONDS-PROVENANCE.txt
+          cmp "out/banana-rgds-$VERSION.update.tar" "verify/banana-rgds-$VERSION.update.tar"
+          test "$(gh api "repos/$GH_REPO/branches/azeezos-2.0" --jq .commit.sha)" = "$DS_SHA"
+          gh release edit "$TAG" --draft=false --prerelease
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,url
