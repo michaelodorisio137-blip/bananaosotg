@@ -8,9 +8,10 @@
 #include <dlfcn.h>
 #include <chrono>
 #include <vector>
+#include "azeez-ds-gles-shaders.h"
 namespace azgpu {
 using U=uint32_t; using I=int32_t; using P=void*; using Z=std::ptrdiff_t;
-static inline int run() {
+static inline int run(bool shaderMatrix=false) {
     // Prefer Mesa's hardware surfaceless platform. Never count software GL as Mali.
     P egl=dlopen("libEGL.so.1",RTLD_NOW|RTLD_LOCAL);
     if(!egl) egl=dlopen("libEGL.so",RTLD_NOW|RTLD_LOCAL);
@@ -75,6 +76,35 @@ static inline int run() {
     if(!renderer||(!strstr(renderer,"Mali")&&!strstr(renderer,"mali")&&!strstr(renderer,"Panfrost"))){puts("FAIL: not a Mali/Panfrost hardware renderer");return 1;}
     I gm=0,gn=0; glGetIntegerv(0x821B,&gm);glGetIntegerv(0x821C,&gn);
     if(gm<3||(gm==3&&gn<1)){puts("FAIL: GLES 3.1 compute unavailable");return 1;}
+    if(shaderMatrix) {
+        // This checks the actual melonDS compute programs, not a simplified triangle substitute.
+        I blocks=0,bindings=0,invocations=0;
+        glGetIntegerv(0x90DB,&blocks); // GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS
+        glGetIntegerv(0x90DD,&bindings); // GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS
+        glGetIntegerv(0x90EB,&invocations); // GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS
+        printf("GPU resource limits: compute SSBOs=%d bindings=%d workgroup=%d\n",blocks,bindings,invocations);
+        unsigned passed=0;
+        for(int scale=1;scale<=2;++scale) for(unsigned i=0;i<33;++i) {
+            const auto code=azgles::source(i,320*scale,240*scale);
+            const char* ptr=code.c_str();
+            U shader=glCreateShader(0x91B9);glShaderSource(shader,1,&ptr,nullptr);glCompileShader(shader);
+            I status=0;char msg[8192]={};
+            glGetShaderiv(shader,0x8B81,&status);
+            if(!status) glGetShaderInfoLog(shader,sizeof msg,nullptr,msg);
+            else {
+                U program=glCreateProgram();glAttachShader(program,shader);glLinkProgram(program);
+                glGetProgramiv(program,0x8B82,&status);
+                if(!status)glGetProgramInfoLog(program,sizeof msg,nullptr,msg);
+                glDeleteProgram(program);
+            }
+            printf("%dx%d shader %02u: %s %s\n",320*scale,240*scale,i,status?"PASS":"FAIL",msg);
+            if(status)++passed;
+            glDeleteShader(shader);
+        }
+        eglMakeCurrent(d,nullptr,nullptr,nullptr);eglDestroyContext(d,ctx);eglTerminate(d);
+        printf("Mali native shader compile/link: %u/66. Not gameplay FPS.\n",passed);
+        return passed==66?0:1;
+    }
     // Ordered overlapping triangles, integer edge tests and depth comparison.
     // 2x2 texture sampling exercises hardware bilinear independently.
     const char* src=R"GLSL(#version 310 es

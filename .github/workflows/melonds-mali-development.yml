@@ -1,0 +1,88 @@
+name: AzeezOS melonDS Mali GLES development
+on:
+  push:
+    branches: [azeezos-melonds-gpu]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shader-port:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: melonDS-emu/melonDS
+          ref: 906e9ebb27da8c6a715cd7abab4abfe8a8d29427
+          path: upstream-melonds
+          persist-credentials: false
+      - name: Compile expanded GLES shader source generator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y glslang-tools
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Itools -Iupstream-melonds/src tools/azeez-ds-gles-dump.cpp -o /tmp/dump-shaders
+          /tmp/dump-shaders shader-output
+          test "$(find shader-output -name '*.comp' | wc -l)" = 66
+      - name: Validate 66 real melonDS compute variants against GLES 3.1
+        shell: bash
+        run: |
+          set -uo pipefail
+          failed=0
+          for f in shader-output/*.comp; do
+            if glslangValidator -S comp "$f" > "$f.log" 2>&1; then
+              echo "PASS $f"
+            else
+              echo "FAIL $f"
+              cat "$f.log"
+              failed=$((failed+1))
+            fi
+          done
+          echo "$failed of 66 failed" | tee shader-output/RESULT
+          test "$failed" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: melonDS-expanded-GLES-shaders
+          path: shader-output/
+  arm64-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - name: Build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev
+      - name: Integrate and validate existing renderer
+        run: bash tools/azeezos-2-integrate-build.sh
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-v2-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            otg-dl-
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.buildroot-ccache
+          key: rgds-ccache-v2-${{ github.sha }}
+          restore-keys: rgds-ccache-v2-
+      - name: Compile native ARM64 hardware shader probe
+        run: bash tools/azeezos-2-build-components.sh ds
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-melonDS-Mali-candidate
+          path: component-output/
+          if-no-files-found: error

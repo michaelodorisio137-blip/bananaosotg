@@ -1451,13 +1451,14 @@ print("WFC: bounded DNS forwarding, UDP checksums, packet guards and nonblocking
 import shutil, subprocess, tempfile
 probe=Path(__file__).with_name("azeez-ds-gpu-probe.h")
 shutil.copyfile(probe,root/"bananads/src/azeez-ds-gpu-probe.h")
+shutil.copyfile(probe.with_name("azeez-ds-gles-shaders.h"),root/"bananads/src/azeez-ds-gles-shaders.h")
 rep("bananads/src/main.cpp",'#include "frontend.h"','#include "frontend.h"\n#include "azeez-ds-gpu-probe.h"')
-rep("bananads/src/main.cpp","int main(int argc, char** argv) {","int main(int argc, char** argv) {\n    if(argc==2 && !strcmp(argv[1],\"--azeez-gpu-test\")) return azgpu::run();")
+rep("bananads/src/main.cpp","int main(int argc, char** argv) {","int main(int argc, char** argv) {\n    if(argc==2 && !strcmp(argv[1],\"--azeez-gpu-test\")) return azgpu::run();\n    if(argc==2 && !strcmp(argv[1],\"--azeez-gpu-shaders\")) return azgpu::run(true);")
 # Host compile catches C++ API/type mistakes even before the cross build.
 with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp)/"probe.cpp"
     p.write_text('#include "azeez-ds-gpu-probe.h"\nint main(){return azgpu::run();}\n')
-    subprocess.run(["c++","-std=c++17","-Wall","-Wextra","-Werror","-I",str(probe.parent),str(p),"-ldl","-o",str(Path(tmp)/"probe")],check=True)
+    subprocess.run(["c++","-std=c++17","-Wall","-Wextra","-Werror","-I",str(probe.parent),"-I",str(root/"melonds/src"),str(p),"-ldl","-o",str(Path(tmp)/"probe")],check=True)
 print("PASS: isolated DS GLES compute probe host compilation")
 
 
