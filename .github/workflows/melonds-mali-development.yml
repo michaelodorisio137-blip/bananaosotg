@@ -24,8 +24,8 @@ jobs:
           sudo apt-get install -y glslang-tools
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Itools -Iupstream-melonds/src tools/azeez-ds-gles-dump.cpp -o /tmp/dump-shaders
           /tmp/dump-shaders shader-output
-          test "$(find shader-output -name '*.comp' | wc -l)" = 66
-      - name: Validate 66 real melonDS compute variants against GLES 3.1
+          test "$(find shader-output -name '*.comp' | wc -l)" = 82
+      - name: Validate 82 real melonDS compute and native resolve variants against GLES 3.1
         shell: bash
         run: |
           set -uo pipefail
@@ -39,7 +39,7 @@ jobs:
               failed=$((failed+1))
             fi
           done
-          echo "$failed of 66 failed" | tee shader-output/RESULT
+          echo "$failed of 82 failed" | tee shader-output/RESULT
           test "$failed" = 0
       - uses: actions/upload-artifact@v4
         if: always()
@@ -79,7 +79,7 @@ jobs:
           path: ~/.buildroot-ccache
           key: rgds-ccache-v2-${{ github.sha }}
           restore-keys: rgds-ccache-v2-
-      - name: Compile native ARM64 hardware shader probe
+      - name: Compile native ARM64 live hybrid renderer
         run: bash tools/azeezos-2-build-components.sh ds
       - uses: actions/upload-artifact@v4
         with:

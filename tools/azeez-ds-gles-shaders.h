@@ -192,4 +192,17 @@ inline std::string source(unsigned index,int width,int height) {
     fix("int linearTile = fineTile.x + fineTile.y * TilesPerLine + coarseTile.x * CoarseTileCountX + coarseTile.y * TilesPerLine * CoarseTileCountY;","ivec2 azTile=fineTile+coarseTile*ivec2(CoarseTileCountX,CoarseTileCountY);\n    if(azTile.x>=TilesPerLine || azTile.y>=TileLines)return;\n    int linearTile=azTile.x+azTile.y*TilesPerLine;");
     return s;
 }
+
+inline std::string native_source(unsigned index,int width,int height) {
+    if(index<25||index>=33)throw std::runtime_error("native resolve variant");
+    auto s=source(index,width,height);
+    replace_once(s,"layout (binding = 0, rgba8) writeonly uniform image2D FinalFB;",
+                 "layout(std430,binding=0) writeonly buffer AzNativeOutput { uint NativePixels[]; };");
+    const std::string dest=width==640
+        ? "int outIndex=int(gl_GlobalInvocationID.y)*ScreenWidth+srcX/2+(srcX&1)*(ScreenWidth/2);"
+        : "int outIndex=resultOffset;";
+    replace_once(s,"imageStore(FinalFB, ivec2(gl_GlobalInvocationID.xy), result);",
+                 dest+"\n    NativePixels[outIndex]=color.x & 0x1f3f3f3fu;");
+    return s;
+}
 }

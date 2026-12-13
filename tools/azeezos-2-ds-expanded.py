@@ -1461,6 +1461,87 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["c++","-std=c++17","-Wall","-Wextra","-Werror","-I",str(probe.parent),"-I",str(root/"melonds/src"),str(p),"-ldl","-o",str(Path(tmp)/"probe")],check=True)
 print("PASS: isolated DS GLES compute probe host compilation")
 
+# Live GPU hybrid: use real guest polygons and the validated compute raster
+# shaders. The default remains CPU until target-hardware parity is verified.
+for name in ("azeez-ds-gpu-live.h",):
+    shutil.copyfile(probe.with_name(name),root/"bananads/src"/name)
+rep("bananads/src/gengis_renderer.h",'#include "GPU3D.h"','#include "GPU3D.h"\n#include "azeez-ds-gpu-live.h"')
+rep("bananads/src/gengis_renderer.h","    bool Wide3D=false;",'''    inline static int AzMaliMode=0; // 0 CPU, 1 compare, 2 first eight frames compare then GPU
+    bool Wide3D=false;
+    bool AzGpuReady=false,AzGpuCompare=false;
+    unsigned AzGpuFrames=0,AzGpuFallback=0;
+    std::atomic<bool> AzGpuMismatch{false};
+    std::unique_ptr<azlive::Renderer> AzGpu;
+    std::vector<uint32_t> AzGpuPixels;
+    void TryAzGpu();''')
+# AzMaliMode is a private member; provide a narrow public configuration setter.
+rep("bananads/src/gengis_renderer.h","    int Scale() const { return Scale_; }",'''    static void SetAzMaliMode(int mode) { AzMaliMode=mode; }
+    int Scale() const { return Scale_; }''')
+rep("bananads/src/emu.cpp","        GengisRenderer3D::Help = (int)cfg_.num(\"render.gengis_help\", 1);",'''        const std::string azMali=cfg_.str("render.azeez_mali","off");
+        GengisRenderer3D::SetAzMaliMode(azMali=="verify"?1:azMali=="on"?2:0);
+        GengisRenderer3D::Help = (int)cfg_.num("render.gengis_help", 1);''')
+rep("bananads/src/gengis_renderer.cpp","        gx_begin_frame(&Frame);",'''        gx_begin_frame(&Frame);
+        TryAzGpu();''')
+rep("bananads/src/gengis_renderer.cpp","    if (BinReuse[b / Sub] && Reuse != 2) {",'''    if (AzGpuReady) {
+        uint32_t* dest=Out+b*un;
+        const uint32_t* gpu=AzGpuPixels.data()+b*un;
+        if(AzGpuCompare) {
+            RenderBin(b,dest);
+            if(memcmp(dest,gpu,un*sizeof(uint32_t))) {
+                if(!AzGpuMismatch.exchange(true))
+                    Platform::Log(Platform::LogLevel::Warn,"[az-mali] pixel mismatch, CPU retained; GPU disabled\\n");
+            } else memcpy(dest,gpu,un*sizeof(uint32_t));
+        } else memcpy(dest,gpu,un*sizeof(uint32_t));
+    } else if (BinReuse[b / Sub] && Reuse != 2) {''')
+# Keep the reference raster's bin cache out of an experimental GPU session:
+# no CPU reuse of GPU-produced pixels, or stale keys after a fallback.
+rep("bananads/src/gengis_renderer.cpp","void GengisRenderer3D::RenderFrame() {",r'''void GengisRenderer3D::TryAzGpu() {
+    AzGpuReady=false;AzGpuCompare=false;
+    if(!AzMaliMode || !Wide3D || Verify || Reuse==2)return;
+    for(auto& reuse:BinReuse)reuse=false;
+    if(AzGpuMismatch.load())return;
+    if(!AzGpu)AzGpu=std::make_unique<azlive::Renderer>();
+    if(AzGpu->disabled())return;
+    azlive::Meta meta;
+    meta.DispCnt=Frame.d3;meta.AlphaRef=GPU3D.RenderAlphaRef;
+    const auto clear=GPU3D.RenderClearAttr1;
+    meta.ClearColor=gx_expand555(clear&0x7fff)|((clear>>16)&31u)<<24;
+    meta.ClearDepth=((GPU3D.RenderClearAttr2&0x7fff)*0x200)+0x1ff;
+    meta.ClearAttr=clear&0x3f008000;
+    meta.FogOffset=GPU3D.RenderFogOffset;
+    meta.FogShift=GPU3D.RenderFogShift;
+    meta.FogColor=gx_expand555(GPU3D.RenderFogColor&0x7fff)|((GPU3D.RenderFogColor>>16)&31u)<<24;
+    for(unsigned i=0;i<32;i++)meta.ToonTable[4*i]=gx_expand555(GPU3D.RenderToonTable[i]);
+    for(unsigned i=0;i<34;i++)meta.ToonTable[4*i+1]=GPU3D.RenderFogDensityTable[i];
+    for(unsigned i=0;i<8;i++)meta.ToonTable[4*i+2]=gx_expand555(GPU3D.RenderEdgeTable[i]);
+    try {
+        const auto start=std::chrono::steady_clock::now();
+        AzGpuReady=AzGpu->render(GPU3D.RenderPolygonRAM.data(),GPU3D.RenderNumPolygons,meta,Scale_,AzGpuPixels)
+                   && AzGpuPixels.size()==OutWords();
+        if(AzGpuReady) {
+            AzGpuCompare=AzMaliMode==1 || AzGpuFrames<8;
+            ++AzGpuFrames;
+            if(AzGpuFrames<=8||AzGpuFrames%300==0) {
+                const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+                Platform::Log(Platform::LogLevel::Info,"[az-mali] live frame %u, %u polygons, %.3f ms, %s (fallbacks %u)\\n",
+                    AzGpuFrames,GPU3D.RenderNumPolygons,ms,AzGpuCompare?"compare":"GPU",AzGpuFallback);
+            }
+        } else if(++AzGpuFallback==1||AzGpuFallback%300==0)
+            Platform::Log(Platform::LogLevel::Info,"[az-mali] CPU fallback %u\\n",AzGpuFallback);
+    } catch(...) {
+        AzGpuReady=false;AzGpuMismatch.store(true);
+        Platform::Log(Platform::LogLevel::Warn,"[az-mali] exception, CPU fallback\\n");
+    }
+}
+
+void GengisRenderer3D::RenderFrame() {''')
+# A settings reload or savestate reset requires new parity trials.
+rep("bananads/src/gengis_renderer.cpp","    Presented=nullptr;\n    Textures.clear();",'''    Presented=nullptr;
+    AzGpuFrames=0;AzGpuReady=false;AzGpuCompare=false;
+    Textures.clear();''')
+print("Integrated opt-in live Mali hybrid at Gengis conversion boundary; reference compare and CPU fallback")
+
+
 
 # Regression: legitimate content, including green/pink, always wins.
 # Reconstruction can only use the independently sampled base BG.
