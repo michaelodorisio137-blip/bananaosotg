@@ -83,7 +83,54 @@ static inline int run(bool shaderMatrix=false) {
         glGetIntegerv(0x90DD,&bindings); // GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS
         glGetIntegerv(0x90EB,&invocations); // GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS
         printf("GPU resource limits: compute SSBOs=%d bindings=%d workgroup=%d\n",blocks,bindings,invocations);
-        unsigned passed=0;
+        G(void,glTexStorage2D,U,I,U,I,I)
+        G(void,glBindImageTexture,U,U,I,unsigned char,I,U,U)
+        G(void,glGenFramebuffers,I,U*)
+        G(void,glBindFramebuffer,U,U)
+        G(void,glFramebufferTexture2D,U,U,U,U,I)
+        G(U,glCheckFramebufferStatus,U)
+        G(void,glReadPixels,I,I,I,I,U,U,P)
+        G(void,glDeleteFramebuffers,I,const U*)
+        // Execute the upstream unmodified final resolve kernel using
+        // deterministic DS-format 6-bit RGB / 5-bit alpha data.
+        // Readback is deliberately confined to the diagnostic.
+        auto checkResolve=[&](U program,int w,int h) {
+            const size_t n=size_t(w)*h;
+            std::vector<U> input(n*6,0);
+            for(size_t j=0;j<n;++j)
+                input[j]=U(j&63u)|(U((j>>3)&63u)<<8)|(U((j>>7)&63u)<<16)|(U((j>>11)&31u)<<24);
+            U buffer=0,tex=0,fbo=0;
+            glGenBuffers(1,&buffer);glBindBuffer(0x90D2,buffer);
+            glBufferData(0x90D2,Z(input.size()*sizeof(U)),input.data(),0x88E4);
+            glBindBufferBase(0x90D2,5,buffer);
+            glGenTextures(1,&tex);glBindTexture(0x0DE1,tex);
+            glTexStorage2D(0x0DE1,1,0x8058,w,h);
+            glBindImageTexture(0,tex,0,0,0,0x88B9,0x8058);
+            glUseProgram(program);
+            auto start=std::chrono::steady_clock::now();
+            glDispatchCompute(U(w/32),U(h),1);
+            glMemoryBarrier(0x20|0x400);glFinish();
+            const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+            glGenFramebuffers(1,&fbo);glBindFramebuffer(0x8D40,fbo);
+            glFramebufferTexture2D(0x8D40,0x8CE0,0x0DE1,tex,0);
+            bool good=glCheckFramebufferStatus(0x8D40)==0x8CD5;
+            std::vector<unsigned char> pixels(n*4);
+            if(good)glReadPixels(0,0,w,h,0x1908,0x1401,pixels.data());
+            size_t bad=0;
+            if(good)for(size_t j=0;j<n;++j)for(unsigned c=0;c<4;++c) {
+                const unsigned max=c==3?31:63;
+                const unsigned val=(input[j]>>(c*8))&max;
+                const int expected=int((val*255+max/2)/max);
+                if(abs(int(pixels[j*4+c])-expected)>1)++bad;
+            }
+            good=good&&!bad&&!glGetError();
+            printf("%dx%d actual melonDS final resolve: %s, %.3f ms, %zu mismatched channels\n",w,h,good?"PASS":"FAIL",ms,bad);
+            glBindFramebuffer(0x8D40,0);glDeleteFramebuffers(1,&fbo);
+            glBindImageTexture(0,0,0,0,0,0x88B9,0x8058);
+            glDeleteTextures(1,&tex);glDeleteBuffers(1,&buffer);
+            return good;
+        };
+        unsigned passed=0,resolved=0;
         for(int scale=1;scale<=2;++scale) for(unsigned i=0;i<33;++i) {
             const auto code=azgles::source(i,320*scale,240*scale);
             const char* ptr=code.c_str();
@@ -95,6 +142,7 @@ static inline int run(bool shaderMatrix=false) {
                 U program=glCreateProgram();glAttachShader(program,shader);glLinkProgram(program);
                 glGetProgramiv(program,0x8B82,&status);
                 if(!status)glGetProgramInfoLog(program,sizeof msg,nullptr,msg);
+                else if(i==25 && checkResolve(program,320*scale,240*scale))++resolved;
                 glDeleteProgram(program);
             }
             printf("%dx%d shader %02u: %s %s\n",320*scale,240*scale,i,status?"PASS":"FAIL",msg);
@@ -103,7 +151,8 @@ static inline int run(bool shaderMatrix=false) {
         }
         eglMakeCurrent(d,nullptr,nullptr,nullptr);eglDestroyContext(d,ctx);eglTerminate(d);
         printf("Mali native shader compile/link: %u/66. Not gameplay FPS.\n",passed);
-        return passed==66?0:1;
+        printf("Actual GPU final resolve: %u/2. Diagnostic only.\n",resolved);
+        return passed==66&&resolved==2?0:1;
     }
     // Ordered overlapping triangles, integer edge tests and depth comparison.
     // 2x2 texture sampling exercises hardware bilinear independently.
