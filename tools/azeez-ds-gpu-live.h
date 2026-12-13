@@ -3,7 +3,7 @@
  * Span structures and SetupAttrs/SetupYSpan adapted from melonDS
  * Copyright 2016-2026 melonDS team, pinned commit 906e9ebb27da8c6a715cd7abab4abfe8a8d29427.
  * Uses the original compute raster, depth blend and resolve shaders.
- * Textured, bitmap-clear, malformed and over-budget scenes fall back to Gengis.
+ * Textured polygons use the decoded Gengis atlas; unsupported bitmap-clear, malformed and over-budget scenes fall back.
  */
 #pragma once
 #include "GPU3D.h"
@@ -18,17 +18,26 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <vector>
+#include <functional>
+#include <unordered_map>
 namespace azlive {
 using namespace melonDS;
 using U=uint32_t;using I=int32_t;using P=void*;using Z=std::ptrdiff_t;
 struct alignas(16) Meta {
-    U NumPolygons=0,NumVariants=4; I AlphaRef=0; U DispCnt=0;
+    U NumPolygons=0,NumVariants=8; I AlphaRef=0; U DispCnt=0;
     U ToonTable[4*34]={};
     U ClearColor=0,ClearDepth=0,ClearAttr=0;
     U FogOffset=0,FogShift=0,FogColor=0;
     float ClearBitmapOffset[2]={};
 };
 static_assert(sizeof(Meta)==592);
+struct TextureView {
+    const void* texels=nullptr;
+    const U* palette=nullptr;
+    unsigned width=0,height=0;
+    bool paletted=false;
+};
+using TextureLookup=std::function<TextureView(U,U)>;
 class Renderer {
     struct SpanSetupY
     {
@@ -299,7 +308,13 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
     P lib=nullptr,display=nullptr,context=nullptr;
     bool initialized=false,dead=false;
     I W=0,H=0;
-    enum Buf { POLY,XS,YS,INDICES,COL,DEP,ATTR,RESULT,BIN,WORK,OUTPUT,META,BUFS };
+    I storageBlocks=0;
+    bool pending=false;
+    const char* reason="none";
+    double submitMs=0,readMs=0;
+    unsigned textured=0;
+    bool reject(const char* why){reason=why;return false;}
+    enum Buf { POLY,XS,YS,INDICES,COL,DEP,ATTR,RESULT,BIN,WORK,OUTPUT,META,ATLAS,BUFS };
     U buffers[BUFS]={},programs[33]={},tex[2]={};
     size_t capacity[BUFS]={};
 #define AZFN(n,r,...) r (*n)(__VA_ARGS__)=nullptr;
@@ -338,6 +353,7 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
     AZFN(glBindBufferBase,void,U,U,U)
     AZFN(glDispatchCompute,void,U,U,U)
     AZFN(glMemoryBarrier,void,U)
+    AZFN(glFlush,void)
     AZFN(glMapBufferRange,P,U,Z,Z,U)
     AZFN(glUnmapBuffer,unsigned char,U)
     AZFN(glGenTextures,void,I,U*)
@@ -350,7 +366,7 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
     static constexpr U SSBO=0x90D2,UBO=0x8A11;
     bool fail(const char* why) {
         if(!dead)std::fprintf(stderr,"[az-mali] disabled: %s\n",why);
-        dead=true;return false;
+        dead=true;return reject(why);
     }
     bool load() {
         if(dead)return false;
@@ -384,7 +400,7 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
         AZG(glGetProgramiv) AZG(glGetProgramInfoLog) AZG(glDeleteProgram) AZG(glUseProgram)
         AZG(glUniform1ui) AZG(glGenBuffers) AZG(glDeleteBuffers) AZG(glBindBuffer)
         AZG(glBufferData) AZG(glBufferSubData) AZG(glBindBufferBase) AZG(glDispatchCompute)
-        AZG(glMemoryBarrier) AZG(glMapBufferRange) AZG(glUnmapBuffer)
+        AZG(glMemoryBarrier) AZG(glFlush) AZG(glMapBufferRange) AZG(glUnmapBuffer)
         AZG(glGenTextures) AZG(glDeleteTextures) AZG(glActiveTexture) AZG(glBindTexture)
         AZG(glTexStorage2D) AZG(glTexParameteri)
 #undef AZG
@@ -413,6 +429,7 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
         glGetIntegerv(0x90DB,&blocks);glGetIntegerv(0x90DD,&bindings);glGetIntegerv(0x90EB,&threads);
         if(major<3||(major==3&&minor<1)||blocks<7||bindings<8||threads<64)
             return fail("GLES compute resource limits");
+        storageBlocks=blocks;
         glGenBuffers(BUFS,buffers);glGenTextures(2,tex);
         for(unsigned i=0;i<2;i++){
             glActiveTexture(0x84C0+i);glBindTexture(0x0DE1,tex[i]);
@@ -444,9 +461,10 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
         if(data)glBufferSubData(target,0,Z(bytes),data);
     }
     void bind(Buf b,U index){glBindBufferBase(b==META?UBO:SSBO,index,buffers[b]);}
-    bool dispatch(unsigned i,U x,U y=1,U z=1,int variant=-1) {
+    bool dispatch(unsigned i,U x,U y=1,U z=1,int variant=-1,unsigned filter=0) {
         const U p=program(i);if(!p)return false;
         glUseProgram(p);if(variant>=0)glUniform1ui(0,U(variant));
+        if(i>=11&&i<=18)glUniform1ui(4,filter);
         glDispatchCompute(x,y,z);glMemoryBarrier(0x2000);
         return glGetError()==0||fail("compute dispatch");
     }
@@ -456,23 +474,27 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
         std::vector<SetupIndices> indices;
         std::vector<U> bin;
         std::vector<std::array<U,2>> work;
-        std::array<U,4> counts{};
+        std::array<U,8> counts{};
+        std::vector<U> atlas;
+        std::unordered_map<uint64_t,U> atlasOffsets;
         unsigned total=0;
         bool wbuffer=false;
     };
-    bool prepare(Prepared& q,Polygon*const* list,unsigned count,const Meta& meta,int scale) {
-        if(!count||count>2048||(meta.DispCnt&(1u<<14)))return false;
+    bool prepare(Prepared& q,Polygon*const* list,unsigned count,const Meta& meta,int scale,const TextureLookup& lookup) {
+        if(!count)return reject("empty scene");
+        if(count>2048)return reject("polygon limit");
+        if(meta.DispCnt&(1u<<14))return reject("bitmap clear");
         const int tw=W/8,th=H/8,tileCount=tw*th;
         const unsigned maxWork=unsigned(tileCount)*16;
         const unsigned workLimit=std::min(32768u,maxWork);
         std::vector<std::vector<uint16_t>> tiles(tileCount);
-        std::array<std::vector<std::array<U,2>>,4> groups;
+        std::array<std::vector<std::array<U,2>>,8> groups;
         q.wbuffer=list[0]&&list[0]->WBuffer;
         q.polys.resize(count);
         for(unsigned id=0;id<count;id++){
             auto* p=list[id];
             if(!p||p->Degenerate||p->Type!=0||p->NumVertices<3||p->NumVertices>10||
-               p->WBuffer!=q.wbuffer||((meta.DispCnt&1u)&&((p->TexParam>>26)&7u)))return false;
+               p->WBuffer!=q.wbuffer)return reject("unsupported polygon geometry");
             const unsigned n=p->NumVertices;
             int pos[10][2]={};int left=W,right=0,top=H,bottom=0;
             for(unsigned k=0;k<n;k++){
@@ -488,7 +510,36 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
             if(q.indices.size()+unsigned(bottom-top)>65504)return false;
             auto& rp=q.polys[id];rp={};rp.FirstXSpan=q.indices.size();rp.YTop=top;rp.YBot=bottom;
             rp.XMin=W;rp.XMax=0;rp.Attr=p->Attr;
-            rp.Variant=p->IsShadowMask?3:((p->Attr&0x30u)==0x20u?((meta.DispCnt&2u)?2:1):0);
+            const bool useTex=!p->IsShadowMask&&(meta.DispCnt&1u)&&((p->TexParam>>26)&7u);
+            const unsigned mode=(p->Attr>>4)&3u;
+            rp.Variant=p->IsShadowMask?3:mode==2?((meta.DispCnt&2u)?2:1):0;
+            if(useTex){
+                if(!lookup)return reject("texture lookup unavailable");
+                rp.Variant=mode==2?((meta.DispCnt&2u)?7:6):mode==1?4:5;
+                ++textured;
+                const uint64_t key=uint64_t(p->TexParam)|(uint64_t(p->TexPalette)<<32);
+                auto it=q.atlasOffsets.find(key);
+                if(it==q.atlasOffsets.end()){
+                    const auto tx=lookup(p->TexParam,p->TexPalette);
+                    const unsigned width=tx.width,height=tx.height;
+                    if(!tx.texels||!width||!height||width>1024||height>1024||
+                       (width&(width-1))||(height&(height-1))||
+                       (tx.paletted&&!tx.palette))return reject("invalid decoded texture");
+                    const size_t n=size_t(width)*height;
+                    if(q.atlas.size()+3+n>2u*1024*1024)return reject("texture atlas budget");
+                    const U offset=U(q.atlas.size());
+                    q.atlas.push_back(width);q.atlas.push_back(height);q.atlas.push_back(p->TexParam);
+                    if(tx.paletted){
+                        auto* idx=static_cast<const uint8_t*>(tx.texels);
+                        for(size_t j=0;j<n;j++)q.atlas.push_back(tx.palette[idx[j]]);
+                    }else{
+                        auto* colors=static_cast<const U*>(tx.texels);
+                        q.atlas.insert(q.atlas.end(),colors,colors+n);
+                    }
+                    it=q.atlasOffsets.emplace(key,offset).first;
+                }
+                rp.TextureLayer=float(it->second);
+            }
             std::vector<uint16_t> rows[2];
             for(int side=0;side<2;side++){
                 rows[side].assign(bottom-top,0xffff);
@@ -545,7 +596,7 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
         if(workIndex!=q.total)return false;
         q.work.resize(maxWork+q.total);
         U sorted=0;
-        for(unsigned v=0;v<4;v++){
+        for(unsigned v=0;v<8;v++){
             q.bin[256*4+v]=sorted;q.counts[v]=groups[v].size();
             std::copy(groups[v].begin(),groups[v].end(),q.work.begin()+maxWork+sorted);
             sorted+=q.counts[v];
@@ -565,15 +616,23 @@ public:
         if(display&&eglTerminate)eglTerminate(display);
         if(lib)dlclose(lib);
     }
-    bool render(Polygon*const* list,unsigned count,Meta meta,int scale,std::vector<U>& result) {
+    const char* fallbackReason()const{return reason;}
+    double submissionMs()const{return submitMs;}
+    double readbackMs()const{return readMs;}
+    unsigned texturedPolygons()const{return textured;}
+    bool submit(Polygon*const* list,unsigned count,Meta meta,int scale,const TextureLookup& lookup={},unsigned filter=0) {
+        if(pending)return fail("unconsumed GPU frame");
+        const auto start=std::chrono::steady_clock::now();
+        reason="geometry or work budget";textured=0;submitMs=0;readMs=0;
         if(dead||(scale!=1&&scale!=2))return false;
         if(W&&W!=320*scale)return fail("unexpected resolution change");
         W=320*scale;H=240*scale;
         Prepared q;
-        if(!prepare(q,list,count,meta,scale))return false;
+        if(!prepare(q,list,count,meta,scale,lookup))return false;
         if(!load()||!current())return fail("make current");
         Release release{*this};
         if(!initGL())return false;
+        if(textured&&storageBlocks<8)return reject("insufficient texture SSBO bindings");
         meta.NumPolygons=count;
         const size_t pixels=size_t(W)*H;
         upload(POLY,q.polys.size()*sizeof(RenderPolygon),q.polys.data());
@@ -586,27 +645,48 @@ public:
         upload(COL,tileBytes);upload(DEP,tileBytes);upload(ATTR,tileBytes);
         upload(RESULT,pixels*6*sizeof(U));upload(OUTPUT,pixels*sizeof(U));
         upload(META,sizeof(meta),&meta);
+        if(textured)upload(ATLAS,q.atlas.size()*sizeof(U),q.atlas.data());
         if(glGetError())return fail("buffer allocation");
         bind(POLY,0);bind(XS,1);bind(YS,2);bind(INDICES,3);
         bind(RESULT,5);bind(BIN,6);bind(WORK,7);bind(META,0);
         const unsigned wb=q.wbuffer?1:0;
         if(!dispatch(wb,U(q.indices.size()/32)))return false;
         bind(COL,2);bind(DEP,3);bind(ATTR,4);
-        for(unsigned v=0;v<4;v++){
-            const unsigned shader[]={5,7,9,19};
-            if(q.counts[v]&&!dispatch(shader[v]+wb,1,1,q.counts[v],int(v)))return false;
+        for(unsigned v=0;v<8;v++){
+            const unsigned shader[]={5,7,9,19,11,13,15,17};
+            if(v==4&&textured)bind(ATLAS,5);
+            if(q.counts[v]&&!dispatch(shader[v]+wb,1,1,q.counts[v],int(v),filter))return false;
         }
+        if(textured)bind(RESULT,5);
         if(!dispatch(3+wb,W/8,H/8))return false;
         bind(OUTPUT,0);
         const unsigned effects=((meta.DispCnt&(1u<<4))?4:0)|((meta.DispCnt&(1u<<7))?2:0)|((meta.DispCnt&(1u<<5))?1:0);
         if(!dispatch(25+effects,W/32,H))return false;
         glMemoryBarrier(0x200);
+        glFlush();
+        if(glGetError())return fail("GPU submit");
+        pending=true;reason="none";
+        submitMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        return true;
+    }
+    // Consume the same frame at the first dependent bin, not during conversion.
+    bool finish(std::vector<U>& result) {
+        if(!pending)return false;
+        pending=false;
+        const auto start=std::chrono::steady_clock::now();
+        if(!current())return fail("readback context");
+        Release release{*this};
+        const size_t pixels=size_t(W)*H;
         glBindBuffer(SSBO,buffers[OUTPUT]);
         auto* mapped=static_cast<const U*>(glMapBufferRange(SSBO,0,Z(pixels*sizeof(U)),1));
         if(!mapped)return fail("GPU native readback");
         result.resize(pixels);std::memcpy(result.data(),mapped,pixels*sizeof(U));
         if(!glUnmapBuffer(SSBO)||glGetError())return fail("GPU readback error");
+        readMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         return true;
+    }
+    bool render(Polygon*const* list,unsigned count,Meta meta,int scale,std::vector<U>& result,const TextureLookup& lookup={},unsigned filter=0) {
+        return submit(list,count,meta,scale,lookup,filter)&&finish(result);
     }
 };
 }

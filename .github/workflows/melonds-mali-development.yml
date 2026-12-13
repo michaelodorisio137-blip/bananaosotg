@@ -103,8 +103,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      BASE_RUN: '49096166607'
-      BASE_SHA: bb2c2da6507c3239066585f6696d32f881e9f8ea
+      BASE_RUN: '49104519369'
+      BASE_SHA: ed1b0e0d5f3de7faeea2ce9948e71a33e61b5e62
       DS_BASE: cffb8e5361022d2d49f900669f8cf6fcf5cf8117
       DS_RUN: ${{ github.run_id }}
       DS_SHA: ${{ github.sha }}
@@ -231,7 +231,7 @@ jobs:
           TAG="v$VERSION"
           test "$(gh api "repos/$GH_REPO/branches/t3melondsgpu" --jq .commit.sha)" = "$DS_SHA"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - t3melondsgpu" --notes "t3melondsgpu: upstream melonDS December 10, 2026 revision, merged with the standalone expanded viewport and Mali backend. ARM64 compile, shader validation and synthetic Mesa execution passed; no RG DS performance or boot verification. CPU default preserved. Use the DS Quick settings > 3D Renderer to switch CPU / GPU (Mali) live. GPU compares the first eight eligible frames, then accelerates supported untextured scenes; verify remains available for diagnostics. Unsupported or failed comparisons fall back to Gengis. Textured rendering not yet offloaded. Prior releases retained." --prerelease --draft
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - t3melondsgpu" --notes "t3melondsgpu: upstream melonDS December 10, 2026 revision, merged with the standalone expanded viewport and Mali backend. ARM64 compile, shader validation and synthetic Mesa execution passed; no RG DS performance or boot verification. CPU default preserved. Use the DS Quick settings > 3D Renderer to switch CPU / GPU (Mali) live. GPU compares the first eight eligible frames, then accelerates supported textured and untextured scenes; verify remains available for diagnostics. Unsupported or failed comparisons fall back to Gengis. Decoded native and paletted textures use GPU atlas sampling with nearest, bilinear or three-point filtering. CPU cache reuse on fallback is retained, pixel mismatch retries use a cooldown, and submit/readback are separated. Device parity and speed remain unverified. Prior releases retained." --prerelease --draft
           fi
           mkdir -p verify
           gh release download "$TAG" --dir verify

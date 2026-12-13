@@ -190,6 +190,52 @@ inline std::string source(unsigned index,int width,int height) {
     fix("(DispCnt & (1U<<6)) != 0","(DispCnt & (1U<<6)) != 0u");
     // Padded coarse groups in 240/480 tall rasters must never index beyond the fine tile grid.
     fix("int linearTile = fineTile.x + fineTile.y * TilesPerLine + coarseTile.x * CoarseTileCountX + coarseTile.y * TilesPerLine * CoarseTileCountY;","ivec2 azTile=fineTile+coarseTile*ivec2(CoarseTileCountX,CoarseTileCountY);\n    if(azTile.x>=TilesPerLine || azTile.y>=TileLines)return;\n    int linearTile=azTile.x+azTile.y*TilesPerLine;");
+    // Texture atlas holds Gengis's decoded native RGB6/A5 texels.
+    // The descriptor uses TextureLayer as an exact integer word offset.
+    if(index>=11 && index<=18) {
+        replace_once(s,"layout (binding = 0) uniform usampler2DArray CurrentTexture;",R"AZ(
+layout(std430,binding=5) readonly buffer AzTextureAtlas { uint AzTexels[]; };
+layout(location=4) uniform uint AzFilter;
+int azWrap(int x,int size,uint mode) {
+    if((mode&1u)==0u)return clamp(x,0,size-1);
+    if((mode&2u)!=0u && (x&size)!=0)x=~x;
+    return x&(size-1);
+}
+uvec4 azSample(uint base,int x,int y) {
+    int w=int(AzTexels[base]),h=int(AzTexels[base+1u]);
+    uint p=AzTexels[base+2u];
+    int sx=azWrap(x,w,((p>>16u)&1u)|((p>>17u)&2u));
+    int sy=azWrap(y,h,((p>>17u)&1u)|((p>>18u)&2u));
+    uint c=AzTexels[base+3u+uint(sx+sy*w)];
+    return uvec4(c&63u,(c>>8u)&63u,(c>>16u)&63u,(c>>24u)&31u);
+}
+uvec4 azFiltered(uint base,int u,int v) {
+    uvec4 nearest=azSample(base,u>>4,v>>4);
+    if(AzFilter==0u||nearest.a==0u)return nearest;
+    int x=(u-8)>>4,y=(v-8)>>4;
+    uint fx=uint((u-8)&15),fy=uint((v-8)&15);
+    uvec4 c0=azSample(base,x,y),c1=azSample(base,x+1,y);
+    uvec4 c2=azSample(base,x,y+1),c3=azSample(base,x+1,y+1);
+    uvec4 weights;
+    uint den;
+    if(AzFilter==3u) {
+        den=16u;
+        if(fx+fy<=16u)weights=uvec4(16u-fx-fy,fx,fy,0u);
+        else weights=uvec4(0u,16u-fy,16u-fx,fx+fy-16u);
+    } else {
+        den=256u;
+        weights=uvec4((16u-fx)*(16u-fy),fx*(16u-fy),(16u-fx)*fy,fx*fy);
+    }
+    if((weights.x!=0u&&c0.a!=nearest.a)||(weights.y!=0u&&c1.a!=nearest.a)||
+       (weights.z!=0u&&c2.a!=nearest.a)||(weights.w!=0u&&c3.a!=nearest.a))return nearest;
+    return uvec4((c0.rgb*weights.x+c1.rgb*weights.y+c2.rgb*weights.z+c3.rgb*weights.w+uvec3(den/2u))/den,nearest.a);
+}
+)AZ");
+        const auto start=s.find("            vec2 uvf =");
+        const auto end=s.find("#ifdef Decal",start);
+        if(start==std::string::npos||end==std::string::npos)throw std::runtime_error("texture sampling anchor");
+        s.replace(start,end-start,"            uvec4 texcolor=azFiltered(uint(polygon.TextureLayer),u,v);\n\n");
+    }
     return s;
 }
 

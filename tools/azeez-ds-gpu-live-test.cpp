@@ -31,8 +31,28 @@ int main(){
         }
         std::cout<<w<<"x"<<h<<" actual compute polygon/depth/native resolve: "<<bad<<" mismatches\n";
         if(bad)return 3;
-        meta.DispCnt=1;a.TexParam=1u<<26;if(gpu.render(list,2,meta,scale,out))return 4;
+        meta.DispCnt=1;a.TexParam=1u<<26;
+        if(gpu.render(list,2,meta,scale,out))return 4;
+        // Real textured raster pipeline: test packed native and paletted input,
+        // all three filtering paths, and deferred submit/finish at both scales.
+        std::array<uint32_t,64> tex{};tex.fill(0x1f3f3f3f);
+        std::array<uint8_t,64> idx{};std::array<uint32_t,256> pal{};pal[0]=0x1f3f3f3f;
+        for(unsigned filter:{0u,1u,3u})for(bool paletted:{false,true}){
+            azlive::TextureLookup lookup=[&](uint32_t,uint32_t){
+                return azlive::TextureView{paletted?static_cast<const void*>(idx.data()):static_cast<const void*>(tex.data()),pal.data(),8,8,paletted};
+            };
+            if(!gpu.submit(list,2,meta,scale,lookup,filter))return 6;
+            if(!gpu.finish(out))return 7;
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                uint32_t expected=0;
+                if(x>=32*scale&&x<144*scale&&y>=24*scale&&y<112*scale)expected=0x1f00003f;
+                if(x>=80*scale&&x<192*scale&&y>=56*scale&&y<144*scale)expected=0x1f003f00;
+                size_t ix=size_t(y)*w+(scale==2?x/2+(x&1)*(w/2):x);
+                if(out[ix]!=expected){std::cerr<<"texture mismatch "<<x<<","<<y<<" "<<std::hex<<out[ix]<<" != "<<expected<<"\n";return 8;}
+            }
+        }
+        std::cout<<"PASS: textured native/paletted inputs, filter modes and deferred readback\n";
         meta.DispCnt=1u<<14;a.TexParam=0;if(gpu.render(list,2,meta,scale,out))return 5;
-        std::cout<<"PASS: unsupported textures and bitmap clear use CPU fallback\n";
+        std::cout<<"PASS: missing texture lookup and bitmap clear use CPU fallback\n";
     }
 }
