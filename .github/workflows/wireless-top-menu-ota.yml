@@ -1,0 +1,140 @@
+name: AzeezOS wireless top display menu OTA
+on:
+  push:
+    branches: [azeezos-wireless-top-menu]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  menu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-native-menu-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Build existing menu with direct Vulkan launcher routes
+        run: |
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/native-vulkan-menu.py BananaLinux
+          python3 tools/wireless-display/menu.py BananaLinux
+          for f in settings.cpp main.cpp; do
+            g++ -std=c++17 -fsyntax-only -IBananaLinux/ui/src -IBananaLinux/ui -IBananaLinux/ui/rnds $(pkg-config --cflags freetype2 libdrm zlib) BananaLinux/ui/src/$f
+          done
+          sh -n tools/wireless-display/cast-top.sh
+          make -C BananaLinux banana-ui-rgds
+          mkdir -p menu-output/usr/bin
+          install -m755 BananaLinux/output/rgds/target/usr/bin/banana-ui menu-output/usr/bin/
+          readelf -h menu-output/usr/bin/banana-ui | grep -q AArch64
+          strings menu-output/usr/bin/banana-ui | grep -F 'mGBA Vulkan (bitmap test)' > /dev/null
+          strings menu-output/usr/bin/banana-ui | grep -F '3D graphics API' > /dev/null
+          strings menu-output/usr/bin/banana-ui | grep -F 'Start casting' > /dev/null
+          strings menu-output/usr/bin/banana-ui | grep -F 'Wireless display' > /dev/null
+          git rev-parse HEAD > menu-output/SOURCE-COMMIT
+          (cd menu-output; sha256sum usr/bin/banana-ui SOURCE-COMMIT > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-wireless-top-menu
+          path: menu-output/
+          if-no-files-found: error
+  preservation-ota:
+    needs: menu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_RUN: '49204502795'
+      BASE_SHA: 3dbd44bb3c3442ad3e4c42d9c10cda10c0bbf7b0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published rollback baseline and new binaries
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-wireless-top-menu" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RUN" --jq '.conclusion + " " + .head_sha' | grep -Fx "success $BASE_SHA"
+          BASE_TAG="v3.0.0-dev.$BASE_RUN"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$BASE_TAG" --jq '(.draft|tostring) + " " + .target_commitish' | grep -Fx "false $BASE_SHA"
+          mkdir -p base component original out overlay
+          gh release download "$BASE_TAG" -D base
+          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
+          gh run download "$GITHUB_RUN_ID" -n AzeezOS-wireless-top-menu -D component/menu
+          (cd component/menu; sha256sum -c SHA256SUMS)
+          test "$(cat component/menu/SOURCE-COMMIT)" = "$GITHUB_SHA"
+          mkdir -p overlay/usr/bin overlay/usr/libexec/banana
+          cp component/menu/usr/bin/banana-ui overlay/usr/bin/
+          install -m755 tools/wireless-display/cast-top.sh overlay/usr/libexec/banana/cast-top
+      - name: Preserve firmware, install wireless top menu overlay and verify runtime dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y squashfs-tools
+          BASE_VERSION="3.0.0-dev.$BASE_RUN"
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          sudo tar --numeric-owner -xf "base/banana-rgds-$BASE_VERSION.update.tar" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "$BASE_VERSION"
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
+          sudo python3 tools/wireless-display/menu-overlay.py rootfs overlay
+          printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo mv "$dir/rootfs.squashfs" baseline-rootfs.squashfs
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          sudo unsquashfs -d verified-rootfs "$dir/rootfs.squashfs"
+          sudo unsquashfs -d old-rootfs baseline-rootfs.squashfs
+          sudo python3 tools/wireless-display/menu-overlay.py --verify old-rootfs verified-rootfs overlay
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          sudo tar --numeric-owner -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "out/banana-rgds-$VERSION.update.tar"
+          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -le 268435456
+          cp base/desktop-runtime.part-* base/desktop-home.ext4.gz base/vboycolor-corresponding-source.tar.gz out/
+          (cd out; sha256sum *.update.tar desktop-runtime.part-* desktop-home.ext4.gz vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          printf 'Baseline: %s\nIntegration: %s\nPhysical top panel capture validation required\n' "$BASE_SHA" "$GITHUB_SHA" > out/WIRELESS-TOP-PROVENANCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Wireless-Top-Menu-OTA
+          path: out/*
+          compression-level: 0
+      - name: Publish checksum-verified combined OTA
+        run: |
+          set -euo pipefail
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          TAG="v$VERSION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-wireless-top-menu" --jq .commit.sha)" = "$GITHUB_SHA"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - top screen wireless display menu" --notes "Settings > Network > Wireless display: receiver IPv4, resolution, encoder, rotation, start/stop and status. Physical top connector only. UDP receiver required; not Miracast. DS/GBA Vulkan and existing firmware preserved. Physical capture and encoding verification required." --prerelease --draft
+          fi
+          mkdir -p verify
+          gh release download "$TAG" -D verify
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          for f in out/*; do cmp "$f" "verify/$(basename "$f")"; done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-wireless-top-menu" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh release edit "$TAG" --draft=false --prerelease
