@@ -36,6 +36,7 @@ make -C "$src/mupen64plus-core/projects/unix" -j4 "${common[@]}" OSD=0 USE_GLES=
 for item in console audio input rsp; do
     make -C "$src/$item/projects/unix" -j4 "${common[@]}"
 done
+python3 tools/n64-standalone/renderer-probe.py "$src/video"
 cmake -S "$src/video" -B "$src/video/build-azeez" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="${prefix}g++" \
@@ -57,6 +58,7 @@ for f in "$out/bin/"* "$out/lib/"*.so*; do readelf -h "$f" | grep -q AArch64; do
 for f in mupen64plus-audio-sdl.so mupen64plus-input-sdl.so mupen64plus-rsp-cxd4.so mupen64plus-video-parallel.so; do test -f "$out/lib/$f"; done
 nm -D "$out/lib/mupen64plus-video-parallel.so" | grep -F 'ProcessRDPList' > /dev/null
 nm -D "$out/lib/libmupen64plus.so.2.0.0" | grep -F 'CoreDoCommand' > /dev/null
+strings "$out/lib/mupen64plus-video-parallel.so" | grep -F "AZN64 VI" >/dev/null
 cp tools/n64-standalone/RENDERING.md "$out/"
 git rev-parse HEAD > "$out/SOURCE-COMMIT"
 printf 'Native Vulkan component build only. Pixel-perfect scene expansion, SDL KMSDRM Vulkan surface and on-device performance not validated.\n' > "$out/STATUS.txt"
