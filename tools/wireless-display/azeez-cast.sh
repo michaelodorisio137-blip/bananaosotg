@@ -29,13 +29,15 @@ run() {
     libx264) set -- -c:v "$enc" -preset ultrafast -tune zerolatency -threads 2 -g 30 -b:v 3M "$@" ;;
     *) return 2 ;;
   esac
-  "$FF" -nostdin -hide_banner -loglevel warning -f kmsgrab -device "$card" -crtc_id "$crtc" -framerate 30 -i - \
+  set -- "$FF" -nostdin -hide_banner -loglevel warning -f kmsgrab -device "$card" -crtc_id "$crtc" -framerate 30 -i - \
     -an -vf "hwdownload,format=$fmt$turn,scale=$width:$height:force_original_aspect_ratio=decrease:flags=neighbor,pad=$width:$height:(ow-iw)/2:(oh-ih)/2,format=nv12" "$@"
+  if [ "$probe" = 1 ]; then timeout 12 "$@"; else exec nice -n 5 "$@"; fi
 }
 selected=
-for fmt in bgr0 rgb0 bgra rgba rgb565le; do
-  case "$mode" in hardware) candidates=h264_v4l2m2m ;; software) candidates=libx264 ;; auto) candidates='h264_v4l2m2m libx264' ;; esac
-  for enc in $candidates; do
+probe=1
+case "$mode" in hardware) candidates=h264_v4l2m2m ;; software) candidates=libx264 ;; auto) candidates='h264_v4l2m2m libx264' ;; esac
+for enc in $candidates; do
+  for fmt in bgr0 rgb0 bgra rgba rgb565le; do
     if run "$enc" -frames:v 15 -f null -; then selected=$enc; break 2; fi
   done
 done
@@ -44,4 +46,5 @@ echo "Capture/encode test passed: $selected / $fmt / $width x $height @30" >&2
 [ "$action" = stream ] || exit 0
 echo "Receiver: VLC udp://@:5000 on $host (trusted LAN only; unencrypted video)" >&2
 # Lower scheduling priority; no changes to display, game process, or boot configuration.
+probe=0
 run "$selected" -f mpegts -muxdelay 0 -muxpreload 0 "udp://$host:5000?pkt_size=1316"
