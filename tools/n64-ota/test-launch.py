@@ -43,6 +43,7 @@ with tempfile.TemporaryDirectory() as d:
               "mupen64plus-video-GLideN64.so", "packed game.v64", str(game), "states/n64-standalone", "saves/n64-standalone"):
         assert s in log, s
     assert '"content_size": [303, 199]' in log
+    assert log.count("AZN64 OpenGL profile: title_attract_single_player 8,20,311,219") == 2
     assert '"status": "invalid_header"' in log
     settings = root / "data/banana/n64-standalone"
     for subdir in ("xdg-data", "xdg-cache", "xdg-config"):

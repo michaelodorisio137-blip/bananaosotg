@@ -109,6 +109,13 @@ def execute(mode, rom, data, package, log):
         except (OSError, ValueError):
             geometry = {"status": "invalid_header"}
         print("AZN64 ROM geometry: " + json.dumps(geometry), file=log, flush=True)
+        env.pop("AZEEZ_N64_PROFILE_RECT", None)
+        selected = geometry.get("opengl_area")
+        if api == "opengl" and selected:
+            env["AZEEZ_N64_PROFILE_RECT"] = ",".join(
+                str(n) for n in geometry["areas"][selected]["rect"])
+            print("AZN64 OpenGL profile: " + selected + " " +
+                  env["AZEEZ_N64_PROFILE_RECT"], file=log, flush=True)
         child = subprocess.Popen([*args, str(rom.resolve())], cwd=settings, env=env, stdout=log, stderr=log)
         original = {}
         def forward(sig, frame):

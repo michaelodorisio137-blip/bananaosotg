@@ -15,6 +15,7 @@ PROFILES = {
             "title_attract_single_player": (8, 20, 311, 219),
             "two_player_frame": (8, 12, 311, 229),
         },
+        "opengl_area": "title_attract_single_player",
         "evidence": "External renderer trace; two_player_frame is the combined frame, not each view.",
         "sources": [
             "https://github.com/elliotttate/wave-race-64-recomp#rom",
@@ -25,6 +26,7 @@ PROFILES = {
         "name": "Super Mario 64 (USA)",
         "framebuffer": (320, 240),
         "areas": {"main_gameplay_scissor": (0, 8, 320, 232)},
+        "opengl_area": "main_gameplay_scissor",
         "evidence": "Source-derived gameplay scissor; not an on-device capture or a claim about every scene.",
         "sources": [
             "https://github.com/mroach/rom64/releases",
@@ -55,7 +57,8 @@ def reference(header):
         return result
     width, height = profile["framebuffer"]
     result.update(status="reference_match", name=profile["name"], framebuffer=(width, height),
-                  evidence=profile["evidence"], sources=profile["sources"], areas={})
+                  evidence=profile["evidence"], sources=profile["sources"],
+                  opengl_area=profile["opengl_area"], areas={})
     for mode, (x0, y0, x1, y1) in profile["areas"].items():
         result["areas"][mode] = dict(rect=(x0, y0, x1, y1),
                                     content_size=(x1-x0, y1-y0),

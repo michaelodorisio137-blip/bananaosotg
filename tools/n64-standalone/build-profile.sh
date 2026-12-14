@@ -1,0 +1,43 @@
+#!/bin/bash
+set -euo pipefail
+repo="$PWD"
+glide_commit=a04081ad6a966a9413bea63a55f502e0dc98bb18
+git init -q GLideN64
+git -C GLideN64 fetch --depth=1 https://github.com/gonetz/GLideN64.git "$glide_commit"
+git -C GLideN64 checkout -q --detach FETCH_HEAD
+test "$(git -C GLideN64 rev-parse HEAD)" = "$glide_commit"
+git -C GLideN64 submodule update --init --recursive
+python3 tools/n64-standalone/gl-edge-pass.py GLideN64
+python3 tools/n64-standalone/gl-rgds.py GLideN64
+python3 tools/n64-standalone/gl-profile-pass.py GLideN64
+git -C GLideN64 diff --check
+for f in FrameBuffer.cpp GraphicsDrawer.cpp DepthBufferRender/ClipPolygon.cpp; do
+    g++ -std=c++17 -fsyntax-only -IGLideN64/src -IGLideN64/src/inc -IGLideN64/src/Graphics \
+        -D__UNIX__ -DMUPENPLUSAPI "GLideN64/src/$f"
+done
+make -C BananaLinux sdl2-rgds libpng-rgds zlib-rgds libdrm-rgds
+host="$repo/BananaLinux/output/rgds/host"
+cc=$(find "$host/bin" -maxdepth 1 -name 'aarch64*-gcc' ! -name '*-gcc-*' -print -quit)
+test -n "$cc"
+prefix=$(printf '%s' "$cc" | sed 's/gcc$//')
+sysroot=$("$cc" -print-sysroot)
+export PATH="$host/bin:$PATH"
+export PKG_CONFIG_SYSROOT_DIR="$sysroot"
+export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
+mkdir -p native
+git -C GLideN64 diff -- src > native/gliden64-azeezos.patch
+tar --exclude=.git -czf native/gliden64-corresponding-source.tar.gz GLideN64
+cmake -S GLideN64/src -B GLideN64/build-azeez -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+    -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="${prefix}g++" \
+    -DCMAKE_FIND_ROOT_PATH="$sysroot" -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
+    -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
+    -DCMAKE_C_FLAGS="-mcpu=cortex-a55" -DCMAKE_CXX_FLAGS="-mcpu=cortex-a55" \
+    -DEGL=ON -DMESA=ON -DMUPENPLUSAPI=ON -DMUPENPLUSAPI_GLIDENUI=OFF \
+    -DNO_OSD=ON -DNOHQ=ON -DUSE_IPO=OFF
+cmake --build GLideN64/build-azeez --parallel 4
+install -m755 GLideN64/build-azeez/plugin/Release/mupen64plus-video-GLideN64.so native/
+p=native/mupen64plus-video-GLideN64.so
+readelf -h "$p" | grep 'Machine:.*AArch64'
+nm -D "$p" | grep -F ProcessDList >/dev/null
+strings "$p" | grep -Fx AZEEZ_N64_PROFILE_RECT >/dev/null
