@@ -14,7 +14,7 @@ callbacks=s[a:b]
 assert 'cast_top_start' in callbacks and 'spawn(' in callbacks
 s=s[:a]+s[b:]
 # Dispatch directly before Item::ACTION confirmation logic.
-anchor='Item& it = items[sel];'
+anchor='Settings::Result Settings::change(int dir)\n\t{\n\t\tItem& it = items[sel];'
 change(anchor,anchor+'\n        if(dir>0) {\n'+callbacks+'\n        }')
 # Single tap activates these rows even when not already selected.
 a='if (i != sel) { sel = i; armed = -1; return MOVED; }'
@@ -55,5 +55,9 @@ change(a,a+'''
                 if(mir!=oldMir || udp!=oldUdp) { oldMir=mir; oldUdp=udp; message.clear(); changed0=true; }
             }
         }''')
+a='int Settings::pageWake(double t) const\n\t{'
+change(a,a+'''
+        if(page==LIST && !inGroups && sel>=0 && sel<(int)items.size() && items[sel].section=="Wireless display") return 400;
+''')
 p.write_text(s)
 print("PASS: single activation, live status and full wireless action feedback")
