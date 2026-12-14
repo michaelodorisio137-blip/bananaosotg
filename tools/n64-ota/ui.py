@@ -19,6 +19,8 @@ replace('settings.cpp', 'const char* O = "Other systems";', '''const char* O = "
             items.back().def = "opengl480";
             add("Nintendo 64", "gamepad", "Quit game", "Hold F and press START to return to the library.", "", "n64_native_quit", { "F + START" }, { "" }, Item::INFO);
         }''')
+replace('settings.cpp', '{ "ra_picture", "Picture & sound" },', '{ "n64_native", "Nintendo 64", "n64_native_graphics" },\n                { "ra_picture", "Picture & sound" },')
+replace('settings.cpp', '{ "Other systems", { "Buttons", "Picture & sound",', '{ "Other systems", { "Nintendo 64", "Buttons", "Picture & sound",')
 replace('settings_defaults.cpp', 'const char* const ON_OFF[]', '''const char* const N64_NATIVE_GRAPHICS[] = { "opengl480", "vulkan240", "vulkan480", "legacy", nullptr };
         const char* const ON_OFF[]''')
 replace('settings_defaults.cpp', '{ "core.gba",', '''{ "n64_native_graphics", "opengl480", ENUM, N64_NATIVE_GRAPHICS, 0, 0 },
