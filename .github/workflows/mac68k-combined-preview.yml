@@ -1,0 +1,36 @@
+name: AzeezOS Mac 68k and N64 combined test OTA
+on:
+  push:
+    branches: [azeezos-mac68k]
+    paths: ['tools/mac68k/pack-combined.sh', '.github/workflows/mac68k-combined-preview.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the verified Mac component
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16815173013" --jq .workflow_run.head_sha)" = 80a04f8eb42510a29bf05796b387a9ef14a8af47
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16815173013/zip" > mac-component.zip
+          echo 'ad2b7453341b28e00f787d7c4d060360f32fffd655dcb0ac3aea5235f50382ba  mac-component.zip' | sha256sum -c -
+          mkdir mac-component
+          unzip -q mac-component.zip -d mac-component
+          (cd mac-component; sha256sum -c SHA256SUMS)
+      - name: Smoke test against the RG DS root and package the combined preview
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user
+          bash tools/mac68k/pack-combined.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Mac68k-N64-RGDS-Preview
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
