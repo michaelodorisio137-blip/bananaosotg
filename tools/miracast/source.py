@@ -58,6 +58,7 @@ class Wpa:
                 # WFD subelement 0: type=1/3 is sink; bit 4 is available.
                 valid=len(b)>=9 and b[:3]==b'\x00\x00\x06' and (b[4]&3) in (1,3) and (b[4]&0x10)
             except ValueError:valid=False
+            print('Peer: '+address+' '+repr(name)+' WFD='+repr(raw)+' available='+str(valid),flush=True)
             if valid:results.append((address,name))
             mac=self.cmd('P2P_PEER NEXT-'+address).splitlines()
         return results
@@ -65,16 +66,18 @@ def p2p_iface():
     for name in ('p2p-dev-wlan0','wlan0'):
         if (CTRL/name).exists():
             w=Wpa(name)
-            if w.cmd('P2P_PEER FIRST')!='UNKNOWN COMMAND':return name,w
+            if w.cmd('P2P_PEER FIRST')!='UNKNOWN COMMAND':
+                print('P2P control interface: '+name,flush=True);return name,w
             w.close()
     raise RuntimeError('Wi-Fi Direct control unavailable; enable Wi-Fi')
 def discover(w):
+    status('Enabling Wi-Fi Direct and WFD...')
     w.ok('SET wifi_display 1')
     w.ok('WFD_SUBELEM_SET 0 000600101c440032')
-    w.ok('P2P_FIND 12')
+    w.ok('P2P_FIND 20')
     status('Scanning for available Miracast TVs...')
     try:
-        until=time.monotonic()+13
+        until=time.monotonic()+21
         while time.monotonic()<until:
             checkstop();time.sleep(.5)
         peers=w.peers()
@@ -90,6 +93,7 @@ def group(w,address):
         while time.monotonic()<until:
             checkstop()
             e=events.event()
+            if e:print('P2P event: '+e[:240],flush=True)
             if 'P2P-GROUP-STARTED ' in e:
                 m=re.search(r'P2P-GROUP-STARTED ([\w.-]+) (GO|client)\b',e)
                 if m:return m.groups()
@@ -294,21 +298,23 @@ def main(action):
     if action=='status':print((D/'status').read_text() if (D/'status').exists() else 'Stopped');return
     lock=(D/'lock').open('w')
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    except BlockingIOError:return
+    except BlockingIOError:
+        print('Miracast operation already active',flush=True);return
     (D/'stop').unlink(missing_ok=True)
     w=None;iface=None;dhcp=None
     if Path('/run/banana/azeez-cast-top/active').exists():
         status('Stop UDP casting before starting Miracast');return
     try:
+        status('Checking Wi-Fi Direct interface...')
         _,w=p2p_iface()
         peers=discover(w)
         if action=='scan':
-            status('Found: '+', '.join(n for _,n in peers) if peers else 'No available Miracast receivers');return
+            status('Found '+str(len(peers))+': '+', '.join(n for _,n in peers) if peers else 'No Miracast receivers found. Check TV Screen Share and Wi-Fi Direct.');return
         if action!='connect':raise RuntimeError('Invalid action')
         targets=[(a,n) for a,n in peers if TARGET.lower() in n.lower()]
-        if len(targets)!=1:raise RuntimeError('LG NANO75UPA not found or ambiguous; open TV Screen Share')
+        if len(targets)!=1:raise RuntimeError('LG NANO75UPA not found or ambiguous; detected '+str(len(peers))+' available receiver(s). See miracast.log.')
         a,n=targets[0];status('Pairing with '+n+'; accept on TV')
-        iface,role=group(w,a);addr,dhcp=configure(iface,role)
+        iface,role=group(w,a);status('Wi-Fi Direct group formed ('+role+'); configuring IP');addr,dhcp=configure(iface,role)
         status('Wi-Fi Direct connected; waiting for TV RTSP')
         with socket.socket() as server:
             server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
