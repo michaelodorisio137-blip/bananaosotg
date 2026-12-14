@@ -1,0 +1,57 @@
+name: Publish verified RG DS N64 test update
+on:
+  push:
+    branches: [azeezos-n64-test-feed]
+    paths: ['.github/workflows/n64-test-feed.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: rgds-n64-test-feed
+  cancel-in-progress: false
+jobs:
+  test-feed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARTIFACT: '16809533791'
+      TAG: v3.0.0-dev.49391146898
+      SOURCE: 6276083c86034eaf755bb309c2d38d958b62ca22
+      OLD: v3.0.0-dev.49380086072
+      FILE: banana-rgds-3.0.0-dev.49391146898.update.tar
+      SHA: 3695081b82232dfbb696e16a1df89ec1c01a909d7833e848ee45f45710fdd240
+    steps:
+      - name: Verify, stage and publish the test OTA as a development prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          check_head() { test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-n64-test-feed" --jq .commit.sha)" = "$GITHUB_SHA"; }
+          check_feed() {
+            local head
+            head=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq '[.[] | select((.draft|not) and any(.assets[]; .name | startswith("banana-rgds-") and endswith(".update.tar")))] | first | .tag_name')
+            test "$head" = "$OLD" || test "$head" = "$TAG"
+          }
+          check_head
+          check_feed
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT" --jq '.workflow_run.head_sha' | grep -Fx "$SOURCE"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > n64.zip
+          echo '21fb7383211e27605b6af56a370e43ec0c459ef2798ee1778bf6435911e0d9d0  n64.zip' | sha256sum -c -
+          mkdir ota original verify
+          unzip -j n64.zip "$FILE" SHA256SUMS-rgds.txt -d ota
+          (cd ota; printf '%s  %s\n' "$SHA" "$FILE" | sha256sum -c -; sha256sum -c SHA256SUMS-rgds.txt)
+          tar -xf "ota/$FILE" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          (cd "$(dirname "${roots[0]}")"; test "$(cat board)" = rgds; test "$(cat VERSION)" = "${TAG#v}"; sha256sum -c sha256sums)
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" ota/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --title "AzeezOS 3 — N64 OpenGL test OTA (RG DS)" --notes "Optional RG DS development test. Adds OpenGL ES 240p (exact 2x output) beside 480p and tests an expanded viewport for Wave Race 64 (USA v1.1). Includes Vulkan startup defenses. Passed build and package checks; RG DS gameplay, borders, performance and Vulkan startup not verified. This is not a stable release." --prerelease --draft --latest=false
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .target_commitish | grep -Fx "$SOURCE"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D verify
+          (cd verify; printf '%s  %s\n' "$SHA" "$FILE" | sha256sum -c -; sha256sum -c SHA256SUMS-rgds.txt)
+          cmp ota/SHA256SUMS-rgds.txt verify/SHA256SUMS-rgds.txt
+          check_head
+          check_feed
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq '[.[] | select((.draft|not) and any(.assets[]; .name | startswith("banana-rgds-") and endswith(".update.tar")))] | first | .tag_name' | grep -Fx "$TAG"
