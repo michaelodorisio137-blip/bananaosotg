@@ -154,3 +154,43 @@ replace('vk_rescaling = ConfigGetParamInt(configVideoParallel, KEY_UPSCALING);',
 replace('window_widescreen = ConfigGetParamBool(configVideoParallel, KEY_WIDESCREEN);','window_widescreen = false;')
 p.write_text(s)
 print("PASS: live ROM and VI probe attached to native Vulkan RDP; GPU fallback rejected")
+
+# Granite can request one temporary surface during GPU selection, then a
+# separate real surface for the swapchain. A failed attempt must not submit
+# a frame or let callbacks access an uninitialized device.
+p=root/"parallel_imp.cpp"
+s=p.read_text()
+replace('void vk_destroy()\n{\n\tif (wsi)\n\t\twsi->end_frame();',
+        'void vk_destroy()\n{')
+replace('if (!screen_set_mode(window_fullscreen))\n\t\treturn false;',
+        'if (!screen_set_mode(window_fullscreen)) { screen_close(); return false; }')
+replace('if (!::Vulkan::Context::init_loader(nullptr))\n\t\treturn false;',
+        'if (!::Vulkan::Context::init_loader(nullptr)) { screen_close(); return false; }')
+replace('\twsi->begin_frame();\n\treturn true;',
+        '\tif (!wsi->begin_frame()) { vk_destroy(); return false; }\n\treturn true;')
+p.write_text(s)
+gfx=root/"gfx_m64p.cpp"
+src=gfx.read_text()
+def one(a,b):
+    global src
+    assert src.count(a)==1,(a,src.count(a))
+    src=src.replace(a,b,1)
+one('        vk_destroy();\n    }\n}', '        vk_destroy();\n        vk_initialized = false;\n    }\n}')
+for name in ('ShowCFB','UpdateScreen'):
+    a='EXPORT void CALL '+name+'(void)\n{\n    vk_rasterize();'
+    one(a,a.replace('    vk_rasterize();','    if (vk_initialized) vk_rasterize();'))
+one('    if (dest)\n    {\n        vk_read_screen', '    if (dest && vk_initialized)\n    {\n        vk_read_screen')
+one('    vk_resize();','    if (vk_initialized) vk_resize();')
+one('EXPORT void CALL ProcessRDPList(void)\n{', 'EXPORT void CALL ProcessRDPList(void)\n{\n    if (!vk_initialized) return;')
+
+gfx.write_text(src)
+wsi=root/"vulkan/wsi.cpp"
+src=wsi.read_text()
+one('VkSurfaceKHR tmp_surface = platform->create_surface(new_context->get_instance(), VK_NULL_HANDLE);',
+    'VkSurfaceKHR tmp_surface = platform->create_surface(new_context->get_instance(), VK_NULL_HANDLE);\n\tif (!tmp_surface) { LOGE("No Vulkan presentation surface.\\n"); return false; }')
+wsi.write_text(src)
+platform=root/"wsi_platform.cpp"
+src=platform.read_text()
+one('void MupenWSIPlatform::destroy_surface(VkInstance instance, VkSurfaceKHR surface)\n{\n}',
+    'void MupenWSIPlatform::destroy_surface(VkInstance instance, VkSurfaceKHR surface)\n{\n    Vulkan::WSIPlatform::destroy_surface(instance, surface);\n}')
+platform.write_text(src)
