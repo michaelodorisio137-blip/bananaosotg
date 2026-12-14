@@ -1,0 +1,97 @@
+name: AzeezOS native DS GBA Vulkan and USB display components
+on:
+  push:
+    branches: [azeezos-native-vulkan-usb]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ds, gba]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.mode == 'ds'
+        with:
+          repository: melonDS-emu/melonDS
+          ref: 068ef39083b4983819ee4ee25c748ff4be59f049
+          path: upstream-melonds
+          persist-credentials: false
+      - name: Host dependencies
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-native-${{ matrix.mode }}-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-native-${{ matrix.mode }}-
+            rgds-dl-vk-
+            rgds-dl-v2-
+      - name: Compile and validate native Vulkan component
+        run: bash tools/native-vulkan/build.sh ${{ matrix.mode }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: dl
+          key: rgds-dl-native-${{ matrix.mode }}-${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-${{ matrix.mode }}-native-Vulkan-ARM64
+          path: component-output/
+          if-no-files-found: error
+  usb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - name: Host dependencies and UDL sink compile
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev kmod
+          cc -Wall -Wextra -Werror -I/usr/include/libdrm tools/usb-display/udl-sink.c -ldrm -o /tmp/udl-sink
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-udl-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-udl-
+            rgds-dl-v2-
+      - name: Build kernel module and USB display sink
+        run: bash tools/usb-display/build.sh
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: dl
+          key: rgds-dl-udl-${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-USB-UDL-ARM64
+          path: usb-display-output/
+          if-no-files-found: error
