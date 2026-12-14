@@ -26,7 +26,7 @@ replace('void vk_rasterize()\n{','''void vk_rasterize()
     if(prev.mode!=g.mode||prev.w!=g.w||prev.h!=g.h||prev.stride!=g.stride||prev.pal!=g.pal) {
         std::fprintf(stderr,"AZN64 VI mode=%u native=%ux%u stride=%u region=%s canvas=%ux%u integer=%u margins=%u,%u expanded=%s\\n",
           unsigned(g.mode),g.w,g.h,g.stride,g.pal?"PAL":"NTSC",c.w,c.h,c.scale,c.left,c.top,
-          azn64::needs_expansion(c)?"REQUIRED_NOT_IMPLEMENTED":c.valid?"not_required":"unverified");
+          azn64::needs_expansion(c)?"EXPANSION_REQUIRED":c.valid?"not_required":"unverified");
         prev=g;
     }''')
 replace('uintptr_t aligned_rdram = reinterpret_cast<uintptr_t>(gfx.RDRAM);','''const auto &gpu=wsi->get_device().get_gpu_properties();
@@ -101,7 +101,7 @@ static Vulkan::ImageHandle azrender_expanded(Vulkan::Device &device,const RDP::S
         return image;
     }
     return {};
-}'''.replace('active\\n','active\\\\n'))
+}''')
 replace('Vulkan::ImageHandle image = processor->scanout(opts);','''Vulkan::ImageHandle image = processor->scanout(opts);
     azexpanded=false;
     if(auto expanded=azrender_expanded(device,opts))image=std::move(expanded);''')
