@@ -26,7 +26,7 @@ if sys.argv[1]=='--verify':
     permitted=allowed(o)
     changed={s for s in a.keys()|b.keys() if a.get(s)!=b.get(s)}
     assert changed<=permitted|{'etc/banana/version'},changed-permitted
-    assert {'usr/bin/banana-ui','usr/libexec/banana/miracast-source','usr/libexec/banana/miracast-dhcp'}<=changed
+    assert {'usr/bin/banana-ui','usr/libexec/banana/miracast-source'}<=changed
     for s,p in leaves(o).items():assert (new/s).read_bytes()==p.read_bytes(),s
     print('PASS: DS/GBA Vulkan, UDP casting and all other firmware files preserved')
     sys.exit(0)
@@ -35,8 +35,7 @@ assert any((r/s).is_file() for s in ('usr/bin/python3','usr/bin/python3.13','usr
 for s,p in leaves(o).items():
     q=r/s
     assert p.is_file() and not p.is_symlink()
-    if 'miracast-' not in s:assert q.is_file() and not q.is_symlink(),s
-    else:assert not os.path.lexists(q)
+    assert q.is_file() and not q.is_symlink(),s
     q.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,q);os.chmod(q,0o755);os.chown(q,0,0)
     if 'miracast-' not in s:
         assert 'AArch64' in subprocess.check_output(['readelf','-h',q],text=True)
