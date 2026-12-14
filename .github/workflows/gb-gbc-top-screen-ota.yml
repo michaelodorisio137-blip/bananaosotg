@@ -1,0 +1,84 @@
+name: AzeezOS GB/GBC top-panel OTA
+on:
+  push:
+    branches: [azeezos-gb-gbc-top]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: azeezos-gb-gbc-top-ota
+  cancel-in-progress: false
+jobs:
+  preservation-ota:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_TAG: v3.0.0-dev.49281709308
+      BASE_SHA: 256d67127b61584fa797617b279b546196de137c
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify combined baseline and test top-screen launch routes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/azeezos-gb-gbc-top
+          git merge-base --is-ancestor "$BASE_SHA" "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$BASE_TAG" --jq '(.draft|tostring) + " " + .target_commitish' | grep -Fx "false $BASE_SHA"
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          mkdir -p base out original
+          gh release download "$BASE_TAG" -D base
+          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
+          sudo tar --numeric-owner -xf "base/banana-rgds-${BASE_TAG#v}.update.tar" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "${BASE_TAG#v}"
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
+          sudo python3 tools/gb-top-screen/overlay.py rootfs
+          sudo python3 tools/gb-top-screen/test-launch.py rootfs
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo mv "$dir/rootfs.squashfs" baseline-rootfs.squashfs
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          sudo unsquashfs -d verified-rootfs "$dir/rootfs.squashfs"
+          sudo unsquashfs -d old-rootfs baseline-rootfs.squashfs
+          sudo python3 tools/gb-top-screen/overlay.py --verify old-rootfs verified-rootfs
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          sudo tar --numeric-owner -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "out/banana-rgds-$VERSION.update.tar"
+          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -le 268435456
+          cp base/desktop-runtime.part-* base/desktop-home.ext4.gz base/vboycolor-corresponding-source.tar.gz out/
+          (cd out; sha256sum *.update.tar desktop-runtime.part-* desktop-home.ext4.gz vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-GB-GBC-Top-Panel-OTA
+          path: out/*
+          compression-level: 0
+          if-no-files-found: error
+      - name: Publish verified RG DS development update
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          TAG="v$VERSION"
+          check_head() { test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-gb-gbc-top" --jq .commit.sha)" = "$GITHUB_SHA"; }
+          check_head
+          LATEST=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=25" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*\\.update\\.tar$")))] | first | .tag_name')
+          test "$LATEST" = "$BASE_TAG" || test "$LATEST" = "$TAG"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 — GB/GBC top panel" --notes "Routes GB/GBC gameplay to the top panel in GameMan and both existing fallback frontends. Preserves the combined GB/GBC/GBA/DS firmware and user settings. ARM64 handheld display test pending." --prerelease --draft
+          fi
+          mkdir -p verify
+          gh release download "$TAG" -D verify
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          for f in out/*; do cmp "$f" "verify/$(basename "$f")"; done
+          check_head
+          gh release edit "$TAG" --draft=false --prerelease
