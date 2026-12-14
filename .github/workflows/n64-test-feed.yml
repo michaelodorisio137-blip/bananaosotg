@@ -44,14 +44,24 @@ jobs:
           mapfile -t roots < <(find original -type f -name rootfs.squashfs)
           test "${#roots[@]}" -eq 1
           (cd "$(dirname "${roots[0]}")"; test "$(cat board)" = rgds; test "$(cat VERSION)" = "${TAG#v}"; sha256sum -c sha256sums)
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          find_release() {
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=25" --jq '[.[] | select(.tag_name == "v3.0.0-dev.49391146898" or (.draft and .name == "AzeezOS 3 — N64 OpenGL test OTA (RG DS)"))] | first | .id // empty'
+          }
+          rid=$(find_release)
+          if [ -z "$rid" ]; then
             gh release create "$TAG" ota/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --title "AzeezOS 3 — N64 OpenGL test OTA (RG DS)" --notes "Optional RG DS development test. Adds OpenGL ES 240p (exact 2x output) beside 480p and tests an expanded viewport for Wave Race 64 (USA v1.1). Includes Vulkan startup defenses. Passed build and package checks; RG DS gameplay, borders, performance and Vulkan startup not verified. This is not a stable release." --prerelease --draft --latest=false
+            rid=$(find_release)
           fi
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .target_commitish | grep -Fx "$SOURCE"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D verify
+          test -n "$rid"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$rid" --jq .target_commitish | grep -Fx "$SOURCE"
+          for asset in "$FILE" SHA256SUMS-rgds.txt; do
+            aid=$(gh api "repos/$GITHUB_REPOSITORY/releases/$rid" --jq ".assets[] | select(.name == \"$asset\" and .state == \"uploaded\") | .id")
+            test -n "$aid"
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$aid" > "verify/$asset"
+          done
           (cd verify; printf '%s  %s\n' "$SHA" "$FILE" | sha256sum -c -; sha256sum -c SHA256SUMS-rgds.txt)
           cmp ota/SHA256SUMS-rgds.txt verify/SHA256SUMS-rgds.txt
           check_head
           check_feed
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" -f tag_name="$TAG" -F draft=false -F prerelease=true -f make_latest=false --jq '[.tag_name,.draft,.prerelease] | @tsv'
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq '[.[] | select((.draft|not) and any(.assets[]; .name | startswith("banana-rgds-") and endswith(".update.tar")))] | first | .tag_name' | grep -Fx "$TAG"
