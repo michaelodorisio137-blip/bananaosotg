@@ -7,6 +7,8 @@
 #include <mgba/core/cheats.h>
 #include <mgba/core/serialize.h>
 #include <fcntl.h>
+#include <glob.h>
+#include <math.h>
 #include <ctype.h>
 #include <mgba-util/audio-buffer.h>
 #include <signal.h>
@@ -40,6 +42,87 @@ extern unsigned azGbaBatches,azGbaPaletteRows,azGbaVramUploads;
 static volatile sig_atomic_t quit;
 static void stop(int sig){(void)sig;quit=1;}
 static double now(void){return (double)SDL_GetPerformanceCounter()/SDL_GetPerformanceFrequency();}
+/* RG DS ICM-42607P via IIO. Use the board mount matrix diag(-1, 1, -1).
+ * Read only when a cartridge requests motion, at most once per frame. */
+static struct {
+    int fd[3], sampled;
+    double scale[3];
+    int32_t value[3];
+} motion = {.fd={-1,-1,-1}};
+static SDL_GameController* rumble_pad;
+static struct mRumbleIntegrator rumble;
+static int rumble_active;
+static int sensor_number(int fd,double* result){
+    char buf[80],*end;
+    if(fd<0||lseek(fd,0,SEEK_SET)<0)return 0;
+    ssize_t n=read(fd,buf,sizeof(buf)-1);
+    if(n<=0)return 0;
+    buf[n]=0;
+    double v=strtod(buf,&end);
+    if(end==buf||!isfinite(v))return 0;
+    *result=v;return 1;
+}
+static int sensor_open(const char* dir,const char* attr){
+    char path[512];
+    int n=snprintf(path,sizeof(path),"%s/%s",dir,attr);
+    return n<0||(size_t)n>=sizeof(path)?-1:open(path,O_RDONLY|O_CLOEXEC);
+}
+static unsigned motion_open(const char* pattern){
+    const char* raw[]={"in_accel_x_raw","in_accel_y_raw","in_anglvel_z_raw"};
+    const char* scale[]={"in_accel_scale","in_accel_scale","in_anglvel_scale"};
+    unsigned found=0;
+    glob_t dev={0};
+    if(glob(pattern,0,NULL,&dev)==0)for(size_t j=0;j<dev.gl_pathc;++j){
+        const char* dir=dev.gl_pathv[j];
+        int name=sensor_open(dir,"name");
+        char chip[80]={0};
+        if(name<0)continue;
+        ssize_t n=read(name,chip,sizeof(chip)-1);close(name);
+        if(n<=0||!strstr(chip,"icm42607"))continue;
+        for(int i=0;i<3;++i)if(motion.fd[i]<0){
+            int sc=sensor_open(dir,scale[i]);double v=0;
+            int valid=sensor_number(sc,&v)&&v>0;
+            if(sc>=0)close(sc);
+            if(valid && (motion.fd[i]=sensor_open(dir,raw[i]))>=0){
+                motion.scale[i]=v;found|=1u<<i;
+            }
+        }
+    }
+    globfree(&dev);
+    return found;
+}
+static void motion_close(void){
+    for(int i=0;i<3;++i){if(motion.fd[i]>=0)close(motion.fd[i]);motion.fd[i]=-1;motion.value[i]=0;}
+    motion.sampled=0;
+}
+static int32_t motion_units(double x){
+    if(x>INT32_MAX)return INT32_MAX;
+    if(x<INT32_MIN)return INT32_MIN;
+    return isfinite(x)?(int32_t)x:0;
+}
+static void motion_sample(struct mRotationSource* unused){
+    (void)unused;
+    if(motion.sampled)return;
+    motion.sampled=1;
+    const double units[]={33554432.0,-33554432.0,110000000.0};
+    for(int i=0;i<3;++i){
+        double v;
+        motion.value[i]=sensor_number(motion.fd[i],&v)?motion_units(v*motion.scale[i]*units[i]):0;
+    }
+}
+static int32_t tilt_x(struct mRotationSource* s){motion_sample(s);return motion.value[0];}
+static int32_t tilt_y(struct mRotationSource* s){motion_sample(s);return motion.value[1];}
+static int32_t gyro_z(struct mRotationSource* s){motion_sample(s);return motion.value[2];}
+static struct mRotationSource rotation={.sample=motion_sample,.readTiltX=tilt_x,.readTiltY=tilt_y,.readGyroZ=gyro_z};
+static void gba_rumble(struct mRumbleIntegrator* r,float level){
+    (void)r;
+    if(!rumble_pad)return;
+    const int active=isfinite(level)&&level>0.01f;
+    if(!active&&!rumble_active)return;
+    Uint16 strength=active?(Uint16)(fminf(level,1.f)*65535.f):0;
+    SDL_GameControllerRumble(rumble_pad,strength,strength,67);
+    rumble_active=active;
+}
 static SDL_GameController* pad_open(void){
     for(int i=0;i<SDL_NumJoysticks();i++)if(SDL_IsGameController(i)){SDL_GameController* p=SDL_GameControllerOpen(i);if(p)return p;}
     return NULL;
@@ -379,6 +462,12 @@ int main(int argc,char** argv){
     mCoreLoadForeignConfig(c,&c->config);
     if(!mCoreLoadFile(c,argv[1]))goto done;
     loaded=1;
+    unsigned sensors=motion_open("/sys/bus/iio/devices/iio:device*");
+    if((sensors&3)==3 || (sensors&4))c->setPeripheral(c,mPERIPH_ROTATION,&rotation);
+    fprintf(stderr,"T2mGBA motion: tilt=%s gyro=%s\n",(sensors&3)==3?"available":"unavailable",sensors&4?"available":"unavailable");
+    mRumbleIntegratorInit(&rumble);
+    rumble.setRumble=gba_rumble;
+    c->setPeripheral(c,mPERIPH_RUMBLE,&rumble.d);
     azDkcCaptureInit(c);
     if(!azDkcRestore(c))goto done;
     if(!mCoreLoadSaveFile(c,argv[2],false)){fprintf(stderr,"Save open failed\n");goto done;}
@@ -412,7 +501,7 @@ int main(int argc,char** argv){
         SDL_Event e;while(SDL_PollEvent(&e)){
             if(e.type==SDL_QUIT||(e.type==SDL_KEYDOWN&&e.key.keysym.sym==SDLK_ESCAPE))quit=1;
             if(e.type==SDL_CONTROLLERDEVICEADDED&&!pad)pad=pad_open();
-            if(e.type==SDL_CONTROLLERDEVICEREMOVED&&pad&&!SDL_GameControllerGetAttached(pad)){SDL_GameControllerClose(pad);pad=pad_open();}
+            if(e.type==SDL_CONTROLLERDEVICEREMOVED&&pad&&!SDL_GameControllerGetAttached(pad)){gba_rumble(&rumble,0);rumble_pad=NULL;SDL_GameControllerClose(pad);pad=pad_open();}
             if(e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_LEFTSTICK){azGbaAffineFilter^=1;panel_dirty=1;fprintf(stderr,"Affine filter: %s\n",azGbaAffineFilter?"bilinear":"nearest");}
             if(second&&e.type==SDL_FINGERDOWN&&(e.tfinger.windowID==SDL_GetWindowID(second)||(!e.tfinger.windowID&&SDL_GetMouseFocus()==second)))control_touch(c,argv[2],(int)(e.tfinger.x*640),(int)(e.tfinger.y*480));
             if(second&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.which!=SDL_TOUCH_MOUSEID&&e.button.windowID==SDL_GetWindowID(second)&&e.button.button==SDL_BUTTON_LEFT)control_touch(c,argv[2],e.button.x,e.button.y);
@@ -422,6 +511,7 @@ int main(int argc,char** argv){
         if(restart_scale||quit)break;
         if(previous_ff!=fast_forward){SDL_ClearQueuedAudio(audio);if(stream)SDL_AudioStreamClear(stream);deadline=now();previous_ff=fast_forward;}
         unsigned k=keys(pad);if(quit||(k&12)==12)break;c->setKeys(c,k);
+        motion.sampled=0;rumble_pad=pad;
         double a=now();c->runFrame(c);azDkcCapture(c);azTraceTick();double b=now();
         if(raster_scale==1){
             mColor* scene=azGbaSoftwareScene();
@@ -461,6 +551,7 @@ done:
     azTraceStop();core=NULL;
     if(ctx&&w)SDL_GL_MakeCurrent(w,ctx);
     if(rc)fprintf(stderr,"T2mGBA exit %d: %s\n",rc,SDL_GetError());
+    gba_rumble(&rumble,0);rumble_pad=NULL;motion_close();
     if(stream)SDL_FreeAudioStream(stream);if(audio)SDL_CloseAudioDevice(audio);if(pad)SDL_GameControllerClose(pad);
     if(init){if(loaded)c->unloadROM(c);if(config)mCoreConfigDeinit(&c->config);c->deinit(c);}else if(c)free(c);
     if(scanout_program)glDeleteProgram(scanout_program);if(scanout_vao)glDeleteVertexArrays(1,&scanout_vao);

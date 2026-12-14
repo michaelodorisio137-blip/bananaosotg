@@ -1,0 +1,97 @@
+name: AzeezOS standalone GBA controls OTA
+on:
+  push:
+    branches: [azeezos-gba-controls]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    uses: ./.github/workflows/mgba-gles-preview.yml
+  preservation-ota:
+    needs: build
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_RUN: '49262570591'
+      BASE_SHA: fddd35aa0c2d1d68d531d486e3f153d6c0d914f0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published rollback baseline and new binaries
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-gba-controls" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RUN" --jq '.conclusion + " " + .head_sha' | grep -Fx "success $BASE_SHA"
+          BASE_TAG="v3.0.0-dev.$BASE_RUN"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$BASE_TAG" --jq '(.draft|tostring) + " " + .target_commitish' | grep -Fx "false $BASE_SHA"
+          mkdir -p base component original out overlay
+          gh release download "$BASE_TAG" -D base
+          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
+          gh run download "$GITHUB_RUN_ID" -n mgba-gles-preview-rgds -D component/gba
+          (cd component/gba; sha256sum -c SHA256SUMS)
+          test "$(cat component/gba/SOURCE-COMMIT)" = "$GITHUB_SHA"
+          install -Dm755 component/gba/t2mgba overlay/usr/bin/t2mgba
+          install -Dm755 tools/run-mgba-vulkan.sh overlay/usr/libexec/banana/run-mgba-vulkan
+          readelf -h overlay/usr/bin/t2mgba | grep -q AArch64
+          sh -n overlay/usr/libexec/banana/run-mgba-vulkan
+          python3 tools/tests/gba-launch-fallback.py
+          python3 tools/tests/gba-motion-iio.py
+      - name: Preserve firmware and stage only the two GBA replacements
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y squashfs-tools
+          BASE_VERSION="3.0.0-dev.$BASE_RUN"
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          sudo tar --numeric-owner -xf "base/banana-rgds-$BASE_VERSION.update.tar" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "$BASE_VERSION"
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
+          sudo python3 tools/gba-controls-overlay.py rootfs overlay
+          printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo mv "$dir/rootfs.squashfs" baseline-rootfs.squashfs
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          sudo unsquashfs -d verified-rootfs "$dir/rootfs.squashfs"
+          sudo unsquashfs -d old-rootfs baseline-rootfs.squashfs
+          sudo python3 tools/gba-controls-overlay.py --verify old-rootfs verified-rootfs overlay
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          sudo tar --numeric-owner -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "out/banana-rgds-$VERSION.update.tar"
+          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -le 268435456
+          cp base/desktop-runtime.part-* base/desktop-home.ext4.gz base/vboycolor-corresponding-source.tar.gz out/
+          (cd out; sha256sum *.update.tar desktop-runtime.part-* desktop-home.ext4.gz vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          printf 'Baseline: %s\nIntegration: %s\nCurrent rollback baseline lacks the RG DS IMU binding; rumble and boot require device testing\n' "$BASE_SHA" "$GITHUB_SHA" > out/GBA-CONTROLS-PROVENANCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-GBA-Controls-OTA
+          path: out/*
+          compression-level: 0
+      - name: Publish checksum-verified combined OTA
+        run: |
+          set -euo pipefail
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          TAG="v$VERSION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-gba-controls" --jq .commit.sha)" = "$GITHUB_SHA"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - standalone GBA controls preview" --notes "Adds native cartridge tilt and gyro when the IIO driver is present, plus controller rumble in T2mGBA. Failed Vulkan launches resume in T2mGBA with separate saves. Does not fix the underlying Vulkan crash. This baseline does not include the RG DS IMU driver binding, so built-in motion is not enabled on this OTA. Physical tests remain outstanding." --prerelease --draft
+          fi
+          mkdir -p verify
+          gh release download "$TAG" -D verify
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          for f in out/*; do cmp "$f" "verify/$(basename "$f")"; done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-gba-controls" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh release edit "$TAG" --draft=false --prerelease
