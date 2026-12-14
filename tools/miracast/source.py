@@ -339,6 +339,7 @@ if __name__=='__main__':
     LOG.parent.mkdir(parents=True,exist_ok=True)
     if len(sys.argv)!=2:raise SystemExit(2)
     if sys.argv[1] in ('scan','connect'):
-        with LOG.open('w') as log:
-            os.dup2(log.fileno(),1);os.dup2(log.fileno(),2);main(sys.argv[1])
+        with LOG.open('a') as log:
+            os.dup2(log.fileno(),1);os.dup2(log.fileno(),2)
+            print(time.strftime('%Y-%m-%d %H:%M:%S')+' '+sys.argv[1],flush=True);main(sys.argv[1])
     else:main(sys.argv[1])
