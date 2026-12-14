@@ -12,9 +12,13 @@ case "$1" in
     vulkan) plugin=mupen64plus-video-parallel.so
             set -- --set "Video-Parallel[OutputLines]=$lines";;
     opengl) plugin=mupen64plus-video-GLideN64.so
-            [ "$lines" = 480 ] || { echo 'OpenGL fallback uses 480p. The expanded 240p option requires Vulkan.' >&2; exit 64; }
             set -- --set 'Video-General[ScreenWidth]=640' --set 'Video-General[ScreenHeight]=480'
-            set -- "$@" --set 'Video-GLideN64[AspectRatio]=1';;
+            [ "$lines" = 240 ] && scale=1 || scale=2
+            set -- "$@" --fullscreen --set 'Video-GLideN64[AspectRatio]=1' \
+                --set "Video-GLideN64[UseNativeResolutionFactor]=$scale" \
+                --set 'Video-GLideN64[MultiSampling]=0' \
+                --set 'Video-GLideN64[EnableHybridFilter]=False' \
+                --set 'rsp-cxd4[DisplayListToGraphicsPlugin]=True';;
     *) echo 'Select vulkan or opengl.' >&2; exit 64;;
 esac
 config=${AZEEZOS_N64_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/azeezos-n64}

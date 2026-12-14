@@ -20,7 +20,7 @@ get mupen64plus/mupen64plus-rsp-cxd4 2a4a30094fdb9f593157cfec978c6560212752fd rs
 get Rosalie241/parallel-rdp-standalone 7d1281997ff5a03378c9dd51fefb164cdb4e7877 video
 get gonetz/GLideN64 a04081ad6a966a9413bea63a55f502e0dc98bb18 gliden64
 api="$src/mupen64plus-core/src/api"
-make -C BananaLinux sdl2-rgds libpng-rgds zlib-rgds
+make -C BananaLinux sdl2-rgds libpng-rgds zlib-rgds libdrm-rgds
 host="$root/BananaLinux/output/rgds/host"
 cc=$(find "$host/bin" -maxdepth 1 -name 'aarch64*-gcc' ! -name '*-gcc-*' -print -quit)
 test -n "$cc"
@@ -49,6 +49,7 @@ cmake -S "$src/video" -B "$src/video/build-azeez" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS="-mcpu=cortex-a55" -DCMAKE_CXX_FLAGS="-mcpu=cortex-a55" \
     -DCONFIG_GUI=OFF
 cmake --build "$src/video/build-azeez" --parallel 4
+python3 tools/n64-standalone/gl-rgds.py "$src/gliden64"
 cmake -S "$src/gliden64/src" -B "$src/gliden64/build-azeez" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="${prefix}g++" \
@@ -68,6 +69,11 @@ for item in audio input rsp; do
 done
 install -m755 "$src/video/build-azeez/mupen64plus-video-parallel.so" "$out/lib/"
 install -m755 "$src/gliden64/build-azeez/plugin/Release/mupen64plus-video-GLideN64.so" "$out/lib/"
+read -r -a shim_deps <<< "$("$pkg" --cflags --libs sdl2 libdrm)"
+"$cc" -std=c11 -O2 -mcpu=cortex-a55 -Wall -Wextra -Werror -shared -fPIC \
+    -I"$src/video/vulkan-headers/include" tools/n64-ota/vulkan-display.c \
+    -o "$out/lib/rgds-vulkan-display.so" "${shim_deps[@]}" -ldl
+nm -D "$out/lib/rgds-vulkan-display.so" | grep -F 'SDL_Vulkan_CreateSurface' >/dev/null
 install -m755 tools/n64-standalone/launch "$out/run-n64"
 cp "$src/gliden64"/ini/GLideN64*.ini "$out/share/"
 cp -r "$src/mupen64plus-core"/data/* "$out/share/"
@@ -78,6 +84,7 @@ nm -D "$out/lib/mupen64plus-video-parallel.so" | grep -F 'ProcessRDPList' > /dev
 nm -D "$out/lib/mupen64plus-video-GLideN64.so" | grep -F 'ProcessDList' > /dev/null
 sh -n "$out/run-n64"
 nm -D "$out/lib/libmupen64plus.so.2.0.0" | grep -F 'CoreDoCommand' > /dev/null
+strings "$out/lib/mupen64plus-video-GLideN64.so" | grep -F "AZN64 OpenGL:" >/dev/null
 strings "$out/lib/mupen64plus-video-parallel.so" | grep -F "AZN64 VI" >/dev/null
 cp tools/n64-standalone/RENDERING.md "$out/"
 git rev-parse HEAD > "$out/SOURCE-COMMIT"
