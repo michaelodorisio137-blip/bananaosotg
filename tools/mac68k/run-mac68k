@@ -1,0 +1,67 @@
+#!/usr/bin/python3
+"""Boot a user-supplied Mac disk image, without attaching host block devices."""
+import fcntl
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+
+DATA = Path("/data/banana")
+BINARY = Path("/usr/bin/BasiliskII")
+DISK_TYPES = {".hfv", ".dsk", ".img"}
+
+def regular(path):
+    p = path.resolve(strict=True)
+    if not stat.S_ISREG(p.stat().st_mode) or any(c in str(p) for c in "\r\n\0"):
+        raise ValueError("Use an ordinary ROM or disk image file, not a device")
+    return p
+
+def preferences(rom, disk, temp):
+    # Always pass an explicit disk image and leave host storage/network unshared.
+    return "\n".join([
+        f"rom {rom}", f"disk {disk}", "bootdrive 0", "bootdriver 0",
+        "screen dga/640/480", "ramsize 33554432", "frameskip 1",
+        "nogui true", "jit false", "cpu 3", "modelid 5", "fpu false",
+        "nocdrom true", f"extfs {temp}/no-host-share", "scale_nearest true",
+    ]) + "\n"
+
+def execute(image, data=DATA, binary=BINARY):
+    home = data / "mac68k"
+    run = home / "config"
+    run.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        rom = regular(home / "Mac.rom")
+    except FileNotFoundError:
+        raise ValueError(f"Add a compatible Macintosh ROM at {home / 'Mac.rom'}") from None
+    if rom.stat().st_size not in (512 * 1024, 1024 * 1024):
+        raise ValueError("Expected a 512 KiB or 1 MiB Macintosh II-series or Quadra ROM")
+    disk = regular(image)
+    if image.suffix.lower() not in DISK_TYPES or disk.stat().st_size < 512:
+        raise ValueError("Choose a bootable uncompressed Mac disk image (.hfv, .dsk, or .img)")
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(run),
+               SDL_VIDEODRIVER="kmsdrm", SDL_AUDIODRIVER="alsa",
+               SDL_KMSDRM_FIRST=os.environ.get("BANANA_TOP") or "DSI-2")
+    with (run / "session.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with tempfile.TemporaryDirectory(dir=run) as temp:
+            cfg = Path(temp) / "prefs"
+            cfg.write_text(preferences(rom, disk, temp))
+            return subprocess.run([str(binary), "--config", str(cfg)], cwd=home, env=env).returncode
+
+def main(args):
+    if len(args) != 1:
+        print("Select exactly one Mac 68k disk image", file=sys.stderr)
+        return 2
+    if os.environ.get("BANANA_DRM_LEASE_FD"):
+        print("Mac 68k needs fullscreen access, not a RetroArch panel lease", file=sys.stderr)
+        return 2
+    try:
+        return execute(Path(args[0]))
+    except (OSError, ValueError) as e:
+        print(f"Mac 68k: {e}", file=sys.stderr)
+        return 2
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

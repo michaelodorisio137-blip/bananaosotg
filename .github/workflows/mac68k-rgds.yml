@@ -1,0 +1,62 @@
+name: AzeezOS 68k Macintosh standalone
+on:
+  push:
+    branches: [azeezos-mac68k]
+    paths: ['tools/mac68k/**', '.github/workflows/mac68k-rgds.yml']
+permissions:
+  contents: read
+jobs:
+  component:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            arch: ARM64
+            machine: AArch64
+          - os: ubuntu-24.04
+            arch: host-test
+            machine: Advanced Micro Devices X86-64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: cebix/macemu
+          ref: 0fc600a0ea8424130dbde627f6f3f752a229e978
+          path: macemu
+          persist-credentials: false
+      - name: Build official Basilisk II interpreter with SDL2
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config libsdl2-dev xorg-dev
+          python3 tools/mac68k/test-launch.py
+          cd macemu/BasiliskII/src/Unix
+          bash autogen.sh --with-sdl2 --enable-sdl-video --enable-sdl-audio \
+            --without-x --without-gtk --without-mon --without-esd --without-libvhd \
+            --without-vdeplug --disable-vosf --disable-fbdev-dga --disable-jit-compiler \
+            --enable-addressing=banks
+          grep -q '^#define USE_SDL_VIDEO 1$' config.h
+          grep -q '^#define ENABLE_SDL2 1$' config.h
+          make -j"$(nproc)"
+          test -x BasiliskII
+          readelf -h BasiliskII | grep -F '${{ matrix.machine }}'
+          readelf -d BasiliskII | grep -F libSDL2
+          testhome=$(mktemp -d)
+          HOME="$testhome" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 10s ./BasiliskII --help > "$testhome/help" 2>&1 || test "$?" -eq 1
+          grep -i 'Basilisk' "$testhome/help"
+          cd "$GITHUB_WORKSPACE"
+          install -Dm755 macemu/BasiliskII/src/Unix/BasiliskII out/BasiliskII
+          install -m755 tools/mac68k/run-mac68k out/
+          cp tools/mac68k/{attach.py,README.md} out/
+          cp macemu/BasiliskII/COPYING out/
+          git -C macemu archive --prefix=macemu/ HEAD | gzip -n > out/macemu-corresponding-source.tar.gz
+          git -C macemu rev-parse HEAD > out/SOURCE-COMMIT
+          (cd out; sha256sum * > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Mac68k-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
