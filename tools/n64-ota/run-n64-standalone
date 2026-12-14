@@ -32,6 +32,14 @@ def execute(mode, rom, data, package, log):
     except FileExistsError:
         pass
     env = dict(os.environ)
+    # GLideN64 dereferences ConfigGetUserDataPath during plugin startup.
+    # The RG DS root user's home lives on the read-only system partition.
+    # Prepare the Mupen directories on /data before either plugin loads.
+    for key, subdir in (("XDG_DATA_HOME", "xdg-data"), ("XDG_CACHE_HOME", "xdg-cache"),
+                        ("XDG_CONFIG_HOME", "xdg-config")):
+        base = settings / subdir
+        (base / "mupen64plus").mkdir(parents=True, exist_ok=True)
+        env[key] = str(base)
     env["LD_LIBRARY_PATH"] = str(package / "lib")
     env["SDL_AUDIODRIVER"] = "alsa"
     env["SDL_KMSDRM_FIRST"] = env.get("BANANA_TOP") or "DSI-2"
@@ -79,6 +87,8 @@ def execute(mode, rom, data, package, log):
         finally:
             for sig, handler in original.items():
                 signal.signal(sig, handler)
+        if rc:
+            print(f"N64 standalone: emulator exited with status {rc}", file=log, flush=True)
         return rc if rc >= 0 else 128 - rc
 
 if __name__ == "__main__":

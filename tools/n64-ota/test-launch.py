@@ -40,5 +40,8 @@ with tempfile.TemporaryDirectory() as d:
     for s in ("kmsdrm none", "dummy ", "Video-Parallel[OutputLines]=240", "Video-Parallel[OutputLines]=480",
               "mupen64plus-video-GLideN64.so", "packed game.v64", str(game), "states/n64-standalone", "saves/n64-standalone"):
         assert s in log, s
+    settings = root / "data/banana/n64-standalone"
+    for subdir in ("xdg-data", "xdg-cache", "xdg-config"):
+        assert (settings / subdir / "mupen64plus").is_dir()
     assert not list((root / "data/banana/n64-standalone").glob("n64-*"))
 print("PASS: 3 native settings, paths with punctuation, ZIP safety and save isolation")
