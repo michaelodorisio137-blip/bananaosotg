@@ -1,0 +1,19 @@
+#version 450
+// Native GBA bitmap BG2 scanline raster. Each row is captured from live VRAM.
+// One invocation per native pixel; palette and mode are snapshotted per scanline.
+layout(local_size_x=16,local_size_y=8) in;
+layout(std430,binding=0) readonly buffer Source { uint raw[]; };
+layout(std430,binding=1) readonly buffer Palette { uint colors[]; };
+layout(std430,binding=2) readonly buffer Rows { uvec4 row[]; };
+layout(std430,binding=3) writeonly buffer Output { uint pixels[]; };
+void main(){
+    uint x=gl_GlobalInvocationID.x,y=gl_GlobalInvocationID.y;
+    if(x>=240u||y>=160u)return;
+    uvec4 m=row[y];
+    uint c=colors[y*256u];
+    if(m.x!=0u&&x<m.y){
+        uint p=raw[y*240u+x];
+        c=m.x==4u?colors[y*256u+(p&255u)]:p;
+    }
+    pixels[y*240u+x]=c&32767u;
+}
