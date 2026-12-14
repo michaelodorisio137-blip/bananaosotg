@@ -31,5 +31,5 @@ replace('main.cpp', 'const double letGo = nowMs();', '''const auto n64Mode = get
         if (n64Native)
             cmd = "/usr/libexec/banana/run-n64-standalone " + shellQuote(n64Mode) + " " + shellQuote(rom);
         const double letGo = nowMs();''')
-replace('main.cpp', "std::string how = sd.run.substr(0, sd.run.find(' '));", "std::string how = n64Native ? \"run-n64-standalone\" : sd.run.substr(0, sd.run.find(' '));")
-replace('main.cpp', 'bool panel = ra && settings["retroarch_panel"]', 'if (n64Native) ra = false;\n        bool panel = ra && settings["retroarch_panel"]')
+replace('main.cpp', 'std::string how = vkGba ? "run-mgba-vulkan" :', 'std::string how = n64Native ? "run-n64-standalone" : vkGba ? "run-mgba-vulkan" :')
+replace('main.cpp', 'if(t2native || vkGba) ra=false;', 'if(t2native || vkGba || n64Native) ra=false;')
