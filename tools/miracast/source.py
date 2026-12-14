@@ -2,7 +2,7 @@
 """Experimental WFD source. No X11, Wayland, NetworkManager or external receiver.
 Only the physical top DRM panel is captured. Never change the existing wlan0 IP.
 """
-import os,sys,socket,subprocess as sp,time,struct,re,random,signal,select,json,ipaddress,fcntl
+import os,sys,socket,subprocess as sp,time,struct,re,random,signal,select,json,ipaddress,fcntl,threading
 from pathlib import Path
 D=Path('/run/banana/miracast'); LOG=Path('/data/banana/logs/miracast.log')
 CTRL=Path('/run/wpa_supplicant')
@@ -85,7 +85,7 @@ def group(w,address):
     events=Wpa(next(x for x in ('p2p-dev-wlan0','wlan0') if str(CTRL/x)==w.s.getpeername()))
     events.ok('ATTACH')
     try:
-        w.ok('P2P_CONNECT '+address+' pbc go_intent=0')
+        w.ok('P2P_CONNECT '+address+' pbc go_intent=7')
         until=time.monotonic()+65
         while time.monotonic()<until:
             checkstop()
@@ -117,11 +117,49 @@ def configure(iface,role):
     if '192.168.49.' in run('ip','-4','route','show'):
         raise RuntimeError('P2P subnet conflicts with existing network')
     run('ip','addr','add',addr+'/24','dev',iface)
-    conf=D/'udhcpd.conf'
-    leases=D/'udhcpd.leases';leases.touch()
-    conf.write_text(f'start 192.168.49.2\nend 192.168.49.10\ninterface {iface}\noption subnet 255.255.255.0\noption lease 300\nlease_file {leases}\npidfile {D}/udhcpd.pid\n')
-    p=sp.Popen(['udhcpd','-f',str(conf)],stdout=sys.stdout,stderr=sys.stderr)
-    return addr,p
+    return addr,DhcpServer(iface,addr)
+class DhcpServer:
+    """Minimal, isolated DHCPv4 server for one explicitly paired P2P sink."""
+    def __init__(self,iface,addr):
+        self.addr=socket.inet_aton(addr)
+        self.offer=socket.inet_aton('192.168.49.2')
+        self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,iface.encode()+b'\0')
+        self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
+        self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        self.sock.bind(('0.0.0.0',67));self.sock.settimeout(.5)
+        self.done=threading.Event();self.client=None
+        self.thread=threading.Thread(target=self.serve,daemon=True);self.thread.start()
+    def close(self):
+        self.done.set();self.thread.join(timeout=2);self.sock.close()
+    def serve(self):
+        while not self.done.is_set():
+            try:p,_=self.sock.recvfrom(1500)
+            except socket.timeout:continue
+            except OSError:return
+            if len(p)<240 or p[0]!=1 or p[1]!=1 or p[2]!=6 or p[236:240]!=b'\x63\x82\x53\x63':continue
+            mac=p[28:34]
+            if self.client and mac!=self.client:continue
+            opts={};i=240
+            while i<len(p):
+                k=p[i];i+=1
+                if k==255:break
+                if k==0:continue
+                if i>=len(p):break
+                n=p[i];i+=1
+                if i+n>len(p):break
+                opts[k]=p[i:i+n];i+=n
+            typ=opts.get(53)
+            if typ not in (b'\x01',b'\x03'):continue
+            if typ==b'\x03' and (opts.get(54,self.addr)!=self.addr or opts.get(50,self.offer)!=self.offer):continue
+            self.client=mac
+            # BOOTP reply with same xid/chaddr; no router or DNS option.
+            resp=bytearray(240);resp[0:3]=b'\x02\x01\x06';resp[4:8]=p[4:8];resp[10:12]=p[10:12]
+            resp[16:20]=self.offer;resp[20:24]=self.addr;resp[28:44]=p[28:44]
+            resp[236:240]=b'\x63\x82\x53\x63'
+            resp+=b'\x35\x01'+(b'\x02' if typ==b'\x01' else b'\x05')+b'\x36\x04'+self.addr+b'\x01\x04\xff\xff\xff\x00\x33\x04'+struct.pack('!I',300)+b'\xff'
+            try:self.sock.sendto(resp,('255.255.255.255',68))
+            except OSError:continue
 class RTSP:
     def __init__(self,sock):self.s=sock;self.buf=b'';self.seq=0;self.sink_options=False
     def recv(self,timeout=30):
@@ -259,6 +297,8 @@ def main(action):
     except BlockingIOError:return
     (D/'stop').unlink(missing_ok=True)
     w=None;iface=None;dhcp=None
+    if Path('/run/banana/azeez-cast-top/active').exists():
+        status('Stop UDP casting before starting Miracast');return
     try:
         _,w=p2p_iface()
         peers=discover(w)
@@ -280,10 +320,7 @@ def main(action):
     except (InterruptedError,KeyboardInterrupt):status('Disconnected')
     except Exception as e:status('Miracast: '+str(e)[:200]);raise
     finally:
-        if dhcp:
-            dhcp.terminate()
-            try:dhcp.wait(timeout=2)
-            except sp.TimeoutExpired:dhcp.kill();dhcp.wait()
+        if dhcp:dhcp.close()
         if w:
             try:
                 if iface:w.cmd('P2P_GROUP_REMOVE '+iface)
