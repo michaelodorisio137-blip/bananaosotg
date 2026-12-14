@@ -1,0 +1,50 @@
+name: AzeezOS wireless display component
+on:
+  push:
+    branches: [azeezos-wireless-display]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - name: Host dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev
+          sh -n tools/wireless-display/azeez-cast.sh
+          bash -n tools/wireless-display/build.sh
+          cc -Wall -Wextra -Werror -I/usr/include/libdrm tools/wireless-display/display-list.c -ldrm -o /tmp/display-list
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-cast-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-cast-
+            rgds-dl-vk-
+            rgds-dl-v2-
+      - name: Build isolated cast component
+        run: bash tools/wireless-display/build.sh
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: dl
+          key: rgds-dl-cast-${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-wireless-display-ARM64
+          path: cast-output/
+          if-no-files-found: error
