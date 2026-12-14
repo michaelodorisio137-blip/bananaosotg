@@ -1,0 +1,50 @@
+name: AzeezOS standalone N64 native Vulkan development
+on:
+  push:
+    branches: [azeezos-n64-standalone-vulkan]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  geometry:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exhaustive ROM and viewport geometry checks
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/n64-standalone/viewport_test.cpp -o /tmp/n64-viewport-test
+          /tmp/n64-viewport-test
+          python3 -m py_compile tools/n64-standalone/renderer-probe.py
+          bash -n tools/n64-standalone/build.sh
+  native:
+    runs-on: ubuntu-24.04
+    needs: geometry
+    timeout-minutes: 180
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-n64-native-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Compile native ARM64 Mupen64Plus and ParaLLEl Vulkan plugin
+        run: bash tools/n64-standalone/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-N64-standalone-Vulkan-development
+          path: n64-native-output/
+          if-no-files-found: error
