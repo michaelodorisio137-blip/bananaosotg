@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """AzeezOS game-library entrypoint. Explicit modes; never silently use RetroArch."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -8,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+
+from rom_geometry import file_header, reference
 
 PACKAGE = Path("/usr/lib/azeez-n64")
 DATA = Path("/data")
@@ -101,6 +104,11 @@ def execute(mode, rom, data, package, log):
             env["AZEEZ_N64_CARD_TITLE"] = "".join(c if 32 <= ord(c) < 127 else " " for c in title)[:62]
             env["AZEEZ_N64_CARD_MODE"] = "240P / EXACT 2X" if lines == 240 else "480P"
         print(f"N64 standalone: {api} {lines}p; ROM {rom.name}", file=log, flush=True)
+        try:
+            geometry = reference(file_header(rom))
+        except (OSError, ValueError):
+            geometry = {"status": "invalid_header"}
+        print("AZN64 ROM geometry: " + json.dumps(geometry), file=log, flush=True)
         child = subprocess.Popen([*args, str(rom.resolve())], cwd=settings, env=env, stdout=log, stderr=log)
         original = {}
         def forward(sig, frame):

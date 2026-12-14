@@ -12,6 +12,7 @@ before, after = m.manifest(base), m.manifest(image)
 diff = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
 expected = {
     "usr/libexec/banana/run-n64-standalone",
+    "usr/libexec/banana/rom_geometry.py",
     "usr/bin/banana-ui",
     "usr/lib/azeez-n64/lib/mupen64plus-video-GLideN64.so",
     "usr/lib/azeez-n64/lib/mupen64plus-video-parallel.so",

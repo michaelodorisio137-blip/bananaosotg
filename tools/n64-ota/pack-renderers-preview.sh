@@ -19,6 +19,7 @@ sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
 sudo unsquashfs -d old-rootfs "$dir/rootfs.squashfs"
 test "$(cat n64-native-output/SOURCE-COMMIT)" = "$GITHUB_SHA"
 (cd n64-native-output; sha256sum -c SHA256SUMS)
+python3 tools/n64-ota/test_rom_geometry.py
 python3 tools/n64-ota/test-launch.py
 python3 tools/n64-ota/test-companion.py
 for lib in mupen64plus-video-GLideN64.so mupen64plus-video-parallel.so rgds-vulkan-display.so rgds-n64-companion.so; do
@@ -26,6 +27,7 @@ for lib in mupen64plus-video-GLideN64.so mupen64plus-video-parallel.so rgds-vulk
     sudo install -m755 "n64-native-output/lib/$lib" rootfs/usr/lib/azeez-n64/lib/
 done
 sudo install -m755 n64-ui/banana-ui rootfs/usr/bin/banana-ui
+sudo install -m644 tools/n64-ota/rom_geometry.py rootfs/usr/libexec/banana/
 sudo install -m755 tools/n64-ota/run-n64-standalone rootfs/usr/libexec/banana/run-n64-standalone
 version=3.0.0-dev.$GITHUB_RUN_ID
 printf '%s\n' "$version" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null

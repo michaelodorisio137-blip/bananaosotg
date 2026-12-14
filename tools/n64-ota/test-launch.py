@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 import zipfile
 
+from test_rom_geometry import header
+
 here = Path(__file__).resolve().parent
 source = importlib.machinery.SourceFileLoader('n64', str(here / 'run-n64-standalone'))
 spec = importlib.util.spec_from_loader('n64', source)
@@ -20,7 +22,7 @@ with tempfile.TemporaryDirectory() as d:
     bin.write_text('#!/bin/sh\nprintf "%s %s\\n" "$SDL_VIDEODRIVER" "${LD_PRELOAD:-none}"\nprintf "%s\\n" "$@"\n')
     bin.chmod(0o755)
     game = root / "Games with punctuation ' .z64"
-    game.write_bytes(b"test")
+    game.write_bytes(header("NWRE", 1, "492F4B61", "04E5146A"))
     with (root / "log").open("w+") as f:
         for mode in n64.MODES:
             assert n64.execute(mode, game, root / "data", packaging, f) == 0
@@ -40,6 +42,8 @@ with tempfile.TemporaryDirectory() as d:
     for s in ("UseNativeResolutionFactor]=1", "UseNativeResolutionFactor]=2", "opengl 240p", "kmsdrm none", "dummy ", "Video-Parallel[OutputLines]=240", "Video-Parallel[OutputLines]=480",
               "mupen64plus-video-GLideN64.so", "packed game.v64", str(game), "states/n64-standalone", "saves/n64-standalone"):
         assert s in log, s
+    assert '"content_size": [303, 199]' in log
+    assert '"status": "invalid_header"' in log
     settings = root / "data/banana/n64-standalone"
     for subdir in ("xdg-data", "xdg-cache", "xdg-config"):
         assert (settings / subdir / "mupen64plus").is_dir()
