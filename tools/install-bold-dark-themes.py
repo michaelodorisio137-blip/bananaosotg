@@ -47,6 +47,10 @@ def transform(node, accent, border, selected):
         text = node.get("text")
         if text == "{item.title}":
             out.update(y=5, h=32, wrap=True, maxLines=2, lineHeight=16)
+        elif text == "{clock}" and node.get("w") == 72:
+            out.update(x=42, w=144)
+        elif text == "{calendar.label}":
+            out["size"] = 8
         elif text == "{item.sub}":
             out.update(y=39, h=10)
         elif text in ("{game.title}", "Starting {game.title}") and node.get("w") == 332:
