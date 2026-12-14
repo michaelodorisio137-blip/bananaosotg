@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+home=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if [ "$#" -ne 3 ]; then
+    echo 'Usage: run-n64 {vulkan|opengl} {240|480} /path/to/game.z64' >&2
+    exit 64
+fi
+case "$2" in 240|480) lines=$2;; *) echo 'Select 240 or 480.' >&2; exit 64;; esac
+test -f "$3" || { echo 'ROM file not found.' >&2; exit 66; }
+case "$3" in /*) rom=$3;; *) rom="$PWD/$3";; esac
+case "$1" in
+    vulkan) plugin=mupen64plus-video-parallel.so
+            set -- --set "Video-Parallel[OutputLines]=$lines";;
+    opengl) plugin=mupen64plus-video-GLideN64.so
+            [ "$lines" = 480 ] || { echo 'OpenGL fallback uses 480p. The expanded 240p option requires Vulkan.' >&2; exit 64; }
+            set -- --set 'Video-General[ScreenWidth]=640' --set 'Video-General[ScreenHeight]=480'
+            set -- "$@" --set 'Video-GLideN64[AspectRatio]=1';;
+    *) echo 'Select vulkan or opengl.' >&2; exit 64;;
+esac
+config=${AZEEZOS_N64_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/azeezos-n64}
+mkdir -p -- "$config"
+export LD_LIBRARY_PATH="$home/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$home/bin/mupen64plus" --corelib "$home/lib/libmupen64plus.so.2"     --datadir "$home/share" --plugindir "$home/lib" --configdir "$config"     --gfx "$plugin" --audio mupen64plus-audio-sdl.so --input mupen64plus-input-sdl.so     --rsp mupen64plus-rsp-cxd4.so "$@" "$rom"

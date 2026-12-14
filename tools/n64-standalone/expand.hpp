@@ -58,21 +58,55 @@ inline Words canvas_fill(Words w,const Canvas& c,unsigned width,unsigned height)
     w[0]=(w[0]&0xff000000)|((c.w*4-(width*4-x))<<12)|(c.h*4-(height*4-y));
     w[1]&=0xff000000;return w;
 }
+struct TextureLoad {
+    unsigned source=0;
+    Words image;
+    std::vector<uint8_t> bytes;
+};
+// Capture immutable, word-aligned source bytes at each RDP DMA. Keep the
+// original source coordinates and address alignment when relocating the load.
+inline bool capture_texture(const Words &image,const Words &load,const uint8_t *ram,unsigned ram_size,TextureLoad &out){
+    if(image.size()!=2||load.size()!=2||!ram)return false;
+    const unsigned op=opcode(load),size=(image[0]>>19)&3,width=(image[0]&1023)+1;
+    if(!size||(op!=0x30&&op!=0x33&&op!=0x34))return false;
+    unsigned sx=(load[0]>>12)&4095,sy=load[0]&4095,ex=(load[1]>>12)&4095,ey=load[1]&4095;
+    if(op==0x33){
+        if(ex<sx||ex-sx>=2048)return false;
+        ey=sy;
+    }else{
+        sx/=4;sy/=4;ex/=4;ey/=4;
+        if(ex<sx||ey<sy||(op==0x30&&ey!=sy))return false;
+    }
+    const uint64_t pos=(uint64_t(ey)*width+ex+1)<<(size-1);
+    const unsigned base=image[1]&0xffffff,aligned=base&~7u;
+    const uint64_t end=(uint64_t(base)+pos+39)&~7ull;
+    if(end>ram_size||end-aligned>0x20000)return false;
+    out={aligned,image,{}};
+    out.bytes.assign(ram+aligned,ram+end);
+    return true;
+}
+struct TextureUpload {unsigned destination;const TextureLoad *load;};
+inline bool overlaps(uint32_t a,uint32_t n,uint32_t b,uint32_t m){
+    return uint64_t(a)<uint64_t(b)+m&&uint64_t(b)<uint64_t(a)+n;
+}
 struct Replay {
     std::vector<Words> commands;
+    std::vector<TextureUpload> uploads;
     bool valid=false;
     const char *reason="no complete frame";
 };
 // Restricted first implementation: one display buffer and optional depth clear,
 // untextured RDP triangles/rectangles, explicit full-screen initialization.
 // No arbitrary framebuffer or texture remaps, which would corrupt semantics.
-inline Replay expand(const std::vector<Words>& src,const Geometry &g,uint32_t color){
+inline Replay expand(const std::vector<Words>& src,const Geometry &g,uint32_t color,const std::vector<TextureLoad>* textures=nullptr,
+                     const std::vector<uint32_t>* old_targets=nullptr){
     Replay r;const auto c=plan(g);
-    if(!needs_expansion(c)){r.reason="no supported expanded canvas";return r;}
+    if(!c.valid){r.reason="no supported expanded canvas";return r;}
     if(src.empty()||src.size()>65536||color>=0x800000){r.reason="invalid capture";return r;}
     uint32_t depth=0xffffffff,active=0xffffffff;
     unsigned size=0,cycle=0;bool seen_color=false,seen_scissor=false,clear=false,triangle=false;
     Words scissor;bool widened=false;
+    size_t load_index=0;unsigned texture_cursor=shadow_texture;bool texture_ready=false;
     for(const auto& w:src) {
         if(w.size()<2){r.reason="short command";return r;}
         if(opcode(w)==0x3e){
@@ -82,7 +116,8 @@ inline Replay expand(const std::vector<Words>& src,const Geometry &g,uint32_t co
         }
     }
     if(depth==color){r.reason="aliased depth/color";return r;}
-    auto fail=[&](const char *s){r.commands.clear();r.reason=s;return r;};
+    auto fail=[&](const char *s){r.commands.clear();r.uploads.clear();r.reason=s;return r;};
+    const unsigned pixels=g.stride*g.h;
     for(auto w:src){
         const unsigned op=opcode(w);
         if(op==0x3f){
@@ -114,18 +149,38 @@ inline Replay expand(const std::vector<Words>& src,const Geometry &g,uint32_t co
             }
         }else if(op>=8&&op<=15){
             if(!seen_color||!seen_scissor||!clear||active!=color)return fail("triangle before initialized color");
-            if(op==10||op==11||op==14||op==15)return fail("textured triangle requires texture replay");
+            if((op==10||op==11||op==14||op==15)&&!texture_ready)return fail("missing texture upload");
             if(!widened&&full_scissor(scissor,g.w,g.h)){
                 r.commands.push_back(canvas_scissor(scissor,c));widened=true;
             }
             if(!shift_triangle(w,c))return fail("triangle overflow");
             triangle=true;
-        }else if(op==0x24||op==0x25||op==0x30||op==0x33||op==0x34||op==0x3d){
-            return fail("texture/feedback requires separate replay");
+        }else if(op==0x24||op==0x25){
+            if(!texture_ready||!clear||!seen_scissor||active!=color||w.size()!=4)
+                return fail("uninitialized texture rectangle");
+            if(widened){auto a=scissor;if(!shift_rect(a,c))return fail("scissor overflow");r.commands.push_back(a);widened=false;}
+            if(!shift_rect(w,c))return fail("texture rectangle overflow");
+        }else if(op==0x3d){
+            if(!textures)return fail("texture data not recorded");
+            continue; // Inject immutable, relocated source immediately before each load.
+        }else if(op==0x30||op==0x33||op==0x34){
+            if(!textures||load_index>=textures->size())return fail("missing texture capture");
+            const auto& t=(*textures)[load_index++];
+            const auto n=unsigned(t.bytes.size());
+            if(!n||texture_cursor+n>0x800000||overlaps(t.source,n,color,pixels*4)||
+               (depth!=0xffffffff&&overlaps(t.source,n,depth,pixels*2)))
+                return fail("texture feedback or private buffer capacity");
+            if(old_targets)for(auto a:*old_targets)
+                if(overlaps(t.source,n,a,pixels*4))return fail("previous framebuffer texture");
+            auto image=t.image;
+            image[1]=(image[1]&0xff000000)|((image[1]&7)+texture_cursor);
+            r.commands.push_back(std::move(image));
+            r.uploads.push_back({texture_cursor,&t}); texture_cursor+=n;
+            texture_ready=true;
         }
         r.commands.push_back(std::move(w));
     }
-    if(!clear||!triangle||!seen_color)return fail("no complete scene");
+    if(!clear||!triangle||!seen_color||(textures&&load_index!=textures->size()))return fail("no complete scene");
     r.valid=true;r.reason="expanded RDP command stream";return r;
 }
 }

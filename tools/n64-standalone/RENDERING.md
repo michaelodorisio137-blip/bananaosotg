@@ -12,3 +12,23 @@ The target is the RG DS, with an immutable 640x480 top-panel output. This is a s
 * Do not publish as universal viewport support until the renderer emits genuinely expanded pixels, central reference pixels compare exactly, HUD and depth stay correct, dynamic mode transitions pass, and device tests confirm GPU acceleration.
 
 Initial implementation: ROM header identity, live VI mode classification and an integer canvas planner. These are prerequisites, not proof of viewport expansion.
+
+## Selecting an output
+
+The standalone package includes `run-n64 vulkan 240 ROM`, `run-n64 vulkan 480 ROM`,
+and `run-n64 opengl 480 ROM`. No path uses RetroArch. The launcher isolates
+standalone configuration from RetroArch and passes an explicit renderer option.
+
+Vulkan 240p renders the 320×240 logical canvas and displays nearest at exactly
+2× on the panel. Vulkan 480p renders directly at 640×480: native high-resolution
+frames use 1× rasterization; low-resolution scenes are rendered on the same
+canvas with ParaLLEl's 2× GPU rasterizer, not an enlarged scanout. Expanded
+textured triangles use command-time texture copies, and HUD rectangles keep
+their native clip. Vulkan uses the ordinary VI when the scene cannot be safely
+replayed (for example framebuffer feedback, missing clears, or unsupported VI
+modes). Those fallback scenes may still have borders. 240p will not downsample
+a higher native raster and call it pixel-perfect. GLideN64 is the standalone
+OpenGL ES compatibility fallback; it does not share the Vulkan expansion path.
+
+The package is a component build, not an RG DS OTA. Neither a successful build
+nor the synthetic tests establish device behavior or universal game support.

@@ -37,5 +37,41 @@ int main(){
     auto bad=source;bad.push_back({0x3d100000,0x40000});assert(!expand(bad,g,color).valid);
     bad=source;bad[6][1]=0x90000;assert(!expand(bad,g,color).valid);
     bad=source;bad.pop_back();assert(!expand(bad,g,color).valid);
-    std::puts("PASS: real triangle edge translation, expanded clears, separate color/depth targets, unchanged Z state and source commands");
+    auto sd=presentation(plan(g),240),hd=presentation(plan(g),480);
+    assert(sd.valid&&sd.output_w==320&&sd.output_h==240&&sd.panel_scale==2&&sd.renderer_factor==1);
+    assert(hd.valid&&hd.output_w==640&&hd.output_h==480&&hd.panel_scale==1&&hd.renderer_factor==2);
+    auto high=plan(512,240);
+    assert(!presentation(high,240).valid);
+    assert(presentation(high,480).output_w==640&&presentation(high,480).renderer_factor==1);
+    assert(!presentation(plan(g),720).valid);
+
+    std::vector<uint8_t> ram(0x100000,0x6a);
+    Words ti{0x3d10001f,0x10000},load{0x33000000,31<<12};
+    TextureLoad t;
+    assert(capture_texture(ti,load,ram.data(),unsigned(ram.size()),t));
+    std::vector<TextureLoad> snapshots{t};
+    assert(snapshots[0].bytes[0]==0x6a);
+    ram[0x10000]=4; assert(snapshots[0].bytes[0]==0x6a);
+    auto textured=source;
+    textured.insert(textured.end()-1,{ti,load});
+    textured.back().resize(24);
+    textured.back()[0]=(textured.back()[0]&0xffffffu)|0x0a000000;
+    textured.back()[9]=0x12345678;
+    Words hud=rect(0x24,6,7,32,42);hud.insert(hud.end(),{0x1234,0xabcd});
+    textured.push_back(hud);
+    auto tr=expand(textured,g,color,&snapshots);
+    assert(tr.valid&&tr.uploads.size()==1&&tr.uploads[0].destination==shadow_texture);
+    assert(tr.uploads[0].load->bytes[0]==0x6a);
+    bool seen_tri=false,seen_hud=false;
+    for(const auto &w:tr.commands){
+        if(opcode(w)==0x3d)assert((w[1]&0xffffff)==shadow_texture);
+        if(opcode(w)==0x0a){assert(w[9]==0x12345678);seen_tri=true;}
+        if(opcode(w)==0x24){assert(w[2]==hud[2]&&w[3]==hud[3]);assert(((w[1]>>12)&4095)==(6+32)*4);seen_hud=true;}
+    }
+    assert(seen_tri&&seen_hud);
+    assert(!expand(textured,g,color).valid);
+    const std::vector<uint32_t> feedback_targets{0x10000};
+    assert(!expand(textured,g,color,&snapshots,&feedback_targets).valid);
+    assert(!capture_texture({ti[0],0xffffc},load,ram.data(),unsigned(ram.size()),t));
+    std::puts("PASS: real triangle edge translation, expanded clears, separate color/depth targets, unchanged Z and UV, protected texture DMA, exact 240p and 480p plans");
 }

@@ -77,5 +77,14 @@ inline Canvas plan(const Geometry& g) {return g.mode==Mode::Progressive?plan(g.w
 // Canvas is a geometry contract only. A nonzero margin REQUIRES actual expanded
 // renderer pixels before a game can be classified as validated. No black-fill,
 // edge duplication, unsafe VRAM reads or postprocess stretching qualify.
+struct Presentation {
+    bool valid=false;
+    unsigned renderer_factor=0, output_w=0, output_h=0, panel_scale=0;
+};
+inline Presentation presentation(Canvas c,unsigned lines){
+    if(!c.valid||!(lines==240||lines==480)||(lines==240&&c.scale!=2))return {};
+    const unsigned factor=(lines==480&&c.scale==2)?2:1;
+    return {true,factor,c.w*factor,c.h*factor,c.scale/factor};
+}
 inline bool needs_expansion(const Canvas& c) {return c.valid&&(c.left||c.top||c.right||c.bottom);}
 }
