@@ -7,8 +7,8 @@ printf '\nCONFIG_DRM_UDL=m\n' >> "$fragment"
 make -C BananaLinux linux-rgds
 target=BananaLinux/output/rgds/target
 host=BananaLinux/output/rgds/host
-kernel=$(find BananaLinux/output/rgds/build -maxdepth 1 -type d -name 'linux-*' ! -name 'linux-headers-*' -print -quit)
-test -n "$kernel"
+kernel=BananaLinux/output/rgds/build/linux-custom
+test -f "$kernel/Makefile" && test -f "$kernel/.config" && test -f "$kernel/include/config/kernel.release"
 grep -qx CONFIG_DRM_UDL=m "$kernel/.config"
 mod=$(find "$kernel/drivers/gpu/drm/udl" -name udl.ko -print -quit)
 test -s "$mod"
