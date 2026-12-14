@@ -1,0 +1,96 @@
+#!/usr/bin/python3
+"""AzeezOS game-library entrypoint. Explicit modes; never silently use RetroArch."""
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+PACKAGE = Path("/usr/lib/azeez-n64")
+DATA = Path("/data")
+MAX_BYTES = 64 * 1024 * 1024
+SUFFIXES = {".n64", ".z64", ".v64"}
+MODES = {"opengl480": ("opengl", 480), "vulkan240": ("vulkan", 240), "vulkan480": ("vulkan", 480)}
+
+def execute(mode, rom, data, package, log):
+    api, lines = MODES[mode]
+    if not rom.is_file():
+        raise ValueError("ROM file does not exist")
+    settings = data / "banana/n64-standalone"
+    saves = data / "saves/n64-standalone"
+    states = data / "states/n64-standalone"
+    for directory in (settings, saves, states):
+        directory.mkdir(parents=True, exist_ok=True)
+    cfg = settings / "mupen64plus.cfg"
+    # Seed only on first use; never overwrite a user's own controls.
+    try:
+        with cfg.open("xb") as f:
+            f.write((package / "rgds-input.cfg").read_bytes())
+    except FileExistsError:
+        pass
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = str(package / "lib")
+    env["SDL_AUDIODRIVER"] = "alsa"
+    env["SDL_KMSDRM_FIRST"] = env.get("BANANA_TOP") or "DSI-2"
+    env["SDL_VIDEODRIVER"] = "kmsdrm" if api == "opengl" else "dummy"
+    if api == "vulkan":
+        env["LD_PRELOAD"] = str(package / "lib/rgds-vulkan-display.so")
+        env["PAN_I_WANT_A_BROKEN_VULKAN_DRIVER"] = "1"
+    plugin = "parallel" if api == "vulkan" else "GLideN64"
+    args = [str(package / "bin/mupen64plus"), "--corelib", str(package / "lib/libmupen64plus.so.2"),
+            "--datadir", str(package / "share"), "--plugindir", str(package / "lib"),
+            "--configdir", str(settings), "--gfx", f"mupen64plus-video-{plugin}.so",
+            "--audio", "mupen64plus-audio-sdl.so", "--input", "mupen64plus-input-sdl.so",
+            "--rsp", "mupen64plus-rsp-cxd4.so",
+            "--set", f"Core[SaveSRAMPath]={saves}", "--set", f"Core[SaveStatePath]={states}",
+            "--set", "Video-General[ScreenWidth]=640", "--set", "Video-General[ScreenHeight]=480"]
+    if api == "vulkan":
+        args += ["--set", f"Video-Parallel[OutputLines]={lines}",
+                 "--set", "rsp-cxd4[DisplayListToGraphicsPlugin]=False"]
+    else:
+        args += ["--fullscreen", "--set", "Video-GLideN64[AspectRatio]=1",
+                 "--set", "rsp-cxd4[DisplayListToGraphicsPlugin]=True"]
+    with tempfile.TemporaryDirectory(prefix="n64-", dir=settings) as temp:
+        # A zip must contain exactly one ROM. Use the archive stem for save naming.
+        if rom.suffix.lower() == ".zip":
+            with zipfile.ZipFile(rom) as archive:
+                members = [e for e in archive.infolist() if not e.is_dir() and Path(e.filename).suffix.lower() in SUFFIXES]
+                if len(members) != 1 or not 0 < members[0].file_size <= MAX_BYTES:
+                    raise ValueError("ZIP must contain exactly one N64 ROM of at most 64 MiB")
+                dest = Path(temp) / (rom.stem + Path(members[0].filename).suffix.lower())
+                with archive.open(members[0]) as f, dest.open("xb") as out:
+                    shutil.copyfileobj(f, out)
+                rom = dest
+        elif rom.suffix.lower() not in SUFFIXES or not 0 < rom.stat().st_size <= MAX_BYTES:
+            raise ValueError("Unsupported or oversized N64 ROM")
+        print(f"N64 standalone: {api} {lines}p; ROM {rom.name}", file=log, flush=True)
+        child = subprocess.Popen([*args, str(rom.resolve())], cwd=settings, env=env, stdout=log, stderr=log)
+        original = {}
+        def forward(sig, frame):
+            if child.poll() is None:
+                child.send_signal(sig)
+        try:
+            for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                original[sig] = signal.signal(sig, forward)
+            rc = child.wait()
+        finally:
+            for sig, handler in original.items():
+                signal.signal(sig, handler)
+        return rc if rc >= 0 else 128 - rc
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] not in MODES:
+        sys.exit("Expected a graphics mode and ROM file")
+    if os.environ.get("BANANA_DRM_LEASE_FD"):
+        sys.exit("N64 standalone needs the menu to release KMS, not lease a RetroArch panel")
+    logs = DATA / "banana/launch-logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs / "n64-standalone.log").open("w") as log:
+        try:
+            sys.exit(execute(sys.argv[1], Path(sys.argv[2]), DATA, PACKAGE, log))
+        except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as e:
+            print(f"N64 standalone: {e}", file=log)
+            sys.exit(1)
