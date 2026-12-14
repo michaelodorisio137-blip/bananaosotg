@@ -44,7 +44,7 @@ framebuffer readback. Other ROMs remain on the original VI path.
 
 The component launcher accepts OpenGL 240p (render at the native element
 scale, exact 2x for 320x240) or 480p, with no MSAA or hybrid resampler.
-`AZEEZ_N64_FRAME_STATS=1` logs emulation VI/s and presented frames/s separately.
+`AZEEZ_N64_FRAME_STATS=1` logs emulation VI/s and VI framebuffer changes/s separately.
 The new Vulkan plugin and DRM surface bridge build together; this is not
 evidence that PanVK or display acquisition works on the handheld.
 

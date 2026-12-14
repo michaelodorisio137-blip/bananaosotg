@@ -51,7 +51,6 @@ replace("FrameBuffer.cpp", "\tObjectHandle readBuffer;\n\n\tif (pFilteredBuffer-
 		hOffset == 0 && vOffset == 0 &&
 		azn64::exactScanout(pBufferTexture->width, pBufferTexture->height,
 			m_overscan.getBufferWidth(), m_overscan.getBufferHeight());
-	pBuffer->m_azeezExpanded = false;
 	if (exactRGDS) {
 		srcCoord[0] = srcCoord[1] = dstCoord[0] = dstCoord[1] = 0;
 		srcCoord[2] = pBufferTexture->width;
@@ -107,4 +106,4 @@ replace("Performance.cpp", "\tif (m_enabled)\n",
 replace("Performance.cpp", "\tif (elapsed < 0.5)\n",
         '\tconst bool log = azn64::optIn("AZEEZ_N64_FRAME_STATS");\n\tif (elapsed < (log ? 5.0 : 0.5))\n')
 replace("Performance.cpp", "\tm_fps = (f32)(m_frames / elapsed);",
-        '\tm_fps = (f32)(m_frames / elapsed);\n\tif (log)\n\t\tstd::fprintf(stderr, "AZN64 OpenGL: %.1f VI/s; %.1f presented frames/s\\n", m_vis, m_fps);')
+        '\tm_fps = (f32)(m_frames / elapsed);\n\tif (log)\n\t\tstd::fprintf(stderr, "AZN64 OpenGL: %.1f VI/s; %.1f VI-origin changes/s\\n", m_vis, m_fps);')
