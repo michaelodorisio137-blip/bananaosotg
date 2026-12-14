@@ -16,16 +16,26 @@ esac
 # Atomic lock, with safe stale-lock cleanup on next reboot (/run).
 if ! mkdir "$D/active" 2>/dev/null; then exit 0; fi
 child=
+# The UI spawn() calls setsid before exec. Never signal outside this session.
+read -r own < "/proc/$$/stat"
+rest=${own##*) }; set -- ${rest}
+[ "${4:-}" = "$$" ] || { state "Cast requires an independent session"; rmdir "$D/active"; exit 1; }
+signal_session(){
+  sig=$1
+  for p in /proc/[0-9]*/stat; do
+    [ -r "$p" ] || continue
+    read -r line < "$p" 2>/dev/null || continue
+    rest=${line##*) }; set -- $rest
+    id=${p#/proc/}; id=${id%/stat}
+    if [ "${4:-}" = "$$" ] && [ "$id" != "$$" ]; then
+      kill "-$sig" "$id" 2>/dev/null || :
+    fi
+  done
+}
 cleanup(){
   if [ -n "$child" ]; then
-    kill -TERM "$child" 2>/dev/null || :
-    # The probe's timeout may have created its own process group.
-    for p in /proc/[0-9]*/stat; do
-      [ -r "$p" ] || continue
-      read -r line < "$p" || continue
-      rest=${line##*) }; set -- $rest
-      [ "${2:-}" = "$child" ] && id=${p#/proc/}; kill -TERM "${id%/stat}" 2>/dev/null || :
-    done
+    signal_session STOP
+    signal_session KILL
     wait "$child" 2>/dev/null || :
   fi
   rm -f "$D/stop"; rmdir "$D/active" 2>/dev/null || :
