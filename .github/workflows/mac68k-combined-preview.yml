@@ -2,56 +2,35 @@ name: AzeezOS Mac 68k and N64 RG DS OTA
 on:
   push:
     branches: [azeezos-mac68k]
-    paths: ['tools/mac68k/pack-combined.sh', '.github/workflows/mac68k-combined-preview.yml']
+    paths: ['.github/workflows/mac68k-combined-preview.yml']
 permissions:
   actions: read
   contents: read
 jobs:
-  preview:
+  publish:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch the verified Mac component
+        with:
+          persist-credentials: false
+      - name: Download and verify the immutable emulator-only artifact
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16815173013" --jq .workflow_run.head_sha)" = 80a04f8eb42510a29bf05796b387a9ef14a8af47
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16815173013/zip" > mac-component.zip
-          echo 'ad2b7453341b28e00f787d7c4d060360f32fffd655dcb0ac3aea5235f50382ba  mac-component.zip' | sha256sum -c -
-          mkdir mac-component
-          unzip -q mac-component.zip -d mac-component
-          (cd mac-component; sha256sum -c SHA256SUMS)
-      - name: Smoke test against the RG DS root and package the combined preview
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y squashfs-tools qemu-user
-          bash tools/mac68k/pack-combined.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AzeezOS-Mac68k-N64-RGDS-Preview
-          path: ota/*
-          compression-level: 0
-          if-no-files-found: error
-  publish:
-    needs: preview
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: AzeezOS-Mac68k-N64-RGDS-Preview
-          path: ota
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16817124497" --jq .workflow_run.head_sha)" = 4b9a7605ee38dd596cf7062b64645a47ea1c4649
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16817124497/zip" > emulator-ota.zip
+          echo '69fd6f3c26c103323e4b7e748cb12dfe98c21aab1674e39e5989da58ac6f41d9  emulator-ota.zip' | sha256sum -c -
+          unzip -q emulator-ota.zip -d ota
       - name: Publish the emulator-only RG DS test update
         shell: bash
         run: |
           set -euo pipefail
           cd ota
-          version=3.0.0-dev.$GITHUB_RUN_ID
+          version=3.0.0-dev.49413200987
           tag=v$version
           asset=banana-rgds-$version.update.tar
           source=macemu-corresponding-source.tar.gz
@@ -59,8 +38,14 @@ jobs:
           sha256sum -c "$sums"
           test "$(find . -maxdepth 1 -type f | wc -l)" -eq 3
           test "$(stat -c %s "$asset")" -le 268435456
-          gh release create "$tag" "$asset" "$source" "$sums" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "AzeezOS RG DS $version: Mac 68k and N64 test OTA" --notes 'Standalone Basilisk II and experimental N64 OpenGL edge rendering and bottom-screen settings card. No Mac ROM, System 7 disk, or game ROMs are bundled. RG DS hardware behavior remains unverified.'
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          draft_id() {
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id"
+          }
+          id=$(draft_id)
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$source" "$sums" --target 4b9a7605ee38dd596cf7062b64645a47ea1c4649 --draft --prerelease --latest=false --title "AzeezOS RG DS $version: Mac 68k and N64 test OTA" --notes 'Standalone Basilisk II and experimental N64 OpenGL edge rendering and bottom-screen settings card. No Mac ROM, System 7 disk, or game ROMs are bundled. RG DS hardware behavior remains unverified.'
+            id=$(draft_id)
+          fi
           test "$id" -gt 0
           for file in "$asset" "$source" "$sums"; do
             size=$(stat -c %s "$file")
