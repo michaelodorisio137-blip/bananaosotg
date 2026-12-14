@@ -21,10 +21,10 @@ grep -qx CONFIG_WIFI_DISPLAY=y "$wcfg"
 out=menu-output
 mkdir -p "$out/usr/libexec/banana"
 for name in wpa_supplicant wpa_cli; do
-    file=$(find "$target/usr" "$target/sbin" "$target/bin" -type f -name "$name" -print -quit)
+    file=$(find "$target" -type f -name "$name" -print -quit)
     test -n "$file"
     readelf -h "$file" | grep -q AArch64
-    install -m755 "$file" "$out/${file#"$target/"}"
+    install -D -m755 "$file" "$out/${file#"$target/"}"
 done
 wpa=$(find "$out" -name wpa_supplicant -type f -print -quit)
 strings "$wpa" | grep -Fx P2P_FIND >/dev/null
