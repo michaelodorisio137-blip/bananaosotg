@@ -7,7 +7,11 @@ def edit(p,a,b):
     assert s.count(a)==1,(p,a,s.count(a))
     p.write_text(s.replace(a,b,1))
 p='ui/src/settings.cpp'
-edit('ui/src/settings.h','ENTRY_BSHARE_MYPIN, ENTRY_SERVER }','ENTRY_BSHARE_MYPIN, ENTRY_SERVER, ENTRY_CAST_TOP_HOST }')
+h=r/'ui/src/settings.h';s=h.read_text()
+import re
+s,n=re.subn(r'(enum Entry\s*\{[^}]+)(\}\s*entry\s*=)',lambda m:m.group(1).rstrip()+', ENTRY_CAST_TOP_HOST '+m.group(2),s,count=1)
+assert n==1, "Entry enum missing"
+h.write_text(s)
 edit(p,'{ "net_share", "File sharing", "share" },','{ "net_share", "File sharing", "share" },\n                { "net_cast_top", "Wireless display" },')
 edit(p,'// the Bluetooth page (Network > Bluetooth)','''if(access("/usr/bin/azeez-cast", X_OK)==0) {
             add(W, "phone", "Wireless display", "Mirror the physical top screen only over a trusted Wi-Fi network. Bottom touchscreen remains local.", "", "net_cast_top", {}, {}, Item::PAGE);
