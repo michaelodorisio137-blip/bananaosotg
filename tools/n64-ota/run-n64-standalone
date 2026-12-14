@@ -48,8 +48,8 @@ def execute(mode, rom, data, package, log):
         env["LD_PRELOAD"] = str(package / "lib/rgds-vulkan-display.so")
         env["PAN_I_WANT_A_BROKEN_VULKAN_DRIVER"] = "1"
     else:
-        # Plugin still checks the exact title revision and supported render target.
-        env["AZEEZ_N64_WAVERACE_VIEWPORT"] = "1"
+        # The edge pass independently checks for a centered primary 3D draw.
+        env["AZEEZ_N64_EDGE_PASS"] = "1"
         env["AZEEZ_N64_FRAME_STATS"] = "1"
     plugin = "parallel" if api == "vulkan" else "GLideN64"
     args = [str(package / "bin/mupen64plus"), "--corelib", str(package / "lib/libmupen64plus.so.2"),

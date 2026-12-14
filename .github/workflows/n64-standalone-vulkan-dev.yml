@@ -17,9 +17,11 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/n64-standalone/expand_test.cpp -o /tmp/n64-expand-test
           /tmp/n64-expand-test
           python3 -m py_compile tools/n64-standalone/renderer-probe.py
-          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/n64-standalone/gl-rgds-test.cpp -o /tmp/n64-gl-rgds-test
-          /tmp/n64-gl-rgds-test
-          python3 -m py_compile tools/n64-standalone/gl-rgds.py
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1 libgles2 libgl1-mesa-dri
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/n64-standalone/gl-edge-test.cpp -o /tmp/n64-edge-test
+          python3 tools/n64-standalone/gl-edge-raster-test.py /tmp/n64-edge-test
+          python3 -m py_compile tools/n64-standalone/gl-rgds.py tools/n64-standalone/gl-edge-pass.py
           bash -n tools/n64-standalone/build.sh
   native:
     runs-on: ubuntu-24.04

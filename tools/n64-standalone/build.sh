@@ -50,6 +50,7 @@ cmake -S "$src/video" -B "$src/video/build-azeez" -DCMAKE_BUILD_TYPE=Release \
     -DCONFIG_GUI=OFF
 cmake --build "$src/video/build-azeez" --parallel 4
 python3 tools/n64-standalone/gl-rgds.py "$src/gliden64"
+python3 tools/n64-standalone/gl-edge-pass.py "$src/gliden64"
 cmake -S "$src/gliden64/src" -B "$src/gliden64/build-azeez" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="${prefix}g++" \

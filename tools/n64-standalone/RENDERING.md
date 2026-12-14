@@ -33,22 +33,17 @@ OpenGL ES compatibility fallback; it does not share the Vulkan expansion path.
 The package is a component build, not an RG DS OTA. Neither a successful build
 nor the synthetic tests establish device behavior or universal game support.
 
-### RG DS Wave Race OpenGL candidate
-`AZEEZ_N64_WAVERACE_VIEWPORT=1` enables a renderer-side expansion for the
-US rev 1 CRC pair (492F4B61 / 04E5146A), limited to the three primary NTSC
-320-wide color framebuffers and the known outer scissor/backdrop commands.
-The original vertex projection and HUD coordinates are not rescaled. The
-matching full-buffer scanout is nearest at 1:1 or 2:1. No general border
-detection, changing the aspect ratio, or dropping the game's required
-framebuffer readback. Other ROMs remain on the original VI path.
+### RG DS OpenGL edge pass (experimental)
+The release-specific Wave Race ROM gate is replaced by a progressive,
+centered scene pass with the original vertex projection and a temporary GPU
+scissor only around eligible perspective triangle batches. HUD draws use the
+original scissor. Already-scanned-out buffers are required; offscreen buffers,
+interlace, PAL and split-screen sub-views are not expanded in this pass.
+The first implementation is for 320x240 source color buffers. If a game does
+not submit triangles in the margins, the pass cannot synthesize them.
+No image stretch, crop, decorative fill or geometry replay is used.
 
-The component launcher accepts OpenGL 240p (render at the native element
-scale, exact 2x for 320x240) or 480p, with no MSAA or hybrid resampler.
-`AZEEZ_N64_FRAME_STATS=1` logs emulation VI/s and VI framebuffer changes/s separately.
-The new Vulkan plugin and DRM surface bridge build together; this is not
-evidence that PanVK or display acquisition works on the handheld.
-
-These changes require on-device verification: title and camera/racing over
-multiple courses, same HUD position, no black/stale edge pixels, both output
-modes, split-screen and fade transitions, and VI/s at the same scene (target
-approximately 60 NTSC). No claim of general border removal or measured speed.
+Telemetry reports entry into the edge path, and whether it qualifies for exact
+320x240 2x or 640x480 1x scanout. The headless Mesa fixture checks unchanged
+interior pixels, real edge rasterization and the exact output size. It does not
+test commercial ROMs, the shipped pipeline on the RG DS, or frame rate.
