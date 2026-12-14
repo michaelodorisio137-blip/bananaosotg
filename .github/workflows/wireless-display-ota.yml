@@ -1,0 +1,89 @@
+name: AzeezOS wireless display preservation OTA
+on:
+  push:
+    branches: [azeezos-display-next]
+    paths: ['.github/workflows/wireless-display-ota.yml', 'tools/wireless-display/overlay.py']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  preservation-ota:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_RUN: '49195000390'
+      BASE_SHA: 1b7aa115d71164b743c719698b6d4955c22a31bc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published rollback baseline and new binaries
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-display-next" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RUN" --jq '.conclusion + " " + .head_sha' | grep -Fx "success $BASE_SHA"
+          BASE_TAG="v3.0.0-dev.$BASE_RUN"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$BASE_TAG" --jq '(.draft|tostring) + " " + .target_commitish' | grep -Fx "false $BASE_SHA"
+          mkdir -p base component original out overlay
+          gh release download "$BASE_TAG" -D base
+          (cd base; sha256sum -c SHA256SUMS-rgds.txt)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49195592257" --jq '.conclusion + " " + .head_sha' | grep -Fx "success a7f084360b2704a9f9ee9616ceee89b10d574cb2"
+          gh run download 49195592257 -n AzeezOS-wireless-display-ARM64 -D component
+          (cd component; sha256sum -c SHA256SUMS)
+          test "$(cat component/SOURCE-COMMIT)" = "a7f084360b2704a9f9ee9616ceee89b10d574cb2"
+          cp -a component/usr overlay/
+      - name: Preserve firmware, install wireless display overlay and verify runtime dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y squashfs-tools
+          BASE_VERSION="3.0.0-dev.$BASE_RUN"
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          sudo tar --numeric-owner -xf "base/banana-rgds-$BASE_VERSION.update.tar" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "$BASE_VERSION"
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -d rootfs "$dir/rootfs.squashfs"
+          sudo python3 tools/wireless-display/overlay.py rootfs overlay
+          printf '%s\n' "$VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo mv "$dir/rootfs.squashfs" baseline-rootfs.squashfs
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          sudo unsquashfs -d verified-rootfs "$dir/rootfs.squashfs"
+          sudo unsquashfs -d old-rootfs baseline-rootfs.squashfs
+          sudo python3 tools/wireless-display/overlay.py --verify old-rootfs verified-rootfs overlay
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          sudo tar --numeric-owner -cf "out/banana-rgds-$VERSION.update.tar" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "out/banana-rgds-$VERSION.update.tar"
+          test "$(stat -c %s "out/banana-rgds-$VERSION.update.tar")" -le 268435456
+          cp base/desktop-runtime.part-* base/desktop-home.ext4.gz base/vboycolor-corresponding-source.tar.gz out/
+          (cd out; sha256sum *.update.tar desktop-runtime.part-* desktop-home.ext4.gz vboycolor-corresponding-source.tar.gz > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          printf 'Baseline: %s\nWireless artifact: 16710467319\nIntegration: %s\nHardware capture validation: required\n' "$BASE_SHA" "$GITHUB_SHA" > out/DISPLAY-PROVENANCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Vulkan-Wireless-OTA
+          path: out/*
+          compression-level: 0
+      - name: Publish checksum-verified combined OTA
+        run: |
+          set -euo pipefail
+          VERSION="3.0.0-dev.$GITHUB_RUN_ID"
+          TAG="v$VERSION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-display-next" --jq .commit.sha)" = "$GITHUB_SHA"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "AzeezOS 3 - Vulkan and wireless display" --notes "Preserved Vulkan OTA with isolated opt-in azeez-cast LAN streaming runtime. No automatic casting. Hardware capture and encoder verification required. Native DS/GBA Vulkan and USB graphics are separate development components." --prerelease --draft
+          fi
+          mkdir -p verify
+          gh release download "$TAG" -D verify
+          (cd verify; sha256sum -c SHA256SUMS-rgds.txt)
+          for f in out/*; do cmp "$f" "verify/$(basename "$f")"; done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-display-next" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh release edit "$TAG" --draft=false --prerelease
