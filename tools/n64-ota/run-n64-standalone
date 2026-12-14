@@ -15,6 +15,18 @@ MAX_BYTES = 64 * 1024 * 1024
 SUFFIXES = {".n64", ".z64", ".v64"}
 MODES = {"opengl480": ("opengl", 480), "opengl240": ("opengl", 240), "vulkan240": ("vulkan", 240), "vulkan480": ("vulkan", 480)}
 
+def companion_enabled(data):
+    try:
+        values = (data / "banana/settings.conf").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    enabled = False
+    for line in values:
+        k, sep, v = line.partition("=")
+        if sep and k.strip() == "n64_native_companion":
+            enabled = v.strip() == "on"
+    return enabled
+
 def execute(mode, rom, data, package, log):
     api, lines = MODES[mode]
     if not rom.is_file():
@@ -81,6 +93,13 @@ def execute(mode, rom, data, package, log):
                 rom = dest
         elif rom.suffix.lower() not in SUFFIXES or not 0 < rom.stat().st_size <= MAX_BYTES:
             raise ValueError("Unsupported or oversized N64 ROM")
+        companion = package / "lib/rgds-n64-companion.so"
+        if api == "opengl" and companion.is_file() and companion_enabled(data):
+            env["LD_PRELOAD"] = str(companion)
+            # Show the selected game's name, excluding the ROM extension.
+            title = rom.stem.encode("ascii", "replace").decode("ascii")
+            env["AZEEZ_N64_CARD_TITLE"] = "".join(c if 32 <= ord(c) < 127 else " " for c in title)[:62]
+            env["AZEEZ_N64_CARD_MODE"] = "240P / EXACT 2X" if lines == 240 else "480P"
         print(f"N64 standalone: {api} {lines}p; ROM {rom.name}", file=log, flush=True)
         child = subprocess.Popen([*args, str(rom.resolve())], cwd=settings, env=env, stdout=log, stderr=log)
         original = {}

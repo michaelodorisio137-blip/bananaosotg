@@ -74,6 +74,9 @@ read -r -a shim_deps <<< "$("$pkg" --cflags --libs sdl2 libdrm)"
 "$cc" -std=c11 -O2 -mcpu=cortex-a55 -Wall -Wextra -Werror -shared -fPIC \
     -I"$src/video/vulkan-headers/include" tools/n64-ota/vulkan-display.c \
     -o "$out/lib/rgds-vulkan-display.so" "${shim_deps[@]}" -ldl
+"$cc" -std=c11 -O2 -mcpu=cortex-a55 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs \
+    tools/n64-ota/companion-display.c -o "$out/lib/rgds-n64-companion.so" "${shim_deps[@]}" -ldl
+nm -D "$out/lib/rgds-n64-companion.so" | grep -F 'SDL_GL_SwapWindow' >/dev/null
 nm -D "$out/lib/rgds-vulkan-display.so" | grep -F 'SDL_Vulkan_CreateSurface' >/dev/null
 install -m755 tools/n64-standalone/launch "$out/run-n64"
 cp "$src/gliden64"/ini/GLideN64*.ini "$out/share/"

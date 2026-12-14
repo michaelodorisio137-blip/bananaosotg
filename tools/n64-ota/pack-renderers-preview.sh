@@ -20,7 +20,8 @@ sudo unsquashfs -d old-rootfs "$dir/rootfs.squashfs"
 test "$(cat n64-native-output/SOURCE-COMMIT)" = "$GITHUB_SHA"
 (cd n64-native-output; sha256sum -c SHA256SUMS)
 python3 tools/n64-ota/test-launch.py
-for lib in mupen64plus-video-GLideN64.so mupen64plus-video-parallel.so rgds-vulkan-display.so; do
+python3 tools/n64-ota/test-companion.py
+for lib in mupen64plus-video-GLideN64.so mupen64plus-video-parallel.so rgds-vulkan-display.so rgds-n64-companion.so; do
     readelf -h "n64-native-output/lib/$lib" | grep 'Machine:.*AArch64'
     sudo install -m755 "n64-native-output/lib/$lib" rootfs/usr/lib/azeez-n64/lib/
 done

@@ -99,7 +99,7 @@ jobs:
           make -C BananaLinux banana-ui-rgds
           binary=BananaLinux/output/rgds/target/usr/bin/banana-ui
           readelf -h "$binary" | grep 'Machine:.*AArch64'
-          for marker in 'OpenGL ES 240p (2x)' 'OpenGL ES 480p' 'settingsAccentInk' 'mGBA Vulkan (bitmap test)' '3D graphics API' 'Start casting' 'Wireless display' 'Connect LG NANO75UPA'; do
+          for marker in 'OpenGL ES 240p (2x)' 'OpenGL ES 480p' 'Bottom-screen settings card' 'settingsAccentInk' 'mGBA Vulkan (bitmap test)' '3D graphics API' 'Start casting' 'Wireless display' 'Connect LG NANO75UPA'; do
             strings "$binary" | grep -F -- "$marker" >/dev/null
           done
           install -Dm755 "$binary" "$GITHUB_WORKSPACE/n64-ui/banana-ui"

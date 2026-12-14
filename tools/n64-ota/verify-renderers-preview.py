@@ -16,6 +16,7 @@ expected = {
     "usr/lib/azeez-n64/lib/mupen64plus-video-GLideN64.so",
     "usr/lib/azeez-n64/lib/mupen64plus-video-parallel.so",
     "usr/lib/azeez-n64/lib/rgds-vulkan-display.so",
+    "usr/lib/azeez-n64/lib/rgds-n64-companion.so",
     "etc/banana/version",
 }
 assert diff == expected, (sorted(diff - expected), sorted(expected - diff))
