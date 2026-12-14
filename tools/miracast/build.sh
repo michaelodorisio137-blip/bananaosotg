@@ -31,7 +31,9 @@ wpa=$(find "$out" -name wpa_supplicant -type f -print -quit)
 strings "$wpa" | grep -Fx P2P_FIND >/dev/null
 strings "$wpa" | grep -F WPS_PBC >/dev/null
 strings "$wpa" | grep -F WFD_SUBELEM_SET >/dev/null
-install -m755 tools/miracast/source.py "$out/usr/libexec/banana/miracast-source"
+install -m755 tools/miracast/source.py "$out/usr/libexec/banana/miracast-python"
+install -m755 tools/miracast/launch.sh "$out/usr/libexec/banana/miracast-source"
+sh -n tools/miracast/launch.sh
 install -m755 tools/miracast/dhcp.sh "$out/usr/libexec/banana/miracast-dhcp"
 python3 -m py_compile tools/miracast/source.py
 python3 tools/miracast/test_source.py
