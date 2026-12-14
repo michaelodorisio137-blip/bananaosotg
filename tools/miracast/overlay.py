@@ -15,7 +15,7 @@ def manifest(r):
     return result
 def allowed(o):
     a=set(leaves(o))
-    fixed={'usr/bin/banana-ui','usr/libexec/banana/miracast-source','usr/libexec/banana/miracast-dhcp'}
+    fixed={'usr/bin/banana-ui','usr/libexec/banana/miracast-source','usr/libexec/banana/miracast-dhcp','usr/libexec/banana/miracast-python'}
     assert fixed<=a
     rest=a-fixed
     assert sorted(Path(s).name for s in rest)==['wpa_cli','wpa_supplicant'],rest
@@ -35,7 +35,8 @@ assert any((r/s).is_file() for s in ('usr/bin/python3','usr/bin/python3.13','usr
 for s,p in leaves(o).items():
     q=r/s
     assert p.is_file() and not p.is_symlink()
-    assert q.is_file() and not q.is_symlink(),s
+    if s.endswith('/miracast-python'):assert not os.path.lexists(q),s
+    else:assert q.is_file() and not q.is_symlink(),s
     q.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,q);os.chmod(q,0o755);os.chown(q,0,0)
     if 'miracast-' not in s:
         assert 'AArch64' in subprocess.check_output(['readelf','-h',q],text=True)
