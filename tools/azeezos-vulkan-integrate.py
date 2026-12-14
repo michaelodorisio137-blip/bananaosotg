@@ -45,7 +45,7 @@ AZEEZ_PANVK_CONF_OPTS = \\
     -Dzstd=disabled -Dbuild-tests=false -Dtools=
 HOST_AZEEZ_PANVK_DEPENDENCIES = host-bison host-flex host-libclc host-clang host-llvm host-libdrm host-expat host-python-mako host-python-pyyaml host-python-packaging host-spirv-tools host-spirv-llvm-translator
 HOST_AZEEZ_PANVK_CONF_ENV = LLVM_CONFIG="$(HOST_DIR)/bin/llvm-config"
-HOST_AZEEZ_PANVK_CONF_OPTS = \\
+HOST_AZEEZ_PANVK_CONF_OPTS = -Dcpp_rtti=false \\
     -Dgallium-drivers= -Dvulkan-drivers= -Dplatforms= -Dtools=panfrost \\
     -Dllvm=enabled -Dmesa-clc=enabled -Dprecomp-compiler=enabled \\
     -Dinstall-mesa-clc=true -Dinstall-precomp-compiler=true \\
