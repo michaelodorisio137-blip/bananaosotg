@@ -33,10 +33,14 @@ pkg="$host/bin/pkg-config"
 test -x "$pkg"
 "$pkg" --modversion sdl2 libpng zlib
 common=(HOST_CPU=aarch64 CROSS_COMPILE="$prefix" PKG_CONFIG="$pkg" OPTFLAGS="-O3 -mcpu=cortex-a55" APIDIR="$api")
-make -C "$src/mupen64plus-core/projects/unix" -j4 "${common[@]}" OSD=0 USE_GLES=1 NETPLAY=0 VULKAN=1 "VULKAN_CFLAGS=-I$src/video/vulkan-headers/include" VULKAN_LDLIBS=
+make -C "$src/mupen64plus-core/projects/unix" -j4 "${common[@]}" OSD=0 USE_GLES=1 NETPLAY=0 VULKAN=1 "VULKAN_CFLAGS=-I$src/video/vulkan-headers/include" VULKAN_LDLIBS= all
 for item in console audio input rsp; do
-    make -C "$src/$item/projects/unix" -j4 "${common[@]}"
+    make -C "$src/$item/projects/unix" -j4 "${common[@]}" all
 done
+# Some upstream Makefiles default to a prerequisite rather than the binary.
+# Fail at the actual build stage, not after spending time on both renderers.
+test -x "$src/console/projects/unix/mupen64plus"
+test -f "$src/mupen64plus-core/projects/unix/libmupen64plus.so.2.0.0"
 python3 tools/n64-standalone/renderer-probe.py "$src/video"
 python3 tools/n64-standalone/canvas-scanout.py "$src/video"
 cmake -S "$src/video" -B "$src/video/build-azeez" -DCMAKE_BUILD_TYPE=Release \
