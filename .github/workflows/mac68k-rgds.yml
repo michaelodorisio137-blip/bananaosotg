@@ -60,3 +60,26 @@ jobs:
           name: AzeezOS-Mac68k-${{ matrix.arch }}
           path: out/
           if-no-files-found: error
+  preview:
+    needs: component
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AzeezOS-Mac68k-ARM64
+          path: mac-component
+      - name: Verify RG DS dependencies and package a non-published test OTA
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user
+          bash tools/mac68k/pack-preview.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzeezOS-Mac68k-RGDS-Preview
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
