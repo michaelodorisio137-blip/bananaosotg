@@ -123,7 +123,7 @@ def configure(iface,role):
     p=sp.Popen(['udhcpd','-f',str(conf)],stdout=sys.stdout,stderr=sys.stderr)
     return addr,p
 class RTSP:
-    def __init__(self,sock):self.s=sock;self.buf=b'';self.seq=0
+    def __init__(self,sock):self.s=sock;self.buf=b'';self.seq=0;self.sink_options=False
     def recv(self,timeout=30):
         end=time.monotonic()+timeout
         while True:
@@ -154,6 +154,7 @@ class RTSP:
         while True:
             first,h,b=self.recv()
             if first.startswith('OPTIONS '):
+                self.sink_options=True
                 self.respond(h,{'Public':'org.wfa.wfd1.0, GET_PARAMETER, SET_PARAMETER, SETUP, PLAY, PAUSE, TEARDOWN'})
             elif first.startswith('RTSP/1.0 '):
                 if first.split()[1]!='200' or h.get('cseq')!=str(self.seq):raise RuntimeError('TV rejected negotiation: '+first)
@@ -227,9 +228,10 @@ def negotiate(conn,peer,addr,play=stream):
     rt=RTSP(conn)
     rt.request('OPTIONS',headers={'Require':'org.wfa.wfd1.0'});rt.response()
     # Sink M2 may arrive after its M1 response.
-    first,h,b=rt.recv(15)
-    if not first.startswith('OPTIONS '):raise RuntimeError('Expected sink M2 OPTIONS')
-    rt.respond(h,{'Public':'org.wfa.wfd1.0, GET_PARAMETER, SET_PARAMETER, SETUP, PLAY, PAUSE, TEARDOWN'})
+    if not rt.sink_options:
+        first,h,b=rt.recv(15)
+        if not first.startswith('OPTIONS '):raise RuntimeError('Expected sink M2 OPTIONS')
+        rt.respond(h,{'Public':'org.wfa.wfd1.0, GET_PARAMETER, SET_PARAMETER, SETUP, PLAY, PAUSE, TEARDOWN'})
     rt.request('GET_PARAMETER','wfd_video_formats\r\nwfd_audio_codecs\r\nwfd_client_rtp_ports\r\nwfd_content_protection\r\n')
     _,b=rt.response();port=capabilities(b)
     url=f'rtsp://{addr}/wfd1.0/streamid=0'
@@ -271,7 +273,7 @@ def main(action):
         with socket.socket() as server:
             server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             server.bind((addr,PORT));server.listen(1)
-            if not select.select([server],[],[],35)[0]:raise RuntimeError('TV did not initiate RTSP')
+            wait_until(lambda:select.select([server],[],[],.1)[0],35)
             conn,(peer,_)=server.accept()
             with conn:negotiate(conn,peer,addr)
         status('Disconnected')
@@ -287,6 +289,7 @@ def main(action):
                 if iface:w.cmd('P2P_GROUP_REMOVE '+iface)
                 else:w.cmd('P2P_CANCEL')
                 w.cmd('P2P_STOP_FIND');w.cmd('SET wifi_display 0')
+            except (OSError,RuntimeError):pass
             finally:w.close()
         (D/'stop').unlink(missing_ok=True)
 if __name__=='__main__':
