@@ -14,6 +14,8 @@ jobs:
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/n64-standalone/viewport_test.cpp -o /tmp/n64-viewport-test
           /tmp/n64-viewport-test
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/n64-standalone/expand_test.cpp -o /tmp/n64-expand-test
+          /tmp/n64-expand-test
           python3 -m py_compile tools/n64-standalone/renderer-probe.py
           bash -n tools/n64-standalone/build.sh
   native:
