@@ -51,6 +51,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tools/display-mask/ui-settings.py" BananaLinux
           git -C BananaLinux apply --check "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
           git -C BananaLinux apply "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          python3 "$GITHUB_WORKSPACE/tools/genre-playlists/integrate.py" BananaLinux
           make -C BananaLinux/ui host CXXFLAGS=-O0
           bash "$GITHUB_WORKSPACE/tools/genre-playlists/test.sh" BananaLinux/ui/banana-ui BananaLinux/ui/assets/rnds
           for f in settings.cpp settings_defaults.cpp main.cpp; do

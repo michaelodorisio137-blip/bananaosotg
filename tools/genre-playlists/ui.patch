@@ -71,23 +71,6 @@
  		r.maker = !s.def.maker.empty() ? s.def.maker : look.maker;
  		r.accent = look.hasAccent ? look.accent : rnds::Color::hex(0x3d8ec4);
  		if (!look.hasAccent)
-@@ -971,14 +1021,14 @@
- 
- 	int Library::gameCount()
- 	{
--		return lib >= 0 && lib < (int)shelves.size() ? (int)shelves[lib].games.size() : 0;
-+		return lib >= 0 && lib < (int)shelves.size() ? (genre.empty() ? (int)shelves[lib].games.size() : (int)genreRows.size()) : 0;
- 	}
- 
- 	rnds::GameInfo Library::game(int i)
- 	{
- 		rnds::GameInfo r;
- 		if (i < 0 || i >= gameCount()) return r;
--		const Game& g = shelves[lib].games[i];
-+		const Game& g = gameAt(i);
- 		r.title = g.title;
- 		r.sub = !g.genre.empty() && !g.year.empty() ? g.genre + " · " + g.year : (!g.genre.empty() ? g.genre : (!g.year.empty() ? g.year : systemOf(i).name));
- 		r.plays = std::to_string(g.plays);
 @@ -1085,7 +1135,9 @@
  	int Library::openLibrary(int sys)
  	{
@@ -368,18 +351,3 @@
  		void openSearch(const std::string& start);
  		// X on a DS game in the library: which emulator runs this one game (title shown, ROM file name as the key)
  		// X on a game: its own page. A DS game's emulator and shader, and every game's name and sort title (#29):
-@@ -254,7 +256,13 @@
- 		std::string about, wifiInfo, ip;
- 
- 		// the Wi-Fi pages: the networks around, and the keyboard for a password (settings-wifi.cpp)
--		enum Page { LIST, NETWORKS, KEYBOARD, UPDATES, SETUP, GAME, ARTPICK, COLORS, BLUETOOTH, THEMES, CREDITS, PICKGAMES, FILES, BSHARE, SERVERS, SPEAKEREQ, ACHIEVEMENTS } page = LIST;
-+		enum Page { LIST, NETWORKS, KEYBOARD, UPDATES, SETUP, GAME, ARTPICK, COLORS, BLUETOOTH, THEMES, CREDITS, PICKGAMES, FILES, BSHARE, SERVERS, SPEAKEREQ, ACHIEVEMENTS, GENRES } page = LIST;
-+		std::vector<std::pair<std::string, int>> genreChoices;
-+		std::string genreTitle;
-+		int genreSel = 0, genreTop = 0;
-+		static constexpr int GENRE_Y = 76, GENRE_PITCH = 41, GENRE_VIS = 8;
-+		Result pressGenres(Key);
-+		void renderGenres();
- 		// Home server > Choose games: the server's games (banana-sync games), a system at a time, ticked to sync
- 		struct PickGame { std::string sys, key, title; long long bytes = 0; bool on = false, there = false; };
- 		std::vector<PickGame> pickGames;
