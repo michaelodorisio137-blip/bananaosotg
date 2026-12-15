@@ -111,8 +111,63 @@ jobs:
           name: screen-styles-ui
           path: native-ui/banana-ui
           if-no-files-found: error
+  gba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 57ed4dfbeedfc34277dcc31ae486c9bc8689c3d5
+          path: gba-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: gba-recipes/BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-display-mask-gba-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Build standalone T2mGBA with motion and display effects
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake
+          cd gba-recipes
+          git apply "$GITHUB_WORKSPACE/tools/display-mask/gba-controls.patch"
+          python3 tools/tests/gba-motion-iio.py
+          pkg=BananaLinux/buildroot/package/libretro-mgba
+          cp tools/mgba-gles-preview.py tools/mgba-polygon-trace.py tools/t2mgba.c tools/t2mgba-integrate.py tools/t2mgba-polygon-raster.h "$pkg/"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/libretro-mgba/libretro-mgba.mk")
+          s=p.read_text()
+          a="$(eval $(cmake-package))"
+          assert s.count(a)==1
+          hook=["LIBRETRO_MGBA_DEPENDENCIES += libegl libgles sdl2","define LIBRETRO_MGBA_GLES_PREVIEW"]
+          for cmd in ("mgba-gles-preview.py", "mgba-polygon-trace.py", "t2mgba-integrate.py build"):
+              hook.append("\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/libretro-mgba/"+cmd+" $(@D)")
+          hook+=["endef","LIBRETRO_MGBA_POST_PATCH_HOOKS += LIBRETRO_MGBA_GLES_PREVIEW"]
+          p.write_text(s.replace(a,"\n".join(hook)+"\n"+a))
+          PY
+          make -C BananaLinux libretro-mgba-rgds
+          native=$(find BananaLinux/output/rgds/build -type f -name t2mgba -print -quit)
+          install -Dm755 "$native" "$GITHUB_WORKSPACE/native-gba/t2mgba"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screen-styles-gba
+          path: native-gba/t2mgba
+          if-no-files-found: error
   package:
-    needs: [ds, ui]
+    needs: [ds, ui, gba]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -124,6 +179,10 @@ jobs:
         with:
           name: screen-styles-ui
           path: native-ui
+      - uses: actions/download-artifact@v4
+        with:
+          name: screen-styles-gba
+          path: native-gba
       - name: Package against the current public RG DS OTA
         run: |
           sudo apt-get update -qq

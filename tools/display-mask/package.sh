@@ -26,6 +26,18 @@ for bin in native-ui/banana-ui native-ds/rgds-n64-companion.so; do readelf -h "$
 sudo install -m755 native-ui/banana-ui rootfs/usr/bin/banana-ui
 sudo install -m755 native-ds/rgds-n64-companion.so rootfs/usr/lib/azeez-n64/lib/
 sudo install -m755 tools/n64-ota/run-n64-standalone rootfs/usr/libexec/banana/
+readelf -h native-gba/t2mgba | grep 'Machine:.*AArch64'
+for sym in '/sys/bus/iio/devices/iio:device' 'SDL_GameControllerRumble' 'display_shader'; do
+    strings native-gba/t2mgba | grep -F "$sym" >/dev/null
+done
+sudo install -m755 native-gba/t2mgba rootfs/usr/bin/t2mgba
+sudo mkdir -p rootfs/usr/share/banana/display-styles
+sudo install -m644 tools/display-mask/{libretro.glsl,lcd_grid.glslp,scanlines.glslp} rootfs/usr/share/banana/display-styles/
+sed 's/MASKED/(p.x+p.y>0.0)/; s/GAIN/0.875/' tools/display-mask/bananafront.frag | sudo tee rootfs/usr/lib/superdrastic/shaders/az-display-lcd-grid.frag >/dev/null
+sed 's/MASKED/(p.y>0.0)/; s/GAIN/0.75/' tools/display-mask/bananafront.frag | sudo tee rootfs/usr/lib/superdrastic/shaders/az-display-scanlines.frag >/dev/null
+sudo python3 tools/display-mask/patch-ra.py rootfs
+sh -n rootfs/usr/libexec/banana/run-retroarch
+sh -n rootfs/usr/libexec/banana/run-bananafront
 version=3.0.0-dev.$GITHUB_RUN_ID
 printf '%s\n' "$version" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
 sudo rm "$dir/rootfs.squashfs"
@@ -38,7 +50,13 @@ manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
 a,b=map(lambda n:manifest(Path(n)),("old-rootfs","verified-rootfs"))
 assert {p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}=={
  'usr/bin/bananads','usr/bin/banana-ui','usr/lib/azeez-n64/lib/rgds-n64-companion.so',
- 'usr/libexec/banana/run-n64-standalone','etc/banana/version'}
+ 'usr/libexec/banana/run-n64-standalone','etc/banana/version','usr/bin/t2mgba',
+ 'usr/libexec/banana/run-retroarch','usr/libexec/banana/run-bananafront',
+ 'usr/lib/superdrastic/shaders/az-display-lcd-grid.frag',
+ 'usr/lib/superdrastic/shaders/az-display-scanlines.frag',
+ 'usr/share/banana/display-styles/libretro.glsl',
+ 'usr/share/banana/display-styles/lcd_grid.glslp',
+ 'usr/share/banana/display-styles/scanlines.glslp'}
 PY
 (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
 sudo tar --numeric-owner -cf "ota/banana-rgds-$version.update.tar" -C original "$(basename "$dir")"

@@ -1,0 +1,5 @@
+shaders = "1"
+shader0 = "libretro.glsl"
+filter_linear0 = "false"
+parameters = "LCD_GRID"
+LCD_GRID = "1.0"

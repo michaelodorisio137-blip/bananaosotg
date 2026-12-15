@@ -4,6 +4,7 @@ typedef unsigned AZU;
 typedef int AZI;
 typedef unsigned char AZB;
 static struct {
+ const unsigned char* (*GetString)(AZU);
  void (*GetIntegerv)(AZU,AZI*); void (*GetBooleanv)(AZU,AZB*);
  AZB (*IsEnabled)(AZU); void (*Enable)(AZU); void (*Disable)(AZU);
  void (*BindFramebuffer)(AZU,AZU); void (*Viewport)(AZI,AZI,AZI,AZI);
@@ -24,20 +25,24 @@ static int mask_style(void) {
 }
 static int mask_init(int mode) {
 #define GET(name) do {azgl.name=SDL_GL_GetProcAddress("gl" #name); if(!azgl.name)return 0;} while(0)
-    GET(GetIntegerv);GET(GetBooleanv);GET(IsEnabled);GET(Enable);GET(Disable);
+    GET(GetString);GET(GetIntegerv);GET(GetBooleanv);GET(IsEnabled);GET(Enable);GET(Disable);
     GET(BindFramebuffer);GET(Viewport);GET(ColorMask);GET(BlendEquationSeparate);GET(BlendFuncSeparate);
     GET(UseProgram);GET(GenVertexArrays);GET(BindVertexArray);GET(DrawArrays);
     GET(CreateShader);GET(ShaderSource);GET(CompileShader);GET(GetShaderiv);GET(DeleteShader);
     GET(CreateProgram);GET(AttachShader);GET(LinkProgram);GET(GetProgramiv);GET(DeleteProgram);
 #undef GET
-    const char *vs="#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}";
+    const char* ver=(const char*)azgl.GetString(0x1F02);
+    const int es=ver&&strstr(ver,"OpenGL ES")!=NULL;
+    const char *vs="void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}";
     const char *fs=mode==1
-      ? "#version 300 es\nprecision highp float;out vec4 c;void main(){ivec2 p=ivec2(gl_FragCoord.xy);c=vec4(vec3((p.x&1)!=0||(p.y&1)==0?0.875:1.0),1.0);}"
-      : "#version 300 es\nprecision highp float;out vec4 c;void main(){c=vec4(vec3((int(gl_FragCoord.y)&1)==0?0.75:1.0),1.0);}";
+      ? "out vec4 c;void main(){ivec2 p=ivec2(gl_FragCoord.xy);c=vec4(vec3((p.x&1)!=0||(p.y&1)==0?0.875:1.0),1.0);}"
+      : "out vec4 c;void main(){c=vec4(vec3((int(gl_FragCoord.y)&1)==0?0.75:1.0),1.0);}";
     AZU v=azgl.CreateShader(0x8B31),f=azgl.CreateShader(0x8B30);
     AZI ok1=0,ok2=0;
-    azgl.ShaderSource(v,1,&vs,NULL);azgl.CompileShader(v);azgl.GetShaderiv(v,0x8B81,&ok1);
-    azgl.ShaderSource(f,1,&fs,NULL);azgl.CompileShader(f);azgl.GetShaderiv(f,0x8B81,&ok2);
+    const char *prefix=es?"#version 300 es\nprecision highp float;precision highp int;\n":"#version 330 core\n";
+    const char *vv[]={prefix,vs},*ff[]={prefix,fs};
+    azgl.ShaderSource(v,2,vv,NULL);azgl.CompileShader(v);azgl.GetShaderiv(v,0x8B81,&ok1);
+    azgl.ShaderSource(f,2,ff,NULL);azgl.CompileShader(f);azgl.GetShaderiv(f,0x8B81,&ok2);
     AZU p=0;
     if(ok1&&ok2){
         p=azgl.CreateProgram();azgl.AttachShader(p,v);azgl.AttachShader(p,f);
