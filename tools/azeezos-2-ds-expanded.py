@@ -288,11 +288,17 @@ const uint32_t* Emu::expanded_screen(bool bottom_screen, uint32_t* dest, int pit
             int last=center && !span?32:320;
             // Resolve each native pixel before expanding it to four output
             // pixels. Never read back the write-combined scanout to test alpha.
-            if(live || !(scene && sc3==2)) {
+            if(live) {
+                // A valid live exterior row is already fully resolved to
+                // opaque color, including hardware backdrop on misses.
+                for(int i=first;i<last;i++) {
+                    const uint32_t c=live[i];
+                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=c;
+                }
+            } else if(!(scene && sc3==2)) {
                 for(int i=first;i<last;i++) {
                     uint32_t c;
-                    if(live) c=live[i];
-                    else if(blank) c=0xffffffffu;
+                    if(blank) c=0xffffffffu;
                     else if(!layer_count) c=0;
                     else {
                         uint32_t colors[1];
@@ -738,13 +744,24 @@ void BananaRenderer::AzCaptureExterior(u32 row)
         const unsigned backdrop=GPU.ReadPalette<u16>(bg.Num*0x400);
         const unsigned bright=bg.Num?GPU.MasterBrightnessB:GPU.MasterBrightnessA;
         const unsigned amount=(bright&31)>16?16:(bright&31);
-        unsigned channel[32];
-        for(unsigned i=0;i<32;++i) {
-            unsigned v=i;
-            if((bright>>14)==1) v+=((31-v)*amount)>>4;
-            else if((bright>>14)==2) v-=(v*amount)>>4;
-            channel[i]=v*255/31;
-        }
+        // Brightness is still sampled this scanline. Cache only the pure
+        // 5-bit-color transformation, not any video register or VRAM data.
+        struct Channels {
+            unsigned table[3][17][32]{};
+            constexpr Channels() {
+                for(unsigned mode=0;mode<3;++mode)
+                    for(unsigned a=0;a<=16;++a)
+                        for(unsigned i=0;i<32;++i) {
+                            unsigned v=i;
+                            if(mode==1) v+=((31-v)*a)>>4;
+                            else if(mode==2) v-=(v*a)>>4;
+                            table[mode][a][i]=v*255/31;
+                        }
+            }
+        };
+        static constexpr Channels channels;
+        const unsigned brightMode=bright>>14;
+        const unsigned* channel=channels.table[brightMode<3?brightMode:0][amount];
         auto rgb=[&](unsigned c)->u32 {
             return 0xff000000u|(channel[c&31]<<16)|(channel[(c>>5)&31]<<8)|channel[(c>>10)&31];
         };
