@@ -10,6 +10,7 @@ git -C GLideN64 submodule update --init --recursive
 python3 tools/n64-standalone/gl-edge-pass.py GLideN64
 python3 tools/n64-standalone/gl-rgds.py GLideN64
 python3 tools/n64-standalone/gl-profile-pass.py GLideN64
+python3 tools/n64-standalone/gl-live-profile.py GLideN64
 git -C GLideN64 diff --check
 for f in FrameBuffer.cpp GraphicsDrawer.cpp DepthBufferRender/ClipPolygon.cpp; do
     g++ -std=c++17 -fsyntax-only -IGLideN64/src -IGLideN64/src/inc -IGLideN64/src/Graphics \
@@ -41,3 +42,4 @@ p=native/mupen64plus-video-GLideN64.so
 readelf -h "$p" | grep 'Machine:.*AArch64'
 nm -D "$p" | grep -F ProcessDList >/dev/null
 strings "$p" | grep -Fx AZEEZ_N64_PROFILE_RECT >/dev/null
+strings "$p" | grep -Fx AZEEZ_N64_LIVE_GEOMETRY >/dev/null

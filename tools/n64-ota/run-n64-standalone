@@ -10,7 +10,7 @@ import sys
 import tempfile
 import zipfile
 
-from rom_geometry import file_header, reference
+from rom_geometry import file_header, record_scanouts, reference
 
 PACKAGE = Path("/usr/lib/azeez-n64")
 DATA = Path("/data")
@@ -110,6 +110,12 @@ def execute(mode, rom, data, package, log):
             geometry = {"status": "invalid_header"}
         print("AZN64 ROM geometry: " + json.dumps(geometry), file=log, flush=True)
         env.pop("AZEEZ_N64_PROFILE_RECT", None)
+        trace = Path(temp) / "geometry-scanouts.txt"
+        env.pop("AZEEZ_N64_LIVE_GEOMETRY", None)
+        env.pop("AZEEZ_N64_GEOMETRY_TRACE", None)
+        if api == "opengl" and geometry["status"] in ("unknown", "reference_match"):
+            env["AZEEZ_N64_LIVE_GEOMETRY"] = "1"
+            env["AZEEZ_N64_GEOMETRY_TRACE"] = str(trace)
         selected = geometry.get("opengl_area")
         if api == "opengl" and selected:
             env["AZEEZ_N64_PROFILE_RECT"] = ",".join(
@@ -128,6 +134,11 @@ def execute(mode, rom, data, package, log):
         finally:
             for sig, handler in original.items():
                 signal.signal(sig, handler)
+        if api == "opengl":
+            try:
+                record_scanouts(settings / "rom-geometry", trace, geometry)
+            except (OSError, ValueError) as exc:
+                print(f"N64 geometry index: {exc}", file=log, flush=True)
         if rc:
             print(f"N64 standalone: emulator exited with status {rc}", file=log, flush=True)
         return rc if rc >= 0 else 128 - rc

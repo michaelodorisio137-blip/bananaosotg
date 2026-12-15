@@ -2,6 +2,8 @@
 """Per-ROM drawing-area observations, not forced video modes."""
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 import zipfile
 
@@ -77,6 +79,53 @@ def file_header(path):
                 return stream.read(64)
     with path.open("rb") as stream:
         return stream.read(64)
+
+
+def record_scanouts(index, trace, data):
+    """Merge bounded, exact rectangles measured at scanout for one header."""
+    if data.get("status") not in ("unknown", "reference_match"):
+        return
+    key = data["id"].encode("utf-8").hex() + "-%02x-%s-%s" % (
+        data["revision"], data["crc1"], data["crc2"])
+    if not trace.is_file():
+        return
+    entries = set()
+    with trace.open("r", encoding="ascii", errors="replace") as stream:
+        for _ in range(32):
+            line = stream.readline(80)
+            if not line:
+                break
+            fields = line.strip().split(",")
+            if len(fields) != 4 or any(not n.isascii() or not n.isdigit() for n in fields):
+                continue
+            l,t,r,b = map(int, fields)
+            if 0 <= l < r <= 320 and 0 <= t < b <= 240:
+                entries.add((l,t,r,b))
+    if not entries:
+        return
+    index.mkdir(exist_ok=True)
+    profile = index / (key + ".json")
+    if profile.is_file() and profile.stat().st_size <= 16384:
+        try:
+            previous = json.loads(profile.read_text()).get("scanout_rectangles", [])
+        except (ValueError, AttributeError):
+            previous = []
+        if isinstance(previous, list):
+            for r in previous[:64]:
+                if (isinstance(r, list) and len(r) == 4 and all(type(n) is int for n in r)
+                    and 0 <= r[0] < r[2] <= 320 and 0 <= r[1] < r[3] <= 240):
+                    entries.add(tuple(r))
+    doc = {key: data[key] for key in ("id", "revision", "crc1", "crc2")}
+    doc.update(framebuffer=[320,240], scanout_rectangles=sorted(entries)[:64])
+    with tempfile.NamedTemporaryFile(mode="w", dir=index, delete=False) as stream:
+        written = Path(stream.name)
+        try:
+            json.dump(doc, stream, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.replace(written, profile)
+        finally:
+            written.unlink(missing_ok=True)
 
 
 def main():
