@@ -1,0 +1,137 @@
+diff --git a/system/rootfs/etc/banana/settings.conf b/system/rootfs/etc/banana/settings.conf
+index bf20c55..552e302 100644
+--- a/system/rootfs/etc/banana/settings.conf
++++ b/system/rootfs/etc/banana/settings.conf
+@@ -1,6 +1,8 @@
+ # banana-ui. Copied to /data/banana/settings.conf on the first boot: change it there.
+ # theme: dark or light (ROCKNIXDS Pixel's two palettes)
+ theme = dark
++# 240p display pattern across the final 640x480 pixels
++display_shader = clean
+ # accent: the colour of the selection, the logo and the boot animation's banana (yellow, blue, red, green, purple, pink)
+ accent = yellow
+ # accent_text: the text on the accent colour: auto (dark or light, whichever reads better), dark or light
+diff --git a/ui/src/kms.cpp b/ui/src/kms.cpp
+index 4a989cc..baaf95c 100644
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -414,6 +414,22 @@ namespace banana
+ 		leased = -1;
+ 	}
+ 
++	void Display::setDisplayShader(const std::string& mode)
++	{
++		int value = mode == "lcd_grid" ? 1 : mode == "scanlines" ? 2 : 0;
++		if (value == displayShader) return;
++		displayShader = value;
++		for (auto& panel : p)
++			for (auto& damage : panel.missed) damage = {0, 0, W, H};
++	}
++
++	// Operate on final physical pixels. Keep alpha and avoid rounding between two masks.
++	static uint32_t darkenDisplayPixel(uint32_t v, unsigned factor)
++	{
++		return (v & 0xff000000u) | ((((v & 0x00ff00ffu) * factor) >> 3) & 0x00ff00ffu)
++			| ((((v & 0x0000ff00u) * factor) >> 3) & 0x0000ff00u);
++	}
++
+ 	bool Display::present(const uint32_t* const screens[2], const Damage dmg[2])
+ 	{
+ 		if (fd < 0 || pending) return false;
+@@ -433,9 +449,18 @@ namespace banana
+ 			Buf& bf = pn.buf[back];
+ 			// only the columns that changed: the scanout buffer is uncached, every byte written costs
+ 			size_t n = (size_t)(d.x1 - d.x0) * 4;
++			const int shader = W == 640 && H == 480 ? displayShader : 0;
+ 			for (int y = d.y0; y < d.y1; y++)
+-				memcpy(bf.map + (size_t)y * bf.pitch + (size_t)d.x0 * 4, screens[s] + (size_t)y * W + d.x0, n);
+-			pn.missed[pn.front] = dmg[s];	// the buffer going hidden misses this frame
++			{
++				auto* dst = reinterpret_cast<uint32_t*>(bf.map + (size_t)y * bf.pitch) + d.x0;
++				const auto* src = screens[s] + (size_t)y * W + d.x0;
++				if (!shader || (shader == 2 && !(y & 1))) memcpy(dst, src, n);
++				else if (y & 1)
++					for (int i = 0; i < d.x1 - d.x0; ++i) dst[i] = darkenDisplayPixel(src[i], shader == 1 ? 7u : 6u);
++				else
++					for (int i = 0; i < d.x1 - d.x0; ++i) dst[i] = (i + d.x0) & 1 ? darkenDisplayPixel(src[i], 7u) : src[i];
++			}
++			pn.missed[pn.front].add(dmg[s]);	// the buffer going hidden misses this frame
+ 			if (drmModePageFlip(fd, pn.crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, &pending) == 0)
+ 			{
+ 				pending++;
+diff --git a/ui/src/kms.h b/ui/src/kms.h
+index 351a989..db057d3 100644
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -42,6 +42,7 @@ namespace banana
+ 		int failedFlips = 0, failedSets = 0;	// page flips refused, and of those not put up by a modeset either (no master)
+ 		// the composed screens (rows of width() words) and what changed on each since the last present
+ 		bool present(const uint32_t* const screens[2], const Damage dmg[2]);
++		void setDisplayShader(const std::string& mode);
+ 		void handleEvents();	// the flip events from pollFd()
+ 		// after a resume or a lost master: show the current buffers again
+ 		void restore();
+@@ -70,6 +71,7 @@ namespace banana
+ 		int fd = -1, W = 0, H = 0, pending = 0, leased = -1;
+ 		int lightWaiting = 0;	// lightBoth's flips still to come (a member: an event late past its wait lands here)
+ 		Panel p[2];
++		int displayShader = 0;
+ 		bool makeBuf(Buf& b);
+ 		bool lightBoth();
+ 		void freeBuf(Buf& b);
+diff --git a/ui/src/main.cpp b/ui/src/main.cpp
+index 65a057e..61dc1dc 100644
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -2201,6 +2201,7 @@ int main(int argc, char** argv)
+ 		if (tries >= 100) { logf("%s", err.c_str()); return 1; }
+ 		usleep(50000);
+ 	}
++	disp.setDisplayShader(settings["display_shader"]);
+ 	SoftBackend be(disp.width(), disp.height());
+ 	logf("panels %dx%d%s", disp.width(), disp.height(), disp.masterAtOpen ? "" : " (the display's master still held by another program: taken at the first frame)");
+ 	bootMark("banana-ui: panels open");
+@@ -2414,6 +2415,7 @@ int main(int argc, char** argv)
+ 		case Settings::CHANGED:
+ 		{
+ 			settings = readSettings(o.data);
++			disp.setDisplayShader(settings["display_shader"]);
+ 			lib.motion = settings["motion"] != "off";
+ 			lib.dsCartIcons = settings["ds_cart_art"] == "icon";
+ 			lib.twelveHour = settings["clock"] == "12h";
+diff --git a/ui/src/settings.cpp b/ui/src/settings.cpp
+index ee1ceff..c091d4e 100644
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -467,6 +467,8 @@ namespace banana
+ 			{ "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" }, { "100", "200", "300", "400", "500", "600", "700", "800", "900", "1000" }, Item::BRIGHTNESS);
+ 		add(D, "picture", "Bottom brightness", "How bright the bottom screen is. F + volume changes both screens anywhere, in games too.", "", "bottom",
+ 			{ "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" }, { "100", "200", "300", "400", "500", "600", "700", "800", "900", "1000" }, Item::BRIGHTNESS);
++		add(D, "picture", "Display shader", "A sharp 240p grid or scanlines on the final image, without resizing.", menu, "display_shader",
++			{ "Clean", "LCD Grid", "Scanlines" }, { "clean", "lcd_grid", "scanlines" });
+ 		add(D, "picture", "Screen colours", "", "", "colors", {}, {}, Item::PAGE);
+ 		add(D, "music", "Volume", "The speakers or the headphones, whichever is playing. The volume keys change it anywhere.", "", "",
+ 			{ "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" }, { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" }, Item::VOLUME);
+@@ -928,7 +930,7 @@ namespace banana
+ 			{ "", { "Nintendo DS", "Other systems", "Display & sound", "Network", "Sleep & power", "System" } },	// the tiles
+ 			{ "Nintendo DS", { "Emulator", "Buttons", "SuperDrastic", "BananaDS", "Quick resume", "DS language", "DS name" } },
+ 			{ "Other systems", { "Buttons", "Picture & sound", "Quick resume", "Screen", "Second screen", "Emulators", "Frontend", "RetroAchievements", "Reset RetroArch" } },
+-			{ "Display & sound", { "Volume", "Speaker EQ", "Top brightness", "Bottom brightness", "Theme", "Accent colour", "Shown systems", "Menu sounds", "Screen colours", "Menu look", "Text on accent" } },
++			{ "Display & sound", { "Volume", "Speaker EQ", "Top brightness", "Bottom brightness", "Theme", "Accent colour", "Shown systems", "Menu sounds", "Display shader", "Screen colours", "Menu look", "Text on accent" } },
+ 			{ "Network", { "Wi-Fi", "Network", "Bluetooth", "Home server", "File sharing" } },
+ 			{ "Sleep & power", { "Sleep when idle", "Closing the lid", "Dim when idle", "Power off after sleeping", "LEDs", "Waking up" } },
+ 			{ "System", { "Updates", "Language", "Time zone", "Box art", "Hotkeys", "About", "Credits", "First-time setup", "Reset system settings", "Reset emulator settings" } },
+diff --git a/ui/src/settings_defaults.cpp b/ui/src/settings_defaults.cpp
+index b3c94c2..185b895 100644
+--- a/ui/src/settings_defaults.cpp
++++ b/ui/src/settings_defaults.cpp
+@@ -53,7 +53,9 @@ namespace banana
+ 		// (language is left out on purpose: a reset keeps the menu's language, and the codes are lang/'s files)
+ 		// The values /etc/banana/settings.conf documents, and the ones a card is completed with when that file is
+ 		// missing (the host test, or a card whose root is older than the menu). Keep in step with the template file.
++		const char* const DISPLAY_SHADER[] = { "clean", "lcd_grid", "scanlines", nullptr };
+ 		const KeyDef KEYS[] = {
++			{ "display_shader", "clean", ENUM, DISPLAY_SHADER, 0, 0 },
+ 			{ "accent", "yellow", ENUM, ACCENTS, 0, 0 },
+ 			{ "accent_text", "auto", ENUM, ACCENT_TEXT, 0, 0 },
+ 			{ "theme", "dark", TEXT, nullptr, 0, 0 },

@@ -30,6 +30,18 @@ def companion_enabled(data):
             enabled = v.strip() == "on"
     return enabled
 
+def display_style(data):
+    selected = "clean"
+    try:
+        for line in (data / "banana/settings.conf").read_text(errors="replace").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "display_shader":
+                selected = value.strip()
+    except OSError:
+        pass
+    return selected if selected in ("lcd_grid", "scanlines") else "clean"
+
+
 def execute(mode, rom, data, package, log):
     api, lines = MODES[mode]
     if not rom.is_file():
@@ -97,8 +109,11 @@ def execute(mode, rom, data, package, log):
         elif rom.suffix.lower() not in SUFFIXES or not 0 < rom.stat().st_size <= MAX_BYTES:
             raise ValueError("Unsupported or oversized N64 ROM")
         companion = package / "lib/rgds-n64-companion.so"
-        if api == "opengl" and companion.is_file() and companion_enabled(data):
+        env["AZEEZ_DISPLAY_SHADER"] = display_style(data)
+        use_card = api == "opengl" and companion.is_file() and companion_enabled(data)
+        if api == "opengl" and companion.is_file() and (use_card or env["AZEEZ_DISPLAY_SHADER"] != "clean"):
             env["LD_PRELOAD"] = str(companion)
+        if use_card:
             # Show the selected game's name, excluding the ROM extension.
             title = rom.stem.encode("ascii", "replace").decode("ascii")
             env["AZEEZ_N64_CARD_TITLE"] = "".join(c if 32 <= ord(c) < 127 else " " for c in title)[:62]

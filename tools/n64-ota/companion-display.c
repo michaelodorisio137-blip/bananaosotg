@@ -16,6 +16,7 @@
 #include <drm.h>
 #include <drm_mode.h>
 #include "companion-font.h"
+#include "output-filter.inc"
 
 static SDL_Window *owner;
 static int fd = -1, tried;
@@ -140,6 +141,15 @@ static void start_card(SDL_Window *w)
     if(mem==MAP_FAILED)goto fail;
     pixels=mem;
     draw_card();
+    const int look=mask_style();
+    if(look) for(unsigned y=0;y<480;++y) {
+        uint32_t *row=(uint32_t*)((char*)pixels+(size_t)y*pitch);
+        for(unsigned x=0;x<640;++x) if(look==1?((x|y)&1):(y&1)) {
+            const uint32_t p=row[x],gain=look==1?7:6;
+            row[x]=(p&0xff000000u)|(((p&0x00ff0000u)*gain>>3)&0x00ff0000u)|
+                (((p&0x0000ff00u)*gain>>3)&0x0000ff00u)|((p&255u)*gain>>3);
+        }
+    }
     if(drmModeSetCrtc(fd,spare,fb,0,0,&conn,1,&mode)<0)goto fail;
     crtc=spare; owner=w;
     fprintf(stderr,"AZN64 bottom: OpenGL settings card active\n");
@@ -152,12 +162,13 @@ void SDL_GL_SwapWindow(SDL_Window *w)
 {
     static void (*real_swap)(SDL_Window *);
     if(!real_swap) real_swap=dlsym(RTLD_NEXT,"SDL_GL_SwapWindow");
-    if(real_swap)real_swap(w);
+    if(real_swap){draw_mask(w);real_swap(w);}
     if(!tried) {tried=1;start_card(w);}
 }
 void SDL_DestroyWindow(SDL_Window *w)
 {
     void (*real_destroy)(SDL_Window *)=dlsym(RTLD_NEXT,"SDL_DestroyWindow");
     if(owner==w)reset_card();
+    if(SDL_GL_GetCurrentWindow()==w){mask_context=NULL;mask_program=mask_vao=0;}
     if(real_destroy)real_destroy(w);
 }
