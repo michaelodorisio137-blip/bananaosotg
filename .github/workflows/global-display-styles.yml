@@ -2,6 +2,7 @@ name: AzeezOS RG DS global display styles preview
 on:
   push:
     branches: [azeezos-display-styles]
+    paths-ignore: ['.github/workflows/repack-display-styles.yml', 'tools/display-mask/package.sh', '.github/workflows/global-display-styles.yml']
 permissions:
   contents: read
   actions: read

@@ -1,0 +1,91 @@
+name: Repack verified RG DS display styles
+on:
+  push:
+    branches: [azeezos-display-styles]
+    paths: ['.github/workflows/repack-display-styles.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reuse pinned ARM64 outputs without rebuilding
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/actions/runs/49551585917" --jq .head_sha)" = 2dfe132d79e0e05629979980d8d9f57396ed1bba
+          get() {
+              local id="$1" expected="$2" dest="$3"
+              gh api "repos/$repo/actions/artifacts/$id/zip" > "$dest.zip"
+              printf '%s  %s\n' "$expected" "$dest.zip" | sha256sum -c -
+              unzip -q "$dest.zip" -d "$dest"
+          }
+          get 16885769746 cad95e797713ef6d749ebac1de0bedb266c13134eab8b8c84da9b8709b78c473 native-ds
+          get 16885279538 fd486fbe34e277e682014e99fde16b32c553bf3d39a5290ac4339557d91c3e10 native-ui
+          get 16885837726 efca0380734a0953e14451a13423eddd19b2f9fdc9a762beddd5a260f002ea88 native-gba
+      - name: Package against the current public RG DS OTA
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          bash tools/display-mask/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screen-styles-rgds-preview
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: screen-styles-rgds-preview
+          path: ota
+      - name: Publish verified RG DS firmware on the existing prerelease feed
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-display-styles" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          cd ota
+          version=3.0.0-dev.$GITHUB_RUN_ID
+          tag=v$version
+          asset=banana-rgds-$version.update.tar
+          sums=SHA256SUMS-rgds.txt
+          sha256sum -c "$sums"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 2
+          test "$(stat -c %s "$asset")" -le 268435456
+          draft_id() {
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id"
+          }
+          id=$(draft_id)
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" \
+              --target "$GITHUB_SHA" --draft --prerelease --latest=false \
+              --title "AzeezOS RG DS $version: bright 240p display styles and DS GPU AA" \
+              --notes 'Adds global Clean, LCD Grid and Scanlines for supported 640x480 output paths, plus DS Mali polygon AA on eligible frames. Includes the existing analog catalog and DS speed changes. Vulkan and other unsupported paths are unchanged; physical performance is unverified.'
+            id=$(draft_id)
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url

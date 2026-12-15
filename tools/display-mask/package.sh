@@ -48,7 +48,9 @@ import runpy
 from pathlib import Path
 manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
 a,b=map(lambda n:manifest(Path(n)),("old-rootfs","verified-rootfs"))
-assert {p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}=={
+changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+expected={
+ 'usr/share/banana/display-styles',
  'usr/bin/bananads','usr/bin/banana-ui','usr/lib/azeez-n64/lib/rgds-n64-companion.so',
  'usr/libexec/banana/run-n64-standalone','etc/banana/version','usr/bin/t2mgba',
  'usr/libexec/banana/run-retroarch','usr/libexec/banana/run-bananafront',
@@ -57,6 +59,8 @@ assert {p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}=={
  'usr/share/banana/display-styles/libretro.glsl',
  'usr/share/banana/display-styles/lcd_grid.glslp',
  'usr/share/banana/display-styles/scanlines.glslp'}
+assert changed==expected, {'unexpected': sorted(changed-expected), 'missing': sorted(expected-changed)}
+print('Verified exact display-style overlay including new data directory')
 PY
 (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
 sudo tar --numeric-owner -cf "ota/banana-rgds-$version.update.tar" -C original "$(basename "$dir")"
