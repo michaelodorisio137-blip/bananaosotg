@@ -251,4 +251,45 @@ inline std::string native_source(unsigned index,int width,int height) {
                  dest+"\n    NativePixels[outIndex]=color.x & 0x1f3f3f3fu;");
     return s;
 }
+inline std::string polygon_aa_source(int width,int height) {
+    return "#version 310 es\n#define W "+std::to_string(width)+"\n#define H "+std::to_string(height)+R"(
+precision highp int;
+layout(local_size_x=32) in;
+layout(std430,binding=0) readonly buffer NativeIn { uint InputPixels[]; };
+layout(std430,binding=1) writeonly buffer NativeAA { uint OutputPixels[]; };
+layout(std430,binding=5) readonly buffer DSResult { uint ResultWords[]; };
+int nativeIndex(int x,int y) {
+#if W == 640
+    return y*W+x/2+(x&1)*(W/2);
+#else
+    return y*W+x;
+#endif
+}
+bool farther(int i,int j) {
+    return ((ResultWords[W*H*4+i]^ResultWords[W*H*4+j])&0x3f000000u)!=0u
+        && ResultWords[W*H*2+j]>ResultWords[W*H*2+i];
+}
+void main() {
+    int x=int(gl_GlobalInvocationID.x), y=int(gl_GlobalInvocationID.y);
+    int i=y*W+x, at=nativeIndex(x,y);
+    uint c=InputPixels[at];
+    int delta=0;
+    if (x>0 && x<W-1 && (c>>24u)==31u) {
+        if(farther(i,i-1)) delta=-1;
+        else if(farther(i,i+1)) delta=1;
+    }
+    if(delta!=0) {
+        uint n=InputPixels[nativeIndex(x+delta,y)], alpha=n>>24u;
+        if(alpha==0u) c=(c&0x00ffffffu)|0x17000000u;
+        if(alpha==31u) {
+            uvec3 rgb=uvec3(c,c>>8u,c>>16u)&63u;
+            uvec3 farRgb=uvec3(n,n>>8u,n>>16u)&63u;
+            uvec3 mixRgb=(3u*rgb+farRgb+2u)>>2u;
+            c=(c&0xff000000u)|mixRgb.r|(mixRgb.g<<8u)|(mixRgb.b<<16u);
+        }
+    }
+    OutputPixels[at]=c;
+}
+)";
+}
 }

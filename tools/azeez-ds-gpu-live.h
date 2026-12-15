@@ -309,13 +309,13 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
     bool initialized=false,dead=false;
     I W=0,H=0;
     I storageBlocks=0;
-    bool pending=false;
+    bool pending=false, pendingAA=false;
     const char* reason="none";
     double submitMs=0,readMs=0;
     unsigned textured=0;
     bool reject(const char* why){reason=why;return false;}
-    enum Buf { POLY,XS,YS,INDICES,COL,DEP,ATTR,RESULT,BIN,WORK,OUTPUT,META,ATLAS,BUFS };
-    U buffers[BUFS]={},programs[33]={},tex[2]={};
+    enum Buf { POLY,XS,YS,INDICES,COL,DEP,ATTR,RESULT,BIN,WORK,OUTPUT,META,ATLAS,AAOUTPUT,BUFS };
+    U buffers[BUFS]={},programs[34]={},tex[2]={};
     size_t capacity[BUFS]={};
 #define AZFN(n,r,...) r (*n)(__VA_ARGS__)=nullptr;
     AZFN(eglGetProcAddress,P,const char*)
@@ -442,7 +442,7 @@ void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, in
     }
     U program(unsigned i) {
         if(programs[i])return programs[i];
-        const auto src=i>=25?azgles::native_source(i,W,H):azgles::source(i,W,H);
+        const auto src=i==33?azgles::polygon_aa_source(W,H):i>=25?azgles::native_source(i,W,H):azgles::source(i,W,H);
         const char* ptr=src.c_str(); U sh=glCreateShader(0x91B9);
         glShaderSource(sh,1,&ptr,nullptr);glCompileShader(sh);
         I ok=0;char log[4096]={};glGetShaderiv(sh,0x8B81,&ok);
@@ -620,7 +620,7 @@ public:
     double submissionMs()const{return submitMs;}
     double readbackMs()const{return readMs;}
     unsigned texturedPolygons()const{return textured;}
-    bool submit(Polygon*const* list,unsigned count,Meta meta,int scale,const TextureLookup& lookup={},unsigned filter=0) {
+    bool submit(Polygon*const* list,unsigned count,Meta meta,int scale,const TextureLookup& lookup={},unsigned filter=0,bool polygonAA=false) {
         if(pending)return fail("unconsumed GPU frame");
         const auto start=std::chrono::steady_clock::now();
         reason="geometry or work budget";textured=0;submitMs=0;readMs=0;
@@ -662,6 +662,12 @@ public:
         bind(OUTPUT,0);
         const unsigned effects=((meta.DispCnt&(1u<<4))?4:0)|((meta.DispCnt&(1u<<7))?2:0)|((meta.DispCnt&(1u<<5))?1:0);
         if(!dispatch(25+effects,W/32,H))return false;
+        pendingAA=polygonAA;
+        if(polygonAA) {
+            upload(AAOUTPUT,pixels*sizeof(U));
+            bind(AAOUTPUT,1);
+            if(!dispatch(33,W/32,H))return false;
+        }
         glMemoryBarrier(0x200);
         glFlush();
         if(glGetError())return fail("GPU submit");
@@ -677,7 +683,7 @@ public:
         if(!current())return fail("readback context");
         Release release{*this};
         const size_t pixels=size_t(W)*H;
-        glBindBuffer(SSBO,buffers[OUTPUT]);
+        glBindBuffer(SSBO,buffers[pendingAA?AAOUTPUT:OUTPUT]);
         auto* mapped=static_cast<const U*>(glMapBufferRange(SSBO,0,Z(pixels*sizeof(U)),1));
         if(!mapped)return fail("GPU native readback");
         result.resize(pixels);std::memcpy(result.data(),mapped,pixels*sizeof(U));

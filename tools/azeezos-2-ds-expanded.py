@@ -1322,7 +1322,7 @@ print("PASS: 480p staged rows preserve center, exterior, and scanout pitch paddi
 # polygon IDs and depth; a full-screen GPU shader cannot distinguish 2D HUD
 # or texture detail from geometry. Keep this off until hardware profiling.
 rep("bananads/gengis/gx.h","void gx_init(void);",
-    "extern int gx_az_edge_aa;\nvoid gx_init(void);")
+    "extern int gx_az_edge_aa;\nint gx_az_suppress_edge(int suppress);\nvoid gx_init(void);")
 rep("bananads/src/emu.cpp",'        const bool defer = cfg_.flag("render.gengis_defer", false);',
     '''        gx_az_edge_aa = cfg_.flag("render.azeez_edge_aa", false) ? 1 : 0;
         Log(LogLevel::Info, "[azeez] polygon-only 2-tap AA=%d (CPU resolve)\\n", gx_az_edge_aa);
@@ -1330,7 +1330,14 @@ rep("bananads/src/emu.cpp",'        const bool defer = cfg_.flag("render.gengis_
 # One global shared by the rasterizer variants. Only write before workers start.
 rep("bananads/gengis/gx.c",'static const uint32_t *gx_resolve(gx_t *H, const gx_frame *f) {',r'''#if GX_SCALE == 1 && !defined(GX_NATIVE_WIDE)
 int gx_az_edge_aa = 0;
+_Thread_local int gx_az_edge_suppressed = 0;
+int gx_az_suppress_edge(int suppress) {
+    int old=gx_az_edge_suppressed;
+    gx_az_edge_suppressed=suppress;
+    return old;
+}
 #endif
+extern _Thread_local int gx_az_edge_suppressed;
 #ifdef GX_NATIVE_WIDE
 static inline int az_edge_far(uint32_t c,uint32_t n) {
     return ((c^n)&0x3f000000u) && (n&0xffffffu)>(c&0xffffffu);
@@ -1367,7 +1374,7 @@ static const uint32_t *gx_resolve(gx_t *H, const gx_frame *f) {''')
 rep("bananads/gengis/gx.c","    const uint32_t *res = gx_resolve(H, f);",
     '''    const uint32_t *res = gx_resolve(H, f);
 #ifdef GX_NATIVE_WIDE
-    if(gx_az_edge_aa)az_polygon_edge_resolve(H,res);
+    if(gx_az_edge_aa && !gx_az_edge_suppressed)az_polygon_edge_resolve(H,res);
 #endif''')
 # Dedicated quick-menu option, persisted for the next game start.
 p="bananads/src/frontend_kms.cpp"
@@ -1518,11 +1525,15 @@ rep("bananads/src/gengis_renderer.cpp","    if (BinReuse[b / Sub] && Reuse != 2)
         uint32_t* dest=Out+b*un;
         const uint32_t* gpu=AzGpuPixels.data()+b*un;
         if(AzGpuCompare) {
+            // Compare unfiltered CPU and GPU; present the requested AA even during warmup.
+            const int suppress=gx_az_suppress_edge(1);
             RenderBin(b,dest);
+            gx_az_suppress_edge(suppress);
             if(memcmp(dest,gpu,un*sizeof(uint32_t))) {
                 if(!AzGpuMismatch.exchange(true))
                     Platform::Log(Platform::LogLevel::Warn,"[az-mali] pixel mismatch, CPU retained; GPU retry after cooldown\\n");
-            } else memcpy(dest,gpu,un*sizeof(uint32_t));
+            }
+            if(gx_az_edge_aa) RenderBin(b,dest);
         } else memcpy(dest,gpu,un*sizeof(uint32_t));
     } else if (BinReuse[b / Sub] && Reuse != 2) {''')
 # Preserve CPU bin reuse during fallback. Invalidate only after a GPU-produced frame.
@@ -1549,7 +1560,8 @@ rep("bananads/src/gengis_renderer.cpp","void GengisRenderer3D::RenderFrame() {",
             const auto* tx=GetTexture(param,pal);
             return tx?azlive::TextureView{tx->texels,tx->palette,tx->width,tx->height,tx->paletted!=0}:azlive::TextureView{};
         };
-        AzGpuSubmitted=AzGpu->submit(GPU3D.RenderPolygonRAM.data(),GPU3D.RenderNumPolygons,meta,Scale_,lookup,gx_texture_filter);
+        AzGpuSubmitted=AzGpu->submit(GPU3D.RenderPolygonRAM.data(),GPU3D.RenderNumPolygons,meta,Scale_,lookup,gx_texture_filter,
+            gx_az_edge_aa && AzFrameMaliMode==2 && AzGpuCompareFrames>=8);
         if(!AzGpuSubmitted && (++AzGpuFallback==1||AzGpuFallback%120==0))
             Platform::Log(Platform::LogLevel::Info,"[az-mali] CPU fallback %u: %s\\n",AzGpuFallback,AzGpu->fallbackReason());
     } catch(...) {

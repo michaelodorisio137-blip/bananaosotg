@@ -31,6 +31,18 @@ int main(){
         }
         std::cout<<w<<"x"<<h<<" actual compute polygon/depth/native resolve: "<<bad<<" mismatches\n";
         if(bad)return 3;
+        a.Attr|=1u<<24;b.Attr|=2u<<24;
+        std::vector<uint32_t> raw;
+        if(!gpu.render(list,2,meta,scale,raw))return 30;
+        if(!gpu.submit(list,2,meta,scale,{},0,true)||!gpu.finish(out))return 31;
+        unsigned changed=0;
+        for(size_t i=0;i<raw.size();++i)if(raw[i]!=out[i])++changed;
+        if(!changed || changed>unsigned(h*5))return 32;
+        const auto ix=[&](int x,int y){return y*w+(scale==2?x/2+(x&1)*w/2:x);};
+        if(raw[ix(40*scale,40*scale)]!=out[ix(40*scale,40*scale)])return 33;
+        std::cout<<"Polygon AA changed "<<changed<<" edge pixels at "<<w<<"x"<<h<<"\n";
+        a.Attr&=~(63u<<24);b.Attr&=~(63u<<24);
+
         meta.DispCnt=1;a.TexParam=1u<<26;
         if(gpu.render(list,2,meta,scale,out))return 4;
         // Real textured raster pipeline: test packed native and paletted input,

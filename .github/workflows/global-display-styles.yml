@@ -88,7 +88,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev
           cd ui-recipes
-          git -C BananaLinux apply "$GITHUB_WORKSPACE/tools/display-mask/system-menu.patch"
           bash tools/azeezos-2-integrate-build.sh
           python3 tools/native-vulkan-menu.py BananaLinux
           python3 tools/wireless-display/menu.py BananaLinux
@@ -96,6 +95,7 @@ jobs:
           python3 tools/wireless-display/feedback.py BananaLinux
           python3 "$GITHUB_WORKSPACE/tools/bold-dark-settings-hook.py" BananaLinux
           python3 "$GITHUB_WORKSPACE/tools/n64-ota/ui.py" BananaLinux
+          git -C BananaLinux apply --recount "$GITHUB_WORKSPACE/tools/display-mask/system-menu.patch"
           for f in settings.cpp settings_defaults.cpp main.cpp; do
             g++ -std=c++17 -fsyntax-only -IBananaLinux/ui/src -IBananaLinux/ui -IBananaLinux/ui/rnds $(pkg-config --cflags freetype2 libdrm zlib) BananaLinux/ui/src/$f
           done
