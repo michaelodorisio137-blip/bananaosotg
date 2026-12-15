@@ -1,0 +1,144 @@
+name: AzeezOS RG DS genre playlists OTA
+on:
+  push:
+    branches: [azeezos-genre-playlists]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azeezos-rgds-genre-playlists
+  cancel-in-progress: true
+jobs:
+  ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: fddd35aa0c2d1d68d531d486e3f153d6c0d914f0
+          path: ui-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: ui-recipes/BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-n64-preview-ui-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Build and verify RG DS genre playlists
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libdrm-dev libasound2-dev libfreetype-dev libasound2-dev zlib1g-dev
+          cd ui-recipes
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/native-vulkan-menu.py BananaLinux
+          python3 tools/wireless-display/menu.py BananaLinux
+          python3 tools/miracast/menu.py BananaLinux
+          python3 tools/wireless-display/feedback.py BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/bold-dark-settings-hook.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/n64-ota/ui.py" BananaLinux
+          git -C BananaLinux apply --recount --include=ui/src/kms.cpp --include=ui/src/kms.h --include=ui/src/main.cpp "$GITHUB_WORKSPACE/tools/display-mask/system-menu.patch"
+          python3 "$GITHUB_WORKSPACE/tools/display-mask/ui-settings.py" BananaLinux
+          git -C BananaLinux apply --check "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          git -C BananaLinux apply "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          make -C BananaLinux/ui host CXXFLAGS=-O0
+          bash "$GITHUB_WORKSPACE/tools/genre-playlists/test.sh" BananaLinux/ui/banana-ui BananaLinux/ui/assets/rnds
+          for f in settings.cpp settings_defaults.cpp main.cpp; do
+            g++ -std=c++17 -fsyntax-only -IBananaLinux/ui/src -IBananaLinux/ui -IBananaLinux/ui/rnds $(pkg-config --cflags freetype2 libdrm zlib) BananaLinux/ui/src/$f
+          done
+          rm -rf BananaLinux/ui/banana-ui BananaLinux/ui/rc-obj
+          make -C BananaLinux banana-ui-rgds
+          binary=BananaLinux/output/rgds/target/usr/bin/banana-ui
+          readelf -h "$binary" | grep 'Machine:.*AArch64'
+          for marker in 'OpenGL ES 240p (2x)' 'OpenGL ES 480p' 'Bottom-screen settings card' 'settingsAccentInk' 'mGBA Vulkan (bitmap test)' '3D graphics API' 'Start casting' 'Wireless display' 'Connect LG NANO75UPA'; do
+            strings "$binary" | grep -F -- "$marker" >/dev/null
+          done
+          install -Dm755 "$binary" "$GITHUB_WORKSPACE/native-ui/banana-ui"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screen-styles-ui
+          path: native-ui/banana-ui
+          if-no-files-found: error
+  package:
+    needs: ui
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: screen-styles-ui
+          path: native-ui
+      - name: Package only the menu against the current firmware
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          bash tools/genre-playlists/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: genre-rgds-preview
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: genre-rgds-preview
+          path: ota
+      - name: Publish verified RG DS firmware on the existing prerelease feed
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-genre-playlists" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name')
+          test "$current" = v3.0.0-dev.49556719982
+          cd ota
+          version=3.0.0-dev.$GITHUB_RUN_ID
+          tag=v$version
+          asset=banana-rgds-$version.update.tar
+          sums=SHA256SUMS-rgds.txt
+          sha256sum -c "$sums"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 2
+          test "$(stat -c %s "$asset")" -le 268435456
+          draft_id() {
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id"
+          }
+          id=$(draft_id)
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" \
+              --target "$GITHUB_SHA" --draft --prerelease --latest=false \
+              --title "AzeezOS RG DS $version: genre playlists" \
+              --notes 'Opening a system with games shows a text-only All Games and genre picker. Genres use existing library metadata. ROMs, saves, launchers and emulator settings are unchanged.'
+            id=$(draft_id)
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url
