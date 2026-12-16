@@ -156,8 +156,11 @@ precision highp isampler2D;
 uniform usampler2D vr;
 uniform sampler2D pal;
 uniform isampler2D lines;
+uniform usampler2D objRows;
+uniform int objFlags; // -1 off, otherwise target bits
 uniform ivec4 cfg[4]; // char base in bytes, map base in bytes, size, flags
 uniform ivec4 extra[4]; // enabledAtY, dmx, dmy, mosaic
+uniform ivec4 azAffineRise[4]; // 8-row delta: dx, dy, sx, sy
 uniform ivec4 azOrder; // front-to-back eligible backgrounds
 uniform ivec4 disp; // mode, frame select, forced blank, backdrop blend flags
 uniform ivec4 blend; // effect, a, b, brightness
@@ -222,7 +225,13 @@ bool sampleBg(int i,vec2 pos,int y,out vec3 c) {
     }
     // Each line uses the original live 8.8 origin and horizontal coefficients.
     // The vertical component extrapolates only outside the original LCD.
-    vec2 uv=(vec2(l.zw)+pos.x*vec2(l.xy)+(pos.y-float(y))*vec2(e.yz))/256.0;
+    float beyond = pos.y-float(y);
+    vec4 rise=vec4(0.0);
+    if(y==159 && pos.y>=160.0 && e.w==0)
+        rise=vec4(azAffineRise[i])*(min(beyond,40.0)/8.0);
+    vec2 advance=(rise.z!=0.0 || rise.w!=0.0 || rise.x!=0.0 || rise.y!=0.0)
+        ? rise.zw+max(0.0,beyond-40.0)*vec2(e.yz) : beyond*vec2(e.yz);
+    vec2 uv=(vec2(l.zw)+pos.x*(vec2(l.xy)+rise.xy)+advance)/256.0;
     ivec2 q=ivec2(floor(uv));
     if(!azAffineTexel(b,mode,q,y,c))return false;
     if(azAffineFilter!=0 && e.w==0) {
@@ -247,38 +256,123 @@ void main() {
     vec3 top=palette(0,y), second=top;
     int flags=disp.w, flags2=disp.w;
     bool found=false;
-    for(int k=0;k<4;++k) {
-        int i=azOrder[k];
-        if(i<0)break;
+    int obj=0;
+    ivec2 q=ivec2(floor(p))+ivec2(40);
+    if(objFlags>=0 && q.y>=0 && q.y<240)obj=int(texelFetch(objRows,q,0).r);
+    for(int k=0;k<=4;++k) {
+        int i=k<4?azOrder[k]:-1;
         vec3 c;
-        if(!sampleBg(i,p,y,c))continue;
-        int t=(cfg[i].w>>5)&3;
+        int t;
+        if(obj!=0 && (i<0 || ((obj>>9)&3)<=((cfg[i].w>>3)&3))){
+            c=palette(obj&511,y);
+            t=objFlags|((obj&2048)!=0?5:0);
+            obj=0;
+            --k; // OBJ is between backgrounds; don't consume this BG.
+        }else{
+            if(i<0)break;
+            if(!sampleBg(i,p,y,c))continue;
+            t=(cfg[i].w>>5)&3;
+        }
         if(!found) {
             top=c;flags=t;found=true;
             // A second layer matters only for alpha blending with a first target.
-            if(blend.x!=1 || (flags&1)==0)break;
+            if((blend.x!=1 && (flags&4)==0) || (flags&1)==0)break;
         } else {
             second=c;flags2=t;break;
         }
     }
     if((flags&1)!=0) {
-        if(blend.x==1 && (flags2&2)!=0)top=min(vec3(1),top*float(min(blend.y,16))/16.0+second*float(min(blend.z,16))/16.0);
-        if(blend.x==2)top=mix(top,vec3(1),float(min(blend.w,16))/16.0);
-        if(blend.x==3)top=mix(top,vec3(0),float(min(blend.w,16))/16.0);
+        if((blend.x==1||(flags&4)!=0) && (flags2&2)!=0)top=min(vec3(1),top*float(min(blend.y,16))/16.0+second*float(min(blend.z,16))/16.0);
+        else if(blend.x==2)top=mix(top,vec3(1),float(min(blend.w,16))/16.0);
+        else if(blend.x==3)top=mix(top,vec3(0),float(min(blend.w,16))/16.0);
     }
     color=vec4(top,1.0);
 }
 """
 def cstr(src):
     return "\n".join(json.dumps(l) for l in src.splitlines(keepends=True))
+obj_row=r'''
+/* One isolated logical OBJ row. Bits 0..8 palette index, 9..10 priority,
+ * bit 11 semitransparent. Zero is transparent; equal priority keeps lower OAM.
+ * Only extend sprites whose bounding box intersects the real LCD. */
+static void azObjRow(uint16_t *dst, const struct GBAVideoRenderer *r,
+                     GBARegisterDISPCNT dc, GBAMosaicControl mosaic, int y,
+                     int offsetX, int offsetY) {
+    memset(dst, 0, 320 * sizeof(*dst));
+    if (r->disableOBJ || !GBARegisterDISPCNTIsObjEnable(dc) ||
+        GBARegisterDISPCNTIsForcedBlank(dc)) return;
+    const int one = GBARegisterDISPCNTIsObjCharacterMapping(dc);
+    const int bitmap = GBARegisterDISPCNTGetMode(dc) >= 3;
+    const uint8_t *v = (const uint8_t *)r->vram + 0x10000;
+    for (int i=0;i<128;++i) {
+        struct GBAObj o;
+        LOAD_16(o.a,0,&r->oam->obj[i].a);
+        LOAD_16(o.b,0,&r->oam->obj[i].b);
+        LOAD_16(o.c,0,&r->oam->obj[i].c);
+        int shape=GBAObjAttributesAGetShape(o.a), mode=GBAObjAttributesAGetMode(o.a);
+        int affine=GBAObjAttributesAIsTransformed(o.a);
+        if (shape==3 || mode>=2 || (!affine && GBAObjAttributesAIsDisable(o.a))) continue;
+        int size=shape*4+GBAObjAttributesBGetSize(o.b);
+        int w=GBAVideoObjSizes[size][0],h=GBAVideoObjSizes[size][1];
+        int dbl=affine && GBAObjAttributesAIsDoubleSize(o.a);
+        int bw=w<<dbl,bh=h<<dbl;
+        int sx=(GBAObjAttributesBGetX(o.b)+offsetX)&511;
+        int sy=(GBAObjAttributesAGetY(o.a)+offsetY)&255;
+        if(sx>=256)sx-=512;
+        if(sy+bh>256)sy-=256;
+        if(sx>=240 || sx+bw<=0 || sy>=160 || sy+bh<=0 || y<sy || y>=sy+bh)continue;
+        int left=sx < -40 ? -40:sx, right=sx+bw > 280 ? 280:sx+bw;
+        if(y>=0 && y<160 && left>=0 && right<=240)continue;
+        int tile=GBAObjAttributesCGetTile(o.c), priority=GBAObjAttributesCGetPriority(o.c);
+        int deep=GBAObjAttributesAIs256Color(o.a);
+        if (bitmap && tile<512)continue;
+        int bank=GBAObjAttributesCGetPalette(o.c)<<4;
+        int base=(tile&~(deep&&!one))*32, stride=one?w>>(1-deep):128;
+        int mask=one?0x7fff:0x3ff, upper=one?0:base&0x7c00;
+        int mx=1,my=1, ty=y-sy;
+        if(GBAObjAttributesAIsMosaic(o.a)){
+            mx=GBAMosaicControlGetObjH(mosaic)+1;my=GBAMosaicControlGetObjV(mosaic)+1;
+            ty-=ty%my;
+        }
+        int16_t a=0,b=0,c=0,d=0;
+        if(affine){
+            int mi=GBAObjAttributesBGetMatIndex(o.b);
+            LOAD_16(a,0,&r->oam->mat[mi].a); LOAD_16(b,0,&r->oam->mat[mi].b);
+            LOAD_16(c,0,&r->oam->mat[mi].c); LOAD_16(d,0,&r->oam->mat[mi].d);
+        }
+        for(int x=left;x<right;++x){
+            if(y>=0 && y<160 && x>=0 && x<240)continue;
+            uint16_t *p=&dst[x+40];
+            if(*p && ((*p>>9)&3)<=priority)continue;
+            int tx=x-sx, u=tx-tx%mx, t=ty;
+            if(affine){
+                int px=u-bw/2, py=t-bh/2;
+                u=(a*px+b*py+(w<<7))>>8;
+                t=(c*px+d*py+(h<<7))>>8;
+                if((unsigned)u>=(unsigned)w || (unsigned)t>=(unsigned)h)continue;
+            }else{
+                if(GBAObjAttributesBIsHFlip(o.b))u=w-1-u;
+                if(GBAObjAttributesBIsVFlip(o.b))t=h-1-t;
+            }
+            int xb=(u&~7)*(deep?8:4)+(deep?(u&7):((u&7)>>1));
+            int yb=(t&~7)*stride+(t&7)*(deep?8:4)+upper;
+            int ix=v[(yb+((xb+base)&mask))&0x7fff];
+            if(!deep)ix=(ix>>((u&1)*4))&15;
+            if(ix)*p=(256+(deep?ix:bank+ix))|(priority<<9)|((mode==1)<<11);
+        }
+    }
+}
+'''
 ext=r'''
 /* RG DS experimental exterior GPU pass. The native compositor is untouched. */
-static GLuint azExtFbo,azExtTex,azExtProgram,azExtVao,azExtLines;
+extern int azGbaExtendSprites;
+static GLuint azExtFbo,azExtTex,azExtProgram,azExtVao,azExtLines,azExtObjTex;
+static GLint azExtObjFlags;
 static int azRasterScale=2,azDualPanels=0,azPrimaryPanel=0;
 void azGbaSetRasterScale(int scale) { azRasterScale=scale==1?1:2; }
 void azGbaSetDualPanels(int enabled) { azDualPanels=!!enabled; }
 void azGbaSetPrimaryPanel(int panel) { azPrimaryPanel=azDualPanels&&panel?1:0; }
-static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc,azPrimaryLoc;
+static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc,azPrimaryLoc,azRiseLoc;
 extern int azGbaAffineFilter;
 GLuint azGbaExteriorFramebuffer(void) { return azExtProgram ? azExtFbo : 0; }
 GLuint azGbaExteriorTexture(void) { return azExtProgram ? azExtTex : 0; }
@@ -302,6 +396,8 @@ static void azExteriorDeinit(void) {
     if(azExtFbo)glDeleteFramebuffers(1,&azExtFbo);
     if(azExtTex)glDeleteTextures(1,&azExtTex);
     if(azExtLines)glDeleteTextures(1,&azExtLines);
+    if(azExtObjTex)glDeleteTextures(1,&azExtObjTex);
+    azExtObjTex=0;
     azExtProgram=azExtVao=azExtFbo=azExtTex=azExtLines=0;
 }
 static void azExteriorInit(void) {
@@ -323,11 +419,14 @@ static void azExteriorInit(void) {
     glUniform1i(glGetUniformLocation(azExtProgram,"vr"),0);
     glUniform1i(glGetUniformLocation(azExtProgram,"pal"),1);
     glUniform1i(glGetUniformLocation(azExtProgram,"lines"),2);
+    glUniform1i(glGetUniformLocation(azExtProgram,"objRows"),3);
+    azExtObjFlags=glGetUniformLocation(azExtProgram,"objFlags");
     glUniform1f(glGetUniformLocation(azExtProgram,"azRasterScale"),(float)azRasterScale);
     glUniform1i(glGetUniformLocation(azExtProgram,"azDualPanels"),azDualPanels);
     azPrimaryLoc=glGetUniformLocation(azExtProgram,"azPrimaryPanel");
     azCfg=glGetUniformLocation(azExtProgram,"cfg[0]");
     azExtra=glGetUniformLocation(azExtProgram,"extra[0]");
+    azRiseLoc=glGetUniformLocation(azExtProgram,"azAffineRise[0]");
     azOrderLoc=glGetUniformLocation(azExtProgram,"azOrder");
     azDisp=glGetUniformLocation(azExtProgram,"disp");
     azBlend=glGetUniformLocation(azExtProgram,"blend");
@@ -340,6 +439,11 @@ static void azExteriorInit(void) {
     glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA32I,4,160);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glGenTextures(1,&azExtObjTex);
+    glBindTexture(GL_TEXTURE_2D,azExtObjTex);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_R16UI,320,240,0,GL_RED_INTEGER,GL_UNSIGNED_SHORT,NULL);
     glGenTextures(1,&azExtTex);
     glBindTexture(GL_TEXTURE_2D,azExtTex);
     glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,320*azRasterScale,240*azRasterScale*(1+azDualPanels));
@@ -352,10 +456,26 @@ static void azExteriorInit(void) {
     glBindFramebuffer(GL_FRAMEBUFFER,0);
     glUseProgram(0);
 }
+
+static void azAffineEdgeRise(int out[4],const int a[4],const int b[4],const int c[4]){
+    int diff[4], changed=0;
+    for(int i=0;i<4;++i){
+        int64_t near=(int64_t)c[i]-b[i], far=(int64_t)b[i]-a[i];
+        int tolerance=i<2?12:256;
+        int bound=i<2?384:8192;
+        if(near-far>tolerance||far-near>tolerance ||
+           near>bound || near< -bound || far>bound || far< -bound)return;
+        diff[i]=(int)(near+far);
+        if(i<2 && diff[i])changed=1;
+    }
+    /* Fixed affine backgrounds already have exact PB/PD continuation. */
+    if(changed)memcpy(out,diff,sizeof diff);
+}
+
 static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     int first=r->firstY;
     if(!azExtProgram||first<0||last<first||last>=160)return;
-    GLint cfg[4][4], extra[4][4], rows[160][4][4];
+    GLint cfg[4][4], extra[4][4], rows[160][4][4], rise[4][4]={{0}};
     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
     for(int i=0;i<4;i++) {
         struct GBAVideoGLBackground* b=&r->bg[i];
@@ -364,6 +484,9 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
             (b->multipalette?2:0)|(b->overflow?4:0)|(b->priority<<3)|(b->target1<<5)|(b->target2<<6);
         extra[i][0]=b->enabledAtY;extra[i][1]=b->affine.dmx;
         extra[i][2]=b->affine.dmy;extra[i][3]=b->mosaic;
+        if(last==159 && i>=2 && (mode==1||mode==2) && b->enabledAtY<=151)
+            azAffineEdgeRise(rise[i],&b->scanlineAffine[151*4],
+                &b->scanlineAffine[155*4],&b->scanlineAffine[159*4]);
         for(int y=first;y<=last;y++) {
             GLint* l=rows[y][i];
             if(mode==0 || (mode==1 && i<2)) {l[0]=b->scanlineOffset[y];l[1]=l[2]=l[3]=0;}
@@ -397,6 +520,7 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,azExtLines);
     glTexSubImage2D(GL_TEXTURE_2D,0,0,first,4,last-first+1,GL_RGBA_INTEGER,GL_INT,rows[first]);
     glUniform4iv(azCfg,4,&cfg[0][0]);glUniform4iv(azExtra,4,&extra[0][0]);
+    glUniform4iv(azRiseLoc,4,&rise[0][0]);
     glUniform4iv(azOrderLoc,1,order);
     glUniform4i(azDisp,mode,GBARegisterDISPCNTIsFrameSelect(r->dispcnt),GBARegisterDISPCNTIsForcedBlank(r->dispcnt),r->target1Bd|(r->target2Bd<<1));
     glUniform4i(azBlend,r->blendEffect,r->blda,r->bldb,r->bldy);
@@ -404,12 +528,23 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     glUniform1i(azPrimaryLoc,azPrimaryPanel);
     glUniform1i(azFilter,azGbaAffineFilter);
     glUniform2i(azMosaic,GBAMosaicControlGetBgH(r->mosaic)+1,GBAMosaicControlGetBgV(r->mosaic)+1);
+    glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D,azExtObjTex);
+    int objFlags=-1;
+    if(azGbaExtendSprites && !r->d.disableOBJ && GBARegisterDISPCNTIsObjEnable(r->dispcnt)){
+        static uint16_t objRows[240][320];
+        const int lo=first==0?0:40+first, hi=last==159?240:41+last;
+        for(int row=lo;row<hi;++row)
+            azObjRow(objRows[row],&r->d,r->dispcnt,r->mosaic,row-40,r->objOffsetX,r->objOffsetY);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,lo,320,hi-lo,GL_RED_INTEGER,GL_UNSIGNED_SHORT,objRows[lo]);
+        objFlags=r->target1Obj|(r->target2Obj<<1);
+    }
+    glUniform1i(azExtObjFlags,objFlags);
     glDrawArrays(GL_TRIANGLES,0,azDualPanels?30:24);
     glBindVertexArray(0);glActiveTexture(GL_TEXTURE0);
 }
 '''.replace("@VERT@",cstr(vertex)).replace("@FRAG@",cstr(fragment))
 p="src/gba/renderers/gl.c"
-rep(p,"void GBAVideoGLRendererInit(struct GBAVideoRenderer* renderer) {",ext+"\nvoid GBAVideoGLRendererInit(struct GBAVideoRenderer* renderer) {")
+rep(p,"void GBAVideoGLRendererInit(struct GBAVideoRenderer* renderer) {",obj_row+ext+"\nvoid GBAVideoGLRendererInit(struct GBAVideoRenderer* renderer) {")
 rep(p,"\tglDeleteShader(vs);\n\n\tGBAVideoGLRendererReset(renderer);","\tglDeleteShader(vs);\n\tazExteriorInit();\n\n\tGBAVideoGLRendererReset(renderer);")
 rep(p,"void GBAVideoGLRendererDeinit(struct GBAVideoRenderer* renderer) {\n","void GBAVideoGLRendererDeinit(struct GBAVideoRenderer* renderer) {\n\tazExteriorDeinit();\n")
 # Run before the next batch can upload changed VRAM. Preserve native rendering.
@@ -623,6 +758,24 @@ static inline bool azSampleAffine(const struct GBAVideoSoftwareRenderer* r,const
     unsigned a=base+(y*w+x)*(mode==4?1:2);
     *color=mode==4?r->normalPalette[v[a]]:mColorFrom555(azRead16(v,a));return true;
 }
+
+static void azAffineEdgeRise(int out[4],const int a[4],const int b[4],const int c[4]){
+    int diff[4], changed=0;
+    for(int i=0;i<4;++i){
+        int64_t near=(int64_t)c[i]-b[i], far=(int64_t)b[i]-a[i];
+        int tolerance=i<2?12:256;
+        int bound=i<2?384:8192;
+        if(near-far>tolerance||far-near>tolerance ||
+           near>bound || near< -bound || far>bound || far< -bound)return;
+        diff[i]=(int)(near+far);
+        if(i<2 && diff[i])changed=1;
+    }
+    /* Fixed affine backgrounds already have exact PB/PD continuation. */
+    if(changed)memcpy(out,diff,sizeof diff);
+}
+
+static int azSwAffineHistory[4][2][4],azSwAffineRise[4][4];
+static unsigned azSwAffineValid[4];
 static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,int live,mColor* color){
     const uint8_t* v=(const uint8_t*)r->d.vram;
     if(b->mosaic){
@@ -644,6 +797,16 @@ static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const str
     }
     int u=b->sx+x*b->dx+(y-live)*b->dmx;
     int vcoord=b->sy+x*b->dy+(y-live)*b->dmy;
+    if(live==159 && y>=160 && !b->mosaic){
+        const int* rise=azSwAffineRise[b->index];
+        if(rise[0]||rise[1]||rise[2]||rise[3]){
+            int span=azMin(y-live,40);
+            u=b->sx+x*b->dx+(y-live-span)*b->dmx+
+                ((rise[2]+x*rise[0])*span)/8;
+            vcoord=b->sy+x*b->dy+(y-live-span)*b->dmy+
+                ((rise[3]+x*rise[1])*span)/8;
+        }
+    }
     int qx=u>>8,qy=vcoord>>8;
     if(!azSampleAffine(r,b,mode,qx,qy,color))return false;
     if(azGbaAffineFilter&&!b->mosaic){
@@ -654,15 +817,31 @@ static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const str
     }
     return true;
 }
+int azGbaExtendSprites;
 static void azSoftwareExterior(const struct GBAVideoSoftwareRenderer* r,int live){
     if(!azSwEnabled)return;
     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
+    if(live==0){
+        memset(azSwAffineValid,0,sizeof azSwAffineValid);
+        memset(azSwAffineRise,0,sizeof azSwAffineRise);
+    }
     const struct GBAVideoSoftwareBackground* order[4];int count=0;
     for(int priority=0;priority<4;++priority)for(int i=0;i<4;++i){
         const struct GBAVideoSoftwareBackground* b=&r->bg[i];
         if(b->enabled!=ENABLED_MAX||r->d.disableBG[i]||b->priority!=(unsigned)priority)continue;
         if(mode>5||(mode==1&&i==3)||(mode==2&&i<2)||(mode>=3&&i!=2))continue;
         order[count++]=b;
+        if((mode==1||mode==2)&&i>=2 && (live==151||live==155||live==159)){
+            int line[4]={b->dx,b->dy,b->sx,b->sy};
+            if(live<159){
+                int slot=(live-151)/4;
+                memcpy(azSwAffineHistory[i][slot],line,sizeof line);
+                azSwAffineValid[i]|=1u<<slot;
+            }else if(azSwAffineValid[i]==3){
+                azAffineEdgeRise(azSwAffineRise[i],azSwAffineHistory[i][0],
+                    azSwAffineHistory[i][1],line);
+            }
+        }
     }
     const int origin=40+240*azSwPrimary;
     const int first=live==0?0:origin+live,last=live==159?240*(1+azSwDual):origin+live+1;
@@ -671,19 +850,31 @@ static void azSoftwareExterior(const struct GBAVideoSoftwareRenderer* r,int live
     const int a=azMin(r->blda,16),b=azMin(r->bldb,16),d=azMin(r->bldy,16);
     for(int row=first;row<last;++row){
         int y=row-origin;
+        uint16_t objLine[320];
+        bool drawObj=azGbaExtendSprites && y>=-40 && y<200 &&
+            !blank && !r->d.disableOBJ && GBARegisterDISPCNTIsObjEnable(r->dispcnt);
+        if(drawObj)azObjRow(objLine,&r->d,r->dispcnt,r->mosaic,y,r->objOffsetX,r->objOffsetY);
         for(int x=0;x<320;){
             if(y>=0&&y<160&&x==40){x=280;continue;}
             if(blank){azSwScene[row*320+x++]=M_COLOR_WHITE;continue;}
             mColor top=r->normalPalette[0],second=top;int flags=bdflags,flags2=bdflags;bool found=false;
-            for(int k=0;k<count;++k){
-                mColor c;
-                if(!azSampleBg(r,order[k],mode,x-40,y,live,&c))continue;
-                int f=(order[k]->target1?1:0)|(order[k]->target2?2:0);
-                if(!found){top=c;flags=f;found=true;if(r->blendEffect!=1||!(flags&1))break;}
+            int obj=drawObj?objLine[x]:0;
+            for(int k=0;k<=count;++k){
+                mColor c;int f;
+                if(obj && (k==count || (unsigned)((obj>>9)&3)<=order[k]->priority)){
+                    c=r->normalPalette[obj&511];
+                    f=(r->target1Obj?1:0)|(r->target2Obj?2:0)|((obj&2048)?5:0);
+                    obj=0;--k;
+                }else{
+                    if(k==count)break;
+                    if(!azSampleBg(r,order[k],mode,x-40,y,live,&c))continue;
+                    f=(order[k]->target1?1:0)|(order[k]->target2?2:0);
+                }
+                if(!found){top=c;flags=f;found=true;if((r->blendEffect!=1&&!(flags&4))||!(flags&1))break;}
                 else{second=c;flags2=f;break;}
             }
             if(flags&1){
-                if(r->blendEffect==1&&(flags2&2))top=mColorMix5Bit(a,top,b,second);
+                if((r->blendEffect==1||(flags&4))&&(flags2&2))top=mColorMix5Bit(a,top,b,second);
                 else if(r->blendEffect==2)top=mColorMix5Bit(16-d,top,d,M_COLOR_WHITE);
                 else if(r->blendEffect==3)top=mColorMix5Bit(16-d,top,d,0);
             }
@@ -693,7 +884,7 @@ static void azSoftwareExterior(const struct GBAVideoSoftwareRenderer* r,int live
 }
 '''
 a="static void GBAVideoSoftwareRendererDrawScanline(struct GBAVideoRenderer* renderer, int y) {\n\tstruct GBAVideoSoftwareRenderer* softwareRenderer = (struct GBAVideoSoftwareRenderer*) renderer;"
-rep(p,a,az_sw+"\n"+a+"\n\tif(azSwEnabled && azSwLastFilter != azGbaAffineFilter) { memset(softwareRenderer->scanlineDirty,0xFF,sizeof(softwareRenderer->scanlineDirty)); azSwLastFilter=azGbaAffineFilter; }\n\tazSoftwareExterior(softwareRenderer,y);")
+rep(p,a,obj_row+az_sw+"\n"+a+"\n\tif(azSwEnabled && azSwLastFilter != azGbaAffineFilter) { memset(softwareRenderer->scanlineDirty,0xFF,sizeof(softwareRenderer->scanlineDirty)); azSwLastFilter=azGbaAffineFilter; }\n\tazSoftwareExterior(softwareRenderer,y);")
 print("Native 240p software LCD and live VRAM exterior capture integrated")
 
 

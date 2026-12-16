@@ -10,7 +10,7 @@ prefs = src[src.index("static unsigned hidden_layers;"):src.index("static void l
 test = r'''
 static void unset_runtime(void){
     hidden_layers=prefs_flags=0;
-    slot=1;azGbaAffineFilter=0;fast_forward=0;control_preset=0;raster_scale=1;
+    slot=1;azGbaExtendSprites=0;azGbaAffineFilter=0;fast_forward=0;control_preset=0;raster_scale=1;
 }
 int main(int argc,char** argv){
     assert(argc==3);
@@ -18,14 +18,15 @@ int main(int argc,char** argv){
     prefs_load();
     assert(slot==3&&raster_scale==2&&control_preset==2&&hidden_layers==8&&!azGbaAffineFilter);
     azGbaAffineFilter=1;
-    assert(prefs_save(PREF_AFFINE));
+    azGbaExtendSprites=1;
+    assert(prefs_save(PREF_AFFINE|PREF_OBJ));
     unset_runtime();
     prefs_load();
-    assert(slot==3&&raster_scale==2&&control_preset==2&&hidden_layers==8&&azGbaAffineFilter==1);
+    assert(slot==3&&raster_scale==2&&control_preset==2&&hidden_layers==8&&azGbaAffineFilter==1&&azGbaExtendSprites==1);
     unset_runtime();
     setenv("T2MGBA_PREFS_FILE",argv[2],1);
     prefs_load();
-    assert(slot==1&&raster_scale==1&&!control_preset&&!hidden_layers&&!azGbaAffineFilter);
+    assert(slot==1&&raster_scale==1&&!control_preset&&!hidden_layers&&!azGbaAffineFilter&&!azGbaExtendSprites);
     assert(prefs_save(PREF_PRESET));
     puts("PASS: T2mGBA ROM-local preferences, preservation, and independent defaults");
 }
@@ -37,6 +38,7 @@ includes = '''#define _POSIX_C_SOURCE 200809L
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+int azGbaExtendSprites;
 static int azGbaAffineFilter,fast_forward,control_preset,raster_scale;
 '''
 with tempfile.TemporaryDirectory() as t:

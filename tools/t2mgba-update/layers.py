@@ -42,8 +42,9 @@ s = rep(s, '#include <ctype.h>', '#include <ctype.h>\n#include <errno.h>')
 a = 'static const char* const control_names[]='
 s = rep(s, a, r'''/* UI-only per-ROM preferences. Do not touch the ROM, save RAM, or cheat file. */
 static unsigned hidden_layers;
+extern int azGbaExtendSprites;
 static const char* prefs_path;
-enum { PREF_AFFINE=1, PREF_FF=2, PREF_PRESET=4, PREF_LAYERS=8, PREF_SLOT=16 };
+enum { PREF_AFFINE=1, PREF_FF=2, PREF_PRESET=4, PREF_LAYERS=8, PREF_SLOT=16, PREF_OBJ=32 };
 static unsigned prefs_flags;
 static int slot=1;
 static void prefs_load(void){
@@ -64,6 +65,7 @@ static void prefs_load(void){
         else if(!strcmp(key,"control_preset")&&v<=2){control_preset=v;prefs_flags|=PREF_PRESET;}
         else if(!strcmp(key,"hidden_layers")&&v<=31){hidden_layers=v;prefs_flags|=PREF_LAYERS;}
         else if(!strcmp(key,"slot")&&v>=1&&v<=9){slot=v;prefs_flags|=PREF_SLOT;}
+        else if(!strcmp(key,"extend_sprites")&&v<=1){azGbaExtendSprites=v;prefs_flags|=PREF_OBJ;}
         else if(!strcmp(key,"resolution")&&(v==240||v==480))raster_scale=v==480?2:1;
     }
     fclose(f);
@@ -85,7 +87,7 @@ static int prefs_save(unsigned key){
         while((len=getline(&line,&cap,old))>=0){
             char k[32], equal;
             if(sscanf(line," %31[a-z_] %c",k,&equal)==2 && equal=='=' &&
-               (!strcmp(k,"affine")||!strcmp(k,"fast_forward")||!strcmp(k,"control_preset")||!strcmp(k,"hidden_layers")||!strcmp(k,"slot")))continue;
+               (!strcmp(k,"affine")||!strcmp(k,"fast_forward")||!strcmp(k,"control_preset")||!strcmp(k,"hidden_layers")||!strcmp(k,"slot")||!strcmp(k,"extend_sprites")))continue;
             if(fwrite(line,1,(size_t)len,f)!=(size_t)len)ok=0;
             if(len>0 && line[len-1]!='\n' && fputc('\n',f)==EOF)ok=0;
         }
@@ -97,6 +99,7 @@ static int prefs_save(unsigned key){
     if(flags&PREF_FF)ok &= fprintf(f,"fast_forward = %d\n",fast_forward)>=0;
     if(flags&PREF_PRESET)ok &= fprintf(f,"control_preset = %d\n",control_preset)>=0;
     if(flags&PREF_LAYERS)ok &= fprintf(f,"hidden_layers = %u\n",hidden_layers)>=0;
+    if(flags&PREF_OBJ)ok &= fprintf(f,"extend_sprites = %d\n",azGbaExtendSprites)>=0;
     if(flags&PREF_SLOT)ok &= fprintf(f,"slot = %d\n",slot)>=0;
     if(fflush(f)||fsync(fd))ok=0;
     if(fclose(f))ok=0;
@@ -124,6 +127,8 @@ s = rep(s,a,'''    if(panel_tab==3){
             label(x+5,y+55,2,ids[i],0xdcecff);
             label(x+5,y+80,2,names[i],0xdcecff);
         }
+        tile(428,242,196,48,azGbaExtendSprites?"EXTEND ON":"EXTEND OFF",azGbaExtendSprites);
+        label(433,297,2,"SPRITES",0xdcecff);
         tile(16,380,608,48,"SHOW ALL",hidden_layers==0);
     }else if(panel_tab==0){
         tile(16,108,608,58,''')
@@ -134,6 +139,11 @@ s = rep(s,a,'''if(y<96){
         return;
     }
     if(panel_tab==3){
+        if(x>=428&&x<624&&y>=242&&y<290){
+            azGbaExtendSprites^=1;
+            status(!prefs_save(PREF_OBJ)?"EXTENSION NOT SAVED":azGbaExtendSprites?"SPRITE EXTENSION ON":"SPRITE EXTENSION OFF");
+            return;
+        }
         unsigned old=hidden_layers;
         if(y>=380 && y<428)hidden_layers=0;
         else for(unsigned i=0;i<5;++i){
@@ -195,6 +205,31 @@ s = rep(s, a, r'''static int layers_selftest(void){
     hidden_layers=0; layers_apply(c);c->runFrame(c);
     int ok=a==b && x==y && a!=x && a==software_lcd[60*240] && b==azGbaSoftwareScene()[100*320];
     fprintf(stderr,"layer toggle test: native %x -> %x, exterior %x -> %x; %s\n",(unsigned)a,(unsigned)x,(unsigned)b,(unsigned)y,ok?"PASS":"FAIL");
+    for(unsigned i=0;i<128;++i)c->busWrite16(c,0x07000000+i*8,0x0200);
+    c->busWrite16(c,0x07000000,158);
+    c->busWrite16(c,0x07000002,508); /* 8x8 sprite starts at x=-4. */
+    c->busWrite16(c,0x07000004,0);
+    c->busWrite16(c,0x05000202,0x7c00);
+    for(unsigned i=0;i<32;i+=2)c->busWrite16(c,0x06010000+i,0x1111);
+    c->busWrite16(c,0x04000000,0x1140);
+    for(int i=0;i<3;++i)c->runFrame(c);
+    static mColor original[240*160];
+    memcpy(original,software_lcd,sizeof original);
+    const unsigned side=(40+158)*320+38, bottom=(40+161)*320+41;
+    const mColor oldSide=azGbaSoftwareScene()[side],oldBottom=azGbaSoftwareScene()[bottom];
+    azGbaExtendSprites=1;c->runFrame(c);
+    const mColor sprite=mColorFrom555(0x7c00);
+    int extended=oldSide!=sprite && oldBottom!=sprite &&
+        azGbaSoftwareScene()[side]==sprite && azGbaSoftwareScene()[bottom]==sprite &&
+        memcmp(original,software_lcd,sizeof original)==0 &&
+        software_lcd[158*240]==sprite;
+    hidden_layers=16;layers_apply(c);c->runFrame(c);
+    extended &= azGbaSoftwareScene()[side]==oldSide && azGbaSoftwareScene()[bottom]==oldBottom;
+    hidden_layers=0;layers_apply(c);azGbaExtendSprites=0;c->runFrame(c);
+    extended &= azGbaSoftwareScene()[side]==oldSide && azGbaSoftwareScene()[bottom]==oldBottom &&
+        memcmp(original,software_lcd,sizeof original)==0;
+    fprintf(stderr,"sprite extension test: left and bottom margins, native LCD unchanged, OBJ hide: %s\n",extended?"PASS":"FAIL");
+    ok &= extended;
     c->unloadROM(c);mCoreConfigDeinit(&c->config);c->deinit(c);
     return !ok;
 }
