@@ -14,6 +14,11 @@ struct ui {
     SDL_Window* win[2];
     SDL_Renderer* renderer[2];
     SDL_Texture* frame[2];
+    SDL_Texture* overview_map[2];
+    GCancellable* snapshot;
+    unsigned page_serial;
+    int doc_w,doc_h,doc_x,doc_y,desired_x,desired_y;
+    bool seek_pending;
     TTF_Font* font;
     SDL_GameController* pad;
     WebKitWebView* web;
@@ -55,6 +60,105 @@ static void tile(struct ui* u,SDL_Rect d,const char* value,bool active){
     text(u,1,(SDL_Rect){d.x+6,d.y+6,d.w-10,d.h-8},value,0x26282c);
 }
 static const char* const toolbar[]={"Back","Forward","Reload","URL","Overview","Fit","Swap","Keys","Exit"};
+static int within(int n,int hi){return n<0||hi<0?0:n>hi?hi:n;}
+struct pending { struct ui* ui; unsigned serial; };
+static struct pending* pending(struct ui* u){
+    struct pending* task=g_new(struct pending,1);
+    *task=(struct pending){u,u->page_serial};
+    return task;
+}
+static void clear_map(struct ui* u){
+    if(u->snapshot){g_cancellable_cancel(u->snapshot);g_clear_object(&u->snapshot);}
+    ++u->page_serial;
+    for(int n=0;n<2;++n){if(u->overview_map[n])SDL_DestroyTexture(u->overview_map[n]);u->overview_map[n]=NULL;}
+    u->doc_w=u->doc_h=u->doc_x=u->doc_y=0;
+    u->seek_pending=false;
+}
+static struct ds_layout document_layout(const struct ui* u){
+    struct ds_layout d=u->layout;
+    if(u->doc_w>0&&u->doc_h>0){
+        d.render_w=u->doc_w;d.render_h=u->doc_h;
+        d.px=u->doc_x+u->layout.px;d.py=u->doc_y+u->layout.py;
+    }
+    return d;
+}
+static void snapshot_ready(GObject* obj,GAsyncResult* result,gpointer data){
+    g_autofree struct pending* task=data;
+    g_autoptr(GError) err=NULL;
+    g_autoptr(WebKitImage) img=webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(obj),result,&err);
+    struct ui* u=task->ui;
+    if(!img||u->page_serial!=task->serial||u->layout.mode!=DS_OVERVIEW)return;
+    int w=webkit_image_get_width(img),h=webkit_image_get_height(img);
+    unsigned stride=webkit_image_get_stride(img);
+    g_autoptr(GBytes) bytes=webkit_image_as_bytes(img);
+    gsize len=0;
+    if(!bytes||w<=0||h<=0||w>4096||h>10000||(guint64)w*h>8000000u||
+        stride<(unsigned)w*4u||(guint64)stride*(unsigned)h>g_bytes_get_size(bytes))return;
+    const void* raw=g_bytes_get_data(bytes,&len);
+    /* Downsample once: browsing a long page never allocates a giant GPU texture. */
+    SDL_Surface* full=SDL_CreateRGBSurfaceWithFormatFrom((void*)raw,w,h,32,(int)stride,SDL_PIXELFORMAT_ARGB8888);
+    if(!full)return;
+    struct ds_layout lay=u->layout;lay.render_w=w;lay.render_h=h;
+    struct ds_rect box=ds_overview(&lay);
+    if(box.w<1)box.w=1;
+    if(box.h<1)box.h=1;
+    SDL_Surface* small=SDL_CreateRGBSurfaceWithFormat(0,box.w,box.h,32,SDL_PIXELFORMAT_ARGB8888);
+    if(small&&SDL_BlitScaled(full,NULL,small,NULL)==0){
+        for(int i=0;i<2;++i){
+            if(u->overview_map[i])SDL_DestroyTexture(u->overview_map[i]);
+            u->overview_map[i]=SDL_CreateTextureFromSurface(u->renderer[i],small);
+        }
+        u->doc_w=w;u->doc_h=h;u->dirty=true;
+    }
+    if(small)SDL_FreeSurface(small);
+    SDL_FreeSurface(full);
+}
+static int prop(JSCValue* array,guint i){
+    g_autoptr(JSCValue) v=jsc_value_object_get_property_at_index(array,i);
+    if(!v||!jsc_value_is_number(v))return 0;
+    double f=jsc_value_to_double(v);
+    return f>=0&&f<1000000.0?(int)f:0;
+}
+static void got_extent(GObject* obj,GAsyncResult* result,gpointer data){
+    g_autofree struct pending* task=data;
+    struct ui* u=task->ui;
+    g_autoptr(JSCValue) v=webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(obj),result,NULL);
+    if(!v||u->page_serial!=task->serial||u->layout.mode!=DS_OVERVIEW)return;
+    int w=prop(v,0),h=prop(v,1);
+    if(w<=0||h<=0||w>4096||h>10000||(guint64)w*h>8000000u)return;
+    u->doc_x=prop(v,2);u->doc_y=prop(v,3);
+    webkit_web_view_get_snapshot(u->web,WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT,WEBKIT_SNAPSHOT_OPTIONS_NONE,
+                                 u->snapshot,snapshot_ready,pending(u));
+}
+static void map_page(struct ui* u){
+    clear_map(u);
+    if(u->layout.mode!=DS_OVERVIEW)return;
+    u->snapshot=g_cancellable_new();
+    webkit_web_view_evaluate_javascript(u->web,
+       "[document.documentElement.scrollWidth,document.documentElement.scrollHeight,scrollX,scrollY]",
+        -1,"ds-native",NULL,u->snapshot,got_extent,pending(u));
+}
+static void seek_result(GObject* obj,GAsyncResult* result,gpointer data){
+    g_autofree struct pending* task=data;
+    struct ui* u=task->ui;
+    g_autoptr(JSCValue) v=webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(obj),result,NULL);
+    if(u->page_serial!=task->serial)return;
+    if(!v){u->seek_pending=false;return;}
+    u->doc_x=prop(v,0);u->doc_y=prop(v,1);
+    u->layout.px=within(u->desired_x-u->doc_x,u->layout.render_w-ds_detail(&u->layout).w);
+    u->layout.py=within(u->desired_y-u->doc_y,u->layout.render_h-ds_detail(&u->layout).h);
+    u->seek_pending=false;u->dirty=true;
+}
+static void scope_point(struct ui* u,int x,int y){
+    struct ds_layout d=document_layout(u);
+    ds_point_scope(&d,x,y);
+    if(!u->doc_w||!u->doc_h){u->layout.px=d.px;u->layout.py=d.py;return;}
+    u->desired_x=d.px;u->desired_y=d.py;
+    if(u->seek_pending)return;
+    char script[120];snprintf(script,sizeof script,"scrollTo(%d,%d);[scrollX,scrollY]",d.px,d.py);
+    u->seek_pending=true;
+    webkit_web_view_evaluate_javascript(u->web,script,-1,"ds-native",NULL,u->snapshot,seek_result,pending(u));
+}
 static const char* const keys[]={"1234567890","qwertyuiop","asdfghjkl.","zxcvbnm/-:"};
 static void draw(struct ui* u){
     const char* uri=webkit_web_view_get_uri(u->web);
@@ -71,9 +175,10 @@ static void draw(struct ui* u){
                 SDL_Rect src=rect(ds_detail(&u->layout));
                 SDL_RenderCopy(r,u->frame[p],&src,&out);
             }else {
-                out=rect(ds_overview(&u->layout));
-                SDL_RenderCopy(r,u->frame[p],NULL,&out);
-                SDL_Rect scope=rect(ds_scope(&u->layout));
+                struct ds_layout d=document_layout(u);
+                out=rect(ds_overview(&d));
+                SDL_RenderCopy(r,u->overview_map[p]?u->overview_map[p]:u->frame[p],NULL,&out);
+                SDL_Rect scope=rect(ds_scope(&d));
                 SDL_SetRenderDrawColor(r,186,34,48,255);
                 SDL_RenderDrawRect(r,&scope);
                 ++scope.x;++scope.y;scope.w-=2;scope.h-=2;
@@ -157,7 +262,7 @@ static gboolean failed(WebKitWebView* v,WebKitLoadEvent at,const gchar* uri,GErr
 }
 static void load(WebKitWebView *v,WebKitLoadEvent event,gpointer ctx){
     (void)v;
-    if(event==WEBKIT_LOAD_STARTED)say(ctx,"Loading...");
+    if(event==WEBKIT_LOAD_STARTED){clear_map(ctx);say(ctx,"Loading...");}
     if(event==WEBKIT_LOAD_FINISHED){struct ui* u=ctx;if(!strcmp(u->notice,"Loading..."))say(ctx,"");}
 }
 static void resize_page(struct ui* u){
@@ -207,8 +312,8 @@ static void toolbar_action(struct ui* u,int n){
     case 1: webkit_web_view_go_forward(u->web);break;
     case 2: if(webkit_web_view_is_loading(u->web))webkit_web_view_stop_loading(u->web);else webkit_web_view_reload(u->web);break;
     case 3: field(u,ADDRESS);break;
-    case 4: ds_layout_mode(&u->layout,DS_OVERVIEW);resize_page(u);break;
-    case 5: ds_layout_mode(&u->layout,DS_SMALL_SCREEN);resize_page(u);break;
+    case 4: ds_layout_mode(&u->layout,DS_OVERVIEW);resize_page(u);map_page(u);break;
+    case 5: clear_map(u);ds_layout_mode(&u->layout,DS_SMALL_SCREEN);resize_page(u);break;
     case 6: u->layout.swap=!u->layout.swap;ds_pan(&u->layout,0,0);break;
     case 7: field(u,u->field==NONE?FORM:NONE);break;
     case 8: u->quit=true;break;
@@ -255,9 +360,9 @@ static void pointer(struct ui* u,int p,int phase,int x,int y){
         if(p==1&&keyboard_touch(u,x,y))return;
         u->press=true;u->drag_panel=p;u->drag_x=x;u->drag_y=y;
         u->scope_drag=u->layout.mode==DS_OVERVIEW&&p!=u->layout.swap;
-        if(u->scope_drag){ds_point_scope(&u->layout,x,y);u->dirty=true;}
+        if(u->scope_drag){scope_point(u,x,y);u->dirty=true;}
     }else if(u->press&&p==u->drag_panel&&phase==1){
-        if(u->scope_drag){ds_point_scope(&u->layout,x,y);u->dirty=true;}
+        if(u->scope_drag){scope_point(u,x,y);u->dirty=true;}
         else if(abs(y-u->drag_y)>=5)scroll(u,p,x,y,u->drag_y-y);
         if(abs(y-u->drag_y)>=5||u->scope_drag){u->drag_y=y;u->drag_x=-1;}
     }else if(phase==2&&u->press){
@@ -320,7 +425,7 @@ int main(int argc,char** argv){
     while(!stopping&&!u.quit){
         if(smoke){
             const char* t=webkit_web_view_get_title(u.web);
-            if(u.changed_pixels&&t&&*t&&!webkit_web_view_is_loading(u.web)&&!u.notice[0]){
+            if(u.changed_pixels&&u.overview_map[1]&&t&&*t&&!webkit_web_view_is_loading(u.web)&&!u.notice[0]){
                 printf("WebKit rendered a nonuniform page: %s (%dx%d)\n",t,u.fw,u.fh);
                 smoke_result=0;break;
             }
@@ -374,6 +479,7 @@ int main(int argc,char** argv){
         if(u.dirty)draw(&u);
         SDL_Delay(8);
     }
+    clear_map(&u);
     g_object_unref(u.web);g_object_unref(display);
     if(u.pad)SDL_GameControllerClose(u.pad);
     for(int p=0;p<2;++p){SDL_DestroyRenderer(u.renderer[p]);SDL_DestroyWindow(u.win[p]);}
