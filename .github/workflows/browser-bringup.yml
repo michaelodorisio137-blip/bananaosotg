@@ -12,7 +12,7 @@ jobs:
       image: debian:sid
       # WebKit still runs with its own bubblewrap sandbox as an unprivileged
       # user. Docker's default outer seccomp policy blocks nested namespaces.
-      options: --security-opt seccomp=unconfined
+      options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
     steps:
       - name: Install ARM64 build dependencies
         run: |
