@@ -43,6 +43,14 @@ jobs:
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/28670174fb1eea68481f3ab4765d0076dedd36da/tools/rgds-browser/browser.c" -o tools/rgds-browser/browser.c
           export BR2_DL_DIR="$PWD/dl"
           mkdir -p "$BR2_DL_DIR"
+          mesa="$BR2_DL_DIR/mesa3d-panfrost/mesa-25.0.7.tar.xz"
+          mkdir -p "$(dirname "$mesa")"
+          mesa_hash=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
+          if ! printf '%s  %s\n' "$mesa_hash" "$mesa" | sha256sum -c -; then
+            curl -fsSL --retry 3 --connect-timeout 15 https://deb.debian.org/debian/pool/main/m/mesa/mesa_25.0.7.orig.tar.xz -o "$mesa.tmp"
+            printf '%s  %s\n' "$mesa_hash" "$mesa.tmp" | sha256sum -c -
+            mv "$mesa.tmp" "$mesa"
+          fi
           make -C BananaLinux wpewebkit-rgds
           make -C BananaLinux sdl2-ttf-rgds glib-networking-rgds dejavu-rgds
           host="$PWD/BananaLinux/output/rgds/host"
