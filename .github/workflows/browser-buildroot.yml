@@ -29,6 +29,11 @@ jobs:
       - name: Cross-build WPE with the RG DS toolchain, sandbox and TLS
         run: |
           set -euo pipefail
+          log="$RUNNER_TEMP/rgds-browser-build.log"
+          touch "$log"
+          exec 3>&1
+          trap 'result=$?; tail -120 "$log" >&3; exit "$result"' EXIT
+          exec >"$log" 2>&1
           sudo apt-get update -qq
           sudo apt-get install -y build-essential git bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake gperf libncurses-dev ninja-build
           git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot.git BananaLinux/.buildroot
@@ -46,6 +51,11 @@ jobs:
           make -C tools/rgds-browser CC="$cc" PKG_CONFIG="$host/bin/pkg-config" CFLAGS='-O2 -Werror'
           readelf -h tools/rgds-browser/rgds-browser | grep 'Machine:.*AArch64'
           readelf -d tools/rgds-browser/rgds-browser | grep 'libWPEWebKit'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rgds-browser-native-build-log
+          path: ${{ runner.temp }}/rgds-browser-build.log
       - uses: actions/upload-artifact@v4
         with:
           name: rgds-browser-native-sdk-probe
