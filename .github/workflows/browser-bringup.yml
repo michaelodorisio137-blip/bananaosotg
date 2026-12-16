@@ -8,11 +8,7 @@ permissions:
 jobs:
   arm64-abi:
     runs-on: ubuntu-24.04-arm
-    container:
-      image: debian:sid
-      # This runner is a disposable VM. Docker must let bubblewrap set up
-      # its own nested user namespace; the browser runs unprivileged and sandboxed.
-      options: --privileged
+    container: debian:sid
     steps:
       - name: Install ARM64 build dependencies
         run: |
@@ -30,18 +26,76 @@ jobs:
           make CFLAGS='-O2 -Werror'
           readelf -h rgds-browser | grep 'Machine:.*AArch64'
           readelf -d rgds-browser | grep 'libWPEWebKit'
-      - name: Load an HTTPS page with real WebKit pixels
-        run: |
-          set -eu
-          useradd --create-home --user-group browserci
-          install -m755 tools/rgds-browser/rgds-browser /tmp/rgds-browser
-          install -d -m700 -o browserci -g browserci /tmp/browserci-runtime
-          runuser -u browserci -- unshare --user --map-root-user true
-          timeout 45s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy \
-            XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
-            dbus-run-session -- /tmp/rgds-browser --smoke https://example.com/
       - uses: actions/upload-artifact@v4
         with:
           name: rgds-browser-arm64-debian-abi-proof
           path: tools/rgds-browser/rgds-browser
           if-no-files-found: error
+
+  sandboxed-https:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    needs: arm64-abi
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rgds-browser-arm64-debian-abi-proof
+          path: smoke
+      - name: Test HTTPS with WebKit sandbox in a real Linux guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm e2fsprogs
+          cat >smoke/smoke-init <<'EOF'
+          #!/bin/sh
+          run() {
+            set -e
+            [ -d /proc/sys ] || mount -t proc proc /proc
+            [ -d /sys/kernel ] || mount -t sysfs sysfs /sys
+            mkdir -p /tmp
+            chmod 1777 /tmp
+            find /sys/class/net -mindepth 1 -maxdepth 1 -printf '%f\n'
+            iface=$(ls /sys/class/net | grep -v '^lo$' | head -1)
+            test -n "$iface"
+            ip link set lo up
+            ip link set "$iface" up
+            ip address add 10.0.2.15/24 dev "$iface"
+            ip route add default via 10.0.2.2
+            printf 'nameserver 10.0.2.3\n' >/etc/resolv.conf
+            install -d -m700 -o browserci -g browserci /tmp/browserci-runtime
+            runuser -u browserci -- unshare --user --map-root-user true
+            timeout 120s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy \
+              XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+              dbus-run-session -- /usr/local/bin/rgds-browser --smoke https://example.com/
+          }
+          (run) && echo AzeezBrowserSmokePassed || echo AzeezBrowserSmokeFailed
+          sync
+          poweroff -f
+          EOF
+          cat >smoke/Dockerfile <<'EOF'
+          FROM debian:sid
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-arm64 initramfs-tools libwpewebkit-2.0-1 libsdl2-2.0-0 libsdl2-ttf-2.0-0 fonts-dejavu-core ca-certificates glib-networking dbus-daemon iproute2 mount util-linux sysvinit-utils zstd
+          RUN useradd --create-home --user-group browserci
+          COPY rgds-browser /usr/local/bin/rgds-browser
+          COPY smoke-init /smoke-init
+          RUN chmod 755 /usr/local/bin/rgds-browser /smoke-init
+          EOF
+          docker build -q -t rgds-webkit-guest smoke
+          container=$(docker create rgds-webkit-guest)
+          trap 'docker rm "$container" >/dev/null 2>&1 || true' EXIT
+          mkdir guest
+          docker export "$container" | sudo tar -x -C guest
+          kernel=$(find guest/boot -maxdepth 1 -name 'vmlinuz-*' -print -quit)
+          initrd=$(find guest/boot -maxdepth 1 -name 'initrd.img-*' -print -quit)
+          test -n "$kernel" && test -n "$initrd"
+          truncate -s 3G guest.ext4
+          sudo mkfs.ext4 -q -F -d guest guest.ext4
+          accel=tcg
+          test ! -r /dev/kvm || accel=kvm
+          cpu=cortex-a72
+          test "$accel" != kvm || cpu=host
+          timeout 360s qemu-system-aarch64 -machine virt,accel="$accel" -cpu "$cpu" -smp 4 -m 3072 \
+            -kernel "$kernel" -initrd "$initrd" -append 'root=/dev/vda rw rootwait console=ttyAMA0 init=/smoke-init' \
+            -drive file=guest.ext4,format=raw,if=virtio -nic user,model=virtio-net-pci -nographic -no-reboot 2>&1 | tee guest.log
+          grep -Fx 'AzeezBrowserSmokePassed' <(tr -d '\r' <guest.log)
