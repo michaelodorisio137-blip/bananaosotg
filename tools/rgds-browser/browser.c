@@ -1,0 +1,386 @@
+/* Native browser chrome for a two-display handheld. The web process never owns the toolbar. */
+#include <SDL.h>
+#include <SDL_ttf.h>
+#include <unistd.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <wpe/webkit.h>
+#include "viewport.h"
+#include "display.h"
+
+enum field { NONE, ADDRESS, FORM };
+struct ui {
+    SDL_Window* win[2];
+    SDL_Renderer* renderer[2];
+    SDL_Texture* frame[2];
+    TTF_Font* font;
+    SDL_GameController* pad;
+    WebKitWebView* web;
+    WPEView* view;
+    struct ds_layout layout;
+    enum field field;
+    bool dirty,quit,caps,press,scope_drag,changed_pixels;
+    int fw,fh,drag_y,drag_x,drag_panel;
+    char input[2048],notice[180];
+};
+static volatile sig_atomic_t stopping;
+static void halt(int unused){(void)unused;stopping=1;}
+static SDL_Rect rect(struct ds_rect r){return (SDL_Rect){r.x,r.y,r.w,r.h};}
+static void area(SDL_Renderer* r,SDL_Rect d,unsigned c){
+    SDL_SetRenderDrawColor(r,(Uint8)(c>>16),(Uint8)(c>>8),(Uint8)c,255);
+    SDL_RenderFillRect(r,&d);
+}
+static void say(struct ui* u, const char* s){
+    g_strlcpy(u->notice,s,sizeof u->notice);u->dirty=true;
+}
+static void text(struct ui* u,int panel,SDL_Rect d,const char* value,unsigned color){
+    if(!value||!*value)return;
+    /* Font/texture lifetime is one draw; never read untrusted markup as native UI. */
+    SDL_Color c={(Uint8)(color>>16),(Uint8)(color>>8),(Uint8)color,255};
+    SDL_Surface* s=TTF_RenderUTF8_Blended(u->font,value,c);
+    if(!s)return;
+    SDL_Renderer* r=u->renderer[panel];
+    SDL_Texture* t=SDL_CreateTextureFromSurface(r,s);
+    SDL_Rect src={0,0,s->w<d.w?s->w:d.w,s->h<d.h?s->h:d.h};
+    SDL_Rect out={d.x,d.y,src.w,src.h};
+    if(t){SDL_RenderCopy(r,t,&src,&out);SDL_DestroyTexture(t);}
+    SDL_FreeSurface(s);
+}
+static void tile(struct ui* u,SDL_Rect d,const char* value,bool active){
+    SDL_Renderer* r=u->renderer[1];
+    area(r,d,active?0xd2deef:0xe6e7ea);
+    area(r,(SDL_Rect){d.x,d.y,d.w,1},0xffffff);
+    area(r,(SDL_Rect){d.x,d.y+d.h-1,d.w,1},0x60646b);
+    text(u,1,(SDL_Rect){d.x+6,d.y+6,d.w-10,d.h-8},value,0x26282c);
+}
+static const char* const toolbar[]={"Back","Forward","Reload","URL","Overview","Fit","Swap","Keys","Exit"};
+static const char* const keys[]={"1234567890","qwertyuiop","asdfghjkl.","zxcvbnm/-:"};
+static void draw(struct ui* u){
+    const char* uri=webkit_web_view_get_uri(u->web);
+    for(int p=0;p<2;++p){
+        SDL_Renderer* r=u->renderer[p];
+        const int ph=PANEL_HEIGHT-(p?BAR_HEIGHT:0);
+        area(r,(SDL_Rect){0,0,PANEL_WIDTH,PANEL_HEIGHT},0xe9ebef);
+        if(u->frame[p]&&u->fw==u->layout.render_w&&u->fh==u->layout.render_h){
+            SDL_Rect out={0,0,PANEL_WIDTH,ph};
+            if(u->layout.mode==DS_SMALL_SCREEN){
+                SDL_Rect src=rect(ds_small_screen_source(p));
+                SDL_RenderCopy(r,u->frame[p],&src,&out);
+            }else if(p==u->layout.swap){
+                SDL_Rect src=rect(ds_detail(&u->layout));
+                SDL_RenderCopy(r,u->frame[p],&src,&out);
+            }else {
+                out=rect(ds_overview(&u->layout));
+                SDL_RenderCopy(r,u->frame[p],NULL,&out);
+                SDL_Rect scope=rect(ds_scope(&u->layout));
+                SDL_SetRenderDrawColor(r,186,34,48,255);
+                SDL_RenderDrawRect(r,&scope);
+                ++scope.x;++scope.y;scope.w-=2;scope.h-=2;
+                SDL_RenderDrawRect(r,&scope);
+            }
+        }else text(u,p,(SDL_Rect){12,16,616,40},u->notice,0x292c32);
+        if(p){
+            if(u->field!=NONE){
+                area(r,(SDL_Rect){0,168,640,268},0xb7bec9);
+                tile(u,(SDL_Rect){8,177,624,34},u->field==ADDRESS?u->input:"Type into the selected field",false);
+                for(unsigned row=0;row<4;++row)for(int col=0;col<10;++col){
+                    char label[2]={keys[row][col],0};
+                    if(u->caps)label[0]=(char)g_ascii_toupper(label[0]);
+                    tile(u,(SDL_Rect){10+62*col,216+40*(int)row,59,36},label,false);
+                }
+                tile(u,(SDL_Rect){10,380,106,38},"Shift",u->caps);
+                tile(u,(SDL_Rect){120,380,186,38},"Space",false);
+                tile(u,(SDL_Rect){310,380,110,38},"Delete",false);
+                tile(u,(SDL_Rect){424,380,100,38},"Enter",false);
+                tile(u,(SDL_Rect){528,380,102,38},"Close",false);
+            }
+            area(r,(SDL_Rect){0,436,640,44},0xb5bbc5);
+            /* Keep the origin in trusted chrome rather than letting pages draw their own address bar. */
+            text(u,1,(SDL_Rect){6,437,628,16},u->notice[0]?u->notice:(uri?uri:""),0x282b31);
+            for(int n=0;n<9;++n)tile(u,(SDL_Rect){1+n*71,454,69,24},toolbar[n],
+                (n==4&&u->layout.mode==DS_OVERVIEW)||(n==5&&u->layout.mode==DS_SMALL_SCREEN));
+        }
+        SDL_RenderPresent(r);
+    }
+    u->dirty=false;
+}
+static gboolean pixels(const void* bytes,int w,int h,unsigned stride,void* ctx){
+    struct ui* u=ctx;
+    if(w!=u->fw||h!=u->fh){
+        for(int p=0;p<2;++p){if(u->frame[p])SDL_DestroyTexture(u->frame[p]);u->frame[p]=NULL;}
+        u->fw=w;u->fh=h;
+    }
+    for(int p=0;p<2;++p){
+        if(!u->frame[p])u->frame[p]=SDL_CreateTexture(u->renderer[p],SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,w,h);
+        if(!u->frame[p]||SDL_UpdateTexture(u->frame[p],NULL,bytes,(int)stride)<0)return FALSE;
+    }
+    const guint8* raw=bytes;
+    guint32 first, sample;
+    memcpy(&first,raw,sizeof first);
+    for(int y=4;!u->changed_pixels && y<h;y+=8) for(int x=4;x<w;x+=8){
+        memcpy(&sample,raw+(size_t)y*stride+(size_t)x*4,sizeof sample);
+        if(sample!=first){u->changed_pixels=true;break;}
+    }
+    u->dirty=true;
+    return TRUE;
+}
+static bool http(const char* uri){
+    if(!uri)return false;
+    g_autoptr(GUri) p=g_uri_parse(uri,G_URI_FLAGS_NONE,NULL);
+    if(!p||!g_uri_get_host(p)||!*g_uri_get_host(p)||g_uri_get_userinfo(p))return false;
+    const char* scheme=g_uri_get_scheme(p);
+    return scheme&&(!g_ascii_strcasecmp(scheme,"https")||!g_ascii_strcasecmp(scheme,"http"));
+}
+static void navigate(struct ui* u,const char* entry){
+    g_autofree char* trim=g_strdup(entry?entry:"");
+    g_strstrip(trim);
+    g_autofree char* qualified=strstr(trim,"://")?g_strdup(trim):g_strconcat("https://",trim,NULL);
+    if(!*trim||!http(qualified)){say(u,"Enter an HTTP or HTTPS address.");return;}
+    say(u,"Loading...");
+    webkit_web_view_load_uri(u->web,qualified);
+}
+static gboolean policy(WebKitWebView* v,WebKitPolicyDecision* decision,WebKitPolicyDecisionType kind,gpointer ctx){
+    (void)v;
+    if(kind!=WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION&&kind!=WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION)return FALSE;
+    WebKitNavigationAction* a=webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+    const char* u=webkit_uri_request_get_uri(webkit_navigation_action_get_request(a));
+    if(http(u)&&kind==WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION)return FALSE;
+    webkit_policy_decision_ignore(decision);
+    say(ctx,kind==WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION?"New window blocked":"Only HTTP and HTTPS pages are supported");
+    return TRUE;
+}
+static gboolean failed(WebKitWebView* v,WebKitLoadEvent at,const gchar* uri,GError* error,gpointer ctx){
+    (void)v;(void)at;(void)uri;
+    say(ctx,error->message);
+    return TRUE;
+}
+static void load(WebKitWebView *v,WebKitLoadEvent event,gpointer ctx){
+    (void)v;
+    if(event==WEBKIT_LOAD_STARTED)say(ctx,"Loading...");
+    if(event==WEBKIT_LOAD_FINISHED){struct ui* u=ctx;if(!strcmp(u->notice,"Loading..."))say(ctx,"");}
+}
+static void resize_page(struct ui* u){
+    WPEToplevel* top=wpe_view_get_toplevel(u->view);
+    if(top)wpe_toplevel_resize(top,u->layout.render_w,u->layout.render_h);
+    wpe_view_resized(u->view,u->layout.render_w,u->layout.render_h);
+    u->dirty=true;
+}
+static void field(struct ui* u,enum field next){
+    u->field=next;
+    if(next==ADDRESS){
+        const char *uri=webkit_web_view_get_uri(u->web);
+        g_strlcpy(u->input,uri?uri:"",sizeof u->input);
+        SDL_StartTextInput();
+    }else if(next==FORM)SDL_StartTextInput();
+    else SDL_StopTextInput();
+    u->dirty=true;
+}
+static void page_key(struct ui* u,guint key){
+    wpe_view_focus_in(u->view);
+    const WPEEventType kind[]={WPE_EVENT_KEYBOARD_KEY_DOWN,WPE_EVENT_KEYBOARD_KEY_UP};
+    for(int i=0;i<2;++i){
+        g_autoptr(WPEEvent) e=wpe_event_keyboard_new(kind[i],u->view,WPE_INPUT_SOURCE_KEYBOARD,SDL_GetTicks(),0,0,key);
+        wpe_view_event(u->view,e);
+    }
+}
+static void insert(struct ui* u,const char* s){
+    if(u->field==ADDRESS&&g_utf8_validate(s,-1,NULL)&&strlen(s)<sizeof u->input-strlen(u->input))
+        g_strlcat(u->input,s,sizeof u->input);
+    else if(u->field==FORM)for(const char* p=s;*p;p=g_utf8_next_char(p)){
+        gunichar c=g_utf8_get_char_validated(p,-1);
+        if(c==(gunichar)-1||c==(gunichar)-2)break;
+        page_key(u,c<=255?c:0x01000000u|c);
+    }
+    u->dirty=true;
+}
+static void edit(struct ui* u,guint key){
+    if(u->field==FORM){page_key(u,key);return;}
+    if(u->field!=ADDRESS)return;
+    if(key==0xff08){char* p=g_utf8_find_prev_char(u->input,u->input+strlen(u->input));if(p)*p=0;}
+    if(key==0xff0d){navigate(u,u->input);field(u,NONE);}
+    u->dirty=true;
+}
+static void toolbar_action(struct ui* u,int n){
+    switch(n){
+    case 0: webkit_web_view_go_back(u->web);break;
+    case 1: webkit_web_view_go_forward(u->web);break;
+    case 2: if(webkit_web_view_is_loading(u->web))webkit_web_view_stop_loading(u->web);else webkit_web_view_reload(u->web);break;
+    case 3: field(u,ADDRESS);break;
+    case 4: ds_layout_mode(&u->layout,DS_OVERVIEW);resize_page(u);break;
+    case 5: ds_layout_mode(&u->layout,DS_SMALL_SCREEN);resize_page(u);break;
+    case 6: u->layout.swap=!u->layout.swap;ds_pan(&u->layout,0,0);break;
+    case 7: field(u,u->field==NONE?FORM:NONE);break;
+    case 8: u->quit=true;break;
+    }
+    u->dirty=true;
+}
+static bool keyboard_touch(struct ui* u,int x,int y){
+    if(u->field==NONE||y<168||y>=436)return false;
+    if(y>=216&&y<376&&x>=10&&x<630){
+        int col=(x-10)/62,row=(y-216)/40;
+        char a[2]={keys[row][col],0};
+        if(u->caps)a[0]=(char)g_ascii_toupper(a[0]);
+        insert(u,a);
+    }else if(y>=380&&y<422){
+        if(x<118)u->caps=!u->caps;
+        else if(x<308)insert(u," ");
+        else if(x<422)edit(u,0xff08);
+        else if(x<526)edit(u,0xff0d);
+        else field(u,NONE);
+    }
+    u->dirty=true;
+    return true;
+}
+static void scroll(struct ui* u,int panel,int x,int y,int dy){
+    int wx,wy;
+    if(!ds_touch_document(&u->layout,panel,x,y,&wx,&wy))return;
+    g_autoptr(WPEEvent) e=wpe_event_scroll_new(u->view,WPE_INPUT_SOURCE_TOUCHPAD,SDL_GetTicks(),0,0,dy,TRUE,FALSE,wx,wy);
+    wpe_view_event(u->view,e);
+}
+static void tap(struct ui* u,int panel,int x,int y){
+    int wx,wy;
+    if(!ds_touch_document(&u->layout,panel,x,y,&wx,&wy))return;
+    wpe_view_focus_in(u->view);
+    for(int i=0;i<2;++i){
+        g_autoptr(WPEEvent) e=wpe_event_pointer_button_new(i?WPE_EVENT_POINTER_UP:WPE_EVENT_POINTER_DOWN,u->view,
+                 WPE_INPUT_SOURCE_MOUSE,SDL_GetTicks(),i?0:WPE_MODIFIER_POINTER_BUTTON1,1,wx,wy,1);
+        wpe_view_event(u->view,e);
+    }
+}
+static void pointer(struct ui* u,int p,int phase,int x,int y){
+    if(phase==0){
+        if(p==1&&y>=454){toolbar_action(u,x/71);return;}
+        if(p==1&&y>=436)return;
+        if(p==1&&keyboard_touch(u,x,y))return;
+        u->press=true;u->drag_panel=p;u->drag_x=x;u->drag_y=y;
+        u->scope_drag=u->layout.mode==DS_OVERVIEW&&p!=u->layout.swap;
+        if(u->scope_drag){ds_point_scope(&u->layout,x,y);u->dirty=true;}
+    }else if(u->press&&p==u->drag_panel&&phase==1){
+        if(u->scope_drag){ds_point_scope(&u->layout,x,y);u->dirty=true;}
+        else if(abs(y-u->drag_y)>=5)scroll(u,p,x,y,u->drag_y-y);
+        if(abs(y-u->drag_y)>=5||u->scope_drag){u->drag_y=y;u->drag_x=-1;}
+    }else if(phase==2&&u->press){
+        if(!u->scope_drag&&p==u->drag_panel&&u->drag_x>=0&&abs(x-u->drag_x)<6&&abs(y-u->drag_y)<6)tap(u,p,x,y);
+        u->press=false;
+    }
+}
+static int by_id(struct ui* u,Uint32 id){
+    for(int i=0;i<2;++i)if(id==SDL_GetWindowID(u->win[i]))return i;
+    return -1;
+}
+int main(int argc,char** argv){
+    if(geteuid()==0){fputs("Run the browser as an unprivileged user.\n",stderr);return 1;}
+    const bool smoke=argc==3&&!strcmp(argv[1],"--smoke");
+    if(smoke&&!http(argv[2]))return 2;
+    struct ui u={0};u.layout=ds_layout_new();say(&u,"Starting WebKit...");
+    int smoke_result=1;
+    if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER)!=0||TTF_Init()!=0){fprintf(stderr,"SDL: %s\n",SDL_GetError());return 1;}
+    const char* font=g_getenv("RGDS_BROWSER_FONT");
+    u.font=TTF_OpenFont(font?font:"/usr/share/fonts/dejavu/DejaVuSans.ttf",14);
+    if(!u.font){fprintf(stderr,"Font: %s\n",TTF_GetError());goto setup_error;}
+    bool handheld=SDL_GetNumVideoDisplays()==2&&!strcmp(SDL_GetCurrentVideoDriver(),"KMSDRM");
+    if(handheld&&g_getenv("RGDS_BROWSER_DISABLE_KMS"))goto setup_error;
+    int top=0;
+    const char* out=g_getenv("RGDS_BROWSER_TOP");
+    if(handheld&&out&&!strcmp(out,"1"))top=1;
+    if(!handheld&&!g_getenv("RGDS_BROWSER_HOST")){fputs("Two KMSDRM outputs required.\n",stderr);goto setup_error;}
+    for(int p=0;p<2;++p){
+        int index=p?(1-top):top;
+        int x=handheld?(int)SDL_WINDOWPOS_CENTERED_DISPLAY(index):40+p*650;
+        int y=handheld?(int)SDL_WINDOWPOS_CENTERED_DISPLAY(index):40;
+        u.win[p]=SDL_CreateWindow(p?"DS Web - Touch":"DS Web - Top",x,y,640,480,handheld?SDL_WINDOW_FULLSCREEN:0);
+        if(!u.win[p])goto setup_error;
+        u.renderer[p]=SDL_CreateRenderer(u.win[p],-1,SDL_RENDERER_ACCELERATED);
+        if(!u.renderer[p])u.renderer[p]=SDL_CreateRenderer(u.win[p],-1,SDL_RENDERER_SOFTWARE);
+        if(!u.renderer[p])goto setup_error;
+        SDL_RenderSetLogicalSize(u.renderer[p],640,480);
+    }
+    WPEDisplay* display=ds_display_new(pixels,&u);
+    GError* error=NULL;
+    if(!wpe_display_connect(display,&error)){
+        fprintf(stderr,"WPE: %s\n",error?error->message:"display initialization failed");
+        g_clear_error(&error);g_object_unref(display);goto setup_error;
+    }
+    u.web=g_object_new(WEBKIT_TYPE_WEB_VIEW,"display",display,NULL);
+    u.view=webkit_web_view_get_wpe_view(u.web);
+    if(!u.view){g_object_unref(u.web);g_object_unref(display);goto setup_error;}
+    resize_page(&u);
+    wpe_view_map(u.view);
+    wpe_view_set_visible(u.view,TRUE);
+    wpe_view_focus_in(u.view);
+    g_signal_connect(u.web,"decide-policy",G_CALLBACK(policy),&u);
+    g_signal_connect(u.web,"load-failed",G_CALLBACK(failed),&u);
+    g_signal_connect(u.web,"load-changed",G_CALLBACK(load),&u);
+    for(int i=0;i<SDL_NumJoysticks()&&!u.pad;++i)
+        if(SDL_IsGameController(i))u.pad=SDL_GameControllerOpen(i);
+    signal(SIGINT,halt);signal(SIGTERM,halt);
+    if(smoke)navigate(&u,argv[2]);else if(argc>1)navigate(&u,argv[1]);else {say(&u,"Tap URL to browse");field(&u,ADDRESS);}
+    const Uint32 started=SDL_GetTicks();
+    while(!stopping&&!u.quit){
+        if(smoke){
+            const char* t=webkit_web_view_get_title(u.web);
+            if(u.changed_pixels&&t&&*t&&!webkit_web_view_is_loading(u.web)&&!u.notice[0]){
+                printf("WebKit rendered a nonuniform page: %s (%dx%d)\n",t,u.fw,u.fh);
+                smoke_result=0;break;
+            }
+            if(SDL_GetTicks()-started>25000u){
+                fprintf(stderr,"WebKit smoke test timed out: %s\n",u.notice);break;
+            }
+        }
+        for(int i=0;i<12&&g_main_context_iteration(NULL,FALSE);++i){}
+        SDL_Event e;
+        while(SDL_PollEvent(&e)){
+            if(e.type==SDL_QUIT)u.quit=true;
+            else if(e.type==SDL_KEYDOWN){
+                switch(e.key.keysym.sym){
+                case SDLK_ESCAPE: if(u.field!=NONE)field(&u,NONE);else u.quit=true;break;
+                case SDLK_RETURN: edit(&u,0xff0d);break;
+                case SDLK_BACKSPACE: edit(&u,0xff08);break;
+                case SDLK_F1: field(&u,ADDRESS);break;
+                case SDLK_F2: toolbar_action(&u,u.layout.mode==DS_OVERVIEW?5:4);break;
+                default: break;
+                }
+            }else if(e.type==SDL_CONTROLLERBUTTONDOWN&&u.pad&&e.cbutton.which==SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(u.pad))){
+                const int p=u.layout.mode==DS_OVERVIEW?u.layout.swap:1;
+                switch(e.cbutton.button){
+                case SDL_CONTROLLER_BUTTON_DPAD_UP: scroll(&u,p,320,160,-90);break;
+                case SDL_CONTROLLER_BUTTON_DPAD_DOWN: scroll(&u,p,320,160,90);break;
+                case SDL_CONTROLLER_BUTTON_DPAD_LEFT: ds_pan(&u.layout,-40,0);u.dirty=true;break;
+                case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: ds_pan(&u.layout,40,0);u.dirty=true;break;
+                case SDL_CONTROLLER_BUTTON_START: field(&u,ADDRESS);break;
+                case SDL_CONTROLLER_BUTTON_BACK: toolbar_action(&u,6);break;
+                case SDL_CONTROLLER_BUTTON_GUIDE: u.quit=true;break;
+                default: break;
+                }
+            }else if(e.type==SDL_TEXTINPUT)insert(&u,e.text.text);
+            else if(e.type==SDL_FINGERDOWN||e.type==SDL_FINGERMOTION||e.type==SDL_FINGERUP){
+                int p=by_id(&u,e.tfinger.windowID);
+                if(p<0&&SDL_GetMouseFocus()==u.win[1])p=1;
+                if(p>=0)pointer(&u,p,e.type==SDL_FINGERDOWN?0:e.type==SDL_FINGERMOTION?1:2,
+                                 (int)(e.tfinger.x*640),(int)(e.tfinger.y*480));
+            }else if((e.type==SDL_MOUSEBUTTONDOWN||e.type==SDL_MOUSEBUTTONUP)&&e.button.which!=SDL_TOUCH_MOUSEID){
+                int p=by_id(&u,e.button.windowID);
+                if(p>=0&&e.button.button==SDL_BUTTON_LEFT)pointer(&u,p,e.type==SDL_MOUSEBUTTONDOWN?0:2,e.button.x,e.button.y);
+            }else if(e.type==SDL_MOUSEMOTION&&e.motion.which!=SDL_TOUCH_MOUSEID){
+                int p=by_id(&u,e.motion.windowID);
+                if(p>=0)pointer(&u,p,1,e.motion.x,e.motion.y);
+            }else if(e.type==SDL_MOUSEWHEEL){
+                int p=by_id(&u,e.wheel.windowID),x,y;
+                SDL_GetMouseState(&x,&y);
+                if(p>=0)scroll(&u,p,x,y,-e.wheel.y*44);
+            }
+        }
+        if(u.dirty)draw(&u);
+        SDL_Delay(8);
+    }
+    g_object_unref(u.web);g_object_unref(display);
+    if(u.pad)SDL_GameControllerClose(u.pad);
+    for(int p=0;p<2;++p){SDL_DestroyRenderer(u.renderer[p]);SDL_DestroyWindow(u.win[p]);}
+    TTF_CloseFont(u.font);TTF_Quit();SDL_Quit();return smoke?smoke_result:0;
+setup_error:
+    fprintf(stderr,"Browser startup failed: %s\n",SDL_GetError());
+    for(int p=0;p<2;++p){if(u.renderer[p])SDL_DestroyRenderer(u.renderer[p]);if(u.win[p])SDL_DestroyWindow(u.win[p]);}
+    if(u.font)TTF_CloseFont(u.font);
+    TTF_Quit();SDL_Quit();return 1;
+}

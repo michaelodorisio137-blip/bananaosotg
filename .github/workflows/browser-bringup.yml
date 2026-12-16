@@ -1,0 +1,33 @@
+name: RG DS dual-screen browser prototype
+on:
+  push:
+    branches: [azeezos-browser-bringup]
+    paths: ['tools/rgds-browser/**', '.github/workflows/browser-bringup.yml']
+permissions:
+  contents: read
+jobs:
+  arm64-abi:
+    runs-on: ubuntu-24.04-arm
+    container: debian:sid
+    steps:
+      - name: Install ARM64 build dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates git build-essential pkg-config libwpewebkit-2.0-dev libsdl2-dev libsdl2-ttf-dev
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Link against real WPE WebKit on ARM64
+        run: |
+          set -eu
+          cd tools/rgds-browser
+          pkg-config --atleast-version=2.54 wpe-webkit-2.0
+          make test
+          make CFLAGS='-O2 -Werror'
+          readelf -h rgds-browser | grep 'Machine:.*AArch64'
+          readelf -d rgds-browser | grep 'libWPEWebKit'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgds-browser-arm64-debian-abi-proof
+          path: tools/rgds-browser/rgds-browser
+          if-no-files-found: error
