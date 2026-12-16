@@ -49,7 +49,15 @@ inline float normalize(int v,int lo,int hi) {
     if (lo>=hi) return 0;
     return std::clamp(float((2.0*v-lo-hi)/(double(hi)-lo)), -1.f, 1.f);
 }
-struct Axes { int x,y; };
+struct Axes { int x=0,y=0; };
+struct StickPair { Axes primary, nub; };
+
+template<typename ReadAxes>
+StickPair sample(Mode mode, bool swap, ReadAxes read) {
+    if (mode == Off) return {};
+    if (swap) return {read(true), mode == Left ? Axes{} : read(false)};
+    return {read(false), mode == Left ? Axes{} : read(true)};
+}
 inline Axes axes(float x,float y) {
     constexpr float dead=0.14f, radius=105.f;
     const float m=std::sqrt(x*x+y*y);

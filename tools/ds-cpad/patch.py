@@ -47,6 +47,19 @@ rep('frontend_kms.cpp', '    start_mark("inputs");', '''    int cpad_fd=-1;
         if(cpad_fd<0 || d.internal_cpad) cpad_fd=d.fd;
         if(d.internal_cpad) break;
     }
+    // The right stick option only changes the source for an enabled CPAD patch.
+    const bool cpad_want_right=cfg.str("input.cpad_stick","left")=="right";
+    const auto has_cpad_right=[](int fd) {
+        input_absinfo x{}, y{};
+        return ioctl(fd,EVIOCGABS(ABS_RX),&x)==0 && ioctl(fd,EVIOCGABS(ABS_RY),&y)==0 &&
+            x.minimum<x.maximum && y.minimum<y.maximum;
+    };
+    bool cpad_swap=cpad_want_right && cpad_fd>=0 && has_cpad_right(cpad_fd);
+    if(cpad_want_right && !cpad_swap) for(const auto& d:devs)
+        if(!d.touch && d.stick>0 && has_cpad_right(d.fd)) {
+            cpad_fd=d.fd; cpad_swap=true; break;
+        }
+    if(cpad_want_right) Log(LogLevel::Info,"[az-cpad] right stick %s\\n",cpad_swap?"selected":"unavailable, using left");
     {
         const char* original=getenv("BANANA_ROM");
         std::ifstream f(std::string(original && *original ? original : emu.rom_path().c_str())+".cpad");
@@ -69,8 +82,12 @@ rep('frontend_kms.cpp', '            if (!script.empty() && emu_frames <= script
                 return azcpad::axes(azcpad::normalize(ax.value,ax.minimum,ax.maximum),
                                     azcpad::normalize(ay.value,ay.minimum,ay.maximum));
             };
-            if(analog)
-                emu.set_cpad_axes(axes_from(ABS_X,ABS_Y),analog_mode==azcpad::Left?azcpad::Axes{}:axes_from(ABS_RX,ABS_RY));
+            if(analog) {
+                const auto sticks=azcpad::sample(analog_mode,cpad_swap,[&](bool right) {
+                    return right?axes_from(ABS_RX,ABS_RY):axes_from(ABS_X,ABS_Y);
+                });
+                emu.set_cpad_axes(sticks.primary,sticks.nub);
+            }
             const uint32_t game_keys=in_keys.load(std::memory_order_relaxed) |
                 (analog?0:in_stick_keys.load(std::memory_order_relaxed));
             if (!script.empty() && emu_frames <= script_end) {''')

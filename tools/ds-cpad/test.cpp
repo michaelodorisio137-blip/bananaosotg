@@ -19,6 +19,18 @@ int main() {
     assert(axes(.05f,.05f).x==0 && axes(0,-1).y==105);
     assert(axes(.35f,0).x>0 && axes(.35f,0).x<axes(.65f,0).x && axes(.65f,0).x<105);
     assert(axes(1,1).x==74 && axes(1,1).y==-74);
+    unsigned reads = 0;
+    auto read = [&](bool right) { ++reads; return right ? Axes{-50,55} : Axes{10,20}; };
+    auto got = sample(Off, true, read);
+    assert(reads == 0 && got.primary.x == 0 && got.nub.x == 0);
+    got = sample(Left, false, read);
+    assert(reads == 1 && got.primary.x == 10 && got.nub.x == 0);
+    got = sample(Left, true, read);
+    assert(reads == 2 && got.primary.x == -50 && got.nub.x == 0);
+    got = sample(Extended, true, read);
+    assert(reads == 4 && got.primary.y == 55 && got.nub.y == 20);
+    got = sample(Packed, false, read);
+    assert(reads == 6 && got.primary.y == 20 && got.nub.y == 55);
     std::map<uint32_t,uint32_t> bus;
     auto wr=[&](uint32_t a,uint32_t v){bus[a]=v;};
     write(Off,{105,105},{0,0},wr,wr);
