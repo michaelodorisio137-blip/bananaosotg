@@ -1,0 +1,53 @@
+name: RG DS browser native Buildroot probe
+on:
+  push:
+    branches: [azeezos-browser-buildroot]
+    paths: ['tools/rgds-browser/**', '.github/workflows/browser-buildroot.yml']
+permissions:
+  contents: read
+jobs:
+  rgds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-browser-wpe-2.54.5
+          restore-keys: |
+            rgds-dl-cpad-
+            rgds-dl-v2-
+      - name: Cross-build WPE with the RG DS toolchain, sandbox and TLS
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential git bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake gperf libncurses-dev ninja-build
+          git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot.git BananaLinux/.buildroot
+          python3 tools/rgds-browser/prepare-buildroot.py BananaLinux
+          export BR2_DL_DIR="$PWD/dl"
+          mkdir -p "$BR2_DL_DIR"
+          make -C BananaLinux wpewebkit-rgds
+          make -C BananaLinux sdl2-ttf-rgds glib-networking-rgds dejavu-rgds
+          host="$PWD/BananaLinux/output/rgds/host"
+          cc=$(find "$host/bin" -maxdepth 1 -name 'aarch64*-gcc' ! -name '*-gcc-*' -print -quit)
+          test -n "$cc"
+          export PATH="$host/bin:$PATH"
+          export PKG_CONFIG_SYSROOT_DIR=$("$cc" -print-sysroot)
+          export PKG_CONFIG_LIBDIR="$PKG_CONFIG_SYSROOT_DIR/usr/lib/pkgconfig:$PKG_CONFIG_SYSROOT_DIR/usr/share/pkgconfig"
+          make -C tools/rgds-browser CC="$cc" PKG_CONFIG="$host/bin/pkg-config" CFLAGS='-O2 -Werror'
+          readelf -h tools/rgds-browser/rgds-browser | grep 'Machine:.*AArch64'
+          readelf -d tools/rgds-browser/rgds-browser | grep 'libWPEWebKit'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgds-browser-native-sdk-probe
+          path: tools/rgds-browser/rgds-browser
+          if-no-files-found: error
