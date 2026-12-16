@@ -157,8 +157,7 @@ replace("settings.cpp", '{ "shelves", "Shown systems" },',
 replace("settings.cpp", 'if (it.key.compare(0, 6, "shelf.") == 0) return SHELVES;',
         'if (it.key.compare(0, 6, "shelf.") == 0 || it.key.compare(0, 12, "hide_region.") == 0) return SHELVES;')
 replace("settings.cpp", '"Shown systems", "Menu sounds"', '"Shown systems", "Hidden regions", "Menu sounds"')
-replace("settings.cpp", '"BananaDS", { "Shader", "3D resolution",',
-        '"BananaDS", { "CPAD stick", "Shader", "3D resolution",')
+replace("settings.cpp", '{ "BananaDS", { ', '{ "BananaDS", { "CPAD stick", ')
 defs = "\n".join(f'            {{ "hide_region.{k}", "show", ENUM, SHOW_HIDE, 0, 0 }},' for k, _ in regions)
 replace("settings_defaults.cpp", 'const KeyDef KEYS[] = {',
         '''const char* const SHOW_HIDE[] = { "show", "hide", nullptr };
