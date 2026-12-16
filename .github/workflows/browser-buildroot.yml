@@ -38,7 +38,7 @@ jobs:
           sudo apt-get install -y build-essential git bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake gperf libncurses-dev ninja-build
           git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot.git BananaLinux/.buildroot
           # WPE 2.54 defaults to optional automatic hyphenation; the RG DS SDK has no libhyphen.
-          sed -i 's/-DENABLE_GAMEPAD=OFF/-DUSE_LIBHYPHEN=OFF -DENABLE_GAMEPAD=OFF/' tools/rgds-browser/prepare-buildroot.py
+          sed -i 's/-DENABLE_GAMEPAD=OFF/-DUSE_LIBHYPHEN=OFF -DENABLE_SPELLCHECK=OFF -DENABLE_GAMEPAD=OFF/' tools/rgds-browser/prepare-buildroot.py
           python3 tools/rgds-browser/prepare-buildroot.py BananaLinux
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/28670174fb1eea68481f3ab4765d0076dedd36da/tools/rgds-browser/browser.c" -o tools/rgds-browser/browser.c
           export BR2_DL_DIR="$PWD/dl"
@@ -62,6 +62,11 @@ jobs:
           make -C tools/rgds-browser CC="$cc" PKG_CONFIG="$host/bin/pkg-config" CFLAGS='-O2 -Werror'
           readelf -h tools/rgds-browser/rgds-browser | grep 'Machine:.*AArch64'
           readelf -d tools/rgds-browser/rgds-browser | grep 'libWPEWebKit'
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: dl
+          key: rgds-dl-browser-wpe-2.54.5
       - uses: actions/upload-artifact@v4
         if: always()
         with:
