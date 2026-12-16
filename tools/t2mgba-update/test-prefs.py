@@ -29,6 +29,15 @@ int main(int argc,char** argv){
     prefs_load();
     assert(slot==1&&raster_scale==1&&!control_preset&&!hidden_layers&&!azGbaAffineFilter&&azGbaExtendedLayers==15);
     assert(prefs_save(PREF_PRESET));
+    /* Run the actual five tile state machines without changing the prefs fixture. */
+    hidden_layers=azGbaExtendedLayers=0;
+    for(unsigned i=0;i<5;++i){
+        assert(layer_state(i)==LAYER_ON);
+        layer_cycle(i);assert(layer_state(i)==LAYER_EXTEND);
+        layer_cycle(i);assert(layer_state(i)==LAYER_OFF);
+        layer_cycle(i);assert(layer_state(i)==LAYER_ON);
+        assert(hidden_layers==0 && azGbaExtendedLayers==0);
+    }
     puts("PASS: T2mGBA ROM-local preferences, preservation, and independent defaults");
 }
 '''
