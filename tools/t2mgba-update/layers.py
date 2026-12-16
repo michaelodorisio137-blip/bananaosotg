@@ -42,9 +42,9 @@ s = rep(s, '#include <ctype.h>', '#include <ctype.h>\n#include <errno.h>')
 a = 'static const char* const control_names[]='
 s = rep(s, a, r'''/* UI-only per-ROM preferences. Do not touch the ROM, save RAM, or cheat file. */
 static unsigned hidden_layers;
-extern int azGbaExtendSprites;
+extern unsigned azGbaExtendedLayers;
 static const char* prefs_path;
-enum { PREF_AFFINE=1, PREF_FF=2, PREF_PRESET=4, PREF_LAYERS=8, PREF_SLOT=16, PREF_OBJ=32 };
+enum { PREF_AFFINE=1, PREF_FF=2, PREF_PRESET=4, PREF_LAYERS=8, PREF_SLOT=16, PREF_EXTEND=32 };
 static unsigned prefs_flags;
 static int slot=1;
 static void prefs_load(void){
@@ -54,6 +54,7 @@ static void prefs_load(void){
     if(!f)return;
     char line[96], key[32], junk;
     unsigned v;
+    int legacy_obj=-1;
     while(fgets(line,sizeof line,f)){
         if(!strchr(line,'\n') && !feof(f)){
             int ch;while((ch=fgetc(f))!='\n'&&ch!=EOF){}
@@ -65,10 +66,15 @@ static void prefs_load(void){
         else if(!strcmp(key,"control_preset")&&v<=2){control_preset=v;prefs_flags|=PREF_PRESET;}
         else if(!strcmp(key,"hidden_layers")&&v<=31){hidden_layers=v;prefs_flags|=PREF_LAYERS;}
         else if(!strcmp(key,"slot")&&v>=1&&v<=9){slot=v;prefs_flags|=PREF_SLOT;}
-        else if(!strcmp(key,"extend_sprites")&&v<=1){azGbaExtendSprites=v;prefs_flags|=PREF_OBJ;}
+        else if(!strcmp(key,"extended_layers")&&v<=31){azGbaExtendedLayers=v;prefs_flags|=PREF_EXTEND;}
+        else if(!strcmp(key,"extend_sprites")&&v<=1)legacy_obj=(int)v;
         else if(!strcmp(key,"resolution")&&(v==240||v==480))raster_scale=v==480?2:1;
     }
     fclose(f);
+    if(!(prefs_flags&PREF_EXTEND)&&legacy_obj>=0){
+        azGbaExtendedLayers=(azGbaExtendedLayers&15u)|((unsigned)legacy_obj<<4);
+        prefs_flags|=PREF_EXTEND;
+    }
 }
 static int prefs_save(unsigned key){
     if(!prefs_path || !*prefs_path)return 0;
@@ -87,7 +93,7 @@ static int prefs_save(unsigned key){
         while((len=getline(&line,&cap,old))>=0){
             char k[32], equal;
             if(sscanf(line," %31[a-z_] %c",k,&equal)==2 && equal=='=' &&
-               (!strcmp(k,"affine")||!strcmp(k,"fast_forward")||!strcmp(k,"control_preset")||!strcmp(k,"hidden_layers")||!strcmp(k,"slot")||!strcmp(k,"extend_sprites")))continue;
+               (!strcmp(k,"affine")||!strcmp(k,"fast_forward")||!strcmp(k,"control_preset")||!strcmp(k,"hidden_layers")||!strcmp(k,"slot")||!strcmp(k,"extend_sprites")||!strcmp(k,"extended_layers")))continue;
             if(fwrite(line,1,(size_t)len,f)!=(size_t)len)ok=0;
             if(len>0 && line[len-1]!='\n' && fputc('\n',f)==EOF)ok=0;
         }
@@ -99,13 +105,26 @@ static int prefs_save(unsigned key){
     if(flags&PREF_FF)ok &= fprintf(f,"fast_forward = %d\n",fast_forward)>=0;
     if(flags&PREF_PRESET)ok &= fprintf(f,"control_preset = %d\n",control_preset)>=0;
     if(flags&PREF_LAYERS)ok &= fprintf(f,"hidden_layers = %u\n",hidden_layers)>=0;
-    if(flags&PREF_OBJ)ok &= fprintf(f,"extend_sprites = %d\n",azGbaExtendSprites)>=0;
+    if(flags&PREF_EXTEND)ok &= fprintf(f,"extended_layers = %u\n",azGbaExtendedLayers)>=0;
     if(flags&PREF_SLOT)ok &= fprintf(f,"slot = %d\n",slot)>=0;
     if(fflush(f)||fsync(fd))ok=0;
     if(fclose(f))ok=0;
     if(!ok||rename(tmp,prefs_path)){unlink(tmp);return 0;}
     prefs_flags=flags;
     return 1;
+}
+enum { LAYER_ON, LAYER_EXTEND, LAYER_OFF };
+static unsigned layer_state(unsigned i){
+    const unsigned b=1u<<i;
+    return (hidden_layers&b)?LAYER_OFF:(azGbaExtendedLayers&b)?LAYER_EXTEND:LAYER_ON;
+}
+static void layer_cycle(unsigned i){
+    const unsigned b=1u<<i;
+    switch(layer_state(i)){
+        case LAYER_ON: azGbaExtendedLayers|=b;break;
+        case LAYER_EXTEND: hidden_layers|=b;azGbaExtendedLayers&=~b;break;
+        case LAYER_OFF: hidden_layers&=~b;azGbaExtendedLayers&=~b;break;
+    }
 }
 static void layers_apply(struct mCore* c){
     static const size_t ids[]={GBA_LAYER_BG0,GBA_LAYER_BG1,GBA_LAYER_BG2,GBA_LAYER_BG3,GBA_LAYER_OBJ};
@@ -122,13 +141,13 @@ s = rep(s,a,'''    if(panel_tab==3){
         static const char* const ids[]={"BG0","BG1","BG2","BG3","OBJ"};
         for(unsigned i=0;i<5;++i){
             int x=16+(i%3)*206,y=116+(i/3)*126;
-            int visible=!(hidden_layers&(1u<<i));
-            tile(x,y,196,48,visible?"VISIBLE":"HIDDEN",visible);
+            const unsigned state=layer_state(i);
+            const char* const states[]={"ON","EXTEND","OFF"};
+            tile(x,y,196,48,states[state],state!=LAYER_OFF);
             label(x+5,y+55,2,ids[i],0xdcecff);
             label(x+5,y+80,2,names[i],0xdcecff);
         }
-        tile(428,242,196,48,azGbaExtendSprites?"EXTEND ON":"EXTEND OFF",azGbaExtendSprites);
-        label(433,297,2,"SPRITES",0xdcecff);
+        label(20,344,2,"ON: LCD  EXTEND: LCD + MARGIN",0xdcecff);
         tile(16,380,608,48,"SHOW ALL",hidden_layers==0);
     }else if(panel_tab==0){
         tile(16,108,608,58,''')
@@ -139,21 +158,19 @@ s = rep(s,a,'''if(y<96){
         return;
     }
     if(panel_tab==3){
-        if(x>=428&&x<624&&y>=242&&y<290){
-            azGbaExtendSprites^=1;
-            status(!prefs_save(PREF_OBJ)?"EXTENSION NOT SAVED":azGbaExtendSprites?"SPRITE EXTENSION ON":"SPRITE EXTENSION OFF");
-            return;
+        if(x>=16&&x<624&&y>=380&&y<428){
+            hidden_layers=0;
+        }else{
+            unsigned i;
+            for(i=0;i<5;++i){
+                int bx=16+(i%3)*206,by=116+(i/3)*126;
+                if(x>=bx&&x<bx+196&&y>=by&&y<by+48)break;
+            }
+            if(i==5)return;
+            layer_cycle(i);
         }
-        unsigned old=hidden_layers;
-        if(y>=380 && y<428)hidden_layers=0;
-        else for(unsigned i=0;i<5;++i){
-            int bx=16+(i%3)*206,by=116+(i/3)*126;
-            if(x>=bx&&x<bx+196&&y>=by&&y<by+48)hidden_layers^=1u<<i;
-        }
-        if(old!=hidden_layers){
-            layers_apply(c);
-            status(prefs_save(PREF_LAYERS)?"LAYERS SAVED FOR THIS GAME":"LAYERS CHANGED - NOT SAVED");
-        }
+        layers_apply(c);
+        status(prefs_save(PREF_LAYERS|PREF_EXTEND)?"LAYERS SAVED FOR THIS GAME":"LAYERS CHANGED - NOT SAVED");
         return;
     }''')
 a = 'status(fast_forward?"FAST FORWARD 2X - AUDIO MUTED":"NORMAL SPEED");'
@@ -204,7 +221,14 @@ s = rep(s, a, r'''static int layers_selftest(void){
     mColor x=software_lcd[60*240],y=azGbaSoftwareScene()[100*320];
     hidden_layers=0; layers_apply(c);c->runFrame(c);
     int ok=a==b && x==y && a!=x && a==software_lcd[60*240] && b==azGbaSoftwareScene()[100*320];
-    fprintf(stderr,"layer toggle test: native %x -> %x, exterior %x -> %x; %s\n",(unsigned)a,(unsigned)x,(unsigned)b,(unsigned)y,ok?"PASS":"FAIL");
+    /* BG0 cycles from EXTEND to OFF to ON and back, without remapping native pixels. */
+    layer_cycle(0);layers_apply(c);c->runFrame(c);
+    ok &= layer_state(0)==LAYER_OFF && software_lcd[60*240]==x && azGbaSoftwareScene()[100*320]==y;
+    layer_cycle(0);layers_apply(c);c->runFrame(c);
+    ok &= layer_state(0)==LAYER_ON && software_lcd[60*240]==a && azGbaSoftwareScene()[100*320]==y;
+    layer_cycle(0);layers_apply(c);c->runFrame(c);
+    ok &= layer_state(0)==LAYER_EXTEND && software_lcd[60*240]==a && azGbaSoftwareScene()[100*320]==b;
+    fprintf(stderr,"BG0 On/Extend/Off native and exterior test: %s\n",ok?"PASS":"FAIL");
     for(unsigned i=0;i<128;++i)c->busWrite16(c,0x07000000+i*8,0x0200);
     c->busWrite16(c,0x07000000,158);
     c->busWrite16(c,0x07000002,508); /* 8x8 sprite starts at x=-4. */
@@ -217,15 +241,15 @@ s = rep(s, a, r'''static int layers_selftest(void){
     memcpy(original,software_lcd,sizeof original);
     const unsigned side=(40+158)*320+38, bottom=(40+161)*320+41;
     const mColor oldSide=azGbaSoftwareScene()[side],oldBottom=azGbaSoftwareScene()[bottom];
-    azGbaExtendSprites=1;c->runFrame(c);
+    layer_cycle(4);layers_apply(c);c->runFrame(c);
     const mColor sprite=mColorFrom555(0x7c00);
     int extended=oldSide!=sprite && oldBottom!=sprite &&
         azGbaSoftwareScene()[side]==sprite && azGbaSoftwareScene()[bottom]==sprite &&
         memcmp(original,software_lcd,sizeof original)==0 &&
         software_lcd[158*240]==sprite;
-    hidden_layers=16;layers_apply(c);c->runFrame(c);
+    layer_cycle(4);layers_apply(c);c->runFrame(c);
     extended &= azGbaSoftwareScene()[side]==oldSide && azGbaSoftwareScene()[bottom]==oldBottom;
-    hidden_layers=0;layers_apply(c);azGbaExtendSprites=0;c->runFrame(c);
+    layer_cycle(4);layers_apply(c);c->runFrame(c);
     extended &= azGbaSoftwareScene()[side]==oldSide && azGbaSoftwareScene()[bottom]==oldBottom &&
         memcmp(original,software_lcd,sizeof original)==0;
     fprintf(stderr,"sprite extension test: left and bottom margins, native LCD unchanged, OBJ hide: %s\n",extended?"PASS":"FAIL");

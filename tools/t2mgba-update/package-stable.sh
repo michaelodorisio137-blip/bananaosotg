@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 version=${OTA_VERSION:?}
-base=3.0.0-dev.49792245957
+base=3.0.1
 file=banana-rgds-$base.update.tar
 curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v$base/$file" -o baseline.tar
-echo "a0e31d925acb585dcebacb773970bf50efe1e366234d7d60b69597cc4b5ab870  baseline.tar" | sha256sum -c -
+echo "c456d0b63aaf26820138da889869c12f4ba597c528f84a6427defd0f9aa2d0b2  baseline.tar" | sha256sum -c -
 mkdir -p original ota
 sudo tar --numeric-owner -xf baseline.tar -C original
 mapfile -t roots < <(find original -type f -name rootfs.squashfs)
@@ -19,7 +19,7 @@ needed() { readelf -d "$1" | sed -n 's/.*Shared library: \[\([^]]*\)\]/\1/p' | s
 gba=native-gba/t2mgba
 readelf -h "$gba" | grep 'Machine:.*AArch64'
 diff -u <(needed old-rootfs/usr/bin/t2mgba) <(needed "$gba")
-for marker in 'TAP FOR MENU' 'LAYERS' 'T2MGBA_PREFS_FILE' 'SPRITE EXTENSION ON'; do
+for marker in 'TAP FOR MENU' 'LAYERS' 'T2MGBA_PREFS_FILE' 'extended_layers' 'ON: LCD  EXTEND: LCD + MARGIN'; do
   strings "$gba" | grep -F "$marker" >/dev/null
 done
 if strings "$gba" | grep -F 'CHANGING RESOLUTION' >/dev/null; then

@@ -365,7 +365,7 @@ static void azObjRow(uint16_t *dst, const struct GBAVideoRenderer *r,
 '''
 ext=r'''
 /* RG DS experimental exterior GPU pass. The native compositor is untouched. */
-extern int azGbaExtendSprites;
+extern unsigned azGbaExtendedLayers;
 static GLuint azExtFbo,azExtTex,azExtProgram,azExtVao,azExtLines,azExtObjTex;
 static GLint azExtObjFlags;
 static int azRasterScale=2,azDualPanels=0,azPrimaryPanel=0;
@@ -480,7 +480,7 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     for(int i=0;i<4;i++) {
         struct GBAVideoGLBackground* b=&r->bg[i];
         cfg[i][0]=b->charBase*2;cfg[i][1]=b->screenBase*2;cfg[i][2]=b->size;
-        cfg[i][3]=(b->enabledAtY<=last && !r->d.disableBG[i]?1:0)|
+        cfg[i][3]=(b->enabledAtY<=last && !r->d.disableBG[i] && (azGbaExtendedLayers&(1u<<i))?1:0)|
             (b->multipalette?2:0)|(b->overflow?4:0)|(b->priority<<3)|(b->target1<<5)|(b->target2<<6);
         extra[i][0]=b->enabledAtY;extra[i][1]=b->affine.dmx;
         extra[i][2]=b->affine.dmy;extra[i][3]=b->mosaic;
@@ -530,7 +530,7 @@ static void azExteriorBatch(struct GBAVideoGLRenderer* r,int last) {
     glUniform2i(azMosaic,GBAMosaicControlGetBgH(r->mosaic)+1,GBAMosaicControlGetBgV(r->mosaic)+1);
     glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D,azExtObjTex);
     int objFlags=-1;
-    if(azGbaExtendSprites && !r->d.disableOBJ && GBARegisterDISPCNTIsObjEnable(r->dispcnt)){
+    if((azGbaExtendedLayers&16u) && !r->d.disableOBJ && GBARegisterDISPCNTIsObjEnable(r->dispcnt)){
         static uint16_t objRows[240][320];
         const int lo=first==0?0:40+first, hi=last==159?240:41+last;
         for(int row=lo;row<hi;++row)
@@ -817,7 +817,7 @@ static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const str
     }
     return true;
 }
-int azGbaExtendSprites;
+unsigned azGbaExtendedLayers=15u; /* Keep existing BG extension; OBJ starts LCD-only. */
 static void azSoftwareExterior(const struct GBAVideoSoftwareRenderer* r,int live){
     if(!azSwEnabled)return;
     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
@@ -828,7 +828,7 @@ static void azSoftwareExterior(const struct GBAVideoSoftwareRenderer* r,int live
     const struct GBAVideoSoftwareBackground* order[4];int count=0;
     for(int priority=0;priority<4;++priority)for(int i=0;i<4;++i){
         const struct GBAVideoSoftwareBackground* b=&r->bg[i];
-        if(b->enabled!=ENABLED_MAX||r->d.disableBG[i]||b->priority!=(unsigned)priority)continue;
+        if(b->enabled!=ENABLED_MAX||r->d.disableBG[i]||!(azGbaExtendedLayers&(1u<<i))||b->priority!=(unsigned)priority)continue;
         if(mode>5||(mode==1&&i==3)||(mode==2&&i<2)||(mode>=3&&i!=2))continue;
         order[count++]=b;
         if((mode==1||mode==2)&&i>=2 && (live==151||live==155||live==159)){
@@ -851,7 +851,7 @@ static void azSoftwareExterior(const struct GBAVideoSoftwareRenderer* r,int live
     for(int row=first;row<last;++row){
         int y=row-origin;
         uint16_t objLine[320];
-        bool drawObj=azGbaExtendSprites && y>=-40 && y<200 &&
+        bool drawObj=(azGbaExtendedLayers&16u) && y>=-40 && y<200 &&
             !blank && !r->d.disableOBJ && GBARegisterDISPCNTIsObjEnable(r->dispcnt);
         if(drawObj)azObjRow(objLine,&r->d,r->dispcnt,r->mosaic,y,r->objOffsetX,r->objOffsetY);
         for(int x=0;x<320;){
