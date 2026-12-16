@@ -49,10 +49,10 @@ jobs:
           }
           check 49907408959 f15c2d77b28e51d8bed6ffb0f9cc9b01cbe77c10
           check 49908042451 31fc188fc247a9e8053180ae0169e38deb6e9498
-          check 49907817723 c67afb22ea4712cde98cf2dde519bf9e1c6640bc
+          check 49909652538 3dd16a4f89772194af8246d7b23312c2a5f65c6f
           fetch 49907408959 t2mgba-combined-native native-gba
           fetch 49908042451 screen-styles-ui native-ui
-          fetch 49907817723 menu-cleanup-ds native-ds
+          fetch 49909652538 menu-cleanup-ds native-ds
           mkdir -p native-gba native-ui native-ds
           unzip -p native-gba.zip t2mgba > native-gba/t2mgba
           unzip -p native-gba.zip run-t2mgba > native-gba/run-t2mgba
