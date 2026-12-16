@@ -66,7 +66,7 @@ jobs:
             install -d -m700 -o browserci -g browserci /tmp/browserci-runtime
             runuser -u browserci -- unshare --user --map-root-user true
             timeout 120s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy \
-              XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+              LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
               dbus-run-session -- /usr/local/bin/rgds-browser --smoke https://example.com/
           }
           (run) && echo AzeezBrowserSmokePassed || echo AzeezBrowserSmokeFailed
@@ -75,7 +75,7 @@ jobs:
           EOF
           cat >smoke/Dockerfile <<'EOF'
           FROM debian:sid
-          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-arm64 initramfs-tools libwpewebkit-2.0-1 libsdl2-2.0-0 libsdl2-ttf-2.0-0 fonts-dejavu-core ca-certificates glib-networking dbus-daemon iproute2 mount util-linux sysvinit-utils busybox zstd
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-arm64 initramfs-tools libwpewebkit-2.0-1 libsdl2-2.0-0 libsdl2-ttf-2.0-0 fonts-dejavu-core ca-certificates glib-networking dbus-daemon iproute2 mount util-linux sysvinit-utils busybox zstd libgles2 libegl1 libegl-mesa0 libgl1-mesa-dri
           RUN useradd --create-home --user-group browserci
           COPY rgds-browser /usr/local/bin/rgds-browser
           COPY smoke-init /smoke-init
