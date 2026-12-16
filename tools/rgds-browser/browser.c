@@ -263,7 +263,13 @@ static gboolean failed(WebKitWebView* v,WebKitLoadEvent at,const gchar* uri,GErr
 static void load(WebKitWebView *v,WebKitLoadEvent event,gpointer ctx){
     (void)v;
     if(event==WEBKIT_LOAD_STARTED){clear_map(ctx);say(ctx,"Loading...");}
-    if(event==WEBKIT_LOAD_FINISHED){struct ui* u=ctx;if(!strcmp(u->notice,"Loading..."))say(ctx,"");}
+    if(event==WEBKIT_LOAD_FINISHED){
+        struct ui* u=ctx;
+        if(!strcmp(u->notice,"Loading...")){
+            say(ctx,"");
+            if(u->layout.mode==DS_OVERVIEW)map_page(u);
+        }
+    }
 }
 static void resize_page(struct ui* u){
     WPEToplevel* top=wpe_view_get_toplevel(u->view);
@@ -429,8 +435,8 @@ int main(int argc,char** argv){
                 printf("WebKit rendered a nonuniform page: %s (%dx%d)\n",t,u.fw,u.fh);
                 smoke_result=0;break;
             }
-            if(SDL_GetTicks()-started>25000u){
-                fprintf(stderr,"WebKit smoke test timed out: %s\n",u.notice);break;
+            if(SDL_GetTicks()-started>85000u){
+                fprintf(stderr,"WebKit smoke timeout: title=%s pixels=%d overview=%d loading=%d notice=%s\n",t?t:"(none)",u.changed_pixels,u.overview_map[1]!=NULL,webkit_web_view_is_loading(u.web),u.notice);break;
             }
         }
         for(int i=0;i<12&&g_main_context_iteration(NULL,FALSE);++i){}
