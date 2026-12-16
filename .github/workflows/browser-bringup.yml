@@ -71,11 +71,11 @@ jobs:
           }
           (run) && echo AzeezBrowserSmokePassed || echo AzeezBrowserSmokeFailed
           sync
-          poweroff -f
+          busybox poweroff -f
           EOF
           cat >smoke/Dockerfile <<'EOF'
           FROM debian:sid
-          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-arm64 initramfs-tools libwpewebkit-2.0-1 libsdl2-2.0-0 libsdl2-ttf-2.0-0 fonts-dejavu-core ca-certificates glib-networking dbus-daemon iproute2 mount util-linux sysvinit-utils zstd
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-arm64 initramfs-tools libwpewebkit-2.0-1 libsdl2-2.0-0 libsdl2-ttf-2.0-0 fonts-dejavu-core ca-certificates glib-networking dbus-daemon iproute2 mount util-linux sysvinit-utils busybox zstd
           RUN useradd --create-home --user-group browserci
           COPY rgds-browser /usr/local/bin/rgds-browser
           COPY smoke-init /smoke-init
@@ -97,5 +97,5 @@ jobs:
           test "$accel" != kvm || cpu=host
           timeout 360s qemu-system-aarch64 -machine virt,accel="$accel" -cpu "$cpu" -smp 4 -m 3072 \
             -kernel "$kernel" -initrd "$initrd" -append 'root=/dev/vda rw rootwait console=ttyAMA0 init=/smoke-init' \
-            -drive file=guest.ext4,format=raw,if=virtio -nic user,model=virtio-net-pci -nographic -no-reboot 2>&1 | tee guest.log
+            -drive file=guest.ext4,format=raw,if=virtio -netdev user,id=browsernet -device virtio-net-pci,netdev=browsernet,romfile= -nographic -no-reboot 2>&1 | tee guest.log
           grep -Fx 'AzeezBrowserSmokePassed' <(tr -d '\r' <guest.log)
