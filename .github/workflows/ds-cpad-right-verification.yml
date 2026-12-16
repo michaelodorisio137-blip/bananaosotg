@@ -1,0 +1,70 @@
+name: Verify RG DS CPAD right-stick aim
+on:
+  push:
+    branches: [azeezos-ds-cpad-right-events]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-cpad-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-cpad-
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Verify catalog matching and build standalone ARM64 DS
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/beebono/DSperate/c8e573ad10d2d3cea2445dd605f6502e890793d9/src/core/cheat/analog_db/usrcheat-analog.dat -o /tmp/catalog.dat
+          printf '%s  %s\n' cf1a7920d9fa708ae97ac478228737f2b8d37b72a6e059c03651ae52708423c6 /tmp/catalog.dat | sha256sum -c -
+          c++ -std=c++17 -Wall -Wextra -Werror tools/ds-cpad/test-catalog.cpp -o /tmp/catalog-test
+          python3 tools/ds-cpad/test-catalog.py /tmp/catalog-test /tmp/catalog.dat
+          c++ -std=c++17 -Wall -Wextra -Werror tools/ds-cpad/test.cpp -o /tmp/cpad-test
+          /tmp/cpad-test
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/ds-cpad/integrate.py BananaLinux
+          cp tools/ds-cpad/ds-layers.py BananaLinux/buildroot/package/bananads/az-ds-layers.py
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/bananads/bananads.mk")
+          s=p.read_text()
+          a='$(eval $(cmake-package))'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,"define BANANADS_AZ_LAYERS\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-ds-layers.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_LAYERS\n"+a))
+          PY
+          bash tools/azeezos-2-build-components.sh ds
+          mkdir -p native-ds
+          install -m755 component-output/usr/bin/bananads native-ds/
+          readelf -h native-ds/bananads | grep 'Machine:.*AArch64'
+          for marker in 'Engine A: BG0 / 3D' 'Engine B: OBJ' 'input.cpad_stick' 'usrcheat-analog.dat' 'right-stick events received'; do
+            strings native-ds/bananads | grep -F "$marker" >/dev/null
+          done
+      - name: Execute the actual Hunters aim hooks in isolation
+        run: |
+          python3 -m venv /tmp/az-hunters-test
+          /tmp/az-hunters-test/bin/pip install unicorn==2.1.4
+          cp /tmp/catalog.dat catalog.dat
+          /tmp/az-hunters-test/bin/python tools/ds-cpad/verify-hunters-camera.py
+          rm catalog.dat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: menu-cleanup-ds
+          path: native-ds/
+          if-no-files-found: error
+
