@@ -1,0 +1,170 @@
+diff --git a/tools/t2mgba.c b/tools/t2mgba.c
+index 58f504b..99620fd 100644
+--- a/tools/t2mgba.c
++++ b/tools/t2mgba.c
+@@ -29,7 +29,9 @@ extern void azGbaSetDualPanels(int enabled);
+ extern void azGbaSetPrimaryPanel(int panel);
+ 
+ static int raster_scale=2;
+-static int panel_dirty=1,fast_forward=0,screen_filter=0,restart_scale=0;
++static int panel_dirty=1,fast_forward=0,screen_filter=0;
++static int control_preset=0, control_menu_open=0;
++static const char* const control_names[]={"DEFAULT","SNES","FPS"};
+ static int read_display_shader(void){
+     FILE* f=fopen("/data/banana/settings.conf","r");
+     if(!f)return 0;
+@@ -52,7 +54,7 @@ static int read_display_shader(void){
+ 
+ 
+ static int panel_tab=0,slot=1,cheat_page=0;
+-static char panel_status[96]="READY",resume_path[4096];
++static char panel_status[96]="READY";
+ static struct mCheatDevice* cheat_device;
+ static mColor software_lcd[240*160];
+ extern void azGbaSoftwareEnable(int enable,int dual);
+@@ -147,13 +149,46 @@ static SDL_GameController* pad_open(void){
+     for(int i=0;i<SDL_NumJoysticks();i++)if(SDL_IsGameController(i)){SDL_GameController* p=SDL_GameControllerOpen(i);if(p)return p;}
+     return NULL;
+ }
++/* SDL uses physical positions: X is west (RG DS Y), Y north (RG DS X). */
++static unsigned pad_keys(int preset,int east,int south,int west,int north,int l,int r,
++                         int lt,int rt,int lx,int ly,int rx,int ry){
++    enum { A=1<<0,B=1<<1,RIGHT=1<<4,LEFT=1<<5,UP=1<<6,DOWN=1<<7,R=1<<8,L=1<<9 };
++    unsigned v=(l||lt?L:0)|(r||rt?R:0);
++    if(preset==0) v|=(east?A:0)|(south?B:0)|(west?L:0)|(north?R:0);
++    else v|=(east?R:0)|(south?A:0)|(west?B:0)|(north?L:0);
++    const int dead=16000;
++    if(lx < -dead) v|=LEFT;
++    if(lx > dead) v|=RIGHT;
++    if(ly < -dead || ry < -dead) v|=UP;
++    if(ly > dead || ry > dead) v|=DOWN;
++    if(rx < -dead) v|=preset==2?L:LEFT;
++    if(rx > dead) v|=preset==2?R:RIGHT;
++    return v;
++}
+ static unsigned keys(SDL_GameController* p){
+     const Uint8* k=SDL_GetKeyboardState(NULL);unsigned v=0;
+-#define K(i,kb,pb) if(k[SDL_SCANCODE_##kb]||(p&&SDL_GameControllerGetButton(p,SDL_CONTROLLER_BUTTON_##pb)))v|=1u<<(i)
+-    K(0,X,B);K(1,Z,A);K(2,BACKSPACE,BACK);K(3,RETURN,START);
+-    K(4,RIGHT,DPAD_RIGHT);K(5,LEFT,DPAD_LEFT);K(6,UP,DPAD_UP);K(7,DOWN,DPAD_DOWN);
+-    K(8,S,RIGHTSHOULDER);K(9,A,LEFTSHOULDER);
++#define K(i,kb) if(k[SDL_SCANCODE_##kb])v|=1u<<(i)
++    K(0,X);K(1,Z);K(2,BACKSPACE);K(3,RETURN);
++    K(4,RIGHT);K(5,LEFT);K(6,UP);K(7,DOWN);K(8,S);K(9,A);
+ #undef K
++    if(p){
++#define B(b) SDL_GameControllerGetButton(p,SDL_CONTROLLER_BUTTON_##b)
++#define AX(a) SDL_GameControllerGetAxis(p,SDL_CONTROLLER_AXIS_##a)
++        v|=pad_keys(control_preset,B(B),B(A),B(X),B(Y),B(LEFTSHOULDER),B(RIGHTSHOULDER),
++                    AX(TRIGGERLEFT)>16000,AX(TRIGGERRIGHT)>16000,
++                    AX(LEFTX),AX(LEFTY),AX(RIGHTX),AX(RIGHTY));
++        if(B(BACK)) v|=1u<<2;
++        if(B(START)) v|=1u<<3;
++        if(B(DPAD_RIGHT)) v|=1u<<4;
++        if(B(DPAD_LEFT)) v|=1u<<5;
++        if(B(DPAD_UP)) v|=1u<<6;
++        if(B(DPAD_DOWN)) v|=1u<<7;
++#undef AX
++#undef B
++    }
++    /* Suppress opposite digital directions from simultaneous inputs. */
++    if((v&0x30)==0x30) v&=~0x30u;
++    if((v&0xc0)==0xc0) v&=~0xc0u;
+     return v;
+ }
+ /* Single-pass scanout compositor: no intermediate 640x480 framebuffer copy. */
+@@ -352,10 +387,15 @@ static void control_draw(SDL_Window* win){
+     glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,640,480);glColorMask(1,1,1,1);
+     glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glEnable(GL_SCISSOR_TEST);
+     rect(0,0,640,480,0x101923);label(16,12,3,"AZEEZ OS / T2MGBA",0xdcecff);
++    if(!control_menu_open){
++        tile(92,196,456,80,"TAP FOR MENU",0);
++        goto display_controls;
++    }
++    tile(504,8,120,34,"CLOSE",0);
+     tile(16,48,196,48,"CONTROLS",panel_tab==0);tile(222,48,196,48,"STATES",panel_tab==1);tile(428,48,196,48,"CHEATS",panel_tab==2);
+     if(panel_tab==0){
+         tile(16,108,608,58,fast_forward?"FAST FORWARD 2X ON":"FAST FORWARD OFF",fast_forward);
+-        tile(16,178,298,58,"240P",raster_scale==1);tile(326,178,298,58,"480P",raster_scale==2);
++        for(int i=0;i<3;++i)tile(16+i*206,178,196,58,control_names[i],control_preset==i);
+         tile(16,248,608,58,azGbaAffineFilter?"AFFINE BILINEAR":"AFFINE NEAREST",azGbaAffineFilter);
+         label(16,336,2,screen_filter==1?"SYSTEM STYLE: LCD GRID":screen_filter==2?"SYSTEM STYLE: SCANLINES":"SYSTEM STYLE: CLEAN",0xdcecff);
+     }else if(panel_tab==1){
+@@ -372,6 +412,7 @@ static void control_draw(SDL_Window* win){
+         tile(16,388,298,42,"PREVIOUS",0);tile(326,388,298,42,"NEXT",0);
+     }
+     label(16,450,2,panel_status,0xdcecff);
++display_controls:
+     glDisable(GL_SCISSOR_TEST);
+     if(screen_filter&&control_program){
+         glUseProgram(control_program);glBindVertexArray(control_vao);
+@@ -384,26 +425,22 @@ static void control_draw(SDL_Window* win){
+     }
+     SDL_GL_SwapWindow(win);panel_dirty=0;
+ }
+-/* Resolution changes rebuild native display contexts after saving progress. */
+-static int prepare_display_restart(struct mCore* c,const char* save,int scale){
+-    if(restart_scale)return 0;
+-    if(!file_path(resume_path,sizeof resume_path,save,".resume.XXXXXX"))return 0;
+-    int fd=mkstemp(resume_path);if(fd<0){resume_path[0]=0;return 0;}close(fd);
+-    if(!state_atomic(c,resume_path,SAVESTATE_SAVEDATA|SAVESTATE_RTC)){
+-        unlink(resume_path);resume_path[0]=0;return 0;
+-    }
+-    restart_scale=scale;return 1;
++static void toggle_control_menu(void){
++    control_menu_open^=1;
++    panel_dirty=1;
+ }
+ static void control_touch(struct mCore* c,const char* save,int x,int y){
++    if(!control_menu_open){toggle_control_menu();return;}
++    if(x>=504&&x<624&&y>=8&&y<42){toggle_control_menu();return;}
+     if(x<16||x>=624||y<48||y>=430)return;
+     if(y<96){panel_tab=x<217?0:x<423?1:2;panel_dirty=1;return;}
+     if(panel_tab==0){
+         if(y>=108&&y<166){fast_forward^=1;status(fast_forward?"FAST FORWARD 2X - AUDIO MUTED":"NORMAL SPEED");}
+         else if(y>=178&&y<236){
+-            int target=x<320?1:2;
+-            if(target==raster_scale)return;
+-            if(prepare_display_restart(c,save,target))status("CHANGING RESOLUTION");
+-            else status("RESOLUTION CHANGE FAILED");
++            const int offset=x-16;
++            if(offset%206>=196)return;
++            control_preset=offset/206;
++            status(control_names[control_preset]);
+         }else if(y>=248&&y<306){azGbaAffineFilter^=1;status(azGbaAffineFilter?"AFFINE BILINEAR":"AFFINE NEAREST");}
+     }else if(panel_tab==1){
+         if(y>=108&&y<274){slot=(y-108)/58*3+(x-16)/206+1;panel_dirty=1;}
+@@ -523,8 +560,6 @@ int main(int argc,char** argv){
+         glBindFramebuffer(GL_FRAMEBUFFER,0);
+     }
+     cheat_load(c,argv[2]);
+-    const char* resume=getenv("T2MGBA_RESUME");
+-    if(resume){if(!state_file(c,resume,0,SAVESTATE_SAVEDATA|SAVESTATE_RTC)){fprintf(stderr,"Resolution resume failed; state retained at %s\n",resume);goto done;}unlink(resume);unsetenv("T2MGBA_RESUME");}
+     core=c;azTraceStart();
+     if(!scanout_init())goto done;
+     SDL_AudioSpec spec={0};spec.freq=48000;spec.channels=2;spec.format=AUDIO_S16SYS;spec.samples=1024;
+@@ -542,9 +577,10 @@ int main(int argc,char** argv){
+             if(second&&e.type==SDL_FINGERDOWN&&(e.tfinger.windowID==SDL_GetWindowID(second)||(!e.tfinger.windowID&&SDL_GetMouseFocus()==second)))control_touch(c,argv[2],(int)(e.tfinger.x*640),(int)(e.tfinger.y*480));
+             if(second&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.which!=SDL_TOUCH_MOUSEID&&e.button.windowID==SDL_GetWindowID(second)&&e.button.button==SDL_BUTTON_LEFT)control_touch(c,argv[2],e.button.x,e.button.y);
+             if(second&&e.type==SDL_WINDOWEVENT&&e.window.windowID==SDL_GetWindowID(second)&&e.window.event==SDL_WINDOWEVENT_EXPOSED)panel_dirty=1;
+-            if(restart_scale)break;
++            if(second&&pad&&e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_GUIDE&&
++               e.cbutton.which==SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)))toggle_control_menu();
+         }
+-        if(restart_scale||quit)break;
++        if(quit)break;
+         if(previous_ff!=fast_forward){SDL_ClearQueuedAudio(audio);if(stream)SDL_AudioStreamClear(stream);deadline=now();previous_ff=fast_forward;}
+         unsigned k=keys(pad);if(quit||(k&12)==12)break;c->setKeys(c,k);
+         motion.sampled=0;rumble_pad=pad;
+@@ -594,11 +630,5 @@ done:
+     if(fbo)glDeleteFramebuffers(1,&fbo);if(tex)glDeleteTextures(1,&tex);
+     if(second_ctx)SDL_GL_DeleteContext(second_ctx);if(second)SDL_DestroyWindow(second);
+     if(ctx)SDL_GL_DeleteContext(ctx);if(w)SDL_DestroyWindow(w);SDL_Quit();
+-    if(restart_scale&&!quit&&rc==0){
+-        if(setenv("T2MGBA_RESUME",resume_path,1)||setenv("T2MGBA_RESOLUTION",restart_scale==2?"480":"240",1)||
+-           setenv("T2MGBA_AFFINE",azGbaAffineFilter?"1":"0",1)||setenv("T2MGBA_FF",fast_forward?"1":"0",1)){fprintf(stderr,"Resolution environment failed; state retained at %s\n",resume_path);return 1;}
+-        execv(argv[0],argv);perror("Display restart");fprintf(stderr,"Resume state retained at %s\n",resume_path);return 1;
+-    }
+-    if(restart_scale&&resume_path[0])unlink(resume_path);
+     return rc;
+ }
