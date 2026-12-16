@@ -23,11 +23,8 @@ static const char* page_name(int i) {
 }
 ''')
  s=r(s,'ROW_MIC, ROW_CHEAT, ROW_OPT','ROW_MIC, ROW_CHEAT, ROW_LAYER, ROW_OPT')
- s=r(s,'static int rows[8], nrows;','static int rows[9], nrows;')
- s=r(s,'nrows < 8;','nrows < 9;')
- s=r(s,'R_ROW[8], R_BAR[8]','R_ROW[9], R_BAR[9]')
- s=r(s,'rh = nrows > 6 ?','rh = nrows > 8 ? S(34) : nrows > 6 ?')
- s=r(s,'gap = nrows > 6 ?','gap = nrows > 8 ? S(4) : nrows > 6 ?')
+ s=r(s,'#define QUICK_ROWS 10','#define QUICK_ROWS 11')
+ s=r(s,'if (nrows > 8) { rh = S(30); gap = S(3); }','if (nrows > 8) { rh = nrows > 10 ? S(27) : S(30); gap = S(3); }')
  s=r(s,'    if (H.cheat_count) rows[nrows++] = ROW_CHEAT;','    if (H.cheat_count) rows[nrows++] = ROW_CHEAT;\n    if (H.layer_get && H.layer_set) rows[nrows++] = ROW_LAYER;')
  s=r(s,'id == ROW_CHEAT ? "Cheats" :','id == ROW_CHEAT ? "Cheats" : id == ROW_LAYER ? "Layers" :')
  s=r(s,'else if (id == ROW_CHEAT) {','else if (id == ROW_LAYER) { snprintf(v, sizeof v, "%s", "A / B"); lang_keep(v); }\n            else if (id == ROW_CHEAT) {')
