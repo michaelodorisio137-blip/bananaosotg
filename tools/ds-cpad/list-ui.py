@@ -11,6 +11,7 @@ load_bytes=load_bytes.replace('std::vector<uint8_t> b(static_cast<size_t>(sz));'
 raw=(raw[:fn]+'inline bool readCatalog(const std::string& catalog, std::vector<uint8_t>& b) {\n'+load_bytes+'    return true;\n}\n'
      +raw[fn:a].replace('const std::string& catalog','const std::vector<uint8_t>& b')
          .replace('const std::string& rom','const std::array<uint8_t,512>& h')
+         .replace('reinterpret_cast<char*>(h.data()+12)','reinterpret_cast<const char*>(h.data()+12)')
          .replace('    std::array<uint8_t,512> h{};\n    std::ifstream r(rom,std::ios::binary);\n    if(!r.read(reinterpret_cast<char*>(h.data()),h.size())) return {};\n','')+raw[z:].replace("reinterpret_cast<char*>(&b[","reinterpret_cast<const char*>(&b["))
 (root/'az-cpad-catalog.h').write_text(raw)
 def rep(file,a,b):
