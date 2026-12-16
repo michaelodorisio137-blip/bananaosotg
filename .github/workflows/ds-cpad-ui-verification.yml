@@ -1,0 +1,82 @@
+name: Verify the DS CPAD list and native menu routing
+on:
+  push:
+    branches: [azeezos-ds-cpad-ui-verification]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: azeezos-ds-cpad-ui-verification
+  cancel-in-progress: true
+env:
+  OTA_VERSION: 3.0.3
+jobs:
+  ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: fddd35aa0c2d1d68d531d486e3f153d6c0d914f0
+          path: ui-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: ui-recipes/BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-n64-preview-ui-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Build and verify RG DS menu
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libdrm-dev libasound2-dev libfreetype-dev libasound2-dev zlib1g-dev
+          cd ui-recipes
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/native-vulkan-menu.py BananaLinux
+          python3 tools/wireless-display/menu.py BananaLinux
+          python3 tools/miracast/menu.py BananaLinux
+          python3 tools/wireless-display/feedback.py BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/bold-dark-settings-hook.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/n64-ota/ui.py" BananaLinux
+          git -C BananaLinux apply --recount --include=ui/src/kms.cpp --include=ui/src/kms.h --include=ui/src/main.cpp "$GITHUB_WORKSPACE/tools/display-mask/system-menu.patch"
+          python3 "$GITHUB_WORKSPACE/tools/display-mask/ui-settings.py" BananaLinux
+          git -C BananaLinux apply --check "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          git -C BananaLinux apply "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          python3 "$GITHUB_WORKSPACE/tools/genre-playlists/integrate.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/menu-cleanup/ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad/list-ui.py" BananaLinux
+          g++ -std=c++17 -Wall -Wextra -Werror -IBananaLinux/ui/src BananaLinux/ui/src/input.cpp \
+            "$GITHUB_WORKSPACE/tools/menu-cleanup/test-input.cpp" -o /tmp/menu-stick-test
+          /tmp/menu-stick-test
+          make -C BananaLinux/ui host CXXFLAGS=-O0
+          bash "$GITHUB_WORKSPACE/tools/genre-playlists/test.sh" BananaLinux/ui/banana-ui BananaLinux/ui/assets/rnds
+          bash "$GITHUB_WORKSPACE/tools/menu-cleanup/test-menu.sh" BananaLinux/ui/banana-ui BananaLinux/ui/assets/rnds
+          bash "$GITHUB_WORKSPACE/tools/ds-cpad/test-list-ui.sh" BananaLinux/ui/banana-ui BananaLinux/ui/assets/rnds
+          for f in settings.cpp settings_defaults.cpp main.cpp; do
+            g++ -std=c++17 -fsyntax-only -IBananaLinux/ui/src -IBananaLinux/ui -IBananaLinux/ui/rnds $(pkg-config --cflags freetype2 libdrm zlib) BananaLinux/ui/src/$f
+          done
+          rm -rf BananaLinux/ui/banana-ui BananaLinux/ui/rc-obj
+          make -C BananaLinux banana-ui-rgds
+          binary=BananaLinux/output/rgds/target/usr/bin/banana-ui
+          readelf -h "$binary" | grep 'Machine:.*AArch64'
+          for marker in 'OpenGL ES 240p (2x)' 'OpenGL ES 480p' 'Bottom-screen settings card' 'settingsAccentInk' 'mGBA Vulkan (bitmap test)' '3D graphics API' 'Start casting' 'Wireless display' 'Connect LG NANO75UPA'; do
+            strings "$binary" | grep -F -- "$marker" >/dev/null
+          done
+          install -Dm755 "$binary" "$GITHUB_WORKSPACE/native-ui/banana-ui"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screen-styles-ui
+          path: native-ui/banana-ui
+          if-no-files-found: error
+
