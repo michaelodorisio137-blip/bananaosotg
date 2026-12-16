@@ -22,7 +22,7 @@ replace("library.cpp", "defs.push_back(SystemDef());\n\t\t\t\tcur = &defs.back()
                 cur->id = cur->folder = id;''')
 replace("settings.cpp", 'const std::string bds = "/data/bananads/bananads.conf";',
 '''const std::string bds = "/data/bananads/bananads.conf";
-            add(BD, "nds", "CPAD stick", "Stick for enabled CPAD patches in BananaDS. Takes effect on the next launch.",
+            add(BD, "nds", "CPAD stick", "Stick for enabled CPAD patches in melonDS. Takes effect on the next launch.",
                 bds, "input.cpad_stick", { "Left Stick", "Right Stick" }, { "left", "right" });
             items.back().def = "left";''')
 
@@ -157,7 +157,7 @@ replace("settings.cpp", '{ "shelves", "Shown systems" },',
 replace("settings.cpp", 'if (it.key.compare(0, 6, "shelf.") == 0) return SHELVES;',
         'if (it.key.compare(0, 6, "shelf.") == 0 || it.key.compare(0, 12, "hide_region.") == 0) return SHELVES;')
 replace("settings.cpp", '"Shown systems", "Menu sounds"', '"Shown systems", "Hidden regions", "Menu sounds"')
-replace("settings.cpp", '{ "BananaDS", { ', '{ "BananaDS", { "CPAD stick", ')
+replace("settings.cpp", '{ "melonDS", { ', '{ "melonDS", { "CPAD stick", ')
 defs = "\n".join(f'            {{ "hide_region.{k}", "show", ENUM, SHOW_HIDE, 0, 0 }},' for k, _ in regions)
 replace("settings_defaults.cpp", 'const KeyDef KEYS[] = {',
         '''const char* const SHOW_HIDE[] = { "show", "hide", nullptr };
