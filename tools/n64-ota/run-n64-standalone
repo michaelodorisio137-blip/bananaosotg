@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from xml.etree import ElementTree
 
 from rom_geometry import file_header, record_scanouts, reference
 
@@ -40,6 +41,71 @@ def display_style(data):
     except OSError:
         pass
     return selected if selected in ("lcd_grid", "scanlines") else "clean"
+
+
+PAUSE_CHOICES = {
+    "texture_bilinear": "bilinearMode",
+    "texture_remove_halos": "enableHalosRemoval",
+    "fxaa": "FXAA",
+    "shader_cache": "EnableShadersStorage",
+    "texture_lod": "EnableLOD",
+}
+
+
+def pause_preferences(settings):
+    values = {}
+    try:
+        with (settings / "pause-settings.conf").open() as source:
+            raw = source.read(4097)
+    except (OSError, UnicodeError):
+        return []
+    if len(raw) > 4096:
+        return []
+    for row in raw.splitlines():
+        key, sep, value = row.partition("=")
+        if sep and key in PAUSE_CHOICES and value in ("0", "1"):
+            values[key] = value == "1"
+    return [item for key, value in values.items() for item in
+            ("--set", f"Video-GLideN64[{PAUSE_CHOICES[key]}]={value}")]
+
+
+def local_box_art(rom):
+    """Exact local cover only. Never fetch or guess an image."""
+    rom = rom.resolve()
+    def valid(candidate):
+        try:
+            return (candidate.suffix.lower() in (".png", ".jpg", ".jpeg")
+                    and candidate.is_file() and 0 < candidate.stat().st_size <= 16 * 1024 * 1024)
+        except OSError:
+            return False
+
+    for directory in [rom.parent, *list(rom.parents)[1:3]]:
+        try:
+            catalog = directory / "gamelist.xml"
+            if catalog.stat().st_size <= 12 * 1024 * 1024:
+                for entry in ElementTree.parse(catalog).getroot().findall("game"):
+                    if (directory / (entry.findtext("path") or "")).resolve() != rom:
+                        continue
+                    for tag in ("thumbnail", "image"):
+                        value = entry.findtext(tag)
+                        if value:
+                            path = directory / value.strip()
+                            if valid(path):
+                                return path.resolve()
+                    break
+        except (OSError, RuntimeError, ValueError, ElementTree.ParseError):
+            pass
+        try:
+            accepted = { (rom.stem + x).casefold() for x in (".png", ".jpg", ".jpeg") }
+            for sub in ("media/box", "downloaded_images", "images"):
+                p = directory / sub
+                if p.is_dir():
+                    for path in p.iterdir():
+                        if path.name.casefold() in accepted and valid(path):
+                            return path.resolve()
+        except OSError:
+            pass
+    return None
 
 
 def execute(mode, rom, data, package, log):
@@ -95,6 +161,12 @@ def execute(mode, rom, data, package, log):
                  "--set", "Video-GLideN64[MultiSampling]=0",
                  "--set", "Video-GLideN64[EnableHybridFilter]=False",
                  "--set", "rsp-cxd4[DisplayListToGraphicsPlugin]=True"]
+        args += pause_preferences(settings)
+    env.pop("AZEEZ_N64_LOCAL_BOX_ART", None)
+    if api == "opengl":
+        art = local_box_art(rom)
+        if art:
+            env["AZEEZ_N64_LOCAL_BOX_ART"] = str(art)
     with tempfile.TemporaryDirectory(prefix="n64-", dir=settings) as temp:
         # A zip must contain exactly one ROM. Use the archive stem for save naming.
         if rom.suffix.lower() == ".zip":
@@ -111,7 +183,9 @@ def execute(mode, rom, data, package, log):
         companion = package / "lib/rgds-n64-companion.so"
         env["AZEEZ_DISPLAY_SHADER"] = display_style(data)
         use_card = api == "opengl" and companion.is_file() and companion_enabled(data)
-        if api == "opengl" and companion.is_file() and (use_card or env["AZEEZ_DISPLAY_SHADER"] != "clean"):
+        env.pop("AZEEZ_N64_PAUSE_MENU", None)
+        if api == "opengl" and companion.is_file():
+            env["AZEEZ_N64_PAUSE_MENU"] = "1"
             env["LD_PRELOAD"] = str(companion)
         if use_card:
             # Show the selected game's name, excluding the ROM extension.

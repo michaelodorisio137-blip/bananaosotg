@@ -1,0 +1,125 @@
+name: Publish Michael64 game menu OTA
+on:
+  push:
+    branches: [mikeos-3.0.8-n64-gui]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.8
+concurrency:
+  group: rgds-cheats-stable
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify menu, real settings, native theme and RG DS launcher
+        run: |
+          set -euo pipefail
+          python3 tools/n64-ota/test-launch.py
+          python3 tools/n64-ota/test-companion.py
+          python3 tools/n64-ota/test-menu-launch.py
+          for t in test-menu-state test-menu-core test-pause-options test-n64-gui; do
+            cc -std=c11 -O2 -Wall -Wextra -Werror "tools/n64-ota/$t.c" -o "/tmp/$t" -ldl
+            "/tmp/$t"
+          done
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-n64-gui-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Build the RG DS native companion
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake
+          echo '594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3  BananaLinux/ui/third_party/stb_image.h' | sha256sum -c -
+          python3 - <<'PY'
+          import struct,zlib
+          def chunk(k,b):
+              return struct.pack(">I",len(b))+k+b+struct.pack(">I",zlib.crc32(k+b))
+          w,h=320,240
+          raw=b"".join(b"\0"+bytes([255,30,5])*160+bytes([20,130,255])*160 for _ in range(h))
+          with open("/tmp/n64-cover-fixture.png","wb") as f:
+              f.write(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(raw))+chunk(b"IEND",b""))
+          PY
+          cc -std=c11 -O2 -Wall -Wextra -Werror -IBananaLinux/ui/third_party tools/n64-ota/test-pause-cover.c -o /tmp/test-pause-cover -lm
+          /tmp/test-pause-cover /tmp/n64-cover-fixture.png
+          make -C BananaLinux sdl2-rgds libdrm-rgds
+          host="$PWD/BananaLinux/output/rgds/host"
+          cc=$(find "$host/bin" -maxdepth 1 -name 'aarch64*-gcc' ! -name '*-gcc-*' -print -quit)
+          test -n "$cc"
+          sysroot=$("$cc" -print-sysroot)
+          export PATH="$host/bin:$PATH"
+          export PKG_CONFIG_SYSROOT_DIR="$sysroot"
+          export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
+          read -r -a deps <<< "$("$host/bin/pkg-config" --cflags --libs sdl2 libdrm)"
+          mkdir native
+          "$cc" -std=c11 -O2 -mcpu=cortex-a55 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs \
+              -IBananaLinux/ui/third_party tools/n64-ota/companion-display.c -o native/rgds-n64-companion.so "${deps[@]}" -ldl -lm
+          bash tools/n64-ota/package-n64-gui.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-n64-gui-stable
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-n64-gui-stable
+          path: ota
+      - name: Verify upload and publish to normal OTA
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/mikeos-3.0.8-n64-gui" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name')
+          test "$current" = v3.0.7
+          cd ota
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sums=SHA256SUMS-rgds.txt
+          tag=v$OTA_VERSION
+          sha256sum -c "$sums"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 2
+          test "$(stat -c %s "$asset")" -le 268435456
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" \
+              --target "$GITHUB_SHA" --draft --latest=false \
+              --title "MikeOS RG DS $OTA_VERSION: Michael64 in-game menu" \
+              --notes 'Normal RG DS OTA. Physical Menu opens the standalone OpenGL N64 bottom-screen pause GUI when the panel is available. Includes Resume, orderly Quit, a browser of Mupen64Plus core and plug-in settings, and supported settings saved for next launch. Original Nintendo/Rare artwork is credited in the package; exact local box art is blurred behind the controls when available. Emulator, saves, N64 rendering speeds and borders are unchanged.'
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
