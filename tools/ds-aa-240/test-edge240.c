@@ -27,6 +27,18 @@ static void put(int x,int y,uint32_t c,uint32_t d) {data[(y+1)*W+x]=c;a[(y+1)*W+
 static uint32_t get(int x,int y) {return img[(y+1)*W+x];}
 static double ms(void) {struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000.0+t.tv_nsec*1e-6;}
 int main(void) {
+    // A flat opaque surface must never pick up horizontal marks at a bin boundary.
+    // Deliberately simulate 3.0.5's trimmed halos first, and prove this fixture sees them.
+    uint32_t trimmed[(B+2)*W], ta[(B+2)*W];
+    for(int i=0;i<(B+2)*W;i++){trimmed[i]=WHITE;ta[i]=NEAR;}
+    for(int i=0;i<W;i++){trimmed[i]=trimmed[(B+1)*W+i]=0;ta[i]=ta[(B+1)*W+i]=FAR;}
+    az240_resolve(trimmed+W,ta+W,W,B,1,1);
+    assert(trimmed[W+100]==0x173f3f3fu && trimmed[B*W+100]==0x173f3f3fu);
+    reset();
+    for(int y=0;y<H;y++)for(int x=0;x<W;x++)put(x,y,WHITE,NEAR);
+    run();
+    assert(!memcmp(img+W,data+W,W*H*sizeof(uint32_t)));
+    puts("PASS: drawn halo rows eliminate 16-line seams on flat opaque surfaces");
     reset();
     for(int y=0;y<H;y++)for(int x=0;x<196;x++)put(x,y,WHITE,NEAR);
     run(); assert(get(195,100)==0x1f2f2f2f && get(194,100)==WHITE && get(196,100)==BLACK);

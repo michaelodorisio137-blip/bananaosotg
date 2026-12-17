@@ -1,7 +1,7 @@
-name: Verify directional DS 240p AA
+name: Verify DS 240p AA bin-boundary fix
 on:
   push:
-    branches: [azeezos-ds-240p-directional-aa]
+    branches: [azeezos-ds-240p-aa-seams]
 permissions:
   contents: read
   actions: read

@@ -13,13 +13,16 @@ replace('#include "gx_resolve.h"', '''#include "gx_resolve.h"
 #if defined(GX_NATIVE_WIDE) && GX_SCALE == 1
 #include "az-edge240.h"
 #endif''')
-replace('''    if (gx_lazy_on) {   /* (the resolve and the output read the bin's lines; edge marking also the two context lines) */
-        if ((f->d3 >> 5) & 1) gx_lazy_finish(H, 0, GX_CL - 1);''','''#if defined(GX_NATIVE_WIDE) && GX_SCALE == 1
+replace('    unsigned trim = 0;\n    if (gx_trim && !((f->d3 >> 5) & 1) && !defer) {', '''#if defined(GX_NATIVE_WIDE) && GX_SCALE == 1
     const int aa240=gx_az_edge_aa && !gx_az_edge_suppressed;
 #else
     const int aa240=0;
 #endif
-    if (gx_lazy_on) {   /* Edges and 240p AA can read the two context lines. */
+    // Coverage resolve needs *drawn* neighbors, not merely cleared rows.
+    unsigned trim = 0;
+    if (gx_trim && !aa240 && !((f->d3 >> 5) & 1) && !defer) {''')
+replace('''    if (gx_lazy_on) {   /* (the resolve and the output read the bin's lines; edge marking also the two context lines) */
+        if ((f->d3 >> 5) & 1) gx_lazy_finish(H, 0, GX_CL - 1);''','''    if (gx_lazy_on) {   /* Edges and 240p AA can read the two context lines. */
         if (((f->d3 >> 5) & 1) || aa240) gx_lazy_finish(H, 0, GX_CL - 1);''')
 replace('''    const uint32_t *res = gx_resolve(H, f);
 #ifdef GX_NATIVE_WIDE
