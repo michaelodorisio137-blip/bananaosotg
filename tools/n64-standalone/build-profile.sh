@@ -11,8 +11,16 @@ python3 tools/n64-standalone/gl-edge-pass.py GLideN64
 python3 tools/n64-standalone/gl-rgds.py GLideN64
 python3 tools/n64-standalone/gl-profile-pass.py GLideN64
 python3 tools/n64-standalone/gl-live-profile.py GLideN64
+python3 tools/n64-standalone/gl-frustum.py GLideN64
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -IGLideN64/src tools/n64-standalone/frustum-test.cpp -o /tmp/n64-frustum-test
+/tmp/n64-frustum-test
+python3 tools/n64-standalone/gl-native-depth.py GLideN64
+python3 tools/n64-standalone/split-depth-test.py GLideN64
+python3 tools/n64-standalone/gl-native-readback.py GLideN64
+python3 tools/n64-standalone/gl-speed-trace.py GLideN64
+python3 tools/n64-standalone/native-readback-test.py
 git -C GLideN64 diff --check
-for f in FrameBuffer.cpp GraphicsDrawer.cpp DepthBufferRender/ClipPolygon.cpp; do
+for f in gSP.cpp FrameBuffer.cpp GraphicsDrawer.cpp SoftwareRender.cpp BufferCopy/ColorBufferToRDRAM.cpp Performance.cpp DepthBufferRender/ClipPolygon.cpp; do
     g++ -std=c++17 -fsyntax-only -IGLideN64/src -IGLideN64/src/inc -IGLideN64/src/Graphics \
         -D__UNIX__ -DMUPENPLUSAPI "GLideN64/src/$f"
 done
@@ -43,3 +51,11 @@ readelf -h "$p" | grep 'Machine:.*AArch64'
 nm -D "$p" | grep -F ProcessDList >/dev/null
 strings "$p" | grep -Fx AZEEZ_N64_PROFILE_RECT >/dev/null
 strings "$p" | grep -Fx AZEEZ_N64_LIVE_GEOMETRY >/dev/null
+
+# Build the new pause companion against the same firmware SDL and DRM.
+read -r -a shim_deps <<< "$("$host/bin/pkg-config" --cflags --libs sdl2 libdrm)"
+"$cc" -std=c11 -O2 -mcpu=cortex-a55 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs \
+    tools/n64-ota/companion-display.c -o native/rgds-n64-companion.so "${shim_deps[@]}" -ldl
+readelf -h native/rgds-n64-companion.so | grep -q 'AArch64'
+nm -D native/rgds-n64-companion.so | grep -F 'SDL_PumpEvents' >/dev/null
+install -m755 tools/n64-ota/run-n64-standalone native/run-n64-standalone
