@@ -14,8 +14,10 @@ python3 tools/n64-standalone/gl-live-profile.py GLideN64
 python3 tools/n64-standalone/gl-frustum.py GLideN64
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -IGLideN64/src tools/n64-standalone/frustum-test.cpp -o /tmp/n64-frustum-test
 /tmp/n64-frustum-test
+python3 tools/n64-standalone/gl-native-depth.py GLideN64
+python3 tools/n64-standalone/split-depth-test.py GLideN64
 git -C GLideN64 diff --check
-for f in gSP.cpp FrameBuffer.cpp GraphicsDrawer.cpp DepthBufferRender/ClipPolygon.cpp; do
+for f in gSP.cpp FrameBuffer.cpp GraphicsDrawer.cpp SoftwareRender.cpp DepthBufferRender/ClipPolygon.cpp; do
     g++ -std=c++17 -fsyntax-only -IGLideN64/src -IGLideN64/src/inc -IGLideN64/src/Graphics \
         -D__UNIX__ -DMUPENPLUSAPI "GLideN64/src/$f"
 done

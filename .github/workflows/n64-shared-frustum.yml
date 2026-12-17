@@ -1,7 +1,7 @@
-name: Verify N64 shared 240p frustum
+name: Verify N64 viewport with native depth
 on:
   push:
-    branches: [azeezos-n64-shared-frustum]
+    branches: [azeezos-n64-shared-frustum, mikeos-n64-native-depth]
 
 permissions:
   contents: read
@@ -41,6 +41,6 @@ jobs:
         run: bash tools/n64-standalone/build-profile.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: n64-shared-frustum-native
+          name: n64-native-depth-preview
           path: native/*
           if-no-files-found: error
