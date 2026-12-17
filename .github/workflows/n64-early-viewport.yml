@@ -1,0 +1,52 @@
+name: Verify the early four-edge N64 viewport
+on:
+  push:
+    branches: [mikeos-n64-early-visible]
+
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test exact ID matching, clip planes, native raster and launcher path
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1 libgles2 libgl1-mesa-dri squashfs-tools build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/n64-standalone/profile-edge-test.cpp -o /tmp/profile-edge-test
+          /tmp/profile-edge-test
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/n64-standalone/gl-edge-test.cpp -o /tmp/n64-edge-test
+          python3 tools/n64-standalone/gl-edge-raster-test.py /tmp/n64-edge-test
+          python3 tools/n64-ota/test_rom_geometry.py
+          python3 tools/n64-ota/test-launch.py
+          python3 tools/n64-ota/test-companion.py
+          python3 tools/n64-ota/test-menu-launch.py
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/n64-ota/test-menu-state.c -o /tmp/n64-menu-state
+          /tmp/n64-menu-state
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/n64-ota/test-menu-core.c -o /tmp/n64-menu-core -ldl
+          /tmp/n64-menu-core
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-n64-profile-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Build native ARM64 OpenGL plug-in
+        run: bash tools/n64-standalone/build-profile.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n64-early-viewport-preview
+          path: native/*
+          if-no-files-found: error

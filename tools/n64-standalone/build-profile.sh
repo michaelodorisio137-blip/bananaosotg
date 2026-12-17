@@ -15,6 +15,15 @@ python3 tools/n64-standalone/gl-frustum.py GLideN64
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -IGLideN64/src tools/n64-standalone/frustum-test.cpp -o /tmp/n64-frustum-test
 /tmp/n64-frustum-test
 python3 tools/n64-standalone/gl-native-depth.py GLideN64
+ulimit -c 0
+# Capture a real negative control against the 3.0.9 visibility gate.
+if python3 tools/n64-standalone/test-early-visible.py GLideN64 > /tmp/stock-gate.log 2>&1; then
+  echo 'Expected the 3.0.9 geometry gate to fail'
+  exit 1
+fi
+grep -F 'Assertion' /tmp/stock-gate.log | grep -F 'gSPCullVertices'
+python3 tools/n64-standalone/gl-early-visible.py GLideN64
+python3 tools/n64-standalone/test-early-visible.py GLideN64
 python3 tools/n64-standalone/split-depth-test.py GLideN64
 python3 tools/n64-standalone/gl-native-readback.py GLideN64
 python3 tools/n64-standalone/gl-speed-trace.py GLideN64
@@ -52,10 +61,3 @@ nm -D "$p" | grep -F ProcessDList >/dev/null
 strings "$p" | grep -Fx AZEEZ_N64_PROFILE_RECT >/dev/null
 strings "$p" | grep -Fx AZEEZ_N64_LIVE_GEOMETRY >/dev/null
 
-# Build the new pause companion against the same firmware SDL and DRM.
-read -r -a shim_deps <<< "$("$host/bin/pkg-config" --cflags --libs sdl2 libdrm)"
-"$cc" -std=c11 -O2 -mcpu=cortex-a55 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs \
-    tools/n64-ota/companion-display.c -o native/rgds-n64-companion.so "${shim_deps[@]}" -ldl
-readelf -h native/rgds-n64-companion.so | grep -q 'AArch64'
-nm -D native/rgds-n64-companion.so | grep -F 'SDL_PumpEvents' >/dev/null
-install -m755 tools/n64-ota/run-n64-standalone native/run-n64-standalone
