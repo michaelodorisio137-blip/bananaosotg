@@ -62,3 +62,21 @@ s=release.read_text()
 s=re.sub(r'^NAME=.*$', 'NAME=MikeOS',s,flags=re.M)
 s=re.sub(r'^PRETTY_NAME=.*$', 'PRETTY_NAME="MikeOS"',s,flags=re.M)
 release.write_text(s)
+# Replace derived display art at the legacy asset locations, so old copies of
+# the existing themes keep their palettes and layouts without an Azeez wordmark.
+milk=themes/'azeez-word.png'
+font='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+compound(milk,'-size','552x55','xc:none','-font',font,'-pointsize','49','-fill','#e9efde',
+         '-gravity','Center','-annotate','+0+0','MikeOS')
+compound(splash/'stack-word-bottom.png','-size','640x480','xc:none','(',milk,'-resize','240x24',')',
+         '-geometry','+390+451','-composite')
+# Original PNGs are derivatives. Keep the original archival SVG untouched.
+for dst in (splash/'dungeon-o-final.png',themes/'dungeon-o-badge.png',themes/'dungeon-o-menu-badge.png'):
+    h=320 if 'menu-badge' in dst.name else 480
+    compound(dst,'-size',f'640x{h}','xc:#141d26','(',themes/'dungeon-word.png','-resize','500x74',')',
+             '-gravity','North','-geometry',f'+0+{h//3}','-composite',
+             '(',milk,'-resize','320x42',')','-gravity','North','-geometry',f'+0+{h//3+92}','-composite')
+for p in sorted(themes.glob('*.json')):
+    s=p.read_text()
+    v=re.sub(r'("name"\s*:\s*")AzeezOS(?=\s)',r'\1MikeOS',s,count=1)
+    if v!=s:p.write_text(v)

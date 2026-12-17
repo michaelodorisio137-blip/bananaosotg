@@ -42,3 +42,27 @@ s=s.replace('AZEEZOS  |  ChatGPT','MIKEOS  |  ChatGPT').replace('CHATGPT  /  AZE
 s=s.replace('AzeezOS 3 internal eMMC', 'MikeOS internal eMMC')
 assert 'fit("MikeOS " +' in s and 'OriginalMichael' in s and 'SuperMichael' in s
 p.write_text(s)
+# Rename shipped display labels even when the data partition has an older copy
+# of the theme JSON. Do not relocate it or rewrite the user's theme file.
+p=src/'theme.cpp'
+s=p.read_text()
+a='r.push_back({ "user:" + st, name });'
+assert s.count(a)==1
+p.write_text(s.replace(a, '''if (name.compare(0, 7, "AzeezOS") == 0) name.replace(0, 7, "MikeOS");
+				'''+a))
+# Only presentation strings. Machine-facing tokens, URL paths and JSON keys
+# remain exactly as before for the OTA feed and the existing API.
+for p in src.glob('*.cpp'):
+    if not p.is_file(): continue
+    s=p.read_text()
+    for a,b in {
+        'AZEEZOS  |  ChatGPT':'MIKEOS  |  ChatGPT',
+        'CHATGPT  /  AZEEZOS':'CHATGPT  /  MIKEOS',
+        'AzeezOS 3 internal eMMC':'MikeOS internal eMMC',
+        'AzeezOS\'s own:':'MikeOS\'s own:',
+        'AzeezOS AI ':'MikeOS AI ',
+        'AzeezOS Approve ':'MikeOS Approve ',
+        'assistant in AzeezOS.':'assistant in MikeOS.',
+        'are AzeezOS\'s handheld':'are MikeOS\'s handheld',
+    }.items(): s=s.replace(a,b)
+    p.write_text(s)
