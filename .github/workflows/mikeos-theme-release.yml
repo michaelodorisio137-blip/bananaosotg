@@ -1,0 +1,117 @@
+name: Publish MikeOS branding and Stack Challenge OTA
+on:
+  push:
+    branches: [mikeos-3.0.7-release]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.7
+concurrency:
+  group: rgds-cheats-stable
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retrieve exact verified ARM64 build artifacts
+        run: |
+          set -euo pipefail
+          check() {
+            local run=$1 commit=$2 response status
+            for attempt in $(seq 1 110); do
+              response=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+              jq -e --arg s "$commit" '.head_sha==$s' <<<"$response" >/dev/null
+              status=$(jq -r .status <<<"$response")
+              if [ "$status" = completed ]; then
+                jq -e '.conclusion=="success"' <<<"$response" >/dev/null
+                return
+              fi
+              sleep 20
+            done
+            echo "Timed out waiting for run $run" >&2
+            return 1
+          }
+          fetch() {
+            local run=$1 name=$2 dir=$3 meta id digest
+            meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name" | jq -ce --arg n "$name" '[.artifacts[] | select(.name==$n and .expired==false)] | if length==1 then .[0] else error("expected one artifact") end')
+            id=$(jq -r .id <<<"$meta")
+            digest=$(jq -r .digest <<<"$meta")
+            [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$dir.zip"
+            printf '%s  %s\n' "${digest#sha256:}" "$dir.zip" | sha256sum -c -
+          }
+          check 50052081313 4c7253590e3a150bc50bec7ed251dd6ee393a994
+          fetch 50052081313 mikeos-native-ui native-ui
+          printf '%s  %s\n' a0e8806420170e61e3415ea3ba57d608df04c36a168ee97190eb9499e39b6e78 native-ui.zip | sha256sum -c -
+          mkdir -p native-ui
+          unzip -p native-ui.zip banana-ui > native-ui/banana-ui
+      - name: Verify and package 3.0.7
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools inkscape imagemagick fonts-dejavu-core
+          bash tools/mikeos/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-stable-rgds-update
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-stable-rgds-update
+          path: ota
+      - name: Publish verified RG DS firmware on the normal OTA feed
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/mikeos-3.0.7-release" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name')
+          test "$current" = v3.0.6
+          test "$(printf '%s\n' "${current#v}" "$OTA_VERSION" | sort -V | tail -1)" = "$OTA_VERSION"
+          cd ota
+          version=$OTA_VERSION
+          tag=v$version
+          asset=banana-rgds-$version.update.tar
+          sums=SHA256SUMS-rgds.txt
+          sha256sum -c "$sums"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 2
+          test "$(stat -c %s "$asset")" -le 268435456
+          draft_id() {
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id"
+          }
+          id=$(draft_id)
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" \
+              --target "$GITHUB_SHA" --draft --latest=false \
+              --title "MikeOS RG DS $version: RadioShack Stack Challenge theme" \
+              --notes 'Normal RG DS OTA. Adds the original RadioShack and Stack Challenge wordmarks as a selectable theme, updates visible MikeOS branding and emulator display names, and preserves the previous theme selections, saves, settings IDs, and 3.0.6 DS AA band fix. No game ROM is included.'
+            id=$(draft_id)
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
