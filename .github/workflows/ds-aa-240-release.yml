@@ -1,0 +1,116 @@
+name: Publish verified RG DS 240p polygon AA OTA
+on:
+  push:
+    branches: [azeezos-ds-aa-3.0.5-release]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.5
+concurrency:
+  group: rgds-cheats-stable
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retrieve exact verified ARM64 build artifacts
+        run: |
+          set -euo pipefail
+          check() {
+            local run=$1 commit=$2 response status
+            for attempt in $(seq 1 110); do
+              response=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+              jq -e --arg s "$commit" '.head_sha==$s' <<<"$response" >/dev/null
+              status=$(jq -r .status <<<"$response")
+              if [ "$status" = completed ]; then
+                jq -e '.conclusion=="success"' <<<"$response" >/dev/null
+                return
+              fi
+              sleep 20
+            done
+            echo "Timed out waiting for run $run" >&2
+            return 1
+          }
+          fetch() {
+            local run=$1 name=$2 dir=$3 meta id digest
+            meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name" | jq -ce --arg n "$name" '[.artifacts[] | select(.name==$n and .expired==false)] | if length==1 then .[0] else error("expected one artifact") end')
+            id=$(jq -r .id <<<"$meta")
+            digest=$(jq -r .digest <<<"$meta")
+            [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$dir.zip"
+            printf '%s  %s\n' "${digest#sha256:}" "$dir.zip" | sha256sum -c -
+          }
+          check 50047861634 0d29124913bfafef1dc37eeaf319b37f75c46620
+          fetch 50047861634 ds-240p-directional-aa-native native-ds
+          mkdir -p native-ds
+          unzip -p native-ds.zip bananads > native-ds/bananads
+      - name: Verify and package 3.0.5
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          bash tools/ds-cpad/package-aa-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aa-stable-rgds-update
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: aa-stable-rgds-update
+          path: ota
+      - name: Publish verified RG DS firmware on the normal OTA feed
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/azeezos-ds-aa-3.0.5-release" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name')
+          test "$current" = v3.0.4
+          test "$(printf '%s\n' "${current#v}" "$OTA_VERSION" | sort -V | tail -1)" = "$OTA_VERSION"
+          cd ota
+          version=$OTA_VERSION
+          tag=v$version
+          asset=banana-rgds-$version.update.tar
+          sums=SHA256SUMS-rgds.txt
+          sha256sum -c "$sums"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 2
+          test "$(stat -c %s "$asset")" -le 268435456
+          draft_id() {
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id"
+          }
+          id=$(draft_id)
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" \
+              --target "$GITHUB_SHA" --draft --latest=false \
+              --title "AzeezOS RG DS $version: DS 240p directional polygon AA" \
+              --notes 'Normal RG DS OTA. At 240p, the existing Polygon AA option now smooths both axes of 3D edges without filtering 2D layers or HUD. The 480p AA path is unchanged. Preserves 3.0.4 input changes. ARM64 and isolated graphics tests only; physical frame rate and image quality have not been verified.'
+            id=$(draft_id)
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
