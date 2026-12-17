@@ -111,7 +111,9 @@ def execute(mode, rom, data, package, log):
         companion = package / "lib/rgds-n64-companion.so"
         env["AZEEZ_DISPLAY_SHADER"] = display_style(data)
         use_card = api == "opengl" and companion.is_file() and companion_enabled(data)
-        if api == "opengl" and companion.is_file() and (use_card or env["AZEEZ_DISPLAY_SHADER"] != "clean"):
+        env.pop("AZEEZ_N64_PAUSE_MENU", None)
+        if api == "opengl" and companion.is_file():
+            env["AZEEZ_N64_PAUSE_MENU"] = "1"
             env["LD_PRELOAD"] = str(companion)
         if use_card:
             # Show the selected game's name, excluding the ROM extension.

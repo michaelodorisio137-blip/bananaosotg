@@ -1,4 +1,4 @@
-name: Verify N64 viewport with native depth
+name: Verify N64 viewport, speed path and pause menu
 on:
   push:
     branches: [azeezos-n64-shared-frustum, mikeos-n64-native-depth]
@@ -24,6 +24,12 @@ jobs:
           python3 tools/n64-standalone/gl-edge-raster-test.py /tmp/n64-edge-test
           python3 tools/n64-ota/test_rom_geometry.py
           python3 tools/n64-ota/test-launch.py
+          python3 tools/n64-ota/test-companion.py
+          python3 tools/n64-ota/test-menu-launch.py
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/n64-ota/test-menu-state.c -o /tmp/n64-menu-state
+          /tmp/n64-menu-state
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/n64-ota/test-menu-core.c -o /tmp/n64-menu-core -ldl
+          /tmp/n64-menu-core
       - uses: actions/checkout@v4
         with:
           repository: Bananalinux/BananaLinux
@@ -41,6 +47,6 @@ jobs:
         run: bash tools/n64-standalone/build-profile.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: n64-native-depth-preview
+          name: n64-opengl-renderer-menu-preview
           path: native/*
           if-no-files-found: error

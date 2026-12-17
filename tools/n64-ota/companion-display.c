@@ -20,6 +20,8 @@
 
 static SDL_Window *owner;
 static int fd = -1, tried;
+static int menu_flag(void);
+static void card_mask(void);
 static uint32_t fb, crtc, handle;
 static uint32_t *pixels;
 static size_t bytes;
@@ -101,7 +103,7 @@ static int compatible(drmModeConnector *c, drmModeRes *r, unsigned i)
 }
 static void start_card(SDL_Window *w)
 {
-    if(!getenv("AZEEZ_N64_CARD_TITLE") || strcmp(SDL_GetCurrentVideoDriver()?SDL_GetCurrentVideoDriver():"","KMSDRM"))return;
+    if((!getenv("AZEEZ_N64_CARD_TITLE") && !menu_flag()) || strcmp(SDL_GetCurrentVideoDriver()?SDL_GetCurrentVideoDriver():"","KMSDRM"))return;
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
     if(!SDL_GetWindowWMInfo(w,&info) || info.subsystem!=SDL_SYSWM_KMSDRM || info.info.kmsdrm.drm_fd<0)return;
@@ -140,7 +142,18 @@ static void start_card(SDL_Window *w)
     void *mem=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,m.offset);
     if(mem==MAP_FAILED)goto fail;
     pixels=mem;
-    draw_card();
+    if(getenv("AZEEZ_N64_CARD_TITLE")) { draw_card();card_mask(); }
+    else rect(0,0,640,480,0);
+    if(drmModeSetCrtc(fd,spare,fb,0,0,&conn,1,&mode)<0)goto fail;
+    crtc=spare; owner=w;
+    fprintf(stderr,"AZN64 bottom: OpenGL spare panel active\n");
+    return;
+fail:
+    reset_card();
+    fprintf(stderr,"AZN64 bottom: no safe spare 640x480 DSI-1 scanout; unchanged\n");
+}
+static void card_mask(void)
+{
     const int look=mask_style();
     if(look) for(unsigned y=0;y<480;++y) {
         uint32_t *row=(uint32_t*)((char*)pixels+(size_t)y*pitch);
@@ -150,25 +163,27 @@ static void start_card(SDL_Window *w)
                 (((p&0x0000ff00u)*gain>>3)&0x0000ff00u)|((p&255u)*gain>>3);
         }
     }
-    if(drmModeSetCrtc(fd,spare,fb,0,0,&conn,1,&mode)<0)goto fail;
-    crtc=spare; owner=w;
-    fprintf(stderr,"AZN64 bottom: OpenGL settings card active\n");
-    return;
-fail:
-    reset_card();
-    fprintf(stderr,"AZN64 bottom: no safe spare 640x480 DSI-1 scanout; unchanged\n");
 }
+#include "pause-menu-input.inc"
 void SDL_GL_SwapWindow(SDL_Window *w)
 {
     static void (*real_swap)(SDL_Window *);
     if(!real_swap) real_swap=dlsym(RTLD_NEXT,"SDL_GL_SwapWindow");
     if(real_swap){draw_mask(w);real_swap(w);}
-    if(!tried) {tried=1;start_card(w);}
+    if(!tried) {
+        tried=1;start_card(w);
+        if(owner==w && menu_flag())
+            atomic_store_explicit(&menu_scanout_ready,1,memory_order_release);
+    }
 }
 void SDL_DestroyWindow(SDL_Window *w)
 {
     void (*real_destroy)(SDL_Window *)=dlsym(RTLD_NEXT,"SDL_DestroyWindow");
-    if(owner==w)reset_card();
+    if(owner==w) {
+        atomic_store_explicit(&menu_scanout_ready,0,memory_order_release);
+        reset_card();
+    }
     if(SDL_GL_GetCurrentWindow()==w){mask_context=NULL;mask_program=mask_vao=0;}
     if(real_destroy)real_destroy(w);
 }
+

@@ -51,3 +51,11 @@ readelf -h "$p" | grep 'Machine:.*AArch64'
 nm -D "$p" | grep -F ProcessDList >/dev/null
 strings "$p" | grep -Fx AZEEZ_N64_PROFILE_RECT >/dev/null
 strings "$p" | grep -Fx AZEEZ_N64_LIVE_GEOMETRY >/dev/null
+
+# Build the new pause companion against the same firmware SDL and DRM.
+read -r -a shim_deps <<< "$("$host/bin/pkg-config" --cflags --libs sdl2 libdrm)"
+"$cc" -std=c11 -O2 -mcpu=cortex-a55 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs \
+    tools/n64-ota/companion-display.c -o native/rgds-n64-companion.so "${shim_deps[@]}" -ldl
+readelf -h native/rgds-n64-companion.so | grep -q 'AArch64'
+nm -D native/rgds-n64-companion.so | grep -F 'SDL_PumpEvents' >/dev/null
+install -m755 tools/n64-ota/run-n64-standalone native/run-n64-standalone
