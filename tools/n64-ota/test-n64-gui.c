@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include "../menu-candidate/companion-font.h"
+#include "companion-font.h"
 static uint32_t p[480][640];
 static int cover=0;
 static void rect(unsigned x,unsigned y,unsigned w,unsigned h,uint32_t c)
