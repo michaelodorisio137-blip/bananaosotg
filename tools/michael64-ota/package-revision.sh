@@ -59,7 +59,7 @@ get() { git init -q "$3"; git -C "$3" fetch --depth=1 "https://github.com/$1.git
 get mupen64plus/mupen64plus-core eb403312affbf1e17ad3338367e9a998b2dc90a0 n64-source/core
 get mupen64plus/mupen64plus-input-sdl 744d5c02840dbcaad2e8ebbd762409328fc536cd n64-source/input
 python3 tools/michael64-ota/apply-n64-mirror.py n64-source/input
-make -C n64-source/input/projects/unix -j4 HOST_CPU=aarch64 CROSS_COMPILE=aarch64-linux-gnu- OPTFLAGS="-O3 -mcpu=cortex-a55" APIDIR="$PWD/n64-source/core/src/api" SDL_CFLAGS="$(pkg-config --cflags sdl2) -I$PWD/cross-inc -idirafter /usr/include" SDL_LDLIBS="$linkflags -lSDL2" all
+make -C n64-source/input/projects/unix -j4 HOST_CPU=aarch64 CROSS_COMPILE=aarch64-linux-gnu- PKG_CONFIG=pkg-config OPTFLAGS="-O3 -mcpu=cortex-a55" APIDIR="$PWD/n64-source/core/src/api" SDL_CFLAGS="$(pkg-config --cflags sdl2) -I$PWD/cross-inc -idirafter /usr/include" SDL_LDLIBS="$linkflags -lSDL2" all
 plugin=n64-source/input/projects/unix/mupen64plus-input-sdl.so
 readelf -h "$plugin" | grep 'Machine:.*AArch64'
 nm -D --defined-only "$plugin" | grep ' GetKeys$'
