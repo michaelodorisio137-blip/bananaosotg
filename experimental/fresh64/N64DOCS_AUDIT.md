@@ -135,3 +135,30 @@ renderer, actual DPC FIFO/VI-selected viewport, Expansion Pak, exception,
 X105 challenge and DD sector/sequence-RAM DMA tests. UBSan is included in CI.
 Local EGL/GLES headers and physical RG DS device were unavailable; GPU
 fill backend CI remains a separate verification. No OTA or full-speed claim.
+
+### Subsequent presentation-mode regression check (2026-12-18)
+
+A new original fixture reproduced "Stale 240p surface accepted after 480i
+mode switch" on the preceding source. Shadow allocation and presentation
+now identify the entire source layout (address, stride, height, pixel size
+and progressive/interlaced logical canvas). Reusing a framebuffer address
+in another mode invalidates incompatible coverage and depth; unsupported
+layouts cannot keep writing into a stale shadow. The latest committed LCD
+image remains latched until a compatible complete candidate arrives.
+Distinct targets with the same DP FullSync serial can be presented;
+repeated delivery of the same target is suppressed.
+
+The original failing fixture now passes, including the 16/32-bit switch,
+holding the preceding committed image and rejecting an invalidated surface.
+The complete local host suite and the updated CPU/renderer UBSan builds
+passed. The original smoke image was byte-identical (SHA-256
+62ad56bfecb6517a9c824ba0aaa792639743defa73c5ace2074d704c5db8e135).
+
+All five 500M isolated cartridge traces and the authentic 500M IPL trace
+were repeated on the fixed source: all reached their diagnostic step
+limits and reproduced exactly the preceding table's rendering counts,
+application entry steps, accepted candidates and nonblack totals. Shadows
+again held 85 clear-only candidates; the authentic IPL again accepted 128
+candidates and stopped before NDD boot. No retail title is gameplay-verified.
+This fixes mode-identity handling, not the outstanding projection, RDP/RSP,
+DD boot, or real-device speed limitations.

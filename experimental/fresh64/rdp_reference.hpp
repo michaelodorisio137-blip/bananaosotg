@@ -41,7 +41,7 @@ struct Tile {
 class ExpandedSurface {
 public:
     unsigned width=0,height=0;int offsetX=0,offsetY=0;
-    U32 base=0;unsigned sourceWidth=0;
+    U32 base=0;unsigned sourceWidth=0,sourceHeight=0,sourceSize=2;
     Memory rgb,coverage,readyRgb;std::vector<U32> depth;
     std::size_t covered=0;
     bool sealed=false,dirty=false,onlyClear=true,readyClearOnly=false;
@@ -60,16 +60,19 @@ public:
         std::fill(depth.begin(),depth.end(),0xffffffffu);
         covered=0;sealed=false;dirty=false;fieldMask=0;onlyClear=true;
     }
-    void begin(U32 colorBase,unsigned guestWidth,unsigned guestHeight,bool high=false){
-        if(!guestWidth||!guestHeight)throw std::runtime_error("Invalid expanded viewport");
+    void begin(U32 colorBase,unsigned guestWidth,unsigned guestHeight,bool high=false,unsigned pixelSize=2){
+        if(!guestWidth||!guestHeight||(pixelSize!=2&&pixelSize!=3))throw std::runtime_error("Invalid expanded viewport");
         width=high?640:320;height=high?480:240;
         if(guestWidth>width||guestHeight>height)throw std::runtime_error("Guest canvas exceeds logical output");
-        base=colorBase;sourceWidth=guestWidth;
+        base=colorBase;sourceWidth=guestWidth;sourceHeight=guestHeight;sourceSize=pixelSize;
         offsetX=int(width-guestWidth)/2;offsetY=int(height-guestHeight)/2;
         rgb.assign(std::size_t(width)*height*3,0);readyRgb.clear();readySerial=0;readyClearOnly=false;
         coverage.assign(std::size_t(width)*height,0);depth.assign(coverage.size(),0xffffffffu);covered=0;sealed=false;dirty=false;fieldMask=0;onlyClear=true;
     }
-    bool matches(const Image& i) const {return width&&base==i.base&&sourceWidth==i.width&&i.format==0&&(i.size==2||i.size==3);}
+    bool matches(const Image& i) const {return width&&base==i.base&&sourceWidth==i.width&&i.format==0&&sourceSize==i.size;}
+    bool matchesLayout(const Image& i,unsigned guestHeight,bool high) const {
+        return matches(i)&&sourceHeight==guestHeight&&width==(high?640u:320u)&&height==(high?480u:240u);
+    }
     Bounds bounds() const {return {-offsetX,-offsetY,int(width)-offsetX,int(height)-offsetY};}
     bool complete()const{return width&&covered==coverage.size();}
     void draw(int x,int y,Color color,bool zCompare,bool zUpdate,U32 z,bool blend,unsigned field=0,bool color16=false,bool rawFill=false){
@@ -209,13 +212,14 @@ public:
     std::array<unsigned,256> tlut{};
     Bounds scissor{};unsigned scissorField=0;
     ExpandedSurface expanded;
+    bool expandedActive=true; // direct renderer fixtures opt in; Machine selects per draw
     HiddenRdram hidden;
     std::uint64_t triangles=0,rectangles=0,textureLoads=0,fullSyncs=0;
     unsigned cycle()const{return unsigned((modes>>52)&3);}
     Bounds drawingBounds()const{
         Bounds b=scissor;
         b.left=std::max(0,b.left);b.top=std::max(0,b.top);b.right=std::min(int(color.width),b.right);
-        if(expanded.matches(color)){const auto e=expanded.bounds();
+        if(expandedActive&&expanded.matches(color)){const auto e=expanded.bounds();
             b={std::min(b.left,e.left),std::min(b.top,e.top),std::max(b.right,e.right),std::max(b.bottom,e.bottom)};}
         return b;
     }
@@ -252,7 +256,7 @@ public:
         if(!rawFill&&(modes&1)&&c[3]<rgba(blend)[3])return;
         const bool zCompare=hasZ&&(modes&16),zUpdate=hasZ&&(modes&32);
         const bool blending=!rawFill&&cycle()<2&&(modes&0x4000);
-        if(expanded.matches(color)&&(!(scissorField&2)||unsigned(y&1)==(scissorField&1)))expanded.draw(x,y,c,zCompare,zUpdate,z,blending,scissorField,color.size==2,rawFill);
+        if(expandedActive&&expanded.matches(color)&&(!(scissorField&2)||unsigned(y&1)==(scissorField&1)))expanded.draw(x,y,c,zCompare,zUpdate,z,blending,scissorField,color.size==2,rawFill);
         if(!scissor.has(x,y)||x<0||y<0||x>=int(color.width)||(scissorField&2&&unsigned(y&1)!=(scissorField&1)))return;
         if(color.format!=0||(color.size!=2&&color.size!=3))throw std::runtime_error("Unsupported RDP color image format");
         const unsigned sz=color.size==2?2:4;

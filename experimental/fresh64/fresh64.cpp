@@ -155,37 +155,63 @@ struct Machine{
     unsigned expandedCacheSlot=0;
     bool autoExpanded=true;
     u64 expandedFrames=0,rdpFrameSerial=0,lastPresentedSerial=0,heldClearFrames=0;
+    u32 lastPresentedBase=0;
+    unsigned lastPresentedWidth=0,lastPresentedSize=0;
+    static unsigned logicalSourceHeight(const fresh64::vi::Geometry& v,unsigned width){
+        const bool high=v.interlaced;
+        // VI active scanlines describe a timing window, not the full
+        // framebuffer allocation. An exact-width target retains 240/480 lines.
+        return width==(high?640u:320u)?(high?480u:240u):
+            (high?v.activeFieldLines()*2:v.y.span(v.activeFieldLines()));
+    }
     void prepareExpanded(){
+        renderer.expandedActive=false;
         if(!autoExpanded)return;
         const auto v=nativeVideo();
         const auto& img=renderer.color;
         if(!v.visible()||img.width!=v.stride||img.format!=0||(renderer.zSet&&img.base==renderer.zBase)||v.bytesPerPixel()!=(img.size==2?2u:img.size==3?4u:0u))return;
         const bool high=v.interlaced;
-        // VI active scanlines describe a timing window, NOT the full
-        // framebuffer allocation. For an exact-width logical canvas retain
-        // its complete coordinate system even if VI scans only 237 lines.
-        const unsigned targetW=high?640:320,targetH=high?480:240;
-        const unsigned height=img.width==targetW?targetH:(high?v.activeFieldLines()*2:v.y.span(v.activeFieldLines()));
+        const unsigned height=logicalSourceHeight(v,img.width);
         if(!height||img.width>(high?640u:320u)||height>(high?480u:240u))return;
         auto& e=renderer.expanded;
-        if(e.matches(img)&&e.offsetY==int((high?480:240)-height)/2)return;
-        for(auto& cached:expandedCache)if(cached.matches(img)&&cached.offsetY==int((high?480:240)-height)/2){std::swap(e,cached);return;}
-        if(e.width){auto& slot=expandedCache[expandedCacheSlot++%expandedCache.size()];std::swap(e,slot);}
-        e.begin(img.base,img.width,height,high);
+        if(e.matchesLayout(img,height,high)){renderer.expandedActive=true;return;}
+        for(auto& cached:expandedCache)if(cached.matchesLayout(img,height,high)){
+            std::swap(e,cached);renderer.expandedActive=true;return;
+        }
+        // Reusing the same memory for a different VI layout/format invalidates
+        // the old surface. It is not an independent framebuffer. Keep only
+        // the committed LCD image across the transition.
+        for(auto& cached:expandedCache)if(cached.width&&cached.base==img.base)cached={};
+        if(e.width&&e.base!=img.base){auto& slot=expandedCache[expandedCacheSlot++%expandedCache.size()];std::swap(e,slot);}
+        e.begin(img.base,img.width,height,high,img.size);
+        renderer.expandedActive=true;
     }
     void presentExpanded(){
         const auto v=nativeVideo();
         if(!autoExpanded||!v.visible())return;
-        // Native VI origin commonly starts one row into a framebuffer;
-        // only accept an exact target or that one-row offset.
-        const auto match=[&](const fresh64::rdp::ExpandedSurface& e){
-            return e.readySerial&&e.readyRgb.size()==std::size_t(e.width)*e.height*3&&v.stride==e.sourceWidth&&(v.origin==e.base||v.origin==e.base+v.stride*v.bytesPerPixel());
+        const unsigned size=v.bytesPerPixel()==2?2u:3u;
+        const auto height=logicalSourceHeight(v,v.stride);
+        const fresh64::rdp::ExpandedSurface* selected=nullptr;
+        const auto consider=[&](const fresh64::rdp::ExpandedSurface& e){
+            // VI origin commonly starts one row into a framebuffer.
+            // A complete snapshot must match the current mode AND format.
+            const fresh64::rdp::Image i{0,size,v.stride,e.base};
+            if(!e.readySerial||e.readyRgb.size()!=std::size_t(e.width)*e.height*3||
+               !e.matchesLayout(i,height,v.interlaced)||
+               (v.origin!=e.base&&v.origin!=e.base+v.stride*v.bytesPerPixel()))return;
+            // Prefer an exact address over a possible one-row alias. For
+            // equal-quality matches use the newest successfully sealed image.
+            const bool exact=v.origin==e.base;
+            if(!selected||(exact&&v.origin!=selected->base)||
+               (exact==(v.origin==selected->base)&&e.readySerial>selected->readySerial))selected=&e;
         };
-        const fresh64::rdp::ExpandedSurface* e=nullptr;
-        if(match(renderer.expanded))e=&renderer.expanded;
-        else for(const auto& cached:expandedCache)if(match(cached)){e=&cached;break;}
-        if(!e||e->readySerial==lastPresentedSerial)return;
-        lastPresentedSerial=e->readySerial;
+        consider(renderer.expanded);
+        for(const auto& cached:expandedCache)consider(cached);
+        const auto* e=selected;
+        if(!e||(e->readySerial==lastPresentedSerial&&e->base==lastPresentedBase&&
+                e->width==lastPresentedWidth&&e->sourceSize==lastPresentedSize))return;
+        lastPresentedSerial=e->readySerial;lastPresentedBase=e->base;
+        lastPresentedWidth=e->width;lastPresentedSize=e->sourceSize;
         if(e->readyClearOnly){++heldClearFrames;return;}
         if(lcdFrame.submit(e->readyRgb,e->width,e->height,true))++expandedFrames;
     }
@@ -491,7 +517,7 @@ struct Machine{
             // integral, unexpanded RGBA5551 case; other commands use reference.
             if(gles){
                 if(command==0x36&&cycleMode==3&&renderer.color.format==0&&renderer.color.size==2&&
-                   !(a&0x003003u)&&!(b&0x003003u)&&!renderer.expanded.matches(renderer.color)&&!renderer.scissorField){
+                   !(a&0x003003u)&&!(b&0x003003u)&&!(renderer.expandedActive&&renderer.expanded.matches(renderer.color))&&!renderer.scissorField){
                     const unsigned l=std::max(scissor[0],coord(b>>12)),t=std::max(scissor[1],coord(b));
                     const unsigned r=std::min({scissor[2],coord(a>>12)+1,colorWidth}),bottom=std::min(scissor[3],coord(a)+1);
                     if(r>l&&bottom>t&&colorWidth==320&&bottom<=240){
@@ -1290,6 +1316,58 @@ static void testExpandedMachine(){
     m.presentExpanded();demand(m.expandedFrames==1,"Re-presented unchanged frame");
     std::cout<<"PASS: DPC packet continuation, expanded primitive on VI-selected 640x480 latch, no native RAM overwrite\n";
 }
+// Regression: same guest framebuffer address reused across VI modes.
+static void testPresentationModeIdentity(){
+    Machine m;
+    constexpr u32 a=0x400000,b=0x600000;
+    m.vi={2,a,320,0,0,0,525,3093,0,640,480,0,512,1024};
+    m.renderer.color={0,2,320,a};
+    m.prepareExpanded();
+    auto finish=[](fresh64::rdp::ExpandedSurface& e,u64 id,fresh64::rdp::Color c){
+        const auto bounds=e.bounds();
+        for(int y=bounds.top;y<bounds.bottom;++y)
+            for(int x=bounds.left;x<bounds.right;++x)e.draw(x,y,c,false,false,0,false);
+        e.seal(id);
+    };
+    finish(m.renderer.expanded,1,{255,0,0,255});
+    // Switch to 480i before presenting the completed old progressive frame.
+    m.vi[0]=2|64;
+    m.presentExpanded();
+    demand(!m.lcdFrame.current(),"Stale 240p surface accepted after 480i mode switch");
+    m.prepareExpanded();
+    demand(m.renderer.expanded.width==640&&m.renderer.expanded.height==480,
+           "480i reuses stale 240p render surface");
+    finish(m.renderer.expanded,2,{0,255,0,255});
+    m.presentExpanded();
+    demand(m.expandedFrames==1&&m.lcdFrame.current()&&(*m.lcdFrame.current())[1]==255,"480i current surface");
+    // Same base and stride, but 32-bit pixel mode. Do not publish the old
+    // 16-bit rendering, or reuse its coverage/depth during a new packet.
+    m.vi[0]=3|64;m.renderer.color.size=3;
+    m.presentExpanded();
+    demand(m.expandedFrames==1&&(*m.lcdFrame.current())[1]==255,
+           "Mode transition failed to retain last committed LCD image");
+    m.prepareExpanded();
+    demand(!m.renderer.expanded.complete()&&!m.renderer.expanded.readySerial,"Pixel-format change reused stale coverage");
+    finish(m.renderer.expanded,3,{0,0,255,255});m.presentExpanded();
+    demand(m.expandedFrames==2&&(*m.lcdFrame.current())[2]==255,"32-bit current surface");
+    // Two independently completed targets in the same FullSync must both
+    // be presentable when the VI switches to each actual address.
+    m.renderer.color.base=b;m.vi[1]=b;m.prepareExpanded();
+    finish(m.renderer.expanded,3,{255,255,0,255});m.presentExpanded();
+    demand(m.expandedFrames==3&&(*m.lcdFrame.current())[0]==255&&(*m.lcdFrame.current())[1]==255,
+           "Different framebuffer with same FullSync serial was suppressed");
+    m.presentExpanded();demand(m.expandedFrames==3,"Duplicate target presentation");
+    m.vi[1]=a;m.vi[0]=2;
+    m.presentExpanded();
+    demand(m.expandedFrames==3&&(*m.lcdFrame.current())[0]==255&&(*m.lcdFrame.current())[1]==255,
+           "Previously invalidated progressive surface was resurrected");
+    m.vi[0]=3; // progressive cannot use the prior 480-line shadow for a 320x480 VI window
+    m.vi[10]=960;
+    m.renderer.color.width=400;m.vi[2]=400;
+    m.prepareExpanded();
+    demand(!m.renderer.expandedActive,"Unsupported layout left stale shadow rendering enabled");
+    std::cout<<"PASS: 240p/480i and RGBA16/32 mode identity; distinct FullSync targets\n";
+}
 static void testExpansionPak(){
     Machine m;m.load(fixture(),true);
     demand(m.ram.size()==8u*1024*1024&&m.read(0x80000318,4)==0x800000,"Expansion Pak boot size");
@@ -1498,6 +1576,7 @@ int main(int argc,char**argv){
         testDocumentedExceptions();
         testX105Challenge();
         testExpandedMachine();
+        testPresentationModeIdentity();
         testRspFrame(useGles);
         Bytes ref;
         for(unsigned order=0;order<3;++order){
