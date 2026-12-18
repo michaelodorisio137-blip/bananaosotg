@@ -1,10 +1,18 @@
 #pragma once
+#include <chrono>
 #include "rdp_reference.hpp"
 #include "gles_compute.hpp"
 #include "rdp_shader.hpp"
 
 namespace fresh64::rdp {
 class ComputeRdp final : private SpanSink {
+public:
+    struct Metrics {
+        U64 upload=0,readback=0;
+        double dispatchMs=0,resolveMs=0;
+    };
+private:
+    Metrics totals;
     ComputeDevice device;
     bool enabled=false,forced=false;
     std::string failure="Software selected";
@@ -20,19 +28,27 @@ class ComputeRdp final : private SpanSink {
             modes(r.modes),combine(r.combine),prim(r.primitive),env(r.environment),lod(r.primitiveLod),
             depth(r.primitiveDepth),blend(r.blend),filter(r.filter),combineSet(r.combineSet),
             op(code),tile(t),tmem(snapshot),start(first),end(first),tiles{r.tiles[t],r.tiles[(t+1)&7]}{}
+        bool usesDepth()const{return ((op<16&&(op&1))||(modes&4))&&(modes&48);}
         void restore(Pipeline& r)const{
             r.modes=modes;r.combine=combine;r.primitive=prim;r.environment=env;r.primitiveLod=lod;
             r.primitiveDepth=depth;r.blend=blend;r.filter=filter;r.combineSet=combineSet;
             r.tiles[tile]=tiles[0];r.tiles[(tile+1)&7]=tiles[1];
         }
     };
-    struct Row {int x,y;unsigned count,start;bool projected;double anchor,dy;};
+    struct Row {
+        int x,y;
+        unsigned count,start;
+        bool projected;
+        std::uint16_t firstFull,afterFull;
+        unsigned edges;
+        double anchor,dy;
+    };
     std::vector<Draw> draws;
     std::vector<Row> rows;
     std::vector<U32> packet{0},blocks,output;
     const ExpandedSurface* surface=nullptr;
     U64 snapshotSerial=0;
-    unsigned snapshot=0,commandBase=0,fragments=0;
+    unsigned snapshot=0,commandBase=0,fragments=0,resultWords=0;
     U64 triangles=0,rectangles=0,pixels=0,dispatches=0,replayed=0,ties=0,zTies=0;
     struct Range {
         unsigned begin=0,end=0;
@@ -46,8 +62,12 @@ class ComputeRdp final : private SpanSink {
     void row(int x,int y,int end,bool projected,double dx,double dy,double step,double anchor,
              const double* left,const double* right) override {
         const auto n=unsigned(end-x),addr=unsigned(packet.size());
-        rows.push_back({x,y,n,fragments,projected,anchor,dy});
-        packet.insert(packet.end(),{commandBase,n,fragments,fp(dx),fp(dy),fp(step)});
+        // At most 65535 groups of 32 lanes and two result words per
+        // lane. A 22-bit offset leaves ten bits for the span length - 1.
+        rows.push_back({x,y,n,resultWords,projected,0,std::uint16_t(n),addr+4,anchor,dy});
+        if(projected)packet[commandBase+35]=fp(step);
+        packet.insert(packet.end(),{commandBase|(unsigned(projected)<<31),
+                                    ((n-1)<<22)|resultWords,fp(dx),fp(dy)});
         if(left){
             auto edge=[&](double u){
                 const double v=((projected?surface->screenX(u):u)-x)*8;
@@ -60,10 +80,20 @@ class ComputeRdp final : private SpanSink {
                 }
                 return sample;
             };
-            for(unsigned i=0;i<4;++i)packet.push_back(edge(left[i])|(edge(right[i])<<16));
+            unsigned lo=0,hi=n*8;
+            for(unsigned i=0;i<4;++i){
+                const auto l=edge(left[i]),h=edge(right[i]);
+                packet.push_back(l|(h<<16));
+                lo=std::max(lo,l);hi=std::min(hi,h);
+            }
+            // Only pixels outside this interval need a coverage count.
+            rows.back().firstFull=std::uint16_t((lo+7)/8);
+            rows.back().afterFull=std::uint16_t(hi/8);
         }
-        for(unsigned i=0;i<n;i+=32){blocks.push_back(addr);blocks.push_back(i);}
+        // Each dispatch entry is a packet address and a 32-pixel block index.
+        for(unsigned i=0;i<n;i+=32)blocks.push_back(addr|((i/32)<<24));
         fragments+=n;
+        resultWords+=n*(draws.back().usesDepth()?2:1);
     }
     static bool supported(const Pipeline& r,const Tile& t){
         return t.format==0||(t.format==3&&t.size<=2)||
@@ -101,6 +131,7 @@ class ComputeRdp final : private SpanSink {
              unsigned((d.modes>>46)&1)*8192u;
         p[1]=d.prim;p[2]=d.env;p[3]=U32(d.combine>>32);p[4]=U32(d.combine);
         p[5]=d.lod;p[6]=d.depth;p[7]=d.tmem;
+        if(!d.usesDepth())p[0]|=16384u;
         if(rect){
             const auto st=d.command[1];
             p[20]=fp(sign(unsigned(st>>48),16)/32.0);p[21]=fp(sign(unsigned(st>>32),16)/32.0);
@@ -175,30 +206,47 @@ class ComputeRdp final : private SpanSink {
         }
         return r.fragment(shade,r.textureInputs(d.op>=0x24||(d.op&2)),d.tile,s,t);
     }
+    // Reuse the exact integer edges submitted to GLES. No second texture
+    // lookup or color interpolation for a partially covered no-Z pixel.
+    unsigned coverage(const Row& line,unsigned i)const{
+        if(i>=line.firstFull&&i<line.afterFull)return 8;
+        unsigned count=0;
+        for(unsigned k=0;k<4;++k){
+            const unsigned edge=packet[line.edges+k],l=edge&65535,h=edge>>16;
+            const auto pos=i*8+1+(k&1)*2;
+            count+=(pos>=l&&pos<h)+(pos+4>=l&&pos+4<h);
+        }
+        return count;
+    }
     void resolve(Pipeline& r,Memory& ram){
         const Draw saved(r,0,0,0,0);const auto tiles=r.tiles;
         const auto mem=r.tmem;const auto lut=r.tlut;
         unsigned restored=0;
         for(const auto& d:draws){
             d.restore(r);
-            bool zTest=(d.op<16&&(d.op&1))||(d.modes&4);
+            const bool zTest=d.usesDepth();
             if(d.op<16)++triangles;else ++rectangles;
             for(unsigned j=d.start;j<d.end;++j){
                 const auto& line=rows[j];
-                const auto* src=output.data()+2*line.start;
-                for(unsigned i=0;i<line.count;++i,src+=2){
-                    const unsigned cv=src[1]>>24;
+                const auto* src=output.data()+line.start;
+                for(unsigned i=0;i<line.count;++i,src+=zTest?2:1){
+                    // Zero coverage and precision corrections use a reserved
+                    // prefix. Real colors with that prefix take the same
+                    // precision path, so every possible RGBA remains valid.
+                    const U32 aux=zTest?src[1]:(src[0]>>4)==0x0d17eba?
+                        ((src[0]&15)<<24)|0x100000u:coverage(line,i)<<24;
+                    const unsigned cv=aux>>24;
                     if(!cv)continue;
-                    auto c=rgba(src[0]);auto depth=src[1]&0xfffff;
-                    if(src[1]&0x300000){
+                    auto c=rgba(src[0]);auto depth=aux&0xfffff;
+                    if(aux&0x300000){
                         double x=line.x+int(i)+0.5;
                         if(line.projected)x=surface->sourceX(x);
                         const auto dx=x-(d.op>=0x24?0.5:0)-line.anchor;
-                        if(src[1]&0x100000){
+                        if(aux&0x100000){
                             if(d.tmem&&d.tmem!=restored){restored=d.tmem;restoreTexture(r,restored);}
                             c=preciseColor(r,d,dx,line.dy);++ties;
                         }
-                        if(src[1]&0x200000){
+                        if(aux&0x200000){
                             const U64* z=d.command.data()+commandWords(d.op)-2;
                             const double value=fixed(U32(z[0]>>32))+fixed(U32(z[0]))*dx+fixed(U32(z[1]>>32))*line.dy;
                             depth=U32(std::clamp(value*8.0,0.0,262143.0));++zTies;
@@ -246,26 +294,41 @@ public:
     bool pending()const{return !draws.empty();}
     bool touches(unsigned a,unsigned bytes)const{return color.touches(a,bytes)||z.touches(a,bytes);}
     U64 batches()const{return dispatches;}
+    Metrics metrics()const{return totals;}
     void report()const{
         std::cerr<<"RDP compute batches="<<dispatches<<" triangles="<<triangles<<" texrects="<<rectangles
-                 <<" candidates="<<pixels<<" colorTies="<<ties<<" zTies="<<zTies<<" CPU replay="<<replayed<<" active="<<enabled<<'\n';
+                 <<" candidates="<<pixels<<" colorTies="<<ties<<" zTies="<<zTies<<" CPU replay="<<replayed<<" active="<<enabled
+                 <<" uploadBytes="<<totals.upload<<" readbackBytes="<<totals.readback
+                 <<" dispatchMs="<<totals.dispatchMs<<" resolveMs="<<totals.resolveMs<<'\n';
     }
     void flush(Pipeline& r,Memory& ram){
         if(!pending())return;
         if(!forced&&fragments<4096)replay(r,ram);
         else{
             packet[0]=unsigned(packet.size());packet.insert(packet.end(),blocks.begin(),blocks.end());
-            output.resize(2*fragments);
+            output.resize(resultWords);
+            using Clock=std::chrono::steady_clock;
+            using Millis=std::chrono::duration<double,std::milli>;
+            const auto start=Clock::now();
             try{
-                device.dispatch(packet,unsigned(blocks.size()/2),output);
+                device.dispatch(packet,unsigned(blocks.size()),output);
                 ++dispatches;pixels+=fragments;
             }catch(const std::exception& e){
                 enabled=false;failure=e.what();
                 std::cerr<<"RDP compute failed, replaying in software: "<<e.what()<<'\n';
             }
-            if(enabled)resolve(r,ram);else replay(r,ram);
+            if(enabled){
+                // Wall clock includes buffer upload, driver wait and readback.
+                // Do not introduce a GL finish or a timer query to measure it.
+                const auto returned=Clock::now();
+                resolve(r,ram);
+                totals.resolveMs+=Millis(Clock::now()-returned).count();
+                totals.dispatchMs+=Millis(returned-start).count();
+                totals.upload+=packet.size()*sizeof(U32);
+                totals.readback+=output.size()*sizeof(U32);
+            }else replay(r,ram);
         }
-        blocks.clear();rows.clear();draws.clear();packet.resize(1);fragments=snapshot=0;
+        blocks.clear();rows.clear();draws.clear();packet.resize(1);fragments=snapshot=resultWords=0;
         color={};z={};surface=nullptr;
     }
     // Submit only draws. State setters remain synchronous. Before any
@@ -291,8 +354,8 @@ public:
         // One draw must fit the minimum ES dispatch limit. Leave room for
         // the second, directly projected pass of oversized progressive modes.
         const auto worst=((w+31)/32)*h+(r.projecting()?2400u:0u);
-        if(worst>65535){flush(r,ram);return false;}
-        if(blocks.size()/2+worst>65535||packet.size()>(4u<<20)||draws.size()>=4096)flush(r,ram);
+        if(w>1024||worst>65535){flush(r,ram);return false;}
+        if(blocks.size()+worst>65535||packet.size()>(4u<<20)||draws.size()>=4096)flush(r,ram);
         if(!enabled)return false;
         if(!pending()){
             const unsigned size=r.color.width*unsigned(std::max(0,r.scissor.bottom));

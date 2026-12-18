@@ -36,7 +36,11 @@ The CPU still runs the guest CPU, RSP and the ordered RDP resolver.
 On 3.0.15 the tester reached Super Mario 64 gameplay, with LCD readings of
 3–4 FPS. The tester also reached Mario Kart 64 gameplay with full audio.
 The 6 FPS photograph is of the title screen. Mario Kart 64 was outside the
-five scripted titles. No racing speed or 3.0.16 device result is implied.
+five scripted titles. No racing speed was measured.
+
+On 3.0.16 the RG DS displayed **4.0 FPS GPU** during the Super Mario 64
+letter scene. Hardware dispatch succeeded in that interval. The LCD
+measurement alone cannot locate the bottleneck.
 
 On an x86-64 host a 6.2 billion step Super Mario 64 replay took 117.51 s
 before and 103.52 s after the RSP and raster changes (one software run
@@ -53,3 +57,29 @@ memory and CPU fingerprints for 4,247 frames of Super Mario 64, GoldenEye
 007, Shadows of the Empire, Rogue Squadron and Conker's Bad Fur Day using
 the [scripted runs](M315_OPENGL.md). The host runs do not predict RG DS
 speed. Check the HUD and menu on the device to identify the active path.
+
+## Development measurements after 3.0.16
+
+The development renderer packs a span length and output offset into one
+word and a workgroup index and row address into another. Draws without
+depth tests or writes use one result word per pixel. The CPU uses the
+same integer sample positions for partial coverage. Draws using Z still
+return a full second word. The mixed-format test also checks 1024-wide
+spans, coverage, reserved colors and projected edges.
+
+For the scripted letter sequence from 1.5 to 2.1 billion guest steps,
+191 frames required 382 dispatches. Payloads exclude driver overhead.
+
+| Buffer data | 3.0.16 | Development |
+| --- | ---: | ---: |
+| Upload bytes | 221,573,080 | 194,273,568 |
+| Readback bytes | 307,776,640 | 210,608,064 |
+| Total bytes | 529,349,720 | 404,881,632 |
+
+Total payload fell 23.5%. A single llvmpipe host run took 11.49 seconds
+versus 11.12 seconds for the baseline. Device FPS impact is unknown.
+The new pause screen reports milliseconds per presented frame over the
+last sampled interval. GL includes upload, driver wait, readback and
+context switching. Resolve covers CPU processing after the data returns.
+Other costs include guest instructions, RSP, packet preparation, audio,
+presentation and pacing. Neither value measures GPU utilization.

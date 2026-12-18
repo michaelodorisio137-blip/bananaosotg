@@ -230,7 +230,7 @@ struct PauseMenu {
         if(pressed&(pad::A|pad::Start))return exitSelected?Quit:Resume;
         return Wait;
     }
-    Bytes draw(const std::string& fps,const std::string& driver,const std::string& status)const{
+    Bytes draw(const std::string& fps,const std::string& driver,const std::string& status,const std::string& timing="")const{
         Bytes b(640*480*3);
         fillRect(b,0,0,640,480,12,24,38);
         text(b,32,32,"MICHAEL64",3);text(b,494,38,"PAUSED",2,98,222,207);
@@ -238,6 +238,7 @@ struct PauseMenu {
         text(b,32,104,fps,2);
         text(b,32,137,driver.substr(0,36),2,171,200,214);
         text(b,32,165,status.substr(0,36),2,171,200,214);
+        text(b,32,192,timing.substr(0,36),2,98,222,207);
         for(int i=0;i<2;++i){
             const int y=217+i*70;
             if(i==int(exitSelected))fillRect(b,24,y,592,58,26,100,134);
@@ -249,11 +250,11 @@ struct PauseMenu {
     }
 };
 static bool pauseGame(Display& d,Audio& audio,LinuxPads& pads,const std::string& fps,
-                      const std::string& driver,const std::string& status){
+                      const std::string& driver,const std::string& status,const std::string& timing){
     audio.pause(true);
     for(unsigned i=0;i<4;++i)pads.set_rumble(i,false);
     PauseMenu menu(pads.snapshot()[0].buttons);
-    auto draw=[&]{d.show(menu.draw(fps,driver,status));};
+    auto draw=[&]{d.show(menu.draw(fps,driver,status,timing));};
     draw();
     while(!interrupted&&!d.quit()){
         pads.poll();
@@ -272,6 +273,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp gpu;
     if(gpu.start(std::getenv("MICHAEL64_RENDERER")?nullptr:"hardware"))m.compute=&gpu;
+    auto prevMetrics=gpu.metrics();
 #endif
     const auto message=fixture?"Isolated NDD handoff test":"Authentic 64DD IPL test";
     d.show(card(message,"Waiting for first complete frame","No gameplay or speed guarantee"));
@@ -289,7 +291,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
         [[maybe_unused]] uint64_t prevBatches=0;
         uint64_t prevRsp=0;
         auto nextInput=start;
-        std::string fps="LCD 0.0 FPS";Bytes overlay(640*20*3);
+        std::string fps="LCD 0.0 FPS",timing;Bytes overlay(640*20*3);
         const auto updateHud=[&]{
             fillRect(overlay,0,0,176,20,12,24,38);text(overlay,4,3,fps,1);
         };
@@ -312,7 +314,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 status=gpu.active()?"OpenGL ES batches "+std::to_string(gpu.batches()):"CPU: "+gpu.reason();
 #endif
                 std::cerr<<"Pause menu opened at step "<<m.guestSteps<<" "<<driver<<" "<<status<<'\n';
-                if(!pauseGame(d,audio,pads,fps,driver,status)){
+                if(!pauseGame(d,audio,pads,fps,driver,status,timing)){
                     std::cerr<<"Quit to library at step "<<m.guestSteps<<'\n';break;
                 }
                 std::cerr<<"Resumed at step "<<m.guestSteps<<'\n';
@@ -348,6 +350,16 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
 #ifdef FRESH64_COMPUTE
                 batches=gpu.batches();
                 backend=gpu.label(prevBatches);
+                const auto metrics=gpu.metrics();
+                timing.clear();
+                if(gpu.active()&&batches>prevBatches&&shown>prevShown){
+                    std::ostringstream times;
+                    times<<std::fixed<<std::setprecision(1)
+                         <<"GL "<<(metrics.dispatchMs-prevMetrics.dispatchMs)/(shown-prevShown)
+                         <<"  Resolve "<<(metrics.resolveMs-prevMetrics.resolveMs)/(shown-prevShown)<<" ms/frame";
+                    timing=times.str();
+                }
+                prevMetrics=metrics;
 #endif
                 // Count successful RDP dispatches, not SDL texture uploads.
                 std::ostringstream label;
@@ -357,7 +369,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 std::cerr<<fps<<" VI "<<(m.viFields-prevFields)/secs<<" fields/s CPU "<<(m.guestSteps-prevSteps)/secs
                     <<" steps/s RSP "<<(uint32_t(m.rsp.instructions-prevRsp)/secs)
                     <<" inst/s GL batches "<<(batches-prevBatches)<<" stage "<<fresh64::dd::stageName(m.bootStage)<<" held "<<m.heldClearFrames
-                    <<" black "<<m.heldBlackFrames<<" GS "<<m.gsPresses<<'\n';
+                    <<" black "<<m.heldBlackFrames<<" GS "<<m.gsPresses<<" "<<timing<<'\n';
                 if(!shown)d.show(card(message,"Waiting for first complete frame",fps));
                 prevBatches=batches;prevRsp=m.rsp.instructions;
                 last=now;prevFields=m.viFields;prevShown=shown;prevSteps=m.guestSteps;
