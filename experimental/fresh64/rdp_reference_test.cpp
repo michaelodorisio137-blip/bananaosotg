@@ -24,6 +24,14 @@ int main(){
     send(p,ram,packet(0x35,(2u<<19)|(1<<9),(1<<14)|(1<<4)));
     send(p,ram,packet(0x34,0,(4u<<12)|4));
     send(p,ram,packet(0x32,0,(4u<<12)|4));
+    p.filter=Pipeline::Filter::ThreePoint;
+    assert((p.sample(0,0.25,0.25)==Color{127,63,63,255}));
+    assert((p.sample(0,0.75,0.75)==Color{127,191,191,255}));
+    p.filter=Pipeline::Filter::Bilinear;
+    assert((p.sample(0,0.25,0.25)==Color{159,63,63,255}));
+    p.filter=Pipeline::Filter::Point;
+    assert((p.sample(0,0.75,0.75)==Color{255,0,0,255}));
+    p.filter=Pipeline::Filter::Guest;
     send(p,ram,packet(0x3f,(2u<<19)|319,color));
     send(p,ram,packet(0x2d,(32*4<<12)|8*4,(288*4<<12)|232*4));
     p.expanded.begin(color,320,240);

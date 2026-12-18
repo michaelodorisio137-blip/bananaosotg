@@ -15,7 +15,7 @@ jobs:
         working-directory: experimental/fresh64
         run: |
           set -euo pipefail
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror fresh64.cpp -o fresh64
+          c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror fresh64.cpp -o fresh64
           ./fresh64 smoke.ppm
           python3 - <<'PY'
           from pathlib import Path
@@ -28,12 +28,12 @@ jobs:
           assert frame == expected, "Frame differs from independently generated golden image"
           print(f"Verified full frame SHA-256: {sha256(frame).hexdigest()}")
           PY
-          c++ -std=c++17 -g -O1 -fsanitize=undefined -fno-sanitize-recover=all fresh64.cpp -o fresh64-ubsan
+          c++ -std=c++17 -frounding-math -g -O1 -fsanitize=undefined -fno-sanitize-recover=all fresh64.cpp -o fresh64-ubsan
           ./fresh64-ubsan
       - name: Install Mesa EGL and OpenGL ES
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
+          sudo apt-get install -y libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri libsdl2-2.0-0 g++-aarch64-linux-gnu qemu-user
       - name: Verify actual GLES 3 RDP fill commands against the golden frame
         working-directory: experimental/fresh64
         env:
@@ -42,7 +42,7 @@ jobs:
           MESA_SHADER_CACHE_DISABLE: "true"
         run: |
           set -euo pipefail
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_GLES fresh64.cpp -lEGL -lGLESv2 -o fresh64-gles
+          c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror -DFRESH64_GLES fresh64.cpp -lEGL -lGLESv2 -o fresh64-gles
           ./fresh64-gles --gles gles.ppm
           cmp smoke.ppm gles.ppm
       - name: Verify controller accessories, per-game saves, RTC and Linux input
@@ -50,41 +50,61 @@ jobs:
         run: |
           set -euo pipefail
           for test in joybus_accessory_test joybus_devices_test test_transfer_pak test_linux_pad; do
-            c++ -std=c++17 -O2 -Wall -Wextra -Werror "$test.cpp" -o "$test"
+            c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror "$test.cpp" -o "$test"
             "./$test"
           done
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_RTC_TEST_MAIN cartridge_rtc_test.cpp -o cartridge_rtc_test
+          c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror -DFRESH64_RTC_TEST_MAIN cartridge_rtc_test.cpp -o cartridge_rtc_test
           ./cartridge_rtc_test
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror test_linux_pad_evdev.cpp -Wl,--wrap=open,--wrap=close,--wrap=read,--wrap=write,--wrap=ioctl -o test_linux_pad_evdev
+          c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror test_linux_pad_evdev.cpp -Wl,--wrap=open,--wrap=close,--wrap=read,--wrap=write,--wrap=ioctl -o test_linux_pad_evdev
           ./test_linux_pad_evdev
       - name: Verify cartridge, native video, native audio, and SP device models
         working-directory: experimental/fresh64
         run: |
           set -euo pipefail
           for test in cartridge_sram_test flash_ram_test vi_geometry_test test_native_ai vadpcm_test rsp_sp_test rsp_core_test; do
-            c++ -std=c++17 -O2 -Wall -Wextra -Werror "$test.cpp" -o "$test"
+            c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror "$test.cpp" -o "$test"
             "./$test"
           done
       - name: Check RSP execution under undefined-behavior sanitizer
         working-directory: experimental/fresh64
         run: |
           set -euo pipefail
-          c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all rsp_core_test.cpp -o rsp-core-ubsan
+          c++ -std=c++17 -frounding-math -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all rsp_core_test.cpp -o rsp-core-ubsan
           ./rsp-core-ubsan
       - name: Verify virtual disk media, sector DMA and presentation continuity
         working-directory: experimental/fresh64
         run: |
           set -euo pipefail
           python3 make_launcher_ndd.py launcher.ndd
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror dd_asic_test.cpp -o dd_asic_test
+          c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror dd_asic_test.cpp -o dd_asic_test
           ./dd_asic_test launcher.ndd
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror presentation_latch_test.cpp -o presentation_latch_test
+          c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror presentation_latch_test.cpp -o presentation_latch_test
           ./presentation_latch_test
       - name: Verify native RDP packets, expanded 2D/3D and interlaced fields
         working-directory: experimental/fresh64
         run: |
           set -euo pipefail
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror rdp_reference_test.cpp -o rdp_reference_test
+          c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror rdp_reference_test.cpp -o rdp_reference_test
           ./rdp_reference_test
-          c++ -std=c++17 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all rdp_reference_test.cpp -o rdp-reference-ubsan
+          c++ -std=c++17 -frounding-math -O1 -g -fsanitize=undefined -fno-sanitize-recover=all rdp_reference_test.cpp -o rdp-reference-ubsan
           ./rdp-reference-ubsan
+
+      - name: Check RG DS audio, filter and ARM64 runtime fixtures
+        working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror audio_resampler_test.cpp -o audio-resampler-test
+          ./audio-resampler-test
+          c++ -std=c++17 -O2 -frounding-math -Wall -Wextra -Werror -DFRESH64_RGDS fresh64.cpp -ldl -o host-rgds
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./host-rgds --rgds-smoke
+          aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -frounding-math -DFRESH64_RGDS fresh64.cpp -ldl -o arm64-rgds
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm64-rgds arm64.ppm
+          cmp smoke.ppm arm64.ppm
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_REFERENCE_SP rsp_core_test.cpp -o rsp-core-reference
+          ./rsp-core-reference
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_REFERENCE_RDP rdp_reference_test.cpp -o rdp-reference
+          ./rdp-reference
+          c++ -std=c++17 -O2 bench_rdp.cpp -o bench-rdp
+          c++ -std=c++17 -O2 -DFRESH64_REFERENCE_RDP bench_rdp.cpp -o bench-rdp-reference
+          ./bench-rdp
+          ./bench-rdp-reference

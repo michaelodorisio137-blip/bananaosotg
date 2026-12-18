@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <cmath>
+#include <cfenv>
 #include <cstring>
 #include <limits>
 #include <fstream>
@@ -10,6 +11,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <sstream>
 #include <vector>
 #include "joybus.hpp"
 #include "cartridge_pi.hpp"
@@ -24,6 +26,7 @@
 #include "presentation_latch.hpp"
 #include "rdp_reference.hpp"
 #include "cic_x105.hpp"
+#include "gs_button.hpp"
 #ifdef __linux__
 #include "joybus_linux.hpp"
 #endif
@@ -62,6 +65,7 @@ struct Machine{
     static constexpr u32 handoffAddress=0x05ff0000u,handoffMagic=0x4d363442u;
     Joybus joybus;
     GameStorage storage;
+    fresh64::GsButton gsCodes;
     CartridgePi pi;
     fresh64::Sp sp;
     fresh64::RspCore rsp;
@@ -84,6 +88,17 @@ struct Machine{
         if(!linuxInput)return;
         const auto count=fresh64::linux_input::pollJoybus(joybus,*linuxInput);
         gsPresses+=count;
+        for(unsigned i=0,n=linuxInput->takeFilterPresses(0);i<n;++i){
+            using Filter=fresh64::rdp::Pipeline::Filter;
+            switch(renderer.filter){
+                case Filter::Guest:case Filter::ThreePoint:renderer.filter=Filter::Point;break;
+                case Filter::Point:renderer.filter=Filter::Bilinear;break;
+                case Filter::Bilinear:renderer.filter=Filter::ThreePoint;break;
+            }
+        }
+        if(bootStage==fresh64::dd::Stage::CartridgeApplication)
+            for(unsigned i=0;i<count;++i)
+                gsCodes.press([this](u32 a,u32 v,unsigned width){write(0x80000000u|a,v,width);});
         for(unsigned i=0;i<count && gsButtonSink;++i)gsButtonSink(gsButtonContext);
     }
 #endif
@@ -100,9 +115,10 @@ struct Machine{
     // R4300 control registers and TLB state. Cache operations do not change
     // memory in this coherent interpreter (no emulated cache is present).
     std::array<u32,32> cp0{};
-    struct TlbEntry {u32 mask=0,hi=0,lo0=0,lo1=0;};
+    struct TlbEntry {u32 mask=0,hi=0,lo0=0,lo1=0; bool written=false;};
     std::array<TlbEntry,32> tlb{};
     u64 hi=0,lo=0;
+    bool llBit=false; u32 llAddress=0; std::array<Byte,16> llBytes{};
     std::array<u64,32> fpr{};
     u32 fcsr=0;
     bool timerPending=false;
@@ -114,7 +130,7 @@ struct Machine{
     static u32 sar32(u32 v,unsigned shift){return u32(sar(s32(v),shift));}
     static bool negative(u64 v){return (v>>63)!=0;}
     bool tlbMatch(const TlbEntry& t,u32 v) const {
-        return ((v^t.hi)&~(t.mask|0x1fffu))==0 && ((t.lo0&t.lo1&1u)||((t.hi^cp0[10])&0xffu)==0);
+        return t.written&&((v^t.hi)&~(t.mask|0x1fffu))==0 && ((t.lo0&t.lo1&1u)||((t.hi^cp0[10])&0xffu)==0);
     }
     std::array<u32,14> vi{};
     bool viInterrupt=false;
@@ -293,7 +309,7 @@ struct Machine{
         if(src.size()<4096)throw std::runtime_error("Missing IPL3");
         const uint8_t seed=disk?0xde:fresh64::dd::cartSeed(fresh64::dd::crc32(src.data()+64,4032));
         std::fill(ram.begin(),ram.end(),0);r={};fpr={};cp0={};tlb={};hi=lo=0;
-        status=0x34000000u;cause=epc=errorEpc=fcsr=0;delaySlot=false;timerPending=false;
+        status=0x34000000u;cause=epc=errorEpc=fcsr=0;delaySlot=false;timerPending=false;llBit=false;llAddress=0;
         countOffset=0u-u32(guestSteps/2);cp0[16]=3;
         siAddress=siLatchedAddress=miMask=miMode=siRemaining=0;siInterrupt=siDmaError=siToPif=false;
         pi=CartridgePi{};sp=fresh64::Sp{};rsp=fresh64::RspCore{};
@@ -308,7 +324,7 @@ struct Machine{
         // tracing the supplied authentic IPL3's reads and writes.
         if(cicX105)put(ram,0x3f0,ramSize,4);
         vi={};viInterrupt=false;viField=0;viNextStep=~u64(0);viRemainder=0;
-        dpcStart=dpcEnd=dpcFlags=colorBase=fill=dpcStartRegister=rdpPacketAddress=0;dpcStartValid=dpcEndValid=false;rdpPacketCount=rdpPacketSize=0;dpInterrupt=false;colorWidth=cycleMode=0;rdpState={};scissor={};renderer=fresh64::rdp::Pipeline{};expandedCache={};expandedCacheSlot=0;
+        dpcStart=dpcEnd=dpcFlags=colorBase=fill=dpcStartRegister=rdpPacketAddress=0;dpcStartValid=dpcEndValid=false;rdpPacketCount=rdpPacketSize=0;dpInterrupt=false;colorWidth=cycleMode=0;rdpState={};scissor={};{const auto filter=renderer.filter;renderer=fresh64::rdp::Pipeline{};renderer.filter=filter;}expandedCache={};expandedCacheSlot=0;
         setConsoleRegion(audioRegion);
         std::copy_n(src.begin(),4096,sp.dmem.begin());
         r[11]=s32(0xa4000040u);r[19]=disk?1u:0u;
@@ -360,7 +376,7 @@ struct Machine{
     void completeHandoff(){
         if(cartVisible||bootStage!=fresh64::dd::Stage::Launcher)throw std::runtime_error("Invalid boot handoff state");
         handoffRequested=false;cartVisible=true;
-        storage.setTitle(cart);configureCartridge(cartridgeProfile(cart));
+        gsCodes.clear();storage.setTitle(cart);configureCartridge(cartridgeProfile(cart));
         // Same physical DD device, disk and RTC survive this virtual reset.
         enterIpl3(false);
     }
@@ -584,6 +600,13 @@ struct Machine{
     void attachStorage(const std::filesystem::path& folder){
         storage.bind(folder);
         joybus.loadStorage(storage);
+        gsCodes.clear();
+        const auto gsPath=storage.file("gs-button.txt");
+        if(std::filesystem::exists(gsPath)){
+            try{std::ifstream codes(gsPath);if(!codes)throw std::runtime_error("Cannot open GS codes");
+                gsCodes.load(codes,ramSize);
+            }catch(const std::exception& e){std::cerr<<"GS codes disabled: "<<e.what()<<'\n';}
+        }
         if(!sram.image().empty()){
             Bytes image(sram.image().size());
             if(storage.read("cartridge.sra",image.data(),image.size()))sram.loadImage(image);
@@ -628,8 +651,9 @@ struct Machine{
         return cause|((pendingMi()&miMask)?rcpIp:0)|(ddDrive.irq()?0x800u:0)|(timerPending?0x8000u:0);
     }
     void interruptEntry(){
+        llBit=false;
         epc=delaySlot?pc-4:pc;
-        cause=(cause&~0x8000007cu)|(delaySlot?0x80000000u:0u);
+        cause=(cause&~0xb000007cu)|(delaySlot?0x80000000u:0u);
         status|=exl;
         pc=(status&bev)?0xbfc00380u:0x80000180u;
         next=pc+4;
@@ -637,6 +661,7 @@ struct Machine{
     }
     void cop0(u32 ins,unsigned op,unsigned b,unsigned d){
         if(ins==0x42000018u){
+            llBit=false;
             if(status&erl){pc=errorEpc;status&=~erl;}
             else {pc=epc;status&=~exl;}
             next=pc+4;
@@ -649,13 +674,13 @@ struct Machine{
             case 0x42000001u: {const auto& t=tlb[idx];cp0[5]=t.mask;cp0[10]=t.hi;cp0[2]=t.lo0;cp0[3]=t.lo1;return;}
             case 0x42000002u:case 0x42000006u:{
                 const unsigned i=ins==0x42000002u?idx:unsigned(31-(guestSteps% (32-(cp0[6]&31u))));
-                tlb[i]={cp0[5]&0x01ffe000u,cp0[10],cp0[2],cp0[3]};return;}
+                tlb[i]={cp0[5]&0x01ffe000u,cp0[10],cp0[2],cp0[3],true};return;}
             case 0x42000008u:{cp0[0]=0x80000000u;for(unsigned i=0;i<tlb.size();++i)if(tlbMatch(tlb[i],cp0[10])){cp0[0]=i;break;}return;}
-            default:throw std::runtime_error("Unsupported COP0 operation");
+            default:throw GuestException(10);
             }
         }
         if((ins&0x7ffu) || (op!=0 && op!=4))
-            throw std::runtime_error("Unsupported COP0 opcode");
+            throw GuestException(10);
         if(d==13){
             if(op==0)r[b]=s32(readCause());
             else cause=(cause&~0x300u)|(u32(r[b])&0x300u);
@@ -673,7 +698,7 @@ struct Machine{
             if(op==0)r[b]=s32(cp0[d]);
             else {cp0[d]=u32(r[b]);if(d==11)timerPending=false;}
             return;
-        default:throw std::runtime_error("Unsupported COP0 register");
+        default:throw GuestException(10);
         }
     }
     // FR=0 pairs the low halves of the even/odd FGRs (VR4300 manual,
@@ -690,17 +715,52 @@ struct Machine{
     }
     void setFp32(unsigned i,u32 value){fpr[i]=(fpr[i]&0xffffffff00000000ull)|value;}
     template<class T,class U>static T bitCopy(U value){static_assert(sizeof(T)==sizeof(U));T out;std::memcpy(&out,&value,sizeof out);return out;}
-    template<class T>static bool normalFp(T v){return std::isfinite(v) && std::fpclassify(v)!=FP_SUBNORMAL;}
+    // VR4300 FCSR exception bits: 5 IEEE conditions in bits 12..16
+    // (causes), 7..11 (enables), 2..6 (sticky flags). Unsupported
+    // subnormal and legacy NaN processing raises the guest unimplemented
+    // operation exception rather than terminating the host.
+    void fpCause(unsigned flags,bool unimplemented=false){
+        fcsr=(fcsr&~0x3f000u)|(flags<<12)|(unimplemented?1u<<17:0u);
+        if(unimplemented||(flags&((fcsr>>7)&31)))throw GuestException(15);
+        fcsr|=flags<<2;
+    }
+    static unsigned hostFpFlags(int flags){
+        return ((flags&FE_INEXACT)?1u:0u)|((flags&FE_UNDERFLOW)?2u:0u)|
+            ((flags&FE_OVERFLOW)?4u:0u)|((flags&FE_DIVBYZERO)?8u:0u)|((flags&FE_INVALID)?16u:0u);
+    }
+    struct FpScope{
+        fenv_t saved{};
+        explicit FpScope(unsigned rm){
+            std::feholdexcept(&saved);
+            constexpr int modes[]={FE_TONEAREST,FE_TOWARDZERO,FE_UPWARD,FE_DOWNWARD};
+            std::fesetround(modes[rm&3]);
+        }
+        ~FpScope(){std::fesetenv(&saved);}
+    };
     template<class T> T checkedFp(T x){
-        if(!normalFp(x))throw std::runtime_error("FPU exceptional value handling not implemented");
+        if(std::fpclassify(x)==FP_SUBNORMAL||std::isnan(x))fpCause(0,true);
         return x;
     }
     template<class T> T fpArithmetic(T x,T y,unsigned fn){
         checkedFp(x);if(fn<4)checkedFp(y);
-        if(fcsr&3u)throw std::runtime_error("FPU non-nearest rounding not implemented");
-        switch(fn){case 0:return checkedFp(T(x+y));case 1:return checkedFp(T(x-y));
-        case 2:return checkedFp(T(x*y));case 3:return checkedFp(T(x/y));case 4:return checkedFp(T(std::sqrt(x)));
-        default:throw std::runtime_error("Unsupported FPU arithmetic");}
+        FpScope scope(fcsr);volatile T left=x,right=y;volatile T result=0;
+        switch(fn){case 0:result=left+right;break;case 1:result=left-right;break;case 2:result=left*right;break;
+        case 3:result=left/right;break;case 4:result=std::sqrt(left);break;default:throw GuestException(10);}
+        const auto flags=hostFpFlags(std::fetestexcept(FE_ALL_EXCEPT));
+        if(std::fpclassify(T(result))==FP_SUBNORMAL||(flags&2))fpCause(flags,true);
+        fpCause(flags);
+        // MIPS legacy quiet NaN encoding, rather than the host's IEEE-2008 encoding.
+        if(std::isnan(T(result))){
+            if constexpr(sizeof(T)==4)return bitCopy<T>(u32(0x7fbfffffu));
+            else return bitCopy<T>(u64(0x7ff7ffffffffffffull));
+        }
+        return result;
+    }
+    template<class T> T fpConvert(long double x){
+        FpScope scope(fcsr);volatile long double source=x; volatile T result=static_cast<T>(source);
+        const auto flags=hostFpFlags(std::fetestexcept(FE_ALL_EXCEPT));
+        if(std::fpclassify(T(result))==FP_SUBNORMAL||(flags&2))fpCause(flags,true);
+        fpCause(flags);return result;
     }
     void cop1(u32 ins,unsigned op,unsigned b,unsigned d,u32 here){
         if((ins&0x7ffu)==0){
@@ -728,7 +788,7 @@ struct Machine{
             }
             if(fn<=4){
                 if(op==16)setFp32(fd,bitCopy<u32>(fpArithmetic(bitCopy<float>(u32(fpr[d])),bitCopy<float>(u32(fpr[b])),fn)));
-                else setFp64(fd,bitCopy<u64>(fpArithmetic(bitCopy<double>(fp64(d)),bitCopy<double>(fp64(b)),fn)));
+                else setFp64(fd,bitCopy<u64>(fpArithmetic(bitCopy<double>(fp64(d)),fn<4?bitCopy<double>(fp64(b)):0.0,fn)));
                 return;
             }
             if(fn>=0x30){
@@ -743,27 +803,27 @@ struct Machine{
                 op==17?static_cast<long double>(checkedFp(bitCopy<double>(fp64(d)))):
                 op==20?static_cast<long double>(signed32(u32(fpr[d]))):static_cast<long double>(signed64(fp64(d)));
             if(fn==0x20){
-                if(fcsr&3u)throw std::runtime_error("FPU directed float conversion not implemented");
-                setFp32(fd,bitCopy<u32>(checkedFp(float(x))));return;}
+                setFp32(fd,bitCopy<u32>(fpConvert<float>(x)));return;}
             if(fn==0x21){
-                if(fcsr&3u)throw std::runtime_error("FPU directed double conversion not implemented");
-                setFp64(fd,bitCopy<u64>(checkedFp(double(x))));return;}
+                setFp64(fd,bitCopy<u64>(fpConvert<double>(x)));return;}
             const unsigned rounding=(fn>=8&&fn<=15)?fn&3u:fcsr&3u;
+            FpScope scope(0);
             const long double result=rounding==1?std::trunc(x):rounding==2?std::ceil(x):rounding==3?std::floor(x):std::nearbyint(x);
             if(fn==0x24||(fn>=12&&fn<=15)){
-                if(result < -0x1p31L || result>=0x1p31L)throw std::runtime_error("FPU invalid word conversion");
-                setFp32(fd,u32(int64_t(result)));
+                if(!std::isfinite(result)||result < -0x1p31L || result>=0x1p31L){fpCause(16);setFp32(fd,0x7fffffffu);}
+                else {fpCause(result!=x?1:0);setFp32(fd,u32(int64_t(result)));}
             }else{
-                if(result < -0x1p63L || result>=0x1p63L)throw std::runtime_error("FPU invalid long conversion");
-                setFp64(fd,u64(int64_t(result)));
+                if(!std::isfinite(result)||result < -0x1p63L || result>=0x1p63L){fpCause(16);setFp64(fd,0x7fffffffffffffffull);}
+                else {fpCause(result!=x?1:0);setFp64(fd,u64(int64_t(result)));}
             }
             return;
         }
-        throw std::runtime_error("Unsupported COP1 operation");
+        throw GuestException(10);
     }
     void write(u32 a,u32 v,unsigned n){
         if(a&(n-1))throw GuestException(5,0,a,true);
         a=phys(a,true);
+        if(llBit&&(a&~15u)==llAddress)llBit=false;
         if(n==4&&a==handoffAddress&&ddDrive.attached){
             if(v!=handoffMagic||bootStage!=fresh64::dd::Stage::Launcher||cartVisible||!launcherBytesMatch())
                 throw std::runtime_error("Rejected Michael64 handoff request");
@@ -827,18 +887,20 @@ struct Machine{
         throw std::runtime_error("Unmapped CPU write physical="+std::to_string(a));
     }
     void tlbException(const TlbFault& f,u32 here,bool inDelay){
+        llBit=false;
         cp0[8]=f.address;
         cp0[4]=(cp0[4]&0xff800000u)|((f.address>>9)&0x007ffff0u);
         cp0[10]=(cp0[10]&0xffu)|(f.address&0xffffe000u);
         const bool nested=status&exl;
         if(!nested){epc=inDelay?here-4:here;cause=(cause&~0x80000000u)|(inDelay?0x80000000u:0u);}
-        cause=(cause&~0x7cu)|((f.modified?1u:f.write?3u:2u)<<2);
+        cause=(cause&~0x3000007cu)|((f.modified?1u:f.write?3u:2u)<<2);
         status|=exl;
         const u32 vector=(status&bev)?0xbfc00200u:0x80000000u;
         pc=vector+((f.miss&&!nested)?0u:0x180u);next=pc+4;delaySlot=false;
         r[0]=0;
     }
     void cpuException(const GuestException& ex,u32 here,bool inDelay){
+        llBit=false;
         if(ex.hasAddress)cp0[8]=ex.address;
         if(!(status&exl)){
             epc=inDelay?here-4:here;
@@ -850,6 +912,27 @@ struct Machine{
     void step(){
         const u32 here=pc;const bool inDelay=delaySlot;
         try{trackBoot();stepImpl();if(handoffRequested)completeHandoff();trackBoot();}catch(const TlbFault& f){tlbException(f,here,inDelay);}catch(const GuestException& e){cpuException(e,here,inDelay);}
+    }
+    void reserve(u32 addr){
+        const u32 p=phys(addr);
+        llAddress=p&~15u;
+        llBit=llAddress<=ramSize-16;
+        cp0[17]=p>>4;
+        if(llBit)std::copy_n(ram.begin()+llAddress,16,llBytes.begin());
+    }
+    bool conditionalStore(u32 addr,unsigned width,u64 value){
+        if(addr&(width-1))throw GuestException(5,0,addr,true);
+        const u32 p=phys(addr,true);
+        const bool ok=llBit&&(p&~15u)==llAddress&&p<=ramSize-width&&
+            std::equal(llBytes.begin(),llBytes.end(),ram.begin()+llAddress);
+        llBit=false;
+        if(ok){if(width==8){write(addr,u32(value>>32),4);write(addr+4,u32(value),4);}else write(addr,u32(value),4);}
+        return ok;
+    }
+    static bool trapCondition(unsigned fn,u64 a,u64 b){
+        switch(fn){case 0x30:return signed64(a)>=signed64(b);case 0x31:return a>=b;
+        case 0x32:return signed64(a)<signed64(b);case 0x33:return a<b;
+        case 0x34:return a==b;case 0x36:return a!=b;default:return false;}
     }
     void stepImpl(){
         clockSi();
@@ -936,19 +1019,31 @@ struct Machine{
             case 0x27:r[d]=~(r[a]|r[b]);break;
             case 0x2a:r[d]=signed64(r[a])<signed64(r[b]);break;
             case 0x2b:r[d]=r[a]<r[b];break;
+            case 0x2c:case 0x2e:{
+                const __int128_t x=signed64(r[a]),y=signed64(r[b]);
+                const auto result=(ins&63)==0x2c?x+y:x-y;
+                if(result<INT64_MIN||result>INT64_MAX)throw GuestException(12);
+                r[d]=u64(result);break;}
             case 0x2d:r[d]=r[a]+r[b];break;
             case 0x2f:r[d]=r[a]-r[b];break;
+            case 0x30:case 0x31:case 0x32:case 0x33:case 0x34:case 0x36:
+                if(trapCondition(ins&63,r[a],r[b]))throw GuestException(13);
+                break;
             case 0x38:r[d]=r[b]<<shift;break;
             case 0x3a:r[d]=r[b]>>shift;break;
             case 0x3b:r[d]=sar(r[b],shift);break;
             case 0x3c:r[d]=r[b]<<(shift+32);break;
             case 0x3e:r[d]=r[b]>>(shift+32);break;
             case 0x3f:r[d]=sar(r[b],shift+32);break;
-            default:throw std::runtime_error("Unsupported SPECIAL opcode");
+            default:throw GuestException(10);
             }break;
         case 1:{
+            if(b==8||b==9||b==10||b==11||b==12||b==14){
+                if(trapCondition(b+0x28,r[a],u64(int64_t(s16(imm)))))throw GuestException(13);
+                break;
+            }
             if(b!=0 && b!=1 && b!=2 && b!=3 && b!=16 && b!=17 && b!=18 && b!=19)
-                throw std::runtime_error("Unsupported REGIMM opcode");
+                throw GuestException(10);
             const bool taken=negative(r[a])==((b&1)==0);
             if(b&16)r[31]=s32(here+8);
             if(taken)next=here+4+u32(s16(imm)*4);
@@ -977,7 +1072,18 @@ struct Machine{
         case 9:r[b]=s32(addr);break;
         case 0xa:r[b]=signed64(r[a])<s16(imm);break;
         case 0xb:r[b]=r[a]<u64(int64_t(s16(imm)));break;
+        case 0x18:{
+            const auto sum=__int128_t(signed64(r[a]))+s16(imm);
+            if(sum<INT64_MIN||sum>INT64_MAX)throw GuestException(12);
+            r[b]=u64(sum);break;}
         case 0x19:r[b]=r[a]+u64(int64_t(s16(imm)));break;
+        case 0x1a:case 0x1b:{
+            const u32 aligned=addr&~7u;
+            const u64 value=(u64(read(aligned,4))<<32)|read(aligned+4,4);
+            const unsigned sh=(op==0x1a?addr&7u:7-(addr&7u))*8;
+            if(op==0x1a)r[b]=(value<<sh)|(r[b]&((u64(1)<<sh)-1));
+            else r[b]=(value>>sh)|(sh?r[b]&(~u64(0)<<(64-sh)):0);
+            break;}
         case 0xc:r[b]=r[a]&imm;break;
         case 0xd:r[b]=r[a]|imm;break;
         case 0xe:r[b]=r[a]^imm;break;
@@ -991,7 +1097,15 @@ struct Machine{
         case 0x24:r[b]=read(addr,1);break;
         case 0x26:{const unsigned sh=(3-(addr&3))*8;const u32 v=read(addr&~3u,4);r[b]=s32((v>>sh)|(sh?(u32(r[b])&(~u32(0)<<(32-sh))):0));break;}
         case 0x27:r[b]=read(addr,4);break;
+        case 0x2c:{const unsigned n=addr&7;for(unsigned i=n;i<8;++i)write((addr&~7u)+i,u32(r[b]>>(56-(i-n)*8)),1);break;}
+        case 0x2d:{const unsigned n=addr&7;for(unsigned i=0;i<=n;++i)write((addr&~7u)+i,u32(r[b]>>((n-i)*8)),1);break;}
         case 0x2f:break; // CACHE on coherent, uncached backing memory.
+        case 0x30:r[b]=s32(read(addr,4));reserve(addr);break;
+        case 0x34:{
+            if(addr&7)throw GuestException(4,0,addr,true);
+            r[b]=(u64(read(addr,4))<<32)|read(addr+4,4);reserve(addr);break;}
+        case 0x38:r[b]=conditionalStore(addr,4,r[b]);break;
+        case 0x3c:r[b]=conditionalStore(addr,8,r[b]);break;
         case 0x31:setFp32(b,read(addr,4));break;
         case 0x35:case 0x37:{
             if(addr&7)throw GuestException(4,0,addr,true);
@@ -1009,7 +1123,7 @@ struct Machine{
         case 0x28:write(addr,u32(r[b]),1);break;
         case 0x29:write(addr,u32(r[b]),2);break;
         case 0x2b:write(addr,u32(r[b]),4);break;
-        default:throw std::runtime_error("Unsupported primary opcode");
+        default:throw GuestException(10);
         }
         r[0]=0;
     }
@@ -1151,6 +1265,60 @@ static void testStartupCpu(){
     Machine dp;put(dp.ram,0x600,0x39000000,4);put(dp.ram,0x604,0x427689ab,4);
     dp.dpcStart=0x600;dp.runRdp(0x608);demand(dp.rdpState[0x39]==0x427689abu,"RDP six-bit opcode and blend-color state");
     std::cout<<"PASS: RDP command alias and exact blend-color state\n";
+}
+static void testCpuAtomicAndTraps(){
+    Machine m;
+    auto exec=[&](u32 op){m.pc=0x80000400;m.next=m.pc+4;m.delaySlot=false;m.status=0;put(m.ram,0x400,op,4);m.step();};
+    auto imm=[](unsigned op,unsigned a,unsigned b,unsigned i){return (op<<26)|(a<<21)|(b<<16)|(i&0xffff);};
+    auto sp=[](unsigned a,unsigned b,unsigned d,unsigned fn){return (a<<21)|(b<<16)|(d<<11)|fn;};
+    m.r[1]=0x80000500u;put(m.ram,0x500,0x01234567,4);put(m.ram,0x504,0x89abcdef,4);
+    m.r[2]=0x1122334455667788ull;exec(imm(0x1a,1,2,2));
+    demand(m.r[2]==0x456789abcdef7788ull,"LDL64 merge");
+    m.r[2]=0x1122334455667788ull;exec(imm(0x1b,1,2,2));
+    demand(m.r[2]==0x1122334455012345ull,"LDR64 merge");
+    m.r[2]=0x1122334455667788ull;exec(imm(0x2c,1,2,2));
+    demand(word(m.ram,0x500)==0x01231122u&&word(m.ram,0x504)==0x33445566u,"SDL64 merge");
+    exec(imm(0x2d,1,2,2));
+    demand(word(m.ram,0x500)==0x66778822u,"SDR64 merge");
+    exec(imm(0x30,1,2,0));demand(m.llBit&&m.r[2]==0x66778822u,"LL reserve");
+    m.r[2]=0xabcdef12;exec(imm(0x38,1,2,0));
+    demand(m.r[2]==1&&word(m.ram,0x500)==0xabcdef12u&&!m.llBit,"SC success");
+    exec(imm(0x38,1,2,0));demand(m.r[2]==0&&word(m.ram,0x500)==0xabcdef12u,"SC without LL");
+    exec(imm(0x34,1,2,0));m.write(0xa0000504,0x88776655,4);
+    exec(imm(0x3c,1,2,0));demand(m.r[2]==0,"SCD fails after aliased store");
+    exec(imm(0x34,1,2,0));m.r[2]=0x123456789abcdef0ull;exec(imm(0x3c,1,2,0));
+    demand(m.r[2]==1&&word(m.ram,0x500)==0x12345678u&&word(m.ram,0x504)==0x9abcdef0u,"SCD success");
+    m.r[1]=0x7fffffffffffffffull;m.r[2]=1;exec(sp(1,2,3,0x2c));
+    demand(m.pc==0x80000180&&((m.cause>>2)&31)==12,"DADD overflow");
+    exec(imm(0x18,1,3,1));demand(((m.cause>>2)&31)==12,"DADDI overflow");
+    exec(sp(1,2,0,0x30));demand(((m.cause>>2)&31)==13,"TGE trap");
+    exec(imm(1,2,12,1));demand(((m.cause>>2)&31)==13,"TEQI trap");
+    exec(0x70000000u);demand(((m.cause>>2)&31)==10,"Reserved instruction exception");
+    std::cout<<"PASS: 64-bit unaligned merges, atomic reservation, signed overflow and trap exceptions\n";
+}
+static void testFpRounding(){
+    Machine m;
+    const auto exec=[&](unsigned fn){m.pc=0x80000400;m.next=m.pc+4;m.status=0x20000000u;m.delaySlot=false;
+        put(m.ram,0x400,(17u<<26)|(16u<<21)|(6u<<16)|(4u<<11)|(8u<<6)|fn,4);m.step();};
+    m.setFp32(4,Machine::bitCopy<u32>(1.0f));m.setFp32(6,Machine::bitCopy<u32>(0x1p-24f));
+    m.fcsr=2;exec(0);demand(u32(m.fpr[8])==0x3f800001u&&(m.fcsr&0x1004u)==0x1004u,"FPU directed rounding/inexact");
+    m.fcsr=3;exec(0);demand(u32(m.fpr[8])==0x3f800000u,"FPU downward rounding");
+    m.setFp32(6,0);m.fcsr=0;exec(3);demand(u32(m.fpr[8])==0x7f800000u&&(m.fcsr&0x8020u)==0x8020u,"FPU division by zero flag");
+    m.fcsr=1u<<10;m.setFp32(8,0xfedcba98u);exec(3);
+    demand(((m.cause>>2)&31)==15&&m.pc==0x80000180&&u32(m.fpr[8])==0xfedcba98u,"Enabled FPU exception preserves destination");
+    m.fcsr=0;m.setFp32(4,1);exec(0);demand(((m.cause>>2)&31)==15&&(m.fcsr&(1u<<17)),"Subnormal guest exception");
+    std::cout<<"PASS: FPU directed rounding, exception flags, precise enabled traps and subnormal handling\n";
+}
+static void testGsButton(){
+    Machine m;std::istringstream code("88000501 00AB\n89000502 CDEF # halfword\n893FFFFE 1234\n");
+    m.gsCodes.load(code,m.ramSize);
+    demand(m.gsCodes.size()==3&&word(m.ram,0x500)==0,"GS codes must not run automatically");
+    m.gsCodes.press([&](u32 a,u32 v,unsigned n){m.write(0x80000000u|a,v,n);});
+    demand(word(m.ram,0x500)==0x00abcdef&&word(m.ram,0x3ffffc)==0x00001234,"GS button byte and halfword write");
+    std::istringstream invalid("89800000 1234\n");bool rejected=false;
+    try{m.gsCodes.load(invalid,m.ramSize);}catch(const std::runtime_error&){rejected=true;}
+    demand(rejected&&m.gsCodes.size()==3,"Invalid GS config cannot partially replace active codes");
+    std::cout<<"PASS: opt-in GS button codes, byte order and bounded transactional parsing\n";
 }
 static void testSerialInterrupt(){
     Machine m;
@@ -1548,8 +1716,22 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
     }
     return 0;
 }
+#ifdef FRESH64_RGDS
+#include "rgds_frontend.hpp"
+#endif
 int main(int argc,char**argv){
     try{
+#ifdef FRESH64_RGDS
+        if(argc>1){
+            rgds::signals();
+            const std::string mode=argv[1];
+            if(argc==2&&mode=="--choose")return rgds::choose();
+            if(argc==2&&mode=="--rgds-smoke")return rgds::smoke();
+            if(argc==2&&mode=="--rgds-notice")return rgds::notice();
+            if((argc==6||argc==7)&&(mode=="--rgds-dd"||mode=="--rgds-fixture"))
+                return rgds::run(argv[2],argv[3],argv[4],argv[5],mode=="--rgds-fixture",argc==7?std::stoull(argv[6]):0);
+        }
+#endif
         if(argc==6&&(std::string(argv[1])=="--trace-dd"||std::string(argv[1])=="--test-dd-handoff")){
             const auto limit=std::stoul(argv[5]);if(!limit||limit>1000000000u)throw std::runtime_error("Invalid step limit");
             return traceRom(argv[4],unsigned(limit),nullptr,argv[2],argv[3],std::string(argv[1])=="--test-dd-handoff");
@@ -1569,6 +1751,9 @@ int main(int argc,char**argv){
         testJoybus();
         testSerialInterrupt();
         testStartupCpu();
+        testCpuAtomicAndTraps();
+        testFpRounding();
+        testGsButton();
         testCartridgeBus();
         testNativeField();
         testIntegratedAv();

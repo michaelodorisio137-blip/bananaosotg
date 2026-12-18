@@ -135,6 +135,16 @@ class Pipeline {
         return n;
     }
     void writeTmem(std::size_t bitAddr,unsigned count,U32 value){
+#ifndef FRESH64_REFERENCE_RDP
+        if(!(bitAddr&7)&&!(count&7)){
+            for(unsigned i=0;i<count/8;++i)tmem[(bitAddr/8+i)&4095]=Byte(value>>(count-8*(i+1)));
+            return;
+        }
+        if(count==4&&!(bitAddr&3)){
+            auto& cell=tmem[(bitAddr/8)&4095];const unsigned shift=(bitAddr&4)?0:4;
+            cell=Byte((cell&~(15u<<shift))|((value&15u)<<shift));return;
+        }
+#endif
         for(unsigned i=0;i<count;++i){const auto p=(bitAddr+i)%(4096*8);const auto mask=Byte(1u<<(7-(p&7)));
             tmem[p/8]=Byte((tmem[p/8]&~mask)|(((value>>(count-1-i))&1)?mask:0));}
     }
@@ -287,12 +297,25 @@ public:
         if(!store(ram,at,sz,value))throw std::runtime_error("RDP color write outside RDRAM");
         if(rawFill){hidden.set(at,(value&1)?3:0);if(sz==4)hidden.set(at+2,(value&1)?3:0);}
     }
+    enum class Filter { Guest, Point, Bilinear, ThreePoint };
+    Filter filter=Filter::Guest;
     Color sample(unsigned tile,double s,double t)const{
-        // Point mode; simplified bilinear only when the sample bit is set.
-        if(!(modes&(U64(1)<<45))||cycle()==2)return point(tile,s,t);
+        const bool guest=filter==Filter::Guest;
+        if(cycle()==2||filter==Filter::Point||(guest&&!(modes&(U64(1)<<45))))return point(tile,s,t);
         const auto x=std::floor(s),y=std::floor(t),fx=s-x,fy=t-y;
-        auto a=point(tile,x,y),b=point(tile,x+1,y),c=point(tile,x,y+1),d=point(tile,x+1,y+1);
-        Color out{};for(unsigned k=0;k<4;++k)out[k]=clamp8((a[k]*(1-fx)+b[k]*fx)*(1-fy)+(c[k]*(1-fx)+d[k]*fx)*fy);return out;
+        const auto b=point(tile,x+1,y),c=point(tile,x,y+1);
+        Color out{};
+        if(filter==Filter::Bilinear){
+            const auto a=point(tile,x,y),d=point(tile,x+1,y+1);
+            for(unsigned k=0;k<4;++k)out[k]=clamp8((a[k]*(1-fx)+b[k]*fx)*(1-fy)+(c[k]*(1-fx)+d[k]*fx)*fy);
+        }else if(fx+fy<=1.0){
+            const auto a=point(tile,x,y);
+            for(unsigned k=0;k<4;++k)out[k]=clamp8(a[k]+(b[k]-a[k])*fx+(c[k]-a[k])*fy);
+        }else{
+            const auto d=point(tile,x+1,y+1);
+            for(unsigned k=0;k<4;++k)out[k]=clamp8(d[k]+(c[k]-d[k])*(1-fx)+(b[k]-d[k])*(1-fy));
+        }
+        return out;
     }
     Color fragment(Color shade,bool textured,unsigned tile,double s,double t)const{
         const auto uses=[&](unsigned which){
@@ -349,16 +372,30 @@ public:
             const double major=xh+dh*(fy-originY),minor=fy<ym?xm+dm*(fy-originY):xl+dl*(fy-ym);
             const double l=std::min(major,minor),r=std::max(major,minor);
             const int left=std::max(bound.left,int(std::floor(l))-1),right=std::min(bound.right,int(std::ceil(r))+1);
+#ifndef FRESH64_REFERENCE_RDP
+            std::array<double,4> coverageLeft{},coverageRight{};
+            for(unsigned row=0;row<4;++row){
+                const double qy=y+(row+0.5)/4.0;
+                if(qy<yh||qy>=yl)continue;
+                const double eh=xh+dh*(qy-originY),em=qy<ym?xm+dm*(qy-originY):xl+dl*(qy-ym);
+                coverageLeft[row]=std::min(eh,em);coverageRight[row]=std::max(eh,em);
+            }
+#endif
             for(int x=left;x<right;++x){
                 unsigned coverage=0;
                 // Four quarter-line rows, two staggered samples per row.
                 // Reference sampling; not bit-exact RDP edge quantization.
                 for(unsigned row=0;row<4;++row){
+#ifdef FRESH64_REFERENCE_RDP
                     const double qy=y+(row+0.5)/4.0;
                     if(qy<yh||qy>=yl)continue;
                     const double eh=xh+dh*(qy-originY),em=qy<ym?xm+dm*(qy-originY):xl+dl*(qy-ym);
+                    const double lower=std::min(eh,em),upper=std::max(eh,em);
+#else
+                    const double lower=coverageLeft[row],upper=coverageRight[row];
+#endif
                     for(unsigned j=0;j<2;++j){const double qx=x+(j*0.5)+(row&1?0.375:0.125);
-                        coverage+=qx>=std::min(eh,em)&&qx<std::max(eh,em);}
+                        coverage+=qx>=lower&&qx<upper;}
                 }
                 if(!coverage)continue;
                 const double dx=x+0.5-major,dy=fy-originY;

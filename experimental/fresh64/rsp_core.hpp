@@ -57,6 +57,11 @@ class RspCore {
         switch(d&3){case 0:vco_=value;break;case 1:vcc_=value;break;default:vce_=uint8_t(value);break;}
     }
     static U load(const Sp& sp,U a,unsigned n){
+#if !defined(FRESH64_REFERENCE_SP) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        const unsigned offset=a&0xfff;
+        if(n==4&&offset<=4092){U result;std::memcpy(&result,sp.dmem.data()+offset,4);return __builtin_bswap32(result);}
+        if(n==2&&offset<=4094){H result;std::memcpy(&result,sp.dmem.data()+offset,2);return __builtin_bswap16(result);}
+#endif
         U value=0;
         for(unsigned i=0;i<n;++i)value=(value<<8)|sp.dmem[(a+i)&0xfff];
         return value;

@@ -44,5 +44,30 @@ int main(int argc,char** argv){
     ticks(32);assert(dd.index==1&&(dd.status&Asic::DataReq));
     dd.write(Asic::Base+0x510,0x10000000);
     assert(!dd.irq()&&!dd.transferBlocks);
-    std::cout<<"PASS: logical NDD, launcher payload, 64DD seek/interrupt and sector DMA\n";
+    // Full read of all 85 user sectors, then C2 and gap interrupts.
+    dd.write(Asic::Base+0x510,0xc0000000|(block.physicalBlock?90u<<16:0u));
+    for(unsigned sector=0;sector<85;++sector){
+        ticks(32);assert(dd.index==sector);assert(dd.read(Asic::Base+0x508)&Asic::DataReq);
+        assert(dd.dmaRead(Asic::Base+0x400,data.data(),data.size()));
+        Bytes expected(data.size());assert(dd.media.readSector(Disk::FirstUser,sector,expected.data(),expected.size())&&data==expected);
+    }
+    for(unsigned i=85;i<88;++i){
+        ticks(32);assert(dd.index==i);assert((dd.read(Asic::Base+0x508)&(Asic::BmIrq|Asic::DataReq|Asic::C2Req))==Asic::BmIrq);
+    }
+    ticks(32);assert(dd.index==88&&(dd.read(Asic::Base+0x508)&Asic::C2Req));
+    Bytes c2(data.size()*4,0xff);assert(dd.dmaRead(Asic::Base,c2.data(),c2.size()));
+    assert(std::all_of(c2.begin(),c2.end(),[](auto b){return b==0;}));
+    ticks(32);assert(dd.index==89&&!dd.transferBlocks);
+    assert(dd.read(Asic::Base+0x508)&Asic::BmIrq);
+    // Real retail probe is a corrupt-media read, not a missing sector or drive.
+    const auto bad=dd.media.blocks[12];
+    dd.write(Asic::Base+0x500,(bad.head<<28)|(bad.track<<16));
+    dd.write(Asic::Base+0x508,1u<<16);ticks(64);dd.write(Asic::Base+0x510,0x01000000);
+    dd.write(Asic::Base+0x528,(bad.sectorSize-1)<<16);
+    dd.write(Asic::Base+0x510,0xc0000000|(bad.physicalBlock?90u<<16:0u));
+    ticks(32);assert((dd.read(Asic::Base+0x508)&(Asic::BmIrq|Asic::DataReq|Asic::BmError))==(Asic::BmIrq|Asic::DataReq));
+    assert((dd.bm&0x00600000)==0x00600000&&dd.dmaRead(Asic::Base+0x400,data.data(),data.size()));
+    assert(std::all_of(data.begin(),data.end(),[](auto b){return b==0xff;}));
+    dd.write(Asic::Base+0x510,0x10000000);assert(!dd.irq()&&!dd.transferBlocks);
+    std::cout<<"PASS: full NDD block DMA, C2/gap IRQ and retail unreadable-sector behavior\n";
 }

@@ -115,3 +115,9 @@ port 1; external gamepads use ports 2–4. The GS event is latched until consume
 no effective cheat action is claimed until a code evaluator is connected.
 The actual handheld still needs an end-to-end run. See
 [retail validation checkpoint](RETAIL_VALIDATION_2026-12-18.md).
+
+## Latest development checkpoint
+
+See [3.0.15 development checkpoint](M315_CHECKPOINT.md) for CPU, RSP, RDP,
+64DD, GS-button and audio changes plus the remaining gameplay/release gates.
+This branch remains a development test, not the RG DS OTA release channel.

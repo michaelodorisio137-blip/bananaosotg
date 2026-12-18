@@ -72,6 +72,10 @@ int main(){
     handheld.feed(evt(EV_KEY,BTN_SELECT,1));handheld.feed(report);
     handheld.feed(evt(EV_KEY,BTN_SELECT,0));handheld.feed(report);
     require(!handheld.snapshot().gs && handheld.takeGsPresses()==1,"short GS tap is latched until consumed");
+    handheld.feed(evt(EV_KEY,BTN_THUMBL,1));handheld.feed(report);
+    require(handheld.takeFilterPresses()==1&&handheld.snapshot().buttons==prior,"L3 latched filter change without Joybus bit");
+    handheld.feed(evt(EV_KEY,BTN_THUMBL,2));handheld.feed(report);
+    require(handheld.takeFilterPresses()==0,"held L3 does not repeat");
     handheld.disconnect();
     require(!handheld.snapshot().connected && !handheld.snapshot().buttons && !handheld.snapshot().y,
             "disconnect must clear analog and digital state");
