@@ -1,0 +1,422 @@
+#pragma once
+#include "rsp_sp.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <stdexcept>
+
+namespace fresh64 {
+// Original instruction-level RSP reference. DMA and bus timing are separate;
+// no cartridge patches or microcode substitutions are used.
+class RspCore {
+    using U=uint32_t;
+    using S=int64_t;
+    using H=uint16_t;
+    using Vec=std::array<H,8>;
+    std::array<U,32> gpr_{};
+    std::array<Vec,32> vr_{};
+    // Valid bits are [47:0]; unsigned storage gives defined modular arithmetic.
+    std::array<uint64_t,8> acc_{};
+    H vco_=0,vcc_=0;
+    uint8_t vce_=0;
+    H dividerIn_=0,dividerOut_=0;
+    bool doubleDivider_=false;
+    bool pending_=false;
+    U pendingPc_=0;
+    static constexpr uint64_t Mask=(uint64_t{1}<<48)-1;
+    static constexpr S sx(U x,unsigned bits){
+        const U mask=bits==32?0xffffffffu:(U{1}<<bits)-1;
+        x&=mask;
+        return S(x)-((x>>(bits-1))?(S{1}<<bits):0);
+    }
+    static constexpr U sar(U x,unsigned n){
+        return n?((x>>n)|((x&0x80000000u)?(0xffffffffu<<(32-n)):0u)):x;
+    }
+    static constexpr H sat(S a){return H(a<-32768?-32768:a>32767?32767:a);}
+    static constexpr S floorShift(S a,unsigned n){
+        const S d=S{1}<<n;
+        return a/d-(a%d<0);
+    }
+    S accumulator(unsigned lane) const {
+        return S(acc_[lane])-((acc_[lane]>>47)?(S{1}<<48):0);
+    }
+    void setAcc(unsigned lane,S a){acc_[lane]=uint64_t(a)&Mask;}
+    void setLow(unsigned lane,H a){acc_[lane]=(acc_[lane]&~uint64_t{65535})|a;}
+    static constexpr unsigned sel(unsigned e,unsigned lane){
+        return e>=8?e&7:e>=4?(lane&4)|(e&3):e>=2?(lane&6)|(e&1):lane;
+    }
+    static unsigned byte(const Vec& v,unsigned pos){return (v[pos>>1]>>((pos&1)?0:8))&255;}
+    static void byte(Vec& v,unsigned pos,unsigned value){
+        auto& lane=v[pos>>1];
+        lane=H((pos&1)?((lane&0xff00u)|(value&255)):((lane&255)|((value&255)<<8)));
+    }
+    H control(unsigned d) const {
+        switch(d&3){case 0:return vco_;case 1:return vcc_;default:return vce_;}
+    }
+    void control(unsigned d,H value) {
+        switch(d&3){case 0:vco_=value;break;case 1:vcc_=value;break;default:vce_=uint8_t(value);break;}
+    }
+    static U load(const Sp& sp,U a,unsigned n){
+        U value=0;
+        for(unsigned i=0;i<n;++i)value=(value<<8)|sp.dmem[(a+i)&0xfff];
+        return value;
+    }
+    static void store(Sp& sp,U a,unsigned n,U value){
+        for(unsigned i=0;i<n;++i)sp.dmem[(a+i)&0xfff]=uint8_t(value>>(8*(n-1-i)));
+    }
+    void vectorMem(Sp& sp,U op,bool writing){
+        const unsigned base=(op>>21)&31,vt=(op>>16)&31,kind=(op>>11)&31,e=(op>>7)&15;
+        if(kind<=5){
+            const unsigned stride=1u<<std::min(kind,4u);
+            U address=gpr_[base]+U(sx(op,7)*stride);
+            unsigned first=e,n=stride;
+            if(kind==4)n=16-(address&15);
+            if(kind==5){
+                n=address&15;
+                if(!writing)n=n>e?n-e:0;
+                first=writing?e+16-n:16-n;
+                address&=~15u;
+            }else if(!writing)n=std::min(n,16-e);
+            for(unsigned i=0;i<n;++i){
+                auto& mem=sp.dmem[(address+i)&0xfff];
+                const unsigned pos=(first+i)&15;
+                if(writing)mem=uint8_t(byte(vr_[vt],pos));else byte(vr_[vt],pos,mem);
+            }
+            return;
+        }
+        if(kind>11)throw std::runtime_error("Unsupported RSP vector memory encoding");
+        const U a=gpr_[base]+U(sx(op,7)*(kind<8?8:16));
+        const U aligned=a&~7u,phase=a&7u;
+        const auto get=[&](unsigned index){return sp.dmem[(aligned+(index&15u))&0xfff];};
+        const auto put=[&](unsigned index,unsigned value){sp.dmem[(aligned+(index&15u))&0xfff]=uint8_t(value);};
+        if(!writing){
+            switch(kind){
+            case 6:case 7:case 8:
+                for(unsigned i=0;i<8;++i)
+                    vr_[vt][i]=H(U(get(phase-e+i*(kind==8?2u:1u)))<<(kind==6?8:7));
+                return;
+            case 9:{
+                Vec temporary{};
+                const unsigned pattern[]{0,4,8,12,8,12,0,4};
+                for(unsigned i=0;i<8;++i)
+                    temporary[i]=H(U(get(i?phase-e+pattern[i]:phase+e))<<7);
+                for(unsigned j=e;j<std::min(e+8,16u);++j)byte(vr_[vt],j,byte(temporary,j));
+                return;
+            }
+            case 10:return; // LWV is inert on tested retail RSPs.
+            case 11:
+                for(unsigned i=0;i<8;++i){
+                    auto& v=vr_[(vt&24u)|((e/2+i)&7)];
+                    const unsigned offset=(a&8u)+e+2*i;
+                    v[i]=H((get(offset)<<8)|get(offset+1));
+                }
+                return;
+            }
+        }else{
+            switch(kind){
+            case 6:case 7:
+                for(unsigned i=0;i<8;++i){
+                    const unsigned pos=e+i;
+                    const unsigned shift=((pos&8u)!=0)==(kind==7)?8:7;
+                    sp.dmem[(a+i)&0xfff]=uint8_t(vr_[vt][pos&7]>>shift);
+                }
+                return;
+            case 8:
+                for(unsigned i=0;i<8;++i){
+                    const unsigned pos=(e+2*i)&15;
+                    const unsigned h=(byte(vr_[vt],pos)<<8)|byte(vr_[vt],(pos+1)&15);
+                    put(phase+2*i,h>>7);
+                }
+                return;
+            case 9:{
+                // SFV maps the element immediate to one of eight observed
+                // lane rotations; other encodings store zero.
+                constexpr int lanes[]{0,6,-1,-1,1,7,-1,-1,4,-1,-1,3,5,-1,-1,0};
+                const int start=lanes[e];
+                for(unsigned i=0;i<4;++i){
+                    const unsigned lane=(unsigned(start)&4)|((unsigned(start)+i)&3);
+                    put(phase+4*i,start<0?0:vr_[vt][lane]>>7);
+                }
+                return;
+            }
+            case 10:
+                for(unsigned i=0;i<16;++i)put(phase+i,byte(vr_[vt],(e+i)&15));
+                return;
+            case 11:
+                for(unsigned i=0;i<16;++i){
+                    const unsigned reg=(vt&24u)|((i/2+e/2-aligned/2)&7u);
+                    put(phase+i,byte(vr_[reg],(i+aligned)&15));
+                }
+                return;
+            }
+        }
+        throw std::runtime_error("Unsupported RSP vector memory instruction");
+    }
+    static U divisionApprox(U input,bool root){
+        if(!input)return 0x7fffffffu;
+        if(input==0xffff8000u)return 0xffff0000u;
+        const bool negative=(input>>31)!=0;
+        const U absolute=negative?(input>0xffff8000u?0u-input:~input):input;
+        const unsigned z=unsigned(__builtin_clz(absolute));
+        const U fraction=(absolute<<z)&0x7fffffffu;
+        // Integer mantissa ROMs, generated from the measured lookup curve
+        // once; no host floating-point or square-root differences.
+        static constexpr auto recip=[]{
+            std::array<H,512> table{};table[0]=0xffff;
+            for(unsigned i=1;i<512;++i)table[i]=H(((uint64_t{1}<<34)/(i+512)+1)/256);
+            return table;
+        }();
+        static constexpr auto rsqrt=[]{
+            std::array<H,512> table{};
+            for(unsigned i=0;i<512;++i){
+                const uint64_t divisor=i<256?256+i:512+2*(i-256);
+                unsigned lo=1u<<17,hi=1u<<18;
+                while(hi-lo>1){
+                    const uint64_t mid=(lo+hi)/2;
+                    if(divisor*mid*mid<(uint64_t{1}<<44))lo=unsigned(mid);else hi=unsigned(mid);
+                }
+                table[i]=H(lo/2);
+            }
+            return table;
+        }();
+        const auto mantissa=root?rsqrt[(fraction>>23)|(((z+1)&1u)<<8)]:recip[fraction>>22];
+        const unsigned shift=root?(31-z)/2:31-z;
+        const U mag=((65536u|mantissa)<<14)>>shift;
+        return negative?~mag:mag;
+    }
+    void divide(unsigned fn,unsigned vs,unsigned vt,unsigned vd,unsigned e){
+        const auto other=vr_[vt];
+        for(unsigned i=0;i<8;++i)setLow(i,other[sel(e,i)]);
+        const H element=other[e&7];
+        const unsigned de=vs&7;
+        if(fn==0x32 || fn==0x36){
+            // The high form returns the previous output and latches input.
+            vr_[vd][de]=dividerOut_;dividerIn_=element;doubleDivider_=true;return;
+        }
+        const bool low=fn==0x31 || fn==0x35;
+        const U input=low && doubleDivider_ ? (U(dividerIn_)<<16)|element : U(sx(element,16));
+        const U result=divisionApprox(input,fn>=0x34);
+        dividerOut_=H(result>>16);vr_[vd][de]=H(result);doubleDivider_=false;
+    }
+    void multiply(unsigned fn,unsigned vs,unsigned vt,unsigned vd,unsigned e){
+        const auto src=vr_[vs],other=vr_[vt];
+        Vec out{};
+        for(unsigned i=0;i<8;++i){
+            const U u=src[i],v=other[sel(e,i)];
+            const S s=sx(u,16),t=sx(v,16);
+            S next=0;
+            switch(fn){
+            case 0:case 1:next=s*t*2+32768;break;
+            case 2:case 10:{
+                next=accumulator(i);
+                if((fn==2 && next>=0)||(fn==10 && next<0))next+=t*((vs&1)?65536:1);
+                break;
+            }
+            case 3:next=(s*t+(s*t<0?31:0))*65536;break;
+            case 4:case 12:next=S((u*v)>>16);break;
+            case 5:case 13:next=s*v;break;
+            case 6:case 14:next=u*t;break;
+            case 7:case 15:next=s*t*65536;break;
+            case 8:case 9:next=s*t*2;break;
+            case 11:{
+                next=accumulator(i);
+                const S upper=floorShift(next,16);
+                if((U(upper)&32u)==0){
+                    if(upper<0)next+=S{32}*65536;
+                    else if(upper>=32)next-=S{32}*65536;
+                }
+                break;
+            }
+            default:break;
+            }
+            if(fn==8 || fn==9 || fn>=12)next+=accumulator(i);
+            setAcc(i,next);
+            const S mid=floorShift(accumulator(i),16);
+            const H lo=H(acc_[i]);
+            if(fn==1 || fn==9)out[i]=H(mid<0?0:mid>32767?65535:mid);
+            else if(fn==3 || fn==11)out[i]=H(sat(floorShift(accumulator(i),17))&0xfff0u);
+            else if(fn==4 || fn==6)out[i]=lo;
+            else if(fn==12 || fn==14)out[i]=H(mid<-32768?0:mid>32767?65535:lo);
+            else out[i]=sat(mid);
+        }
+        vr_[vd]=out;
+    }
+    void operate(U op){
+        const unsigned e=(op>>21)&15,vt=(op>>16)&31,vs=(op>>11)&31,vd=(op>>6)&31,fn=op&63;
+        if(fn<16){multiply(fn,vs,vt,vd,e);return;}
+        if(fn==0x37 || fn==0x3f)return; // VNOP / VNULL
+        if(fn>=0x30 && fn<=0x36 && fn!=0x33){divide(fn,vs,vt,vd,e);return;}
+        const auto src=vr_[vs],other=vr_[vt];
+        if(fn==0x33){ // VMOV selects one lane; the broadcast also reaches ACC_LO.
+            for(unsigned i=0;i<8;++i)setLow(i,other[sel(e,i)]);
+            const unsigned de=vs&7;
+            vr_[vd][de]=other[sel(e,de)];return;
+        }
+        Vec out{};
+        H carry=0,compare=0;
+        uint8_t extension=0;
+        for(unsigned i=0;i<8;++i){
+            const H a=src[i],b=other[sel(e,i)],lo=H(1u<<i),hi=H(1u<<(8+i));
+            const S s=sx(a,16),t=sx(b,16);
+            const bool oldLo=vco_&lo,oldHi=vco_&hi;
+            S value=0;
+            switch(fn){
+            case 0x10:value=s+t+oldLo;out[i]=sat(value);break;
+            case 0x11:value=s-t-oldLo;out[i]=sat(value);break;
+            case 0x13:value=s<0?-t:s>0?t:0;out[i]=sat(value);break;
+            case 0x14:value=U(a)+b;out[i]=H(value);if(value>65535)carry|=lo;break;
+            case 0x15:value=S(a)-b;out[i]=H(value);if(a<b)carry|=lo;if(a!=b)carry|=hi;break;
+            case 0x1d:out[i]=e>=8 && e<=10?H(acc_[i]>>(16*(10-e))):0;continue;
+            case 0x20:case 0x21:case 0x22:case 0x23:{
+                const bool useS=fn==0x20?(s<t || (s==t && oldLo && oldHi)):
+                    fn==0x21?(s==t && !oldHi):fn==0x22?(s!=t || oldHi):
+                    (s>t || (s==t && !(oldLo && oldHi)));
+                if(useS)compare|=lo;
+                out[i]=fn==0x21?b:fn==0x22?a:useS?a:b;value=out[i];break;
+            }
+            case 0x24:{ // VCL consumes VCH's signs, carry and extension state.
+                bool l=vcc_&lo,h=vcc_&hi;
+                if(!oldHi){
+                    if(oldLo){
+                        const U sum=U(a)+b;
+                        l=(vce_&lo)?(sum<=65535 || H(sum)==0):sum==0;
+                    }else h=a>=b;
+                }
+                if(l)compare|=lo;
+                if(h)compare|=hi;
+                out[i]=oldLo?(l?H(-t):a):(h?b:a);value=out[i];break;
+            }
+            case 0x25:{
+                const bool neg=(a^b)&0x8000u;
+                const S difference=neg?s+t:s-t;
+                if(neg)carry|=lo;
+                if(difference && (!neg || difference!=-1))carry|=hi;
+                if(neg && difference==-1)extension|=uint8_t(lo);
+                if(neg?difference<=0:t<0)compare|=lo;
+                if(neg?t<0:difference>=0)compare|=hi;
+                out[i]=neg?(difference<=0?H(-t):a):(difference>=0?b:a);
+                value=out[i];break;
+            }
+            case 0x26:{
+                const bool neg=(a^b)&0x8000u;
+                const bool l=neg?s+t+1<=0:t<0,h=neg?t<0:s>=t;
+                if(l)compare|=lo;
+                if(h)compare|=hi;
+                out[i]=neg?(l?H(~b):a):(h?b:a);value=out[i];break;
+            }
+            case 0x27:out[i]=(vcc_&lo)?a:b;value=out[i];break;
+            case 0x28:out[i]=H(a&b);value=out[i];break;
+            case 0x29:out[i]=H(~(a&b));value=out[i];break;
+            case 0x2a:out[i]=H(a|b);value=out[i];break;
+            case 0x2b:out[i]=H(~(a|b));value=out[i];break;
+            case 0x2c:out[i]=H(a^b);value=out[i];break;
+            case 0x2d:out[i]=H(~(a^b));value=out[i];break;
+            case 0x12:case 0x16:case 0x17:case 0x18:case 0x19:case 0x1a:case 0x1b:case 0x1c:
+            case 0x1e:case 0x1f:case 0x2e:case 0x2f:case 0x38:case 0x39:case 0x3a:
+            case 0x3b:case 0x3c:case 0x3d:case 0x3e:
+                value=s+t;out[i]=0;break; // observed VZERO encodings
+            default:throw std::runtime_error("Unsupported RSP vector arithmetic instruction");
+            }
+            setLow(i,H(value));
+        }
+        if(fn==0x10 || fn==0x11 || fn==0x27)vco_=0;
+        if(fn==0x14 || fn==0x15)vco_=carry;
+        if(fn>=0x20 && fn<=0x26){
+            vcc_=compare;vco_=fn==0x25?carry:0;
+            if(fn>=0x24)vce_=fn==0x25?extension:0;
+        }
+        vr_[vd]=out;
+    }
+public:
+    void pcWritten(){pending_=false;}
+    U reg(unsigned i) const {return gpr_.at(i);}
+    H lane(unsigned v,unsigned i) const {return vr_.at(v).at(i);}
+    unsigned instructions=0;
+    template<class DpRead,class DpWrite>
+    void step(Sp& sp,DpRead&& dpRead,DpWrite&& dpWrite){
+        if(sp.halted())return;
+        const auto pc=sp.readPc();
+        const U op=sp.readMem(4096+pc,4);
+        const unsigned p=op>>26,a=(op>>21)&31,b=(op>>16)&31,d=(op>>11)&31,q=(op>>6)&31;
+        const U x=gpr_[a],y=gpr_[b],addr=x+U(sx(op,16));
+        const U advance=pending_?pendingPc_:pc+4;
+        bool branch=false;
+        U branchPc=0;
+        const auto jump=[&](U dst){branch=true;branchPc=dst;};
+        const auto cond=[&](bool yes){if(yes)jump(pc+4+U(sx(op,16)*4));};
+        switch(p){
+        case 0:
+            switch(op&63){
+            case 0:gpr_[d]=y<<q;break;
+            case 2:gpr_[d]=y>>q;break;
+            case 3:gpr_[d]=sar(y,q);break;
+            case 4:gpr_[d]=y<<(x&31);break;
+            case 6:gpr_[d]=y>>(x&31);break;
+            case 7:gpr_[d]=sar(y,x&31);break;
+            case 8:jump(x);break;
+            case 9:gpr_[d]=(pc+8)&0xfff;jump(x);break;
+            case 13:sp.onBreak();break;
+            case 32:case 33:gpr_[d]=x+y;break;
+            case 34:case 35:gpr_[d]=x-y;break;
+            case 36:gpr_[d]=x&y;break;
+            case 37:gpr_[d]=x|y;break;
+            case 38:gpr_[d]=x^y;break;
+            case 39:gpr_[d]=~(x|y);break;
+            case 42:gpr_[d]=sx(x,32)<sx(y,32);break;
+            case 43:gpr_[d]=x<y;break;
+            default:throw std::runtime_error("Unsupported RSP SPECIAL instruction");
+            }
+            break;
+        case 1:
+            if(b==16 || b==17)gpr_[31]=(pc+8)&0xfff;
+            else if(b>1)throw std::runtime_error("Unsupported RSP REGIMM instruction");
+            cond((sx(x,32)<0)==((b&1)==0));break;
+        case 2:case 3:if(p==3)gpr_[31]=(pc+8)&0xfff;jump(op<<2);break;
+        case 4:cond(x==y);break;
+        case 5:cond(x!=y);break;
+        case 6:cond(sx(x,32)<=0);break;
+        case 7:cond(sx(x,32)>0);break;
+        case 8:case 9:gpr_[b]=addr;break; // RSP has no integer overflow exception.
+        case 10:gpr_[b]=sx(x,32)<sx(op,16);break;
+        case 11:gpr_[b]=x<U(sx(op,16));break;
+        case 12:gpr_[b]=x&(op&65535u);break;
+        case 13:gpr_[b]=x|(op&65535u);break;
+        case 14:gpr_[b]=x^(op&65535u);break;
+        case 15:gpr_[b]=op<<16;break;
+        case 16:
+            if(d>=16)throw std::runtime_error("Unsupported RSP COP0 register");
+            if(a==0)gpr_[b]=d<8?sp.readReg(d):dpRead(d-8);
+            else if(a==4){if(d<8)sp.writeReg(d,y);else dpWrite(d-8,y);}
+            else throw std::runtime_error("Unsupported RSP COP0 instruction");
+            break;
+        case 18:
+            if(a>=16){operate(op);break;}
+            switch(a){
+            case 0:{const unsigned e=(op>>7)&15;
+                gpr_[b]=U(sx((byte(vr_[d],e)<<8)|byte(vr_[d],(e+1)&15),16));break;}
+            case 2:gpr_[b]=U(sx(control(d),16));break;
+            case 4:{const unsigned e=(op>>7)&15;
+                byte(vr_[d],e,y>>8);if(e<15)byte(vr_[d],e+1,y);break;}
+            case 6:control(d,H(y));break;
+            default:throw std::runtime_error("Unsupported RSP COP2 transfer");
+            }
+            break;
+        case 32:gpr_[b]=U(sx(load(sp,addr,1),8));break;
+        case 33:gpr_[b]=U(sx(load(sp,addr,2),16));break;
+        case 35:case 39:gpr_[b]=load(sp,addr,4);break;
+        case 36:gpr_[b]=load(sp,addr,1);break;
+        case 37:gpr_[b]=load(sp,addr,2);break;
+        case 40:store(sp,addr,1,y);break;
+        case 41:store(sp,addr,2,y);break;
+        case 43:store(sp,addr,4,y);break;
+        case 50:case 58:vectorMem(sp,op,p==58);break;
+        default:throw std::runtime_error("Unsupported RSP scalar instruction");
+        }
+        gpr_[0]=0;
+        sp.writePc(advance);
+        pending_=branch;pendingPc_=branchPc;
+        ++instructions;
+        sp.onInstructionComplete();
+    }
+};
+}

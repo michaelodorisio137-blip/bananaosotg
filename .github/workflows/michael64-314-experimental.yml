@@ -1,0 +1,88 @@
+name: Publish MikeOS 3.0.14 experimental standalone Michael64
+on:
+  push:
+    branches: [mikeos-3.0.14-michael64-experimental]
+permissions:
+  contents: read
+env:
+  OTA_VERSION: 3.0.14
+concurrency:
+  group: rgds-cheats-stable
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify standalone core and launcher, then package pinned OTA
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools g++-aarch64-linux-gnu qemu-user libsdl2-2.0-0
+          python3 tools/n64-ota/test-launch.py
+          python3 tools/n64-ota/test-companion.py
+          python3 tools/n64-ota/test-menu-launch.py
+          python3 tools/michael64-ota/test-launch.py
+          src=experimental/fresh64
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_RGDS "$src/fresh64.cpp" -ldl -o host-michael64
+          ./host-michael64 host-smoke.ppm
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./host-michael64 --rgds-smoke
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror "$src/rdp_reference_test.cpp" -o host-rdp
+          ./host-rdp
+          bash tools/michael64-ota/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-314-experimental
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-314-experimental
+          path: ota
+      - name: Verify upload and publish to normal OTA
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/mikeos-3.0.14-michael64-experimental" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name')
+          test "$current" = v3.0.13
+          cd ota
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sums=SHA256SUMS-rgds.txt
+          tag=v$OTA_VERSION
+          sha256sum -c "$sums"
+          source=gliden64-corresponding-source.tar.gz
+          test -s "$source"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 3
+          test "$(stat -c %s "$asset")" -le 268435456
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" "$source" \
+              --target "$GITHUB_SHA" --draft --latest=false \
+              --title "MikeOS RG DS $OTA_VERSION: experimental independent Michael64" \
+              --notes 'Adds an opt-in independent Michael64 alongside the existing Mupen64Plus emulator. The N64 launch chooser defaults to existing. Experimental choices are genuine 64DD IPL and isolated NDD cartridge handoff test. Requires your own 4 MiB IPL in /data/bios as 64DD_IPL.n64 or 64DD_IPL_US_region-free.zip. Original launcher disk included; no ROM or IPL included. L+R+START quits experimental. Saves separate. No retail gameplay, seamless authentic handoff, physical display or full-speed claim.'
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums" "$source"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+
