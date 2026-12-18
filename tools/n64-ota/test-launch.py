@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory() as d:
     (packaging / "rgds-input.cfg").write_text("original\n")
     bin = packaging / "bin/mupen64plus"
     bin.write_text('#!/bin/sh\nprintf "%s %s\\n" "$SDL_VIDEODRIVER" "${LD_PRELOAD:-none}"\nprintf "%s\\n" "$@"\n')
+    bin.write_text(bin.read_text() + 'printf "%s %s %s\\n" "${AZEEZ_N64_FRAME_STATS:-off}" "${AZEEZ_N64_LIVE_GEOMETRY:-off}" "${AZEEZ_N64_GEOMETRY_TRACE:+trace}"\n')
     bin.chmod(0o755)
     game = root / "Games with punctuation ' .z64"
     game.write_bytes(header("NWRE", 1, "492F4B61", "04E5146A"))
@@ -42,6 +43,17 @@ with tempfile.TemporaryDirectory() as d:
     for s in ("UseNativeResolutionFactor]=1", "UseNativeResolutionFactor]=2", "opengl 240p", "kmsdrm none", "dummy ", "Video-Parallel[OutputLines]=240", "Video-Parallel[OutputLines]=480",
               "mupen64plus-video-GLideN64.so", "packed game.v64", str(game), "states/n64-standalone", "saves/n64-standalone"):
         assert s in log, s
+    assert log.count("--emumode\n2\n") == 2
+    assert log.count("off 1 \n") == 2
+    assert "1 1 trace" not in log
+    os.environ["AZEEZ_N64_FRAME_STATS"] = "1"
+    try:
+        with (root / "profile").open("w+") as f:
+            assert n64.execute("opengl240", game, root / "data", packaging, f) == 0
+            f.seek(0)
+            assert "1 1 trace" in f.read()
+    finally:
+        del os.environ["AZEEZ_N64_FRAME_STATS"]
     assert '"content_size": [303, 199]' in log
     assert log.count("AZN64 OpenGL profile: title_attract_single_player 8,20,311,219") == 2
     assert '"status": "invalid_header"' in log

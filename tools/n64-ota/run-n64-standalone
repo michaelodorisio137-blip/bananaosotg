@@ -125,6 +125,7 @@ def execute(mode, rom, data, package, log):
     except FileExistsError:
         pass
     env = dict(os.environ)
+    profile_frames = env.pop("AZEEZ_N64_FRAME_STATS", None) == "1"
     # GLideN64 dereferences ConfigGetUserDataPath during plugin startup.
     # The RG DS root user's home lives on the read-only system partition.
     # Prepare the Mupen directories on /data before either plugin loads.
@@ -143,7 +144,8 @@ def execute(mode, rom, data, package, log):
     else:
         # The edge pass independently checks for a centered primary 3D draw.
         env["AZEEZ_N64_EDGE_PASS"] = "1"
-        env["AZEEZ_N64_FRAME_STATS"] = "1"
+        if profile_frames:
+            env["AZEEZ_N64_FRAME_STATS"] = "1"
     plugin = "parallel" if api == "vulkan" else "GLideN64"
     args = [str(package / "bin/mupen64plus"), "--corelib", str(package / "lib/libmupen64plus.so.2"),
             "--datadir", str(package / "share"), "--plugindir", str(package / "lib"),
@@ -156,7 +158,8 @@ def execute(mode, rom, data, package, log):
         args += ["--set", f"Video-Parallel[OutputLines]={lines}",
                  "--set", "rsp-cxd4[DisplayListToGraphicsPlugin]=False"]
     else:
-        args += ["--fullscreen", "--set", "Video-GLideN64[AspectRatio]=1",
+        # The packaged ARM64 core has a recompiler. Do not inherit an interpreter override.
+        args += ["--fullscreen", "--emumode", "2", "--set", "Video-GLideN64[AspectRatio]=1",
                  "--set", f"Video-GLideN64[UseNativeResolutionFactor]={1 if lines == 240 else 2}",
                  "--set", "Video-GLideN64[MultiSampling]=0",
                  "--set", "Video-GLideN64[EnableHybridFilter]=False",
@@ -204,7 +207,8 @@ def execute(mode, rom, data, package, log):
         env.pop("AZEEZ_N64_GEOMETRY_TRACE", None)
         if api == "opengl" and geometry["status"] in ("unknown", "reference_match"):
             env["AZEEZ_N64_LIVE_GEOMETRY"] = "1"
-            env["AZEEZ_N64_GEOMETRY_TRACE"] = str(trace)
+            if profile_frames:
+                env["AZEEZ_N64_GEOMETRY_TRACE"] = str(trace)
         selected = geometry.get("opengl_area")
         if api == "opengl" and selected:
             env["AZEEZ_N64_PROFILE_RECT"] = ",".join(
@@ -223,7 +227,7 @@ def execute(mode, rom, data, package, log):
         finally:
             for sig, handler in original.items():
                 signal.signal(sig, handler)
-        if api == "opengl":
+        if api == "opengl" and profile_frames:
             try:
                 record_scanouts(settings / "rom-geometry", trace, geometry)
             except (OSError, ValueError) as exc:
