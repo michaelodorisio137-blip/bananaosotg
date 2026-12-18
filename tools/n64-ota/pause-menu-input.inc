@@ -144,7 +144,31 @@ static void menu_allow(unsigned long *bits,unsigned code) {
     bits[code/(sizeof(unsigned long)*8)]|=1ul<<(code%(sizeof(unsigned long)*8));
 }
 
-static const unsigned key_codes[]={BTN_MODE, KEY_F1, BTN_DPAD_UP, KEY_UP,
+static atomic_int mike_filter;
+__attribute__((visibility("default"))) int michael64_texture_filter(void)
+{
+    return atomic_load_explicit(&mike_filter,memory_order_relaxed);
+}
+
+static void draw_mike_filter(void)
+{
+    const int mode=michael64_texture_filter();
+    static const char *const names[]={"", "POINT", "BILINEAR", "THREE-POINT"};
+    if(!mode)return;
+    rect(16,442,608,32,0x090f1b);
+    label(24,450,"TEXTURE:",2,0xadc8de);
+    label(172,450,names[mode],2,0xffe2a0);
+}
+
+static void mike_filter_press(int down, int paused)
+{
+    if(down!=1 || paused)return;
+    const int next=michael64_texture_filter()%3+1;
+    atomic_store_explicit(&mike_filter,next,memory_order_relaxed);
+    draw_mike_filter();
+}
+
+static const unsigned key_codes[]={BTN_THUMBL, BTN_MODE, KEY_F1, BTN_DPAD_UP, KEY_UP,
         BTN_DPAD_DOWN, KEY_DOWN, BTN_DPAD_LEFT, KEY_LEFT, BTN_DPAD_RIGHT, KEY_RIGHT, BTN_EAST, KEY_ENTER, BTN_SOUTH, KEY_BACKSPACE};
 
 static void menu_close_input(void)
@@ -252,6 +276,7 @@ static void menu_read(void)
                 menu_perform(menu_navigation(e[j].value<0?QM_UP:QM_DOWN,1));
             if(e[j].type!=EV_KEY||e[j].value>1)continue;
             switch(e[j].code){
+            case BTN_THUMBL:mike_filter_press(e[j].value,qmenu.open);break;
             case BTN_MODE:case KEY_F1:menu_perform(menu_navigation(QM_MENU,e[j].value));break;
             case BTN_DPAD_UP:case KEY_UP:menu_perform(menu_navigation(QM_UP,e[j].value));break;
             case BTN_DPAD_DOWN:case KEY_DOWN:menu_perform(menu_navigation(QM_DOWN,e[j].value));break;

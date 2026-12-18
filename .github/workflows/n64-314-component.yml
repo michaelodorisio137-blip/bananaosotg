@@ -1,0 +1,77 @@
+name: Verify Michael64 depth, L3 filters, and additive controller input
+on:
+  push:
+    branches: [mikeos-n64-314-components]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-n64-combined-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Test launcher and real menu path against two-panel DRM and core fixtures
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user libsdl2-dev libdrm-dev libegl1 libgles2 libgl1-mesa-dri squashfs-tools build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake
+          command -v qemu-aarch64
+          python3 tools/n64-ota/test-launch.py
+          python3 tools/n64-ota/test-companion.py
+          python3 tools/n64-ota/test-menu-launch.py
+          python3 tools/n64-ota/test-l3-filter-input.py
+          cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror tools/n64-standalone/test-p1-mirror.c $(pkg-config --cflags --libs sdl2) -o /tmp/test-p1
+          /tmp/test-p1
+          python3 tools/n64-ota/test_rom_geometry.py
+          for t in test-menu-state test-menu-core test-pause-options test-n64-gui; do
+            cc -std=c11 -O2 -Wall -Wextra -Werror "tools/n64-ota/$t.c" -o "/tmp/$t" -ldl
+            "/tmp/$t"
+          done
+          N64_MENU_TEST_INCLUDES="$(pkg-config --cflags sdl2 libdrm) -I$PWD/BananaLinux/ui/third_party" sh tools/n64-ota/test-bottom-kms.sh
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/mupen64plus/mupen64plus-core/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupencheat.txt -o /tmp/pinned-mupencheat.txt
+          echo 'd3206c3f5cf57a8ebcc29729837fb9f5c1645a6c571e68aa08a178db2e950b36  /tmp/pinned-mupencheat.txt' | sha256sum -c -
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/n64-ota/test-pause-cheats.c -o /tmp/test-pause-cheats -ldl
+          /tmp/test-pause-cheats /tmp/pinned-mupencheat.txt
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/n64-standalone/gl-edge-test.cpp -o /tmp/n64-edge-test
+          python3 tools/n64-standalone/gl-edge-raster-test.py /tmp/n64-edge-test
+      - name: Build OpenGL renderer and run differential SIMD fixture on emulated ARM64
+        run: bash tools/n64-standalone/build-profile.sh
+      - name: Build the ARM64 menu companion with cheats
+        run: |
+          set -euo pipefail
+          host="$PWD/BananaLinux/output/rgds/host"
+          cc=$(find "$host/bin" -maxdepth 1 -name 'aarch64*-gcc' ! -name '*-gcc-*' -print -quit)
+          test -n "$cc"
+          sysroot=$("$cc" -print-sysroot)
+          export PATH="$host/bin:$PATH"
+          export PKG_CONFIG_SYSROOT_DIR="$sysroot"
+          export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
+          read -r -a deps <<< "$("$host/bin/pkg-config" --cflags --libs sdl2 libdrm)"
+          "$cc" -std=c11 -O2 -mcpu=cortex-a55 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs \
+            -IBananaLinux/ui/third_party tools/n64-ota/companion-display.c -o native/rgds-n64-companion.so "${deps[@]}" -ldl -lm
+          readelf -h native/rgds-n64-companion.so | grep 'Machine:.*AArch64'
+          (cd native; sha256sum *.so > SHA256SUMS)
+      - name: Build the pinned ARM64 SDL input plugin
+        run: bash tools/n64-standalone/build-input-mirror.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: michael64-314-components
+          path: native/*
+          if-no-files-found: error

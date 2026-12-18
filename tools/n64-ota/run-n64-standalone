@@ -136,6 +136,7 @@ def execute(mode, rom, data, package, log):
         env[key] = str(base)
     env["LD_LIBRARY_PATH"] = str(package / "lib")
     env["SDL_AUDIODRIVER"] = "alsa"
+    env["AZEEZ_N64_EXTERNAL_P1"] = "1"
     env["SDL_KMSDRM_FIRST"] = env.get("BANANA_TOP") or "DSI-2"
     env["SDL_VIDEODRIVER"] = "kmsdrm" if api == "opengl" else "dummy"
     if api == "vulkan":
