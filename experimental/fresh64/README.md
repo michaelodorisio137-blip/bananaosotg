@@ -19,3 +19,22 @@ unimplemented instructions. It does not yet run games or establish device speed.
 The display test assumes a progressive, non-interlaced 320x240 frame. Hardware
 render state, scissor and output bounds must remain separate as the renderer
 is added.
+
+## OpenGL ES 3 RDP fill backend
+
+The optional GLES backend executes the same guest RDP fill/scissor commands as
+the CPU reference. It uses an EGL pbuffer and offscreen RGBA8 framebuffer.
+No Vulkan code is used. A single readback per pending batch reconciles exact
+guest framebuffer bytes with RDRAM, preserving bytes outside the draw mask.
+
+```sh
+c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_GLES fresh64.cpp -lEGL -lGLESv2 -o fresh64-gles
+EGL_PLATFORM=surfaceless ./fresh64-gles --gles gles.ppm
+cmp smoke.ppm gles.ppm
+```
+
+CI runs this with Mesa llvmpipe and checks the full frame, both fill halfwords,
+and untouched pixels. This is an offscreen 320×240 bring-up path, not an RG DS
+display integration or a speed benchmark. Textured triangles, RSP execution,
+rendering beyond the native draw area, and GPU-resident presentation are not
+implemented. Do not infer handheld performance from the correctness readback.

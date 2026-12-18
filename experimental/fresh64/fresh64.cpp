@@ -7,6 +7,10 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#ifdef FRESH64_GLES
+#include "rdp_gles.hpp"
+#include <memory>
+#endif
 using u32=uint32_t;
 using u64=uint64_t;
 using Byte=uint8_t;
@@ -33,6 +37,9 @@ struct Machine{
     u32 pc=0,next=0;
     u32 dpcStart=0, colorBase=0, fill=0;
     unsigned colorWidth=0, cycleMode=0;
+#ifdef FRESH64_GLES
+    GlesRdp* gles=nullptr;
+#endif
     std::array<unsigned,4> scissor{0,0,0,0};
     static u32 phys(u32 a){
         if(a>=0x80000000u && a<0xc0000000u)return a&0x1fffffffu;
@@ -68,6 +75,9 @@ struct Machine{
             const auto a=word(ram,k),b=word(ram,k+4);
             switch(a>>24){
             case 0xff:
+#ifdef FRESH64_GLES
+                if(gles)gles->flush(ram);
+#endif
                 if(((a>>21)&7)!=0 || ((a>>19)&3)!=2)
                     throw std::runtime_error("RDP fixture only supports RGBA5551");
                 colorWidth=(a&1023u)+1;
@@ -93,6 +103,17 @@ struct Machine{
                 if(r<=l || bottom<=t)break;
                 const auto last=size_t(colorBase)+2*(size_t(bottom-1)*colorWidth+r);
                 if(last>ram.size())throw std::runtime_error("RDP color write outside RDRAM");
+#ifdef FRESH64_GLES
+                if(gles){
+                    // Keep odd strides and self-modifying display lists on the reference path.
+                    const auto first=size_t(colorBase)+2*(size_t(t)*colorWidth+l);
+                    if(colorWidth==320 && bottom<=240 && (last<=dpcStart || first>=end)){
+                        gles->draw(colorBase,l,t,r,bottom,fill);
+                        break;
+                    }
+                    gles->flush(ram);
+                }
+#endif
                 for(unsigned y=t;y<bottom;++y)for(unsigned x=l;x<r;++x){
                     const size_t i=size_t(y)*colorWidth+x;
                     put(ram,colorBase+2*i,(i&1)?fill:fill>>16,2);
@@ -104,6 +125,9 @@ struct Machine{
             default:throw std::runtime_error("Unsupported RDP command");
             }
         }
+#ifdef FRESH64_GLES
+        if(gles)gles->flush(ram);
+#endif
         dpcStart=end;
     }
     void write(u32 a,u32 v,unsigned n){
@@ -210,7 +234,12 @@ static Bytes rdpFixture(){
 static void demand(bool ok,const char* s){if(!ok)throw std::runtime_error(s);}
 int main(int argc,char**argv){
     try{
-        if(argc>2)throw std::runtime_error("usage: fresh64 [path-to-fixture.ppm]");
+        bool useGles=argc>1 && std::string(argv[1])=="--gles";
+        int output=useGles?2:1;
+        if(argc>output+1)throw std::runtime_error("usage: fresh64 [--gles] [path-to-fixture.ppm]");
+#ifndef FRESH64_GLES
+        demand(!useGles,"This executable was built without OpenGL ES");
+#endif
         Bytes ref;
         for(unsigned order=0;order<3;++order){
             auto rom=fixture();
@@ -227,9 +256,37 @@ int main(int argc,char**argv){
             demand(stopped,"Unaligned CPU read did not trap");
         }
         Machine gfx;
+#ifdef FRESH64_GLES
+        std::unique_ptr<GlesRdp> backend;
+        if(useGles){
+            backend=std::make_unique<GlesRdp>();
+            gfx.gles=backend.get();
+            std::cout<<"OpenGL ES renderer: "<<backend->renderer()<<'\n';
+        }
+#endif
         gfx.load(rdpFixture());
         for(unsigned i=0;i<12;++i)gfx.step();
         auto frame=gfx.scanout320x240();
+#ifdef FRESH64_GLES
+        if(backend){
+            demand(backend->drawCount()==2,"Guest did not issue both OpenGL ES draws");
+            // Exercise a nonzero origin, odd starting x, unequal guest halfwords,
+            // and the unwritten gap between two GPU draws.
+            Bytes patterned(2*320*240+128,0x5a);
+            backend->draw(128,1,2,3,3,0x1234abcdu);
+            backend->draw(128,5,2,7,3,0xf03f8074u);
+            backend->flush(patterned);
+            for(size_t i=0;i<patterned.size();i+=2){
+                u32 wanted=0x5a5a;
+                if(i==128+2*(2*320+1))wanted=0xabcd;
+                if(i==128+2*(2*320+2))wanted=0x1234;
+                if(i==128+2*(2*320+5))wanted=0x8074;
+                if(i==128+2*(2*320+6))wanted=0xf03f;
+                demand((u32(patterned[i])<<8|patterned[i+1])==wanted,"GLES fill halfwords or coverage mask failed");
+            }
+            std::cout<<"PASS: OpenGL ES RDP fill byte order and untouched pixels\n";
+        }
+#endif
         for(unsigned y=0;y<240;++y)for(unsigned x=0;x<320;++x){
             const auto i=3u*(y*320+x);
             const bool inside=x>=40 && x<80 && y>=60 && y<90;
@@ -237,8 +294,8 @@ int main(int argc,char**argv){
                    "RDP scissor or fill rectangle produced an incorrect pixel");
         }
         std::cout<<"PASS: guest-triggered RDP list, full 320x240 fill, 40x30 clipped rectangle\n";
-        if(argc==2){
-            std::ofstream f(argv[1],std::ios::binary);
+        if(argc>output){
+            std::ofstream f(argv[output],std::ios::binary);
             f<<"P6\n320 240\n255\n";f.write(reinterpret_cast<const char*>(frame.data()),frame.size());
             demand(bool(f),"Cannot write PPM");
         }
@@ -246,3 +303,4 @@ int main(int argc,char**argv){
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
+

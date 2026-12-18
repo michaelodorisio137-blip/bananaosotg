@@ -30,3 +30,18 @@ jobs:
           PY
           c++ -std=c++17 -g -O1 -fsanitize=undefined -fno-sanitize-recover=all fresh64.cpp -o fresh64-ubsan
           ./fresh64-ubsan
+      - name: Install Mesa EGL and OpenGL ES
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
+      - name: Verify actual GLES 3 RDP fill commands against the golden frame
+        working-directory: experimental/fresh64
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          MESA_SHADER_CACHE_DISABLE: "true"
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_GLES fresh64.cpp -lEGL -lGLESv2 -o fresh64-gles
+          ./fresh64-gles --gles gles.ppm
+          cmp smoke.ppm gles.ppm
