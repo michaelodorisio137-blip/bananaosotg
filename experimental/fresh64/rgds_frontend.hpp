@@ -189,6 +189,11 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
             constexpr auto quitChord=pad::L|pad::R|pad::Start;
             if((snapshots[0].buttons&quitChord)==quitChord)break;
             for(unsigned i=0;i<8192&&(!limit||m.guestSteps<limit);++i){
+                if(m.delaySlot&&m.next+4==m.pc){
+                    const auto budget=limit?std::min<uint64_t>(8192-i,limit-m.guestSteps):8192-i;
+                    const auto skipped=m.skipIdle(unsigned(budget));
+                    if(skipped){i+=skipped-1;continue;}
+                }
                 m.step();
                 if(!storageAttached&&m.bootStage==fresh64::dd::Stage::CartridgeIpl3){
                     for(auto& p:m.joybus.paks)p.type=Joybus::Accessory::ControllerPak;

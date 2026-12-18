@@ -173,20 +173,32 @@ class Pipeline {
         // Bound conversion before rounding: malformed coefficients cannot overflow int.
         int i=int(std::clamp(std::floor(c-double(low)/4),-1000000.0,1000000.0));
         if((cm&2)||!mask)i=std::clamp(i,0,std::max(0,int(high/4)-int(low/4)));
-        if(mask){int period=1<<mask;int j=i%(period*2);if(j<0)j+=period*2;
-            i=(cm&1)&&j>=period?period*2-1-j:j%period;}
+        if(mask){
+            const unsigned period=1u<<mask,wrapped=unsigned(i)&(period-1);
+            i=int((cm&1)&&(unsigned(i)&period)?period-1-wrapped:wrapped);
+        }
         return i;
+    }
+    // Texture memory exchanges the two 32-bit lanes on odd scanlines.
+    // RGBA32 stores RG and BA at corresponding addresses in separate halves.
+    static unsigned rowBits(unsigned n){return n==32?16:n;}
+    void putTexel(std::size_t bit,unsigned n,unsigned row,U32 value){
+        bit^=(row&1)*32;
+        if(n==32){
+            writeTmem(bit&16383,16,value>>16);
+            writeTmem((bit&16383)+16384,16,value);
+        }else writeTmem(bit,n,value);
     }
     Color point(unsigned idx,double s,double t)const{
         const auto& tile=tiles[idx&7];const auto n=bits(tile.size);
         const auto x=axis(s,tile.sl,tile.sh,tile.cmS,tile.maskS,tile.shiftS);
         const auto y=axis(t,tile.tl,tile.th,tile.cmT,tile.maskT,tile.shiftT);
-        const unsigned line=tile.line?tile.line*64:std::max(64u,((unsigned(std::max(0,int(tile.sh/4)-int(tile.sl/4)))+1)*n+63)&~63u);
-        const auto at=std::size_t(tile.tmem)*64+std::size_t(y)*line+std::size_t(x)*n;
-        const unsigned raw=sampleBits(tmem,at,n);
+        const unsigned line=tile.line?tile.line*64:std::max(64u,((unsigned(std::max(0,int(tile.sh/4)-int(tile.sl/4)))+1)*rowBits(n)+63)&~63u);
+        const auto at=(std::size_t(tile.tmem)*64+std::size_t(y)*line+std::size_t(x)*rowBits(n))^((y&1)*32);
+        const unsigned raw=n==32?(sampleBits(tmem,at&16383,16)<<16)|sampleBits(tmem,(at&16383)+16384,16):sampleBits(tmem,at,n);
         if(tile.format==0&&tile.size==2)return rgba16(raw);
         if(tile.format==0&&tile.size==3)return rgba(raw);
-        if(tile.format==2&&(tile.size==0||tile.size==1)){
+        if((tile.format==2||(modes&(U64(1)<<47)))&&tile.size<2){
             const auto pi=tile.size==0?(tile.palette*16+raw):raw;
             const auto val=tlut[pi&255];if((modes>>46)&1){int a=val&255,v=val>>8;return {v,v,v,a};}
             return rgba16(val);
@@ -196,7 +208,7 @@ class Pipeline {
             if(tile.size==1){int v=int(raw>>4)*17;return {v,v,v,int(raw&15)*17};}
             if(tile.size==2){int v=raw>>8;return {v,v,v,int(raw&255)};}
         }
-        if(tile.format==4&&(tile.size==0||tile.size==1)){int v=tile.size==0?int(raw)*17:int(raw);return {v,v,v,v};}
+        if((tile.format==4||tile.format==0)&&tile.size<2){int v=tile.size==0?int(raw)*17:int(raw);return {v,v,v,v};}
         throw std::runtime_error("Unsupported RDP texture format "+std::to_string(tile.format)+"/"+std::to_string(tile.size));
     }
     static double coeff(const U64* p,unsigned high,unsigned low,unsigned c){
@@ -272,24 +284,53 @@ public:
             for(unsigned i=0;i<len&&i<256;++i){const unsigned idx=((t.tmem>=256?t.tmem-256:0)+i)&255;tlut[idx]=source(std::size_t(y)*texture.width+x+i)&65535;}
         }else if(op==0x33){
             const unsigned len=t.sh>=t.sl?t.sh-t.sl+1:0;
-            for(unsigned i=0;i<len;++i)writeTmem(std::size_t(t.tmem)*64+std::size_t(i)*n,n,source(std::size_t(t.tl)*texture.width+t.sl+i));
+            for(unsigned i=0;i<len;++i){
+                // DXT advances once per 64-bit transfer, including pre-swapped
+                // blocks with zero DXT. The source stays linear in RDRAM.
+                const auto row=((i*n/64)*t.th)>>11;
+                putTexel(std::size_t(t.tmem)*64+std::size_t(i)*rowBits(n),n,row,source(std::size_t(t.tl)*texture.width+t.sl+i));
+            }
         }else {
             if(t.sh<t.sl||t.th<t.tl)return;
-            const unsigned w=(t.sh-t.sl)/4+1,h=(t.th-t.tl)/4+1,line=t.line?t.line*64:((w*n+63)&~63u);
+            const unsigned w=(t.sh-t.sl)/4+1,h=(t.th-t.tl)/4+1,line=t.line?t.line*64:((w*rowBits(n)+63)&~63u);
             for(unsigned j=0;j<h;++j)for(unsigned i=0;i<w;++i)
-                writeTmem(std::size_t(t.tmem)*64+std::size_t(j)*line+std::size_t(i)*n,n,source(std::size_t(y+j)*texture.width+x+i));
+                putTexel(std::size_t(t.tmem)*64+std::size_t(j)*line+std::size_t(i)*rowBits(n),n,j,source(std::size_t(y+j)*texture.width+x+i));
         }
         ++textureLoads;
     }
+    bool prepareColor(Color& c,unsigned& coverage,bool rawFill,bool& blending)const{
+        blending=false;
+        if(!coverage)return false;
+        if(rawFill||cycle()==3)return true;
+        if(cycle()==2)return !(modes&1)||c[3]!=0;
+        const unsigned alpha=c[3]==255?256u:unsigned(c[3]);
+        const unsigned product=(modes&0x1000)?alpha*coverage:256*coverage;
+        if(modes&0x1000)coverage=(product+128)>>8;
+        if(!coverage)return false;
+        if(modes&0x2000)c[3]=int(std::min(255u,product>>3));
+        if((modes&1)&&c[3]<int(blend&255))return false;
+        if(modes&0x4000){
+            const unsigned mux=unsigned(modes)>>(cycle()?16:18);
+            const unsigned first=(mux>>12)&3,weight=(mux>>8)&3,second=(mux>>4)&3;
+            // Fog / shade-alpha equations still use the reference approximation.
+            // A zero first weight selects the second color unconditionally.
+            // Memory-only passes (e.g. text masks) must preserve destination RGB.
+            if(weight==3&&second==1)return false;
+            if(weight==3&&second==0)return true;
+            if(first==0&&second==0&&(mux&3)==0)return true;
+            blending=true;
+        }
+        return true;
+    }
     void pixel(Memory& ram,int x,int y,Color c,bool hasZ,U32 z,bool rawFill=false,unsigned coverage=8){
-        if(!coverage)return;
-        if(!rawFill&&(modes&1)&&c[3]<rgba(blend)[3])return;
+        bool blending;
+        if(!prepareColor(c,coverage,rawFill,blending))return;
         const bool zCompare=hasZ&&(modes&16),zUpdate=hasZ&&(modes&32);
-        const bool blending=!rawFill&&cycle()<2&&(modes&0x4000);
         if(expandedActive&&expanded.matches(color)&&!expanded.projected&&(!(scissorField&2)||unsigned(y&1)==(scissorField&1)))expanded.draw(x,y,c,zCompare,zUpdate,z,blending,scissorField,color.size==2,rawFill);
         if(!scissor.has(x,y)||x<0||y<0||x>=int(color.width)||(scissorField&2&&unsigned(y&1)!=(scissorField&1)))return;
-        if(color.format!=0||(color.size!=2&&color.size!=3))throw std::runtime_error("Unsupported RDP color image format");
-        const unsigned sz=color.size==2?2:4;
+        if(color.size!=1&&(color.format!=0||(color.size!=2&&color.size!=3)))
+            throw std::runtime_error("Unsupported RDP color image format "+std::to_string(color.format)+"/"+std::to_string(color.size));
+        const unsigned sz=1u<<(color.size-1);
         const auto i=std::size_t(y)*color.width+unsigned(x);
         const auto at=std::size_t(color.base)+i*sz;
         U32 old=0;
@@ -303,8 +344,16 @@ public:
             if(zUpdate&&!store(ram,za,2,dz))throw std::runtime_error("RDP depth write outside RDRAM");
         }
         if(blending&&c[3]<255&&load(ram,at,sz,old)){
-            const auto bg=sz==2?rgba16(old):rgba(old);
+            const auto bg=sz==1?Color{int(old),int(old),int(old),255}:sz==2?rgba16(old):rgba(old);
             for(unsigned k=0;k<3;++k)c[k]=(c[k]*c[3]+bg[k]*(255-c[3]))/255;
+        }
+        if(sz==1){
+            // Byte render targets are used for offscreen masks. Their red
+            // channel (or the addressed byte of the fill word) feeds TMEM.
+            const U32 byte=rawFill?(fill>>(24-(at&3)*8))&255:U32(c[0]);
+            if(!store(ram,at,1,byte))throw std::runtime_error("RDP byte target outside RDRAM");
+            if(at&1)hidden.set(at,(byte&1)?3:0);
+            return;
         }
         U32 value=sz==2?encode16(c):encode32(c);
         if(rawFill)value=sz==2?((i&1)?fill&65535:fill>>16):fill;
@@ -319,9 +368,9 @@ public:
     }
     bool projecting()const{return expandedActive&&expanded.matches(color)&&expanded.projected;}
     void projectedPixel(int x,int y,Color c,bool hasZ,U32 z,bool rawFill,unsigned coverage=8){
-        if(!coverage||(!rawFill&&(modes&1)&&c[3]<rgba(blend)[3]))return;
-        expanded.drawLogical(x,y,c,hasZ&&(modes&16),hasZ&&(modes&32),z,
-                            !rawFill&&cycle()<2&&(modes&0x4000),0,color.size==2,rawFill);
+        bool blending;
+        if(!prepareColor(c,coverage,rawFill,blending))return;
+        expanded.drawLogical(x,y,c,hasZ&&(modes&16),hasZ&&(modes&32),z,blending,0,color.size==2,rawFill);
     }
     enum class Filter { Guest, Point, Bilinear, ThreePoint };
     Filter filter=Filter::Guest;
@@ -329,6 +378,7 @@ public:
         const bool guest=filter==Filter::Guest;
         if(cycle()==2||filter==Filter::Point||(guest&&!(modes&(U64(1)<<45))))return point(tile,s,t);
         const auto x=std::floor(s),y=std::floor(t),fx=s-x,fy=t-y;
+        if(!fx&&!fy)return point(tile,x,y);
         const auto b=point(tile,x+1,y),c=point(tile,x,y+1);
         Color out{};
         if(filter==Filter::Bilinear){
@@ -343,7 +393,8 @@ public:
         }
         return out;
     }
-    Color fragment(Color shade,bool textured,unsigned tile,double s,double t)const{
+    unsigned textureInputs(bool textured)const{
+        if(!textured)return 0;
         const auto uses=[&](unsigned which){
             if(cycle()==2)return which==1;
             if(!combineSet)return which==1;
@@ -357,11 +408,14 @@ public:
             }
             return false;
         };
+        return unsigned(uses(1))|(unsigned(uses(2))<<1);
+    }
+    Color fragment(Color shade,unsigned inputs,unsigned tile,double s,double t)const{
         // A texture rectangle can be used as a plain-color primitive when
         // the programmed combiner doesn't select texture data.
-        const auto tx=textured&&uses(1)?sample(tile,s,t):Color{255,255,255,255};
-        const auto tx1=textured&&uses(2)?sample((tile+1)&7,s,t):tx;
-        if(!combineSet)return textured?tx:shade;
+        const auto tx=inputs&1?sample(tile,s,t):Color{255,255,255,255};
+        const auto tx1=inputs&2?sample((tile+1)&7,s,t):tx;
+        if(!combineSet)return inputs?tx:shade;
         return combiner(shade,tx,tx1);
     }
     void rectangle(Memory& ram,unsigned op,const U64* p){
@@ -376,12 +430,31 @@ public:
         double s=0,t=0,ds=0,dt=0;
         if(tex){s=sign(unsigned(p[1]>>48),16)/32.0;t=sign(unsigned(p[1]>>32),16)/32.0;
             ds=sign(unsigned(p[1]>>16),16)/1024.0;dt=sign(unsigned(p[1]),16)/1024.0;if(cycle()==2)ds/=4;}
+        const auto inputs=textureInputs(tex);
         const auto shadeAt=[&](double x,double y){
             if(raw)return color.size==2?rgba16(((std::int64_t(std::floor(y))*color.width+std::int64_t(std::floor(x)))&1)?fill&65535:fill>>16):rgba(fill);
-            return fragment(rgba(primitive),tex,(b>>24)&7,s+(op==0x25?y-top:x-left)*ds,t+(op==0x25?x-left:y-top)*dt);
+            return fragment(rgba(primitive),inputs,(b>>24)&7,s+(op==0x25?y-top:x-left)*ds,t+(op==0x25?x-left:y-top)*dt);
         };
+        // Extend a viewport-wide, flat background primitive on the independent
+        // display surface only. Keep native scissor, smaller panels, textured
+        // rectangles, alternating fills, field writes and depth passes intact.
+        const auto& viewport=expanded;
+        const bool fullBackground=!tex&&expandedActive&&viewport.matches(color)&&!viewport.projected&&
+            (viewport.sourceWidth<viewport.width||viewport.sourceHeight<viewport.height)&&
+            !scissorField&&!(modes&0x30)&&(!raw||color.size==3||(fill>>16)==(fill&65535))&&
+            scissor.left>=0&&scissor.top>=0&&scissor.left<=4&&scissor.top<=4&&
+            scissor.right>=int(color.width)-4&&scissor.bottom>=int(viewport.sourceHeight)-4&&
+            x0<=scissor.left&&y0<=scissor.top&&x1>=scissor.right&&y1>=scissor.bottom;
+        const auto constant=!tex?shadeAt(x0,y0):Color{};
+        if(fullBackground){
+            const auto ext=viewport.bounds();
+            for(int y=ext.top;y<ext.bottom;++y)for(int x=ext.left;x<ext.right;++x)
+                if(y<y0||y>=y1||x<x0||x>=x1)
+                    projectedPixel(x+viewport.offsetX,y+viewport.offsetY,constant,false,0,raw);
+        }
+        const bool solid=!tex&&(!raw||color.size==3||(fill>>16)==(fill&65535));
         for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)
-            pixel(ram,x,y,shadeAt(x,y),modes&4,primitiveDepth,raw);
+            pixel(ram,x,y,solid?constant:shadeAt(x,y),modes&4,primitiveDepth,raw);
         if(projecting()){
             const auto& e=expanded;
             // Rerasterize primitive directly at output pixel centers. The
@@ -404,6 +477,7 @@ public:
         const bool sh=op&4,tx=op&2,zz=op&1;
         const U64* shade=p+4;const U64* textureCoeff=shade+(sh?8:0);const U64* zcoeff=textureCoeff+(tx?8:0);
         const auto bound=drawingBounds();const double originY=std::floor(yh);
+        const auto inputs=textureInputs(tx);
         const auto shadeAt=[&](double x,double y,double dx,double dy){
             auto c=rgba(primitive);
             if(sh){const auto v=vectorCoeff(shade,dx,dy);for(unsigned k=0;k<4;++k)c[k]=clamp8(v[k]);}
@@ -412,7 +486,7 @@ public:
                 if((modes&(U64(1)<<51))&&std::abs(v[2])>0.00001){s=v[0]/v[2]*1024.0;t=v[1]/v[2]*1024.0;}}
             U32 z=primitiveDepth;
             if(zz){double d=fixed(U32(zcoeff[0]>>32))+fixed(U32(zcoeff[0]))*dx+fixed(U32(zcoeff[1]>>32))*dy;z=U32(std::clamp(d*8.0,0.0,262143.0));}
-            const auto output=cycle()==3?(color.size==2?rgba16(((std::int64_t(std::floor(y))*color.width+std::int64_t(std::floor(x)))&1)?fill&65535:fill>>16):rgba(fill)):fragment(c,tx,(a>>16)&7,s,t);
+            const auto output=cycle()==3?(color.size==2?rgba16(((std::int64_t(std::floor(y))*color.width+std::int64_t(std::floor(x)))&1)?fill&65535:fill>>16):rgba(fill)):fragment(c,inputs,(a>>16)&7,s,t);
             return std::make_pair(output,z);
         };
         for(int y=std::max(bound.top,int(std::ceil(yh-0.5)));y<std::min(bound.bottom,int(std::ceil(yl-0.5)));++y){

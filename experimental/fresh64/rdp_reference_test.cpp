@@ -11,7 +11,70 @@ static void send(Pipeline& p,Memory& ram,U64 w){p.execute(ram,unsigned(w>>56)&63
 static Color at(const ExpandedSurface& e,unsigned x,unsigned y){
     auto i=3*(y*e.width+x);return {e.rgb[i],e.rgb[i+1],e.rgb[i+2],255};
 }
+static void testTextureMemory(){
+    Memory ram(8u<<20);
+    Pipeline p;
+    // One qword per row. Legal DXT and already-swapped zero-DXT sources
+    // must produce identical data when sampled from an odd line.
+    send(p,ram,packet(0x3d,(2u<<19)|3,0));
+    send(p,ram,packet(0x35,(2u<<19)|(1u<<9),0));
+    send(p,ram,packet(0x32,0,(12u<<12)|4));
+    for(unsigned n=0;n<8;++n)assert(store(ram,n*2,2,(n<<11)|1));
+    send(p,ram,packet(0x33,0,(7u<<24)|(7u<<12)|2048));
+    assert(p.tmem[8]==48&&p.tmem[12]==32);
+    for(int n=0;n<8;++n)assert(p.sample(0,n%4,n/4)==rgba16((n<<11)|1));
+    std::swap_ranges(ram.begin()+8,ram.begin()+12,ram.begin()+12);
+    send(p,ram,packet(0x33,0,(7u<<24)|(7u<<12)));
+    for(int n=0;n<8;++n)assert(p.sample(0,n%4,n/4)==rgba16((n<<11)|1));
+    send(p,ram,packet(0x3d,(3u<<19)|3,0));
+    send(p,ram,packet(0x35,(3u<<19)|(1u<<9),0));
+    for(unsigned n=0;n<8;++n)assert(store(ram,n*4,4,0x11223344+n*0x01000100));
+    send(p,ram,packet(0x34,0,(12u<<12)|4));
+    assert(p.tmem[0]==0x11&&p.tmem[2048]==0x33&&p.tmem[12]==0x15&&p.tmem[2060]==0x37);
+    for(int n=0;n<8;++n)assert(p.sample(0,n%4,n/4)==rgba(0x11223344+n*0x01000100));
+    send(p,ram,packet(0x35,(1u<<19)|(1u<<9),0));
+    p.tmem[0]=31;p.tlut[31]=0xf801;
+    assert((p.sample(0,0,0)==Color{31,31,31,31}));
+    p.modes=U64(1)<<47;
+    assert(p.sample(0,0,0)==rgba16(0xf801));
+}
+static void testBackgroundAndMasks(){
+    Memory ram(8u<<20,0x55);Pipeline p;
+    p.color={0,2,292,0};p.scissor={2,0,290,216};
+    p.expanded.begin(0,292,213);
+    p.modes=U64(3)<<52;p.fill=0x003f003f;
+    send(p,ram,rect(0x36,2,0,288,216));
+    assert(!p.expanded.complete()); // one pixel short of the scissor
+    send(p,ram,rect(0x36,2,0,289,216));
+    assert(p.expanded.complete()&&p.expanded.offsetX==14&&p.expanded.offsetY==13);
+    assert(at(p.expanded,0,0)==rgba16(0x003f)&&at(p.expanded,319,239)==rgba16(0x003f));
+    assert(ram[0]==0x55&&ram[4]==0&&ram[5]==0x3f&&ram[580]==0x55);
+    const Color red{255,0,0,255};
+    p.modes=0x0f5a4240;
+    p.pixel(ram,2,0,red,false,0); // memory-only blender
+    assert(ram[4]==0&&at(p.expanded,16,13)==rgba16(0x003f));
+    p.modes=0x3000;
+    p.pixel(ram,2,0,{255,255,0,0},false,0);
+    assert(ram[4]==0&&at(p.expanded,16,13)==rgba16(0x003f));
+    p.pixel(ram,2,0,{255,0,0,128},false,0);
+    assert(ram[4]==0xf8&&ram[5]==0&&p.hidden.get(4)==3);
+    p.modes=(U64(2)<<52)|1;
+    p.pixel(ram,2,0,{0,255,0,0},false,0);
+    assert(at(p.expanded,16,13)==red);
+    p.expanded.begin(0,440,330);p.color.width=440;
+    p.modes=0x3000;
+    p.projectedPixel(42,42,{255,255,255,0},false,0,false);
+    assert(p.expanded.covered==0);
+    p.color={4,1,64,0x400000};p.scissor={0,0,64,64};
+    p.modes=U64(3)<<52;p.fill=0x12345679;
+    send(p,ram,rect(0x36,0,0,3,0));
+    U32 v;assert(load(ram,p.color.base,4,v)&&v==p.fill);
+    p.modes=0;p.pixel(ram,1,0,{129,9,7,255},false,0);
+    assert(ram[p.color.base+1]==129&&p.hidden.get(p.color.base)==3);
+    assert(p.expanded.covered==0);
+}
 int main(){
+    testTextureMemory();testBackgroundAndMasks();
     static_assert(commandWords(8)==4&&commandWords(9)==6&&commandWords(10)==12&&commandWords(11)==14);
     static_assert(commandWords(12)==12&&commandWords(13)==14&&commandWords(14)==20&&commandWords(15)==22);
     static_assert(commandWords(0x24)==2&&commandWords(0x25)==2);

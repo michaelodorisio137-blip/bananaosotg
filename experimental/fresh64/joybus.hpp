@@ -27,6 +27,7 @@ struct Joybus {
     using Packet=std::array<uint8_t,Size>;
     Packet pif{};
     std::array<Controller,4> ports{};
+    std::array<uint64_t,4> padReads{},pressedReads{};
     std::array<PortDevice,4> devices{};
     std::array<JoybusMouse,4> mice{};
     std::array<JoybusVru,4> voices{};
@@ -122,6 +123,8 @@ struct Joybus {
             return true;
         }
         if(tx==1 && rx==4 && in[0]==1){
+            ++padReads[port];
+            if(pad.buttons)++pressedReads[port];
             out[0]=uint8_t(pad.buttons>>8);
             out[1]=uint8_t(pad.buttons);
             out[2]=uint8_t(pad.x);

@@ -178,6 +178,9 @@ struct Machine{
         if(v.yVideo.end>v.fieldHalflines)return 0;
         // VI active scanlines describe a timing window, not the full
         // framebuffer allocation. An exact-width target retains 240/480 lines.
+        // Interlaced titles can change to a shorter render surface without
+        // changing stride. Use the programmed Y increment for that field.
+        if(high&&v.y.step<2048&&v.y.step>1024)return v.y.span(v.activeFieldLines());
         if(width==(high?640u:320u))return high?480u:240u;
         // Wide progressive modes use VI's nominal 240-line raster scale,
         // rather than the active 237-line NTSC timing aperture. For example
@@ -756,13 +759,22 @@ struct Machine{
         if(std::fpclassify(x)==FP_SUBNORMAL||std::isnan(x))fpCause(0,true);
         return x;
     }
+    template<class T> T underflowResult(T result,unsigned flags){
+        // VR4300 FS flushes tiny *results* only when both underflow and
+        // inexact traps are disabled. Subnormal inputs still use checkedFp.
+        if(!(fcsr&(1u<<24))||(fcsr&0x180u))fpCause(flags,true);
+        const bool negative=std::signbit(result);
+        const bool outward=(fcsr&3)==(negative?3u:2u);
+        fpCause(flags|3u);
+        return std::copysign(outward?std::numeric_limits<T>::min():T(0),result);
+    }
     template<class T> T fpArithmetic(T x,T y,unsigned fn){
         checkedFp(x);if(fn<4)checkedFp(y);
         FpScope scope(fcsr);volatile T left=x,right=y;volatile T result=0;
         switch(fn){case 0:result=left+right;break;case 1:result=left-right;break;case 2:result=left*right;break;
         case 3:result=left/right;break;case 4:result=std::sqrt(left);break;default:throw GuestException(10);}
         const auto flags=hostFpFlags(std::fetestexcept(FE_ALL_EXCEPT));
-        if(std::fpclassify(T(result))==FP_SUBNORMAL||(flags&2))fpCause(flags,true);
+        if(std::fpclassify(T(result))==FP_SUBNORMAL||(flags&2))return underflowResult(T(result),flags);
         fpCause(flags);
         // MIPS legacy quiet NaN encoding, rather than the host's IEEE-2008 encoding.
         if(std::isnan(T(result))){
@@ -774,7 +786,7 @@ struct Machine{
     template<class T> T fpConvert(long double x){
         FpScope scope(fcsr);volatile long double source=x; volatile T result=static_cast<T>(source);
         const auto flags=hostFpFlags(std::fetestexcept(FE_ALL_EXCEPT));
-        if(std::fpclassify(T(result))==FP_SUBNORMAL||(flags&2))fpCause(flags,true);
+        if(std::fpclassify(T(result))==FP_SUBNORMAL||(flags&2))return underflowResult(T(result),flags);
         fpCause(flags);return result;
     }
     void cop1(u32 ins,unsigned op,unsigned b,unsigned d,u32 here){
@@ -927,6 +939,58 @@ struct Machine{
     void step(){
         const u32 here=pc;const bool inDelay=delaySlot;
         try{trackBoot();stepImpl();if(handoffRequested)completeHandoff();trackBoot();}catch(const TlbFault& f){tlbException(f,here,inDelay);}catch(const GuestException& e){cpuException(e,here,inDelay);}
+    }
+    // After executing a branch to itself, the CPU alternates a NOP delay
+    // slot and the same branch until interrupted. Consume bounded runs
+    // and recheck both instructions each time (including TLB mappings).
+    // Every event boundary still goes through step() in the original order.
+    u64 idleSteps=0;
+    unsigned skipIdle(unsigned budget){
+#ifdef FRESH64_REFERENCE_IDLE
+        (void)budget;return 0;
+#else
+        if(!delaySlot||next+4!=pc||budget<2||sp.readReg(6)||
+           siRemaining||pi.active()||ddDrive.commandTicks||ddDrive.sectorTicks||
+           handoffRequested||viNextStep<=guestSteps||((pc&4095)<4)||(pc&3))return 0;
+        using Stage=fresh64::dd::Stage;
+        if(bootStage!=Stage::CartridgeApplication&&bootStage!=Stage::DiskIplApplication&&
+           bootStage!=Stage::Off)return 0;
+        if((status&7)==1&&(readCause()&status&0xff00u))return 0;
+        u32 a;
+        try{a=phys(next);}catch(const TlbFault&){return 0;}
+        if(a>ramSize-8||word(ram,a+4)!=0)return 0;
+        const u32 branch=word(ram,a);
+        if(branch!=0x1000ffffu &&
+           ((branch>>26)!=2 || ((pc&0xf0000000u)|((branch&0x03ffffffu)<<2))!=next))return 0;
+        // Count increments on even ticks. Match zero distance only on the
+        // next wrap. Keep the prior audio batch boundary until step() runs it.
+        const u32 counts=cp0[11]-countReg();
+        u64 span=std::min<u64>(budget,viNextStep-guestSteps-1);
+        if(counts)span=std::min(span,u64(counts)*2-(guestSteps&1)-1);
+        span=std::min(span,63-(guestSteps&63u));
+        // During an RSP task, run the scalar/vector core at the same phase.
+        // Stop *before* any MTC0 (DMA, status, DPC) or BREAK can change RAM
+        // or raise an interrupt. Normal dispatch then handles that exact tick.
+        unsigned delta=0;
+        while(delta<span&&!sp.halted()){
+            if(rspClockPhase>=1){
+                const u32 op=sp.readMem(4096+sp.readPc(),4);
+                if((op>>21)==0x204u||(op&0xfc00003fu)==13)break;
+                rsp.step(sp,[this](unsigned i){return readDp(i);},
+                            [this](unsigned i,u32 v){writeDp(i,v);});
+                --rspClockPhase;
+            }else rspClockPhase=2;
+            ++delta;
+        }
+        if(sp.halted()){
+            const unsigned pairs=(unsigned(span)-delta)&~1u;
+            rspClockPhase=(rspClockPhase+2*pairs)%3;
+            delta+=pairs;
+        }
+        if(delta&1){pc=next;next+=4;delaySlot=false;}
+        guestSteps+=delta;idleSteps+=delta;
+        return delta;
+#endif
     }
     void reserve(u32 addr){
         const u32 p=phys(addr);
@@ -1340,6 +1404,15 @@ static void testFpRounding(){
     m.fcsr=1u<<10;m.setFp32(8,0xfedcba98u);exec(3);
     demand(((m.cause>>2)&31)==15&&m.pc==0x80000180&&u32(m.fpr[8])==0xfedcba98u,"Enabled FPU exception preserves destination");
     m.fcsr=0;m.setFp32(4,1);exec(0);demand(((m.cause>>2)&31)==15&&(m.fcsr&(1u<<17)),"Subnormal guest exception");
+    m.setFp32(6,0x3f000000); // 0.5
+    for(unsigned sign:{0u,0x80000000u})for(unsigned rm=0;rm<4;++rm){
+        m.setFp32(4,sign|0x00800000u);m.fcsr=(1u<<24)|rm;exec(2);
+        const u32 want=sign|(rm==(sign?3u:2u)?0x00800000u:0u);
+        demand(m.pc==0x80000404&&u32(m.fpr[8])==want&&(m.fcsr&0x3f07cu)==0x300cu,"FS rounded result");
+    }
+    m.fcsr=(1u<<24)|0x100u;exec(2);
+    demand(m.pc==0x80000180&&(m.fcsr&(1u<<17)),"FS suppressed an enabled trap");
+    m.fcsr=1u<<24;demand(m.fpConvert<float>(0x1p-130L)==0&&m.fpArithmetic(0x1p-1022,0.5,2)==0,"FS convert/double");
     std::cout<<"PASS: FPU directed rounding, exception flags, precise enabled traps and subnormal handling\n";
 }
 static void testGsButton(){
@@ -1477,6 +1550,36 @@ static void testX105Challenge(){
     demand(m.joybus.pif[0x2e]==0&&m.joybus.pif[0x2f]==0&&m.joybus.pif[0x3f]==0,"X105 PIF challenge completion");
     demand(std::equal(std::begin(wanted),std::end(wanted),m.joybus.pif.begin()+0x30),"X105 nibble response");
     std::cout<<"PASS: X105 PIF challenge via SI DMA in Expansion Pak\n";
+}
+static void testIdle(){
+    const auto init=[](Machine& m){
+        m.pc=0x80000100;m.next=m.pc+4;m.status=0x8001;
+        put(m.ram,256,0x1000ffff,4);put(m.ram,260,0,4);
+        m.cp0[11]=91;m.viNextStep=37;
+        m.sp.writeMem(4096+4*9,0x40803800,4); // MTC0, SP semaphore
+        m.sp.writeMem(4096+4*31,13,4); // BREAK
+        m.sp.writeReg(4,1);
+    };
+    Machine ref,fast;init(ref);init(fast);
+    while(fast.guestSteps<182){
+        if(!fast.skipIdle(11))fast.step();
+        while(ref.guestSteps<fast.guestSteps)ref.step();
+        demand(ref.pc==fast.pc&&ref.next==fast.next&&ref.delaySlot==fast.delaySlot&&
+               ref.sp.readPc()==fast.sp.readPc()&&ref.rsp.instructions==fast.rsp.instructions&&
+               ref.rspClockPhase==fast.rspClockPhase&&ref.readCause()==fast.readCause()&&
+               ref.aiPhase==fast.aiPhase&&ref.aiLastStep==fast.aiLastStep&&ref.vi==fast.vi&&
+               ref.viNextStep==fast.viNextStep&&ref.epc==fast.epc,"Idle dispatch diverged");
+    }
+#ifndef FRESH64_REFERENCE_IDLE
+    demand(fast.idleSteps>100,"Idle branch did not batch");
+#endif
+    demand(fast.pc==0x80000180&&fast.epc==0x80000100&&fast.timerPending,"Idle timer delay slot");
+    fast.pc=0x80000104;fast.next=0x80000100;fast.delaySlot=true;
+    put(fast.ram,260,0x24020001,4);
+    demand(!fast.skipIdle(32),"Side effect in delay slot skipped");
+    put(fast.ram,260,0,4);fast.siRemaining=1;
+    demand(!fast.skipIdle(32),"Pending SI transfer skipped");
+    std::cout<<"PASS: idle CPU dispatch agrees through SP control, VI, audio and timer interrupt\n";
 }
 static void testExpandedMachine(){
     Machine m;
@@ -1697,6 +1800,74 @@ static Bytes fileBytes(const char* path){
     std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error(std::string("Cannot open ")+path);
     return Bytes((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
 }
+// Start/A are applied in guest time, independent of the host frame rate.
+static unsigned setTestPad(Machine& m,u64 elapsed){
+    const unsigned phase=unsigned(elapsed%150000000u);
+    m.joybus.ports[0].buttons=phase>=80000000u&&phase<90000000u?0x1000u:
+        phase>=110000000u&&phase<120000000u?0x8000u:0u;
+    for(auto next:{80000000u,90000000u,110000000u,120000000u,150000000u})
+        if(next>phase)return next-phase;
+    return 1;
+}
+// Measure the cartridge separately. The continuing LCD latch and audio
+// from the disk IPL must never count as an application response.
+static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit){
+    using Stage=fresh64::dd::Stage;
+    Machine m;
+    m.startDd(fileBytes(rom),fileBytes(ipl),fileBytes(disk));
+    m.joybus.ports[0].connected=true;
+    m.joybus.paks[0].type=Joybus::Accessory::ControllerPak;
+    u64 entry=0,pre=0,first=0,frames=0,changes=0,nonzero=0,reads=0,pressed=0,lastChange=0;
+    Bytes previous;
+    Stage stage=m.bootStage;
+    while(m.guestSteps<limit){
+        const auto start=m.guestSteps;
+        u64 end=std::min(limit,start+8192);
+        if(entry)end=std::min(end,start+setTestPad(m,start-entry));
+        while(m.guestSteps<end){
+            if(m.delaySlot&&m.next+4==m.pc&&m.skipIdle(unsigned(end-m.guestSteps)))continue;
+            m.step();
+            if(m.bootStage!=stage){
+                stage=m.bootStage;
+                std::cout<<m.guestSteps<<" "<<fresh64::dd::stageName(stage)<<std::endl;
+                if(stage==Stage::CartridgeApplication){
+                    entry=m.guestSteps;pre=m.expandedFrames;
+                    reads=m.joybus.padReads[0];pressed=m.joybus.pressedReads[0];
+                    m.audioContext=&nonzero;
+                    m.audioSink=[](michael64::AiPcmFrame f,void* n){
+                        if(f.left||f.right)++*static_cast<u64*>(n);
+                    };
+                }
+                break;
+            }
+            if(entry&&m.expandedFrames!=pre+frames){
+                if(!frames)first=m.guestSteps;
+                const auto& frame=*m.lcdFrame.current();
+                if(frames&&frame!=previous){++changes;lastChange=m.guestSteps;}
+                previous=frame;
+                ++frames;
+            }
+        }
+    }
+    const auto polls=entry?m.joybus.padReads[0]-reads:0;
+    const auto inputs=entry?m.joybus.pressedReads[0]-pressed:0;
+    std::cout<<"steps="<<m.guestSteps<<" idle="<<m.idleSteps<<" entry="<<entry
+             <<" firstCartFrame="<<first<<" cartFrames="<<frames<<" changed="<<changes
+             <<" lastChange="<<lastChange<<" padReads="<<polls<<" pressedReads="<<inputs<<" nonzeroStereoPairs="<<nonzero
+             <<" dd="<<m.ddDrive.attached<<" ramBytes="<<m.ram.size()<<std::endl;
+    // A stalled presentation can continue producing audio and CPU activity.
+    if(lastChange&&m.guestSteps-lastChange>562500000u){
+        std::cerr<<"No LCD changes during the last six nominal seconds. Check for a static scene or stall.\n";
+        return 3;
+    }
+    if(!entry||stage!=Stage::CartridgeApplication||!m.ddDrive.attached||m.ram.size()!=8388608||
+       !changes||!inputs||!nonzero){
+        std::cerr<<"Incomplete cartridge I/O evidence in this window\n";
+        return 3;
+    }
+    std::cout<<"Observed changing output, nonzero PCM and controller reads. Gameplay requires separate testing.\n";
+    return 0;
+}
 static int traceRom(const char* path,unsigned steps,const char* inputDirectory=nullptr,const char* iplPath=nullptr,const char* diskPath=nullptr,bool fixtureHandoff=false,bool scriptedPad=false){
     std::ifstream in(path,std::ios::binary);
     if(!in)throw std::runtime_error("Cannot open cartridge image");
@@ -1731,9 +1902,15 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
         try{
             if(scriptedPad && m.bootStage==fresh64::dd::Stage::CartridgeApplication){
                 if(!entered)entered=i;
-                const auto phase=(i-entered)%150000000u;
-                m.joybus.ports[0].buttons=phase>=80000000u&&phase<90000000u?0x1000u:
-                    phase>=110000000u&&phase<120000000u?0x8000u:0u;
+                setTestPad(m,i-entered);
+            }
+            if(m.delaySlot&&m.next+4==m.pc&&steps-i>history.size()){
+                unsigned budget=steps-i-unsigned(history.size());
+                if(scriptedPad&&entered){
+                    budget=std::min(budget,setTestPad(m,i-entered));
+                }
+                const auto skipped=m.skipIdle(budget);
+                if(skipped){i+=skipped-1;continue;}
             }
             // Inspect only instruction-backed memory, including TLB-mapped
             // cartridge fetches; never perform a duplicate peripheral read.
@@ -1764,6 +1941,7 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
             return 2;
         }
     }
+    std::cout<<"Idle steps batched: "<<m.idleSteps<<"\n";
     std::cout<<"Diagnostic reached the requested step limit; no gameplay verified"
              <<"; PC=0x"<<std::hex<<m.pc<<" VI current="<<m.vi[4]<<" VI fields="<<m.viFields<<" status="<<m.status
              <<" cause="<<m.readCause()<<" DD status="<<m.ddDrive.status<<" DD cmd="<<m.ddDrive.command<<" DD LBA="<<m.ddDrive.lba<<" DD sector="<<m.ddDrive.index<<" RDP modes="<<m.renderer.modes<<" combine="<<m.renderer.combine<<" VI origin="<<m.vi[1]<<" width="<<m.vi[2]<<std::dec<<" mem="<<word(m.ram,0x318)<<" RSP steps="<<m.rsp.instructions<<" RDP triangles="<<m.renderer.triangles<<" rects="<<m.renderer.rectangles<<" loads="<<m.renderer.textureLoads<<" syncs="<<m.renderer.fullSyncs<<" heldClears="<<m.heldClearFrames<<" heldBlack="<<m.heldBlackFrames<<" expanded="<<m.expandedFrames<<'\n';
@@ -1797,6 +1975,11 @@ int main(int argc,char**argv){
                 return rgds::run(argv[2],argv[3],argv[4],argv[5],mode=="--rgds-fixture",argc==7?std::stoull(argv[6]):0);
         }
 #endif
+        if(argc==6&&std::string(argv[1])=="--check-dd-pad"){
+            const auto limit=std::stoull(argv[5]);
+            if(!limit||limit>100000000000ull)throw std::runtime_error("Invalid check step limit");
+            return checkDdPad(argv[2],argv[3],argv[4],limit);
+        }
         if(argc==6&&(std::string(argv[1])=="--trace-dd"||std::string(argv[1])=="--trace-dd-pad"||std::string(argv[1])=="--test-dd-handoff")){
             const auto limit=std::stoul(argv[5]);if(!limit||limit>1000000000u)throw std::runtime_error("Invalid step limit");
             return traceRom(argv[4],unsigned(limit),nullptr,argv[2],argv[3],std::string(argv[1])=="--test-dd-handoff",std::string(argv[1])=="--trace-dd-pad");
@@ -1825,6 +2008,7 @@ int main(int argc,char**argv){
         testExpansionPak();
         testDocumentedExceptions();
         testX105Challenge();
+        testIdle();
         testExpandedMachine();
         testPresentationModeIdentity();
         testNoBlackLcdTransitions();
