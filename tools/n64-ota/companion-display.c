@@ -24,6 +24,7 @@ static unsigned card_attempts;
 static uint32_t next_card_attempt;
 static int menu_flag(void);
 static void card_mask(void);
+static void draw_mike_filter(void);
 #include <errno.h>
 #include <strings.h>
 static uint32_t fb, crtc, handle;
@@ -92,10 +93,11 @@ static void draw_card(void)
 }
 static void draw_idle_card(void)
 {
-    if(getenv("AZEEZ_N64_CARD_TITLE")) { draw_card();card_mask();return; }
+    if(getenv("AZEEZ_N64_CARD_TITLE")) { draw_card();card_mask();draw_mike_filter();return; }
     rect(0,0,640,480,0x090f1b);
     label(24,23,"MICHAEL64",3,0xffe2a0);
     label(24,70,"PRESS MENU FOR QUICK SETTINGS",2,0xd5ddeb);
+    draw_mike_filter();
 }
 static int start_card(SDL_Window *w)
 {
