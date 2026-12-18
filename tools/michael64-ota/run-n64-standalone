@@ -17,7 +17,7 @@ PACKAGE = Path("/usr/lib/azeez-n64")
 DATA = Path("/data")
 MAX_BYTES = 64 * 1024 * 1024
 SUFFIXES = {".n64", ".z64", ".v64"}
-MODES = {"opengl480": ("opengl", 480), "opengl240": ("opengl", 240), "vulkan240": ("vulkan", 240), "vulkan480": ("vulkan", 480)}
+MODES = {"opengl240test": ("opengl", 240), "opengl480": ("opengl", 480), "opengl240": ("opengl", 240), "vulkan240": ("vulkan", 240), "vulkan480": ("vulkan", 480)}
 
 def companion_enabled(data):
     try:
@@ -147,7 +147,7 @@ def execute(mode, rom, data, package, log):
         env["AZEEZ_N64_EDGE_PASS"] = "1"
         if profile_frames:
             env["AZEEZ_N64_FRAME_STATS"] = "1"
-    plugin = "parallel" if api == "vulkan" else "GLideN64"
+    plugin = "parallel" if api == "vulkan" else ("GLideN64-test" if mode == "opengl240test" else "GLideN64")
     args = [str(package / "bin/mupen64plus"), "--corelib", str(package / "lib/libmupen64plus.so.2"),
             "--datadir", str(package / "share"), "--plugindir", str(package / "lib"),
             "--configdir", str(settings), "--gfx", f"mupen64plus-video-{plugin}.so",

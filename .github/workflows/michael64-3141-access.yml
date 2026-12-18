@@ -4,15 +4,18 @@ on:
     branches: [mikeos-3.0.14.1-access-fix]
 permissions:
   contents: read
+  actions: read
 env:
   OTA_VERSION: 3.0.14.1
 concurrency:
-  group: rgds-cheats-stable
+  group: mikeos-3141-access-release
   cancel-in-progress: false
 jobs:
   package:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,6 +55,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tools/michael64-ota/list-ui.py" BananaLinux
           cd "$GITHUB_WORKSPACE"
           python3 tools/michael64-ota/test-launch.py
+          python3 tools/michael64-ota/test-render-launch.py
           cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror tools/michael64-ota/test-p1-mirror.c $(pkg-config --cflags --libs sdl2) -o /tmp/test-n64-external
           /tmp/test-n64-external
           bash tools/michael64-ota/package-revision.sh
@@ -88,20 +92,22 @@ jobs:
           sha256sum -c "$sums"
           source=gliden64-corresponding-source.tar.gz
           test -s "$source"
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 4
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 5
           input_source=mupen64plus-input-sdl-corresponding-source.tar.gz
           test -s "$input_source"
+          renderer_source=gliden64-test-corresponding-source.tar.gz
+          test -s "$renderer_source"
           test "$(stat -c %s "$asset")" -le 268435456
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
           if [ -z "$id" ]; then
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" "$source" "$input_source" \
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" "$source" "$input_source" "$renderer_source" \
               --target "$GITHUB_SHA" --draft --latest=false \
               --title "MikeOS RG DS $OTA_VERSION: experimental independent Michael64" \
-              --notes '3.0.14 test revision: explicit Michael64 Experimental choices in Settings > Other systems > Nintendo 64 > Graphics mode, no chooser or silent fallback. Existing N64 external standard controller support is additive Player 1, built-in mapping preserved. SMB permits authenticated writes to user storage and logs underlying storage-write failures, without changing login or secrets policy. Place the user-owned 64DD_IPL_US_region-free.zip directly in /data/bios. Physical gameplay, controller connectivity, SMB client writes, black borders and full-speed performance still require RG DS validation.'
+              --notes '3.0.14 test revision: explicit Michael64 Experimental choices in Settings > Other systems > Nintendo 64 > Graphics mode, no chooser or silent fallback; a separately selectable 240p OpenGL test renderer passed native depth and framebuffer packing fixtures. Existing N64 external standard controller support is additive Player 1, built-in mapping preserved. SMB permits authenticated writes to user storage and logs underlying storage-write failures, without changing login or secrets policy. Place the user-owned 64DD_IPL_US_region-free.zip directly in /data/bios. Physical gameplay, controller connectivity, SMB client writes, black borders and full-speed performance still require RG DS validation.'
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
           fi
           test "$id" -gt 0
-          for f in "$asset" "$sums" "$source" "$input_source"; do
+          for f in "$asset" "$sums" "$source" "$input_source" "$renderer_source"; do
             size=$(stat -c %s "$f")
             digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
             gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
