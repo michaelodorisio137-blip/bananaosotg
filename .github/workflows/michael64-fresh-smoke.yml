@@ -57,3 +57,11 @@ jobs:
           ./cartridge_rtc_test
           c++ -std=c++17 -O2 -Wall -Wextra -Werror test_linux_pad_evdev.cpp -Wl,--wrap=open,--wrap=close,--wrap=read,--wrap=write,--wrap=ioctl -o test_linux_pad_evdev
           ./test_linux_pad_evdev
+      - name: Verify cartridge, native video, native audio, and SP device models
+        working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          for test in cartridge_sram_test flash_ram_test vi_geometry_test test_native_ai vadpcm_test rsp_sp_test; do
+            c++ -std=c++17 -O2 -Wall -Wextra -Werror "$test.cpp" -o "$test"
+            "./$test"
+          done

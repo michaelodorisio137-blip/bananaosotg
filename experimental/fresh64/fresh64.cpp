@@ -3,11 +3,19 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <iomanip>
 #include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include "joybus.hpp"
+#include "cartridge_pi.hpp"
+#include "cartridge_profile.hpp"
+#include "cartridge_sram.hpp"
+#include "flash_ram.hpp"
+#include "native_ai.hpp"
+#include "vi_geometry.hpp"
+#include "rsp_sp.hpp"
 #ifdef __linux__
 #include "linux_pad.hpp"
 #endif
@@ -39,11 +47,22 @@ struct Machine{
     Bytes ram=Bytes(ramSize,0),cart;
     Joybus joybus;
     GameStorage storage;
+    CartridgePi pi;
+    fresh64::Sp sp;
+    CartridgeSram sram;
+    fresh64::FlashRam flash;
+    CartridgeProfile profile;
+    mutable michael64::NativeAi ai;
+    michael64::AiRegion audioRegion=michael64::AiRegion::Ntsc;
+    mutable uint64_t aiLastStep=0,aiPhase=0;
+    uint64_t guestSteps=0;
+    void (*audioSink)(michael64::AiPcmFrame,void*)=nullptr;
+    void* audioContext=nullptr;
 #ifdef __linux__
     fresh64::linux_input::LinuxPads* linuxInput=nullptr;
 #endif
     u32 siAddress=0;
-    static constexpr u32 miBase=0x04300000u, miSi=2;
+    static constexpr u32 miBase=0x04300000u, miSi=2, miPi=16;
     static constexpr u32 rcpIp=1u<<10, exl=2, erl=4, bev=1u<<22;
     // Bring-up scheduler ticks are CPU steps, not measured SI bus cycles.
     static constexpr unsigned siDmaTicks=64;
@@ -67,16 +86,105 @@ struct Machine{
     }
     static u64 s32(u32 x){return (x&0x80000000u)?(0xffffffff00000000ull|x):x;}
     static int32_t s16(u32 x){return int32_t(x&65535u)-((x&32768u)?65536:0);}
-    void load(Bytes c){
+    void configureCartridge(CartridgeProfile hardware){
+        profile=hardware;
+        using Kind=CartridgeSram::Kind;
+        sram.configure(hardware.save==SaveHardware::Sram32KiB ? Kind::K32 :
+                       hardware.save==SaveHardware::Sram96KiB ? Kind::BankedK96 :
+                       hardware.save==SaveHardware::Sram128KiB ? Kind::ContiguousK128 : Kind::None);
+        flash.bytes.fill(0xff);flash.dirty=false;
+        auto model=fresh64::FlashRam::Model::MX29L1100;
+        if(hardware.rtc && cart.size()>=64 && cart[0x3c]=='A' && cart[0x3d]=='F')
+            model=fresh64::FlashRam::Model::MN63F8MPN;
+        flash.select(model);
+        joybus.eepromSize=hardware.save==SaveHardware::Eeprom4Kbit?512:
+                         hardware.save==SaveHardware::Eeprom16Kbit?2048:0;
+        joybus.eeprom.fill(0xff);joybus.eepromDirty=false;
+        joybus.rtc.present=hardware.rtc;
+    }
+    void setConsoleRegion(michael64::AiRegion region){
+        audioRegion=region;
+        ai=michael64::NativeAi(region);
+        aiLastStep=guestSteps;aiPhase=0;
+    }
+    void load(Bytes c,bool directTrace=false){
         cart=normalize(std::move(c));
         storage.setTitle(cart);
+        configureCartridge(cartridgeProfile(cart));
         pc=word(cart,8);next=pc+4;
         u32 dst=phys(pc);
-        if((pc&3)||dst>=ram.size()||cart.size()-0x1000>ram.size()-dst)
-            throw std::runtime_error("Direct-boot fixture does not fit RDRAM");
-        std::copy(cart.begin()+0x1000,cart.end(),ram.begin()+dst);
+        const size_t count=directTrace?std::min<size_t>(cart.size()-0x1000,1u<<20):cart.size()-0x1000;
+        if((pc&3)||dst>=ram.size()||count>ram.size()-dst)
+            throw std::runtime_error("Direct-boot copy does not fit RDRAM");
+        std::copy_n(cart.begin()+0x1000,count,ram.begin()+dst);
+        if(directTrace){
+            put(ram,0x300,audioRegion==michael64::AiRegion::Pal?0u:
+                audioRegion==michael64::AiRegion::Mpal?2u:1u,4);
+            put(ram,0x304,0,4);
+            put(ram,0x308,0xb0000000u,4);
+            put(ram,0x30c,0,4);
+            put(ram,0x318,4u<<20,4);
+        }
+        // This bounded diagnostic deliberately does not pretend to emulate the
+        // IPL/PIF boot chain or its register state.
     }
-    u32 read(u32 a,unsigned n)const{
+    static constexpr u32 romBase=0x10000000u, flashBase=0x08000000u;
+    bool readRom(u32 address,Byte* out,size_t n) const {
+        if(address<romBase || address>=0x1fc00000u)return false;
+        const auto pos=size_t(address-romBase);
+        if(pos>cart.size() || n>cart.size()-pos)return false;
+        std::copy_n(cart.data()+pos,n,out);
+        return true;
+    }
+    bool dmaReadCart(u32 address,Byte* out,size_t n){
+        if(profile.save==SaveHardware::Flash128KiB && address>=flashBase &&
+           address-flashBase<fresh64::FlashRam::Size)
+            return flash.dmaRead(address-flashBase,out,n);
+        return readRom(address,out,n) || sram.read(address,out,n);
+    }
+    bool dmaWriteCart(u32 address,const Byte* in,size_t n){
+        if(profile.save==SaveHardware::Flash128KiB && address>=flashBase &&
+           address-flashBase<fresh64::FlashRam::Size)
+            return flash.dmaWrite(address-flashBase,in,n);
+        return sram.write(address,in,n);
+    }
+    void syncAudio() const {
+        // Time adapter for the bring-up interpreter: one CPU step per call,
+        // not a claim of calibrated instruction or memory timing.
+        if(aiLastStep==guestSteps)return;
+        uint64_t ticks=(guestSteps-aiLastStep)*michael64::NativeAi::clockHz(audioRegion)+aiPhase;
+        aiLastStep=guestSteps;
+        aiPhase=ticks%93750000u;
+        ai.advance(ticks/93750000u,[this](u32 addr){return addr<=ram.size()-4?word(ram,addr):0u;},
+            [this](michael64::AiPcmFrame frame){if(audioSink)audioSink(frame,audioContext);});
+    }
+    u32 pendingMi() const {return (siInterrupt?miSi:0)|(pi.irq()?miPi:0)|
+        (ai.irqPending()?michael64::NativeAi::miBit:0)|(sp.interrupt()?1u:0);}
+    fresh64::vi::Geometry nativeVideo() const {return fresh64::vi::decode(vi);}
+    struct NativeField {unsigned width=0,height=0;Bytes rgb;};
+    NativeField scanoutNativeField() const {
+        const auto v=nativeVideo();
+        if(!v.visible())return {};
+        if(!v.containsPointField(ram.size()))throw std::runtime_error("VI field exceeds RDRAM");
+        NativeField f;
+        f.width=v.xVideo.size();f.height=v.activeFieldLines();
+        f.rgb.resize(3u*f.width*f.height);
+        auto* out=f.rgb.data();
+        for(unsigned y=0;y<f.height;++y)for(unsigned x=0;x<f.width;++x){
+            const auto p=size_t(v.sourceAddress(x,y));
+            if(v.pixel==fresh64::vi::Pixel::Rgba8888){
+                *out++=ram[p];*out++=ram[p+1];*out++=ram[p+2];
+            }else{
+                const unsigned rgba=(unsigned(ram[p])<<8)|ram[p+1];
+                for(unsigned shift:{11u,6u,1u}){
+                    const unsigned c=(rgba>>shift)&31u;
+                    *out++=Byte((c<<3)|(c>>2));
+                }
+            }
+        }
+        return f;
+    }
+    u32 read(u32 a,unsigned n){
         if(a&(n-1))throw std::runtime_error("Unaligned CPU read");
         a=phys(a);
         if(a<ramSize && n<=ramSize-a){
@@ -84,11 +192,34 @@ struct Machine{
             for(unsigned i=0;i<n;++i)v=(v<<8)|ram[a+i];
             return v;
         }
+        if(a>=fresh64::Sp::DmemBase && a<fresh64::Sp::DmemBase+8192)
+            return sp.readMem(a-fresh64::Sp::DmemBase,n);
+        if(n==4 && a>=fresh64::Sp::RegBase && a<fresh64::Sp::RegBase+32)
+            return sp.readReg((a-fresh64::Sp::RegBase)/4);
+        if(n==4 && a==fresh64::Sp::PcBase)return sp.readPc();
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size())return vi[(a-viBase)/4];
+        if(a>=pifRamBase && a-pifRamBase<Joybus::Size && n<=Joybus::Size-(a-pifRamBase)){
+            u32 value=0;
+            for(unsigned i=0;i<n;++i)value=(value<<8)|joybus.pif[a-pifRamBase+i];
+            return value;
+        }
         if(n==4 && a==siBase)return siAddress;
         if(n==4 && a==siBase+0x18)
             return (siRemaining?1u:0u)|(siDmaError?8u:0u)|(siInterrupt?0x1000u:0u);
-        if(n==4 && a==miBase+8)return siInterrupt?miSi:0;
+        if(n==4 && a>=CartridgePi::Base && a<CartridgePi::Base+CartridgePi::RegBytes)
+            return pi.read(a-CartridgePi::Base);
+        if(n==4 && a>=michael64::NativeAi::base && a<michael64::NativeAi::base+32){
+            syncAudio();return ai.read(a-michael64::NativeAi::base);
+        }
+        if(n==4 && a==miBase+8)return pendingMi();
+        u32 flashWord=0;
+        if(n==4 && profile.save==SaveHardware::Flash128KiB && a>=flashBase &&
+           a-flashBase<fresh64::FlashRam::Size && flash.read32(a-flashBase,flashWord))return flashWord;
+        std::array<Byte,4> data{};
+        if(readRom(a,data.data(),n) || sram.read(a,data.data(),n)){
+            u32 value=0;for(unsigned i=0;i<n;++i)value=(value<<8)|data[i];
+            return value;
+        }
         if(n==4 && a==miBase+0xc)return miMask;
         throw std::runtime_error("Unmapped CPU read");
     }
@@ -168,16 +299,31 @@ struct Machine{
     void attachStorage(const std::filesystem::path& folder){
         storage.bind(folder);
         joybus.loadStorage(storage);
+        if(!sram.image().empty()){
+            Bytes image(sram.image().size());
+            if(storage.read("cartridge.sra",image.data(),image.size()))sram.loadImage(image);
+        }
+        if(profile.save==SaveHardware::Flash128KiB)
+            storage.read("cartridge.fla",flash.bytes.data(),flash.bytes.size());
     }
     void flushStorage(){
-        if(storage.available())joybus.flushStorage(storage);
+        if(!storage.available())return;
+        joybus.flushStorage(storage);
+        if(sram.dirty()){
+            storage.write("cartridge.sra",sram.image().data(),sram.image().size());
+            sram.markClean();
+        }
+        if(flash.dirty){
+            storage.write("cartridge.fla",flash.bytes.data(),flash.bytes.size());
+            flash.dirty=false;
+        }
     }
     void clockSi(){
         if(!siRemaining || --siRemaining)return;
         auto rdram=ram.begin()+siLatchedAddress;
         if(siToPif){
             std::copy_n(rdram,Joybus::Size,joybus.pif.begin());
-            if(joybus.pif.back()!=0){
+            if(joybus.pif.back()&1u){
 #ifdef __linux__
                 if(linuxInput){
                     linuxInput->poll();
@@ -203,7 +349,7 @@ struct Machine{
         siInterrupt=true;
     }
     u32 readCause() const {
-        return cause|((siInterrupt && (miMask&miSi))?rcpIp:0);
+        return cause|((pendingMi()&miMask)?rcpIp:0);
     }
     void interruptEntry(){
         epc=delaySlot?pc-4:pc;
@@ -237,13 +383,35 @@ struct Machine{
         if(a&(n-1))throw std::runtime_error("Unaligned CPU write");
         a=phys(a);
         if(a<ramSize && n<=ramSize-a){put(ram,a,v,n);return;}
+        if(a>=fresh64::Sp::DmemBase && a<fresh64::Sp::DmemBase+8192){
+            sp.writeMem(a-fresh64::Sp::DmemBase,v,n);return;
+        }
+        if(n==4 && a>=fresh64::Sp::RegBase && a<fresh64::Sp::RegBase+32){
+            sp.writeReg((a-fresh64::Sp::RegBase)/4,v);return;
+        }
+        if(n==4 && a==fresh64::Sp::PcBase){sp.writePc(v);return;}
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size()){vi[(a-viBase)/4]=v;return;}
         if(n==4 && a==0x04100000u){dpcStart=v&0x00fffff8u;return;}
         if(n==4 && a==0x04100004u){runRdp(v&0x00fffff8u);return;}
+        if(a>=pifRamBase && a-pifRamBase<Joybus::Size && n<=Joybus::Size-(a-pifRamBase)){
+            for(unsigned i=0;i<n;++i)joybus.pif[a-pifRamBase+i]=Byte(v>>(8*(n-i-1)));
+            return;
+        }
         if(n==4 && a==siBase){siAddress=v&0x00ffffffu;return;}
         if(n==4 && a==siBase+0x10){siDma(true,v);return;}
         if(n==4 && a==siBase+0x04){siDma(false,v);return;}
         if(n==4 && a==siBase+0x18){siInterrupt=false;return;}
+        if(n==4 && a>=CartridgePi::Base && a<CartridgePi::Base+CartridgePi::RegBytes){
+            pi.write(a-CartridgePi::Base,v);return;
+        }
+        if(n==4 && a>=michael64::NativeAi::base && a<michael64::NativeAi::base+32){
+            syncAudio();ai.write(a-michael64::NativeAi::base,v);return;
+        }
+        if(n==4 && profile.save==SaveHardware::Flash128KiB && a>=flashBase &&
+           a-flashBase<fresh64::FlashRam::Size && flash.write32(a-flashBase,v))return;
+        std::array<Byte,4> data{};
+        for(unsigned i=0;i<n;++i)data[i]=Byte(v>>(8*(n-i-1)));
+        if(sram.write(a,data.data(),n))return;
         if(n==4 && a==miBase+0xc){
             for(unsigned i=0;i<6;++i){
                 if(v&(1u<<(2*i)))miMask&=~(1u<<i);
@@ -255,6 +423,14 @@ struct Machine{
     }
     void step(){
         clockSi();
+        ++guestSteps;
+        // Only advance devices with work pending. AI uses batches so empty
+        // queues do not impose one oscillator update per interpreted opcode.
+        if(pi.active())pi.tick(ram.data(),ram.size(),
+            [this](u32 a,Byte* out,size_t n){return dmaReadCart(a,out,n);},
+            [this](u32 a,const Byte* in,size_t n){return dmaWriteCart(a,in,n);});
+        sp.tick(ram.data(),ram.size());
+        if((guestSteps&63u)==0)syncAudio();
         if((status&7)==1 && (readCause()&status&0xff00u)){
             interruptEntry();
             return;
@@ -282,6 +458,12 @@ struct Machine{
             delaySlot=true;
             if((r[a]==r[b])==(op==4))next=here+4+u32(s16(imm)*4);
             break;
+        case 8:{
+            const u32 before=u32(r[a]);
+            if(((before^addr)&(u32(s16(imm))^addr)&0x80000000u)!=0)
+                throw std::runtime_error("ADDI overflow exception not implemented");
+            r[b]=s32(addr);break;
+        }
         case 9:r[b]=s32(addr);break;
         case 0xc:r[b]=r[a]&imm;break;
         case 0xd:r[b]=r[a]|imm;break;
@@ -441,8 +623,140 @@ static void testSerialInterrupt(){
     demand(m.readCause()&Machine::rcpIp,"MI unmask did not forward pending SI IRQ");
     std::cout<<"PASS: timed SI DMA busy/complete, MI mask, CP0 delay-slot interrupt and guest ERET\n";
 }
+static void testCartridgeBus(){
+    Machine m;
+    auto c=fixture();
+    c.resize(0x2000,0);
+    c[0x3c]='E';c[0x3d]='D';c[0x3f]=0x30; // Explicit homebrew SRAM fixture.
+    for(unsigned i=0;i<32;++i)c[0x1800+i]=Byte(i^0xaf);
+    m.load(std::move(c));
+    demand(m.profile.save==SaveHardware::Sram32KiB,"Homebrew save profile did not apply");
+    demand(m.read(0xb0000000,4)==0x80371240,"Uncached cart ROM mapping failed");
+    m.write(0xbfc007fc,m.read(0xbfc007fc,4)|8u,4);
+    demand(m.read(0xbfc007fc,4)==8u,"CPU PIF boot control bit did not survive the write");
+    const auto start=[&](u32 address,u32 io,u32 direction){
+        m.write(0xa4600000,address,4);m.write(0xa4600004,io,4);
+        m.write(0xa4600000+direction,31,4);
+        demand(m.read(0xa4600010,4)==1,"PI did not report busy");
+        for(unsigned i=0;i<20;++i)m.step();
+        demand(m.read(0xa4600010,4)==8 && m.read(0xa4300008,4)==16,"PI completion/MI IRQ failed");
+        m.write(0xa4600010,2,4);
+        demand(m.read(0xa4300008,4)==0,"PI acknowledgment did not clear MI");
+    };
+    start(0x3000,0x10001800,12);
+    for(unsigned i=0;i<32;++i)demand(m.ram[0x3000+i]==Byte(i^0xaf),"ROM DMA byte mismatch");
+    start(0x3000,0x08000000,8);
+    demand(m.read(0xa8000000,4)==0xafaeadacu,"CPU SRAM read does not match bus order");
+    start(0x3080,0x08000000,12);
+    demand(std::equal(m.ram.begin()+0x3000,m.ram.begin()+0x3020,m.ram.begin()+0x3080),"SRAM DMA did not round-trip");
+    m.configureCartridge({SaveHardware::Flash128KiB,false});
+    m.write(0xa8010000,0xe1000000u,4); // chip ID
+    start(0x3100,0x08000000,12);
+    demand(word(m.ram,0x3104)==0x00c2001eu,"FlashRAM chip identity through PI failed");
+    std::cout<<"PASS: PI register routing, ROM/SRAM DMA, FlashRAM ID and MI interrupt\n";
+}
+static void testIntegratedAv(){
+    Machine m;
+    m.load(fixture());
+    put(m.ram,0x3000,0x7fff8000,4);put(m.ram,0x3004,0xffff0001,4);
+    m.write(0xa4040000,0x1000,4);m.write(0xa4040004,0x3000,4);
+    m.write(0xa4040008,7,4);
+    demand(m.read(0xa4040018,4)==1,"SP DMA did not report busy");
+    m.step();
+    demand(m.read(0xa4001000,4)==0x7fff8000 && m.read(0xa4040018,4)==0,
+        "SP IMEM DMA did not complete");
+    std::vector<michael64::AiPcmFrame> frames;
+    m.audioSink=[](michael64::AiPcmFrame f,void* dst){
+        static_cast<std::vector<michael64::AiPcmFrame>*>(dst)->push_back(f);
+    };
+    m.audioContext=&frames;
+    m.write(0xa4500000,0x3000,4);
+    m.write(0xa4500004,8,4);
+    m.write(0xa4500010,1499,4);
+    m.write(0xa4500014,15,4);
+    m.write(0xa4500008,1,4);
+    for(unsigned i=0;i<7000;++i)m.step();
+    demand(frames.size()==2 && frames[0].left==32767 && frames[0].right==-32768 &&
+        frames[1].left==-1 && frames[1].right==1,"AI sample scheduler or PCM channel order failed");
+    demand((m.read(0xa4300008,4)&4)==4,"AI interrupt routing failed");
+    m.write(0xa450000c,0,4);
+    demand((m.read(0xa4300008,4)&4)==0,"AI acknowledgment failed");
+    std::cout<<"PASS: SP IMEM DMA and AI PCM16 output through mapped registers\n";
+}
+static void testNativeField(){
+    Machine m;
+    m.vi={3,0x100,2,0,0,0,525,3093,0,4,2,0,512,1024};
+    put(m.ram,0x100,0x123456ff,4);put(m.ram,0x104,0x234567ff,4);
+    const auto f=m.scanoutNativeField();
+    demand(f.width==4 && f.height==1 &&
+        f.rgb==Bytes{0x12,0x34,0x56,0x12,0x34,0x56,0x23,0x45,0x67,0x23,0x45,0x67},
+        "VI RGBA8888, stride and scale fixture mismatch");
+    m.vi[0]=2;m.vi[1]=0x104;
+    put(m.ram,0x104,0xf801003f,4);
+    const auto rgb16=m.scanoutNativeField();
+    demand(rgb16.rgb==Bytes{255,0,0,255,0,0,0,0,255,0,0,255},"VI RGBA5551 mismatch");
+    std::cout<<"PASS: VI register-driven point scanout in RGBA5551 and RGBA8888\n";
+}
+// Presentation reference for an already complete logical canvas, not a
+// substitute for rendering missing edge content or a target GPU path.
+static Bytes presentExact2x(const Bytes& rgb){
+    constexpr unsigned w=320,h=240,outW=640;
+    if(rgb.size()!=w*h*3)throw std::runtime_error("Expected a complete 320x240 canvas");
+    Bytes out(outW*h*2*3);
+    for(unsigned y=0;y<h;++y){
+        auto* row=out.data()+y*2*outW*3;
+        for(unsigned x=0;x<w;++x){
+            const auto* src=rgb.data()+3*(y*w+x);
+            std::copy_n(src,3,row+6*x);std::copy_n(src,3,row+6*x+3);
+        }
+        std::copy_n(row,outW*3,row+outW*3);
+    }
+    return out;
+}
+static int traceRom(const char* path,unsigned steps){
+    std::ifstream in(path,std::ios::binary);
+    if(!in)throw std::runtime_error("Cannot open cartridge image");
+    Bytes rom((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+    Machine m;
+    m.load(std::move(rom),true);
+    std::cerr<<"Direct-entry diagnostic, not IPL boot; PC=0x"<<std::hex<<m.pc<<std::dec<<'\n';
+    struct Entry{u32 pc=0,opcode=0;bool delay=false,readable=false;};
+    std::array<Entry,32> history{};
+    for(unsigned i=0;i<steps;++i){
+        auto& e=history[i%history.size()];
+        e={m.pc,0,m.delaySlot,false};
+        try{
+            if(m.pc>=0x80000000u && m.pc<0xc0000000u){
+                const auto p=m.pc&0x1fffffffu;
+                if(p<=m.ram.size()-4){e.opcode=word(m.ram,p);e.readable=true;}
+            }
+            m.step();
+        }catch(const std::exception& ex){
+            std::cerr<<"Stopped at step "<<i<<": "<<ex.what()<<'\n';
+            for(unsigned j=i>=31?i-31:0;j<=i;++j){
+                const auto& row=history[j%history.size()];
+                std::cerr<<std::hex<<std::setfill('0')<<std::setw(8)<<row.pc<<"  ";
+                if(row.readable)std::cerr<<std::setw(8)<<row.opcode;
+                else std::cerr<<"????????";
+                if(row.delay)std::cerr<<"  delay";
+                std::cerr<<'\n';
+            }
+            std::cerr<<std::hex<<"CP0 status="<<m.status<<" cause="<<m.readCause()
+                     <<" epc="<<m.epc<<" MI mask="<<m.miMask<<" pending="<<m.pendingMi()
+                     <<" PI dram="<<m.pi.dram<<" cart="<<m.pi.bus<<std::dec<<'\n';
+            return 2;
+        }
+    }
+    std::cout<<"Diagnostic reached the requested step limit; no gameplay verified\n";
+    return 0;
+}
 int main(int argc,char**argv){
     try{
+        if(argc==4 && std::string(argv[1])=="--trace-rom"){
+            const auto limit=std::stoul(argv[3]);
+            if(!limit || limit>100000000u)throw std::runtime_error("Use a step limit from 1 to 100000000");
+            return traceRom(argv[2],unsigned(limit));
+        }
         bool useGles=argc>1 && std::string(argv[1])=="--gles";
         int output=useGles?2:1;
         if(argc>output+1)throw std::runtime_error("usage: fresh64 [--gles] [path-to-fixture.ppm]");
@@ -451,6 +765,9 @@ int main(int argc,char**argv){
 #endif
         testJoybus();
         testSerialInterrupt();
+        testCartridgeBus();
+        testNativeField();
+        testIntegratedAv();
         Bytes ref;
         for(unsigned order=0;order<3;++order){
             auto rom=fixture();
@@ -504,7 +821,14 @@ int main(int argc,char**argv){
             demand(frame[i]==(inside?255:0) && frame[i+1]==0 && frame[i+2]==(inside?0:255),
                    "RDP scissor or fill rectangle produced an incorrect pixel");
         }
-        std::cout<<"PASS: guest-triggered RDP list, full 320x240 fill, 40x30 clipped rectangle\n";
+        const auto doubled=presentExact2x(frame);
+        for(unsigned y=0;y<480;++y)for(unsigned x=0;x<640;++x){
+            const auto i=3u*(y*640+x);
+            const bool inside=x>=80 && x<160 && y>=120 && y<180;
+            demand(doubled[i]==(inside?255:0) && doubled[i+1]==0 && doubled[i+2]==(inside?0:255),
+                "Exact 2x presentation pixel mismatch");
+        }
+        std::cout<<"PASS: guest RDP fill/scissor, exact 2x output comparison across 307200 pixels\n";
         if(argc>output){
             std::ofstream f(argv[output],std::ios::binary);
             f<<"P6\n320 240\n255\n";f.write(reinterpret_cast<const char*>(frame.data()),frame.size());

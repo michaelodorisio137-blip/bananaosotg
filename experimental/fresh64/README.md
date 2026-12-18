@@ -84,3 +84,11 @@ and [cartridge RTC](https://libdragon.dev/ref/group__rtc.html).
    frontend. Treat 64DD as separate compatibility work.
 4. Measure sustained 100% emulation speed without frameskip on the RG DS.
    This branch doesn't publish an OTA.
+
+## Hardware coverage and target games
+
+See [cartridges and saves](CARTRIDGES.md), [video modes](VIDEO_MODES.md),
+[audio formats](AUDIO.md), and the [three-game validation matrix](RETAIL_TARGETS.md).
+The core now routes PI, SP memory/DMA, AI, and VI register operations. These
+have original tests but are not retail gameplay. SP instruction execution,
+VI beam scheduling/filtering, and a runtime audio/display adapter are open.
