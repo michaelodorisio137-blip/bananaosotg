@@ -50,11 +50,14 @@ int main(){
                 for(unsigned i=0;i<256;++i)r->tlut[i]=i*257;
                 ++r->textureLoads;
             }
+            const auto before=gl.metrics();
             draw(op,rect);
             retire();
+            require(gl.metrics().readback-before.readback==64u*63*4,"Expected one word per no-depth pixel");
         }
     }
     // Two draws in one batch with a texture reload, changed alpha and Z.
+    const auto beforeDepth=gl.metrics();
     for(unsigned i=0;i<2;++i){
         for(auto* r:{&cpu,&gpu}){
             r->modes=(U64(1)<<52)|0x34;
@@ -69,6 +72,7 @@ int main(){
         draw(0x24,rect);
     }
     retire();
+    require(gl.metrics().readback-beforeDepth.readback==2u*64*63*8,"Expected color and depth words");
     // Shaded, textured perspective triangle with gradients, staggered edge
     // samples, clipped native pixels, a separate expanded pass and depth.
     U64 tri[22]={pair32(0x0f000180,0x00200020),pair32(140u<<16,0xffff0000),
@@ -108,6 +112,46 @@ int main(){
                       (U64(520)<<48)|(U64(536)<<32)|(U64(16384)<<16),0,U64(1)<<32};
     draw(10,diagonal);retire();
     require(a[0x1000]==127,"Diagonal filter precision fixture");
+    // Real RGBA values with the no-depth escape prefix must survive,
+    // including when mixed with depth-enabled draws in the same batch.
+    for(auto* r:{&cpu,&gpu}){
+        r->modes=0;r->combineSet=false;
+        r->color={0,3,1024,0x1000};r->scissor={0,0,1024,128};
+        r->expanded.begin(r->color.base,1024,128,false,3);
+    }
+    U64 flat[4]={pair32(0x08000020,0),pair32(1024u<<16,0),0,pair32(1024u<<16,0)};
+    for(unsigned k=0;k<16;++k){
+        flat[0]=pair32(0x08000000u+(k+1)*4,(k*4)*65537u);
+        for(auto* r:{&cpu,&gpu}){
+            r->primitive=0x0d17eba0u+k;
+            r->modes=(k&1)?0x24:0;
+        }
+        draw(8,flat);
+    }
+    retire();
+    for(unsigned k=0;k<16;++k){
+        U32 last=0;
+        require(fresh64::rdp::load(b,0x1000+(k*1024+1023)*4,4,last)&&last==0x0d17eba0u+k,"Max width or reserved color collision");
+    }
+    // Fractional triangle edges affect both hidden coverage and blending.
+    // Exercise no-depth native and separately projected rows.
+    for(auto width:{320u,640u}){
+        for(auto* r:{&cpu,&gpu}){
+            r->modes=0x5045d8;r->color={0,2,width,0x1000};
+            r->scissor={0,0,int(width),128};
+            r->expanded.begin(r->color.base,width,width*3/4);
+        }
+        for(unsigned k=0;k<8;++k){
+            flat[0]=pair32(0x08000181,0x00050005);
+            flat[1]=pair32((154u<<16)+(k<<13),0xffff4000u);
+            flat[2]=pair32((1u<<16)+(k<<13),0x6000u);
+            for(auto* r:{&cpu,&gpu})r->primitive=0xa0c01137u+k;
+            draw(8,flat);
+        }
+        retire();
+    }
+    const auto totals=gl.metrics();
+    require(totals.upload>0&&totals.readback>0&&totals.dispatchMs>=0&&totals.resolveMs>=0,"Batch accounting");
     gl.report();
     std::cout<<"PASS: OpenGL ES RDP compute matches CPU textures, triangles, hidden coverage, color, expanded pixels and depth\n";
 }

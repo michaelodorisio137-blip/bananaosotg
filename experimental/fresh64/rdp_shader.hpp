@@ -7,7 +7,8 @@ precision highp float;
 precision highp int;
 layout(local_size_x=32) in;
 layout(std430,binding=0) readonly buffer Packet {uint p[];};
-layout(std430,binding=1) writeonly buffer Fragments {uvec2 outPixel[];};
+layout(std430,binding=1) writeonly buffer Fragments {uint outPixel[];};
+const uint coverageTag=0x00d17ebau<<4u;
 
 uint base,flags;
 // ES highp may round either way across a truncation or texel boundary.
@@ -130,27 +131,34 @@ ivec4 combine(ivec4 shade,ivec4 tex,ivec4 nextTex,ivec4 prim){
     return acc;
 }
 void main(){
-    uint index=p[0]+gl_WorkGroupID.x*2u;
-    uint row=p[index],j=p[index+1u]+gl_LocalInvocationID.x;
-    if(j>=p[row+1u])return;
-    uint dst=p[row+2u]+j;
-    base=p[row];flags=p[base];
+    uint block=p[p[0]+gl_WorkGroupID.x];
+    uint row=block&0xffffffu,j=((block>>24u)<<5u)+gl_LocalInvocationID.x;
+    uint span=p[row+1u];
+    if(j>(span>>22u))return;
+    base=p[row]&0x7fffffffu;flags=p[base];
+    bool noZ=(flags&16384u)!=0u;
+    uint dst=(span&0x3fffffu)+(noZ?j:2u*j);
     bool rect=(flags&1024u)!=0u;
     uint cv=8u;
     if(!rect){
         cv=0u;
         for(uint r=0u;r<4u;++r){
-            uint edge=p[row+6u+r],l=edge&65535u,h=edge>>16u;
+            uint edge=p[row+4u+r],l=edge&65535u,h=edge>>16u;
             uint s=j*8u+1u+(r&1u)*2u;
             cv+=uint(s>=l&&s<h)+uint(s+4u>=l&&s+4u<h);
         }
-        if(cv==0u){outPixel[dst]=uvec2(0);return;}
+        if(cv==0u){
+            outPixel[dst]=coverageTag;
+            if(!noZ)outPixel[dst+1u]=0u;
+            return;
+        }
     }
     uncertain=0u;
-    float origin=uintBitsToFloat(p[row+3u]),offset=float(j)*uintBitsToFloat(p[row+5u]);
+    float stride=(p[row]>>31u)!=0u?uintBitsToFloat(p[base+35u]):1.0;
+    float origin=uintBitsToFloat(p[row+2u]),offset=float(j)*stride;
     float dx=origin+offset;
     float distanceX=abs(origin)+abs(offset);
-    float dy=uintBitsToFloat(p[row+4u]);
+    float dy=uintBitsToFloat(p[row+3u]);
     ivec4 prim=color(p[base+1u]),shade=prim;
     if((flags&4u)!=0u){
         vec4 a=vecAt(base+8u),b=vecAt(base+12u),c=vecAt(base+16u);
@@ -169,7 +177,7 @@ void main(){
         if(rect){
             // Integral-screen texture rectangles usually have exact dyadic
             // coordinates. Leave them on the fast path.
-            stError=uintBitsToFloat(p[row+5u])==1.0&&all(lessThan(abs(v.xy),vec2(1024)))?vec2(0):err.xy;
+            stError=stride==1.0&&all(lessThan(abs(v.xy),vec2(1024)))?vec2(0):err.xy;
         }else if((flags&16u)!=0u&&abs(v.z)>0.00001){
             if(abs(v.z)<=0.00001+err.z)uncertain|=1048576u;
             stError=(err.xy*1024.0+abs(st)*err.z)/abs(v.z)+abs(st)*0.00000025;
@@ -181,6 +189,11 @@ void main(){
         nextTex=(flags&2u)!=0u?lookupColor(base+42u,st):tex;
     }
     uvec4 c=uvec4(combine(shade,tex,nextTex,prim));
+    uint rgba=(c.r<<24u)|(c.g<<16u)|(c.b<<8u)|c.a;
+    if(noZ){
+        outPixel[dst]=(uncertain!=0u||(rgba&0xfffffff0u)==coverageTag)?(coverageTag|cv):rgba;
+        return;
+    }
     uint z=p[base+6u];
     if((flags&8u)!=0u){
         vec3 d=vecAt(base+32u).xyz;
@@ -189,7 +202,8 @@ void main(){
         if(value>0.0&&value<=262143.0+error&&boundary(value,error))uncertain|=2097152u;
         z=uint(clamp(value,0.0,262143.0));
     }
-    outPixel[dst]=uvec2((c.r<<24u)|(c.g<<16u)|(c.b<<8u)|c.a,(cv<<24u)|uncertain|z);
+    outPixel[dst]=rgba;
+    outPixel[dst+1u]=(cv<<24u)|uncertain|z;
 }
 )GLSL";
 }
