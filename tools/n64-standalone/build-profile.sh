@@ -25,13 +25,14 @@ grep -F 'Assertion' /tmp/stock-gate.log | grep -F 'gSPCullVertices'
 python3 tools/n64-standalone/gl-early-visible.py GLideN64
 python3 tools/n64-standalone/test-early-visible.py GLideN64
 python3 tools/n64-standalone/gl-extend-sprites.py GLideN64
+python3 tools/n64-standalone/gl-extend-backgrounds.py GLideN64
 python3 tools/n64-standalone/test-sprite-edge.py GLideN64
 python3 tools/n64-standalone/split-depth-test.py GLideN64
 python3 tools/n64-standalone/gl-native-readback.py GLideN64
 python3 tools/n64-standalone/gl-speed-trace.py GLideN64
 python3 tools/n64-standalone/native-readback-test.py
 git -C GLideN64 diff --check
-for f in gSP.cpp FrameBuffer.cpp GraphicsDrawer.cpp SoftwareRender.cpp BufferCopy/ColorBufferToRDRAM.cpp Performance.cpp DepthBufferRender/ClipPolygon.cpp; do
+for f in gSP.cpp FrameBuffer.cpp GraphicsDrawer.cpp SoftwareRender.cpp BufferCopy/ColorBufferToRDRAM.cpp Performance.cpp DepthBufferRender/ClipPolygon.cpp uCodes/S2DEX.cpp; do
     g++ -std=c++17 -fsyntax-only -IGLideN64/src -IGLideN64/src/inc -IGLideN64/src/Graphics \
         -D__UNIX__ -DMUPENPLUSAPI "GLideN64/src/$f"
 done
