@@ -16,6 +16,7 @@
 #include "native_ai.hpp"
 #include "vi_geometry.hpp"
 #include "rsp_sp.hpp"
+#include "rsp_core.hpp"
 #ifdef __linux__
 #include "linux_pad.hpp"
 #endif
@@ -49,6 +50,7 @@ struct Machine{
     GameStorage storage;
     CartridgePi pi;
     fresh64::Sp sp;
+    fresh64::RspCore rsp;
     CartridgeSram sram;
     fresh64::FlashRam flash;
     CartridgeProfile profile;
@@ -56,6 +58,7 @@ struct Machine{
     michael64::AiRegion audioRegion=michael64::AiRegion::Ntsc;
     mutable uint64_t aiLastStep=0,aiPhase=0;
     uint64_t guestSteps=0;
+    unsigned rspClockPhase=0;
     void (*audioSink)(michael64::AiPcmFrame,void*)=nullptr;
     void* audioContext=nullptr;
 #ifdef __linux__
@@ -74,7 +77,9 @@ struct Machine{
     std::array<u32,14> vi{};
     std::array<u64,32> r{};
     u32 pc=0,next=0;
-    u32 dpcStart=0, colorBase=0, fill=0;
+    static constexpr u32 dpcBase=0x04100000u;
+    u32 dpcStart=0,dpcEnd=0,dpcFlags=0,colorBase=0,fill=0;
+    bool dpInterrupt=false;
     unsigned colorWidth=0, cycleMode=0;
 #ifdef FRESH64_GLES
     GlesRdp* gles=nullptr;
@@ -159,7 +164,7 @@ struct Machine{
             [this](michael64::AiPcmFrame frame){if(audioSink)audioSink(frame,audioContext);});
     }
     u32 pendingMi() const {return (siInterrupt?miSi:0)|(pi.irq()?miPi:0)|
-        (ai.irqPending()?michael64::NativeAi::miBit:0)|(sp.interrupt()?1u:0);}
+        (ai.irqPending()?michael64::NativeAi::miBit:0)|(sp.interrupt()?1u:0)|(dpInterrupt?32u:0);}
     fresh64::vi::Geometry nativeVideo() const {return fresh64::vi::decode(vi);}
     struct NativeField {unsigned width=0,height=0;Bytes rgb;};
     NativeField scanoutNativeField() const {
@@ -197,6 +202,7 @@ struct Machine{
         if(n==4 && a>=fresh64::Sp::RegBase && a<fresh64::Sp::RegBase+32)
             return sp.readReg((a-fresh64::Sp::RegBase)/4);
         if(n==4 && a==fresh64::Sp::PcBase)return sp.readPc();
+        if(n==4 && a>=dpcBase && a<dpcBase+32)return readDp((a-dpcBase)/4);
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size())return vi[(a-viBase)/4];
         if(a>=pifRamBase && a-pifRamBase<Joybus::Size && n<=Joybus::Size-(a-pifRamBase)){
             u32 value=0;
@@ -225,11 +231,16 @@ struct Machine{
     }
     static unsigned coord(u32 v){return (v&0xfffu)>>2;}
     void runRdp(u32 end) {
-        // Direct RDRAM display lists only. No SP/DMEM, DMA or interrupt model yet.
-        if(end<dpcStart || (end|dpcStart)&7u || end>ram.size())
-            throw std::runtime_error("Invalid direct RDP range");
+        const bool xbus=(dpcFlags&1)!=0;
+        if(xbus){
+            const auto startBank=dpcStart&~0xfffu;
+            if(end<dpcStart || end-startBank>4096)throw std::runtime_error("Wrapped XBUS RDP range not implemented");
+        }
+        if(end<dpcStart || (end|dpcStart)&7u || (!xbus && end>ram.size()))
+            throw std::runtime_error("Invalid RDP range");
         for(u32 k=dpcStart;k<end;k+=8){
-            const auto a=word(ram,k),b=word(ram,k+4);
+            const auto a=xbus?sp.readMem(k&0xfffu,4):word(ram,k);
+            const auto b=xbus?sp.readMem((k+4)&0xfffu,4):word(ram,k+4);
             switch(a>>24){
             case 0xff:
 #ifdef FRESH64_GLES
@@ -264,7 +275,7 @@ struct Machine{
                 if(gles){
                     // Keep odd strides and self-modifying display lists on the reference path.
                     const auto first=size_t(colorBase)+2*(size_t(t)*colorWidth+l);
-                    if(colorWidth==320 && bottom<=240 && (last<=dpcStart || first>=end)){
+                    if(colorWidth==320 && bottom<=240 && (xbus || last<=dpcStart || first>=end)){
                         gles->draw(colorBase,l,t,r,bottom,fill);
                         break;
                     }
@@ -277,8 +288,7 @@ struct Machine{
                 }
                 break;
             }
-            case 0xe9: // Full sync: this synchronous fixture has no interrupt model.
-                break;
+            case 0xe9:dpInterrupt=true;break; // FullSync on the synchronous reference path.
             default:throw std::runtime_error("Unsupported RDP command");
             }
         }
@@ -286,6 +296,34 @@ struct Machine{
         if(gles)gles->flush(ram);
 #endif
         dpcStart=end;
+    }
+    u32 readDp(unsigned reg) const {
+        switch(reg){
+        case 0:case 2:return dpcStart;
+        case 1:return dpcEnd;
+        case 3:return dpcFlags;
+        default:return 0; // counters are not modelled
+        }
+    }
+    void writeDp(unsigned reg,u32 v){
+        switch(reg){
+        case 0:dpcStart=v&0x00fffff8u;break;
+        case 1:
+            dpcEnd=v&0x00fffff8u;
+            if(!(dpcFlags&6))runRdp(dpcEnd);
+            break;
+        case 3:{
+            const bool frozen=dpcFlags&2;
+            for(unsigned i=0;i<3;++i){
+                const unsigned bits=(v>>(2*i))&3;
+                if(bits==1)dpcFlags&=~(1u<<i);
+                if(bits==2)dpcFlags|=1u<<i;
+            }
+            if(frozen && !(dpcFlags&6) && dpcEnd>dpcStart)runRdp(dpcEnd);
+            break;
+        }
+        default:break;
+        }
     }
     void siDma(bool toPif,u32 address){
         if(siRemaining){siDmaError=true;return;}
@@ -389,10 +427,9 @@ struct Machine{
         if(n==4 && a>=fresh64::Sp::RegBase && a<fresh64::Sp::RegBase+32){
             sp.writeReg((a-fresh64::Sp::RegBase)/4,v);return;
         }
-        if(n==4 && a==fresh64::Sp::PcBase){sp.writePc(v);return;}
+        if(n==4 && a==fresh64::Sp::PcBase){sp.writePc(v);rsp.pcWritten();return;}
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size()){vi[(a-viBase)/4]=v;return;}
-        if(n==4 && a==0x04100000u){dpcStart=v&0x00fffff8u;return;}
-        if(n==4 && a==0x04100004u){runRdp(v&0x00fffff8u);return;}
+        if(n==4 && a>=dpcBase && a<dpcBase+32){writeDp((a-dpcBase)/4,v);return;}
         if(a>=pifRamBase && a-pifRamBase<Joybus::Size && n<=Joybus::Size-(a-pifRamBase)){
             for(unsigned i=0;i<n;++i)joybus.pif[a-pifRamBase+i]=Byte(v>>(8*(n-i-1)));
             return;
@@ -412,6 +449,7 @@ struct Machine{
         std::array<Byte,4> data{};
         for(unsigned i=0;i<n;++i)data[i]=Byte(v>>(8*(n-i-1)));
         if(sram.write(a,data.data(),n))return;
+        if(n==4 && a==miBase){if(v&0x800u)dpInterrupt=false;return;}
         if(n==4 && a==miBase+0xc){
             for(unsigned i=0;i<6;++i){
                 if(v&(1u<<(2*i)))miMask&=~(1u<<i);
@@ -430,6 +468,14 @@ struct Machine{
             [this](u32 a,Byte* out,size_t n){return dmaReadCart(a,out,n);},
             [this](u32 a,const Byte* in,size_t n){return dmaWriteCart(a,in,n);});
         sp.tick(ram.data(),ram.size());
+        // RCP/RSP nominal clock is 2/3 of CPU clock. This interpreter's
+        // step is one nominal CPU cycle, not a bus-contention timing model.
+        rspClockPhase+=2;
+        if(rspClockPhase>=3){
+            rspClockPhase-=3;
+            if(!sp.halted())rsp.step(sp,[this](unsigned i){return readDp(i);},
+                                         [this](unsigned i,u32 v){writeDp(i,v);});
+        }
         if((guestSteps&63u)==0)syncAudio();
         if((status&7)==1 && (readCause()&status&0xff00u)){
             interruptEntry();
@@ -683,6 +729,48 @@ static void testIntegratedAv(){
     demand((m.read(0xa4300008,4)&4)==0,"AI acknowledgment failed");
     std::cout<<"PASS: SP IMEM DMA and AI PCM16 output through mapped registers\n";
 }
+static void testRspFrame([[maybe_unused]] bool useGles){
+    Machine gfx;
+#ifdef FRESH64_GLES
+    std::unique_ptr<GlesRdp> backend;
+    if(useGles){
+        backend=std::make_unique<GlesRdp>();
+        gfx.gles=backend.get();
+    }
+#endif
+    gfx.load(rdpFixture());
+    gfx.vi[0]=2;gfx.vi[1]=0x00100000;gfx.vi[2]=320;
+    // IMEM code is original. Upload both code and RDP list through SP DMA.
+    constexpr u32 code[]={
+        0x24010002,0x40815800, // XBUS on via DPC_STATUS
+        0x24010500,0x40814000, // start
+        0x24010548,0x40814800, // end: dispatch through SP's COP0
+        0x0000000d,0
+    };
+    for(unsigned i=0;i<sizeof code/4;++i)put(gfx.ram,0x3000+4*i,code[i],4);
+    // CPU fixture itself is not run: it would send the same list by a second path.
+    gfx.pc=0x80004000;gfx.next=gfx.pc+4;
+    gfx.write(0xa4040000,0x1000,4);gfx.write(0xa4040004,0x3000,4);gfx.write(0xa4040008,31,4);
+    for(unsigned i=0;i<4;++i)gfx.step();
+    gfx.write(0xa4040000,0x500,4);gfx.write(0xa4040004,0x500,4);gfx.write(0xa4040008,71,4);
+    for(unsigned i=0;i<9;++i)gfx.step();
+    gfx.write(0xa4040010,0x101,4); // Interrupt on BREAK, clear HALT
+    for(unsigned i=0;i<16;++i)gfx.step();
+    demand(gfx.rsp.instructions==7 && gfx.sp.halted(),"RSP execution did not end at BREAK");
+    demand((gfx.read(0xa4300008,4)&33u)==33u,"SP BREAK and DP FullSync interrupts not visible");
+    gfx.write(0xa4300000,0x800,4);gfx.write(0xa4040010,8,4);
+    demand((gfx.read(0xa4300008,4)&33u)==0,"SP/DP IRQ acknowledge failed");
+#ifdef FRESH64_GLES
+    if(backend)demand(backend->drawCount()==2,"RSP XBUS list did not reach GLES");
+#endif
+    const auto f=gfx.scanout320x240();
+    for(unsigned y=0;y<240;++y)for(unsigned x=0;x<320;++x){
+        const auto i=3u*(y*320+x);
+        const bool red=x>=40 && x<80 && y>=60 && y<90;
+        demand(f[i]==(red?255:0) && f[i+1]==0 && f[i+2]==(red?0:255),"RSP XBUS RDP frame mismatch");
+    }
+    std::cout<<"PASS: original RSP IMEM program submitted its DMEM display list and drew 76800 correct pixels\n";
+}
 static void testNativeField(){
     Machine m;
     m.vi={3,0x100,2,0,0,0,525,3093,0,4,2,0,512,1024};
@@ -743,7 +831,10 @@ static int traceRom(const char* path,unsigned steps){
             }
             std::cerr<<std::hex<<"CP0 status="<<m.status<<" cause="<<m.readCause()
                      <<" epc="<<m.epc<<" MI mask="<<m.miMask<<" pending="<<m.pendingMi()
-                     <<" PI dram="<<m.pi.dram<<" cart="<<m.pi.bus<<std::dec<<'\n';
+                     <<" PI dram="<<m.pi.dram<<" cart="<<m.pi.bus
+                     <<" SP pc="<<m.sp.readPc()<<" op="<<m.sp.readMem(4096+m.sp.readPc(),4)
+                     <<" SP status="<<m.sp.readReg(4)<<" DP current="<<m.readDp(2)
+                     <<" DP end="<<m.readDp(1)<<std::dec<<'\n';
             return 2;
         }
     }
@@ -768,6 +859,7 @@ int main(int argc,char**argv){
         testCartridgeBus();
         testNativeField();
         testIntegratedAv();
+        testRspFrame(useGles);
         Bytes ref;
         for(unsigned order=0;order<3;++order){
             auto rom=fixture();

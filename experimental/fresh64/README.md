@@ -92,3 +92,5 @@ See [cartridges and saves](CARTRIDGES.md), [video modes](VIDEO_MODES.md),
 The core now routes PI, SP memory/DMA, AI, and VI register operations. These
 have original tests but are not retail gameplay. SP instruction execution,
 VI beam scheduling/filtering, and a runtime audio/display adapter are open.
+
+See [RSP](RSP.md) for scalar/vector execution and the guest XBUS graphics test.

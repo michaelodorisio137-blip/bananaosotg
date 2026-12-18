@@ -22,11 +22,11 @@ These are references for expected behavior, not source imported into Michael64.
 
 ## What passes and what doesn't
 
-Host fixtures cover basic CPU instructions, PI ROM/SRAM DMA, FlashRAM ID,
+Host fixtures cover basic CPU and RSP execution, SP-to-RDP display lists, PI ROM/SRAM DMA, FlashRAM ID,
 SI and PI interrupts, native VI register parsing and 16-/32-bit nearest-point
 field scanout, AI PCM and independent VADPCM decoder tests, Joybus and raw saves.
 The SDL/ALSA or direct handheld playback adapter, calibrated scheduler, real
-CIC/PIF/IPL flow, complete CPU and exception/TLB behavior, RSP execution,
+CIC/PIF/IPL flow, complete CPU and exception/TLB behavior, hardware-verified RSP timing and game microcode coverage,
 RDP texturing/depth/blending, full VI/display effects and game audio tasks
 remain separate work.
 

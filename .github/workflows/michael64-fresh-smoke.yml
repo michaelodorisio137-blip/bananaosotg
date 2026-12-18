@@ -61,7 +61,13 @@ jobs:
         working-directory: experimental/fresh64
         run: |
           set -euo pipefail
-          for test in cartridge_sram_test flash_ram_test vi_geometry_test test_native_ai vadpcm_test rsp_sp_test; do
+          for test in cartridge_sram_test flash_ram_test vi_geometry_test test_native_ai vadpcm_test rsp_sp_test rsp_core_test; do
             c++ -std=c++17 -O2 -Wall -Wextra -Werror "$test.cpp" -o "$test"
             "./$test"
           done
+      - name: Check RSP execution under undefined-behavior sanitizer
+        working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all rsp_core_test.cpp -o rsp-core-ubsan
+          ./rsp-core-ubsan
