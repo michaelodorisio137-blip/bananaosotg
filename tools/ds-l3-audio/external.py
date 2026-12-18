@@ -69,11 +69,19 @@ rep('''                        pad_set(P_UP, x.value < 0);
                         pad_set(P_DOWN, x.value > 0);''','''                        device_pad_set(d,P_UP, x.value < 0);
                         device_pad_set(d,P_DOWN, x.value > 0);''')
 rep('                    pad_set(p, x.value != 0);','                    device_pad_set(d,p, x.value != 0);')
-rep('        in_keys = hot ? 0 : keys | stick_keys;', '''        if(pads_changed){
+cpad_pinned = "int cpad_fd=-1;" in s
+# Keep pinned analog fds open after a disconnect to prevent an fd-number reuse
+# from routing an unrelated new USB/BT device into the emulation thread.
+if cpad_pinned:
+    rep("pfd.push_back({d.fd, POLLIN, 0});\n        pfd.push_back({pad_watch", 
+        "pfd.push_back({d.disconnected?-1:d.fd, POLLIN, 0});\n        pfd.push_back({pad_watch")
+in_prefix = "        in_keys = hot ? 0 : keys;" if cpad_pinned else "        in_keys = hot ? 0 : keys | stick_keys;"
+rep(in_prefix, '''        if(pads_changed){
             uint32_t lost=0;
             for(auto it=devs.begin();it!=devs.end();){
                 if(!it->disconnected){++it;continue;}
                 lost|=it->held_pad;
+                RETAIN_CPAD_FD
                 ::close(it->fd);
                 it=devs.erase(it);
             }
@@ -84,13 +92,16 @@ rep('        in_keys = hot ? 0 : keys | stick_keys;', '''        if(pads_changed
             }
             for(auto& d:open_inputs(touch)){
                 bool known=false;
-                for(const auto& old:devs) if(old.node==d.node){known=true;break;}
+                for(const auto& old:devs) if(!old.disconnected && old.node==d.node){known=true;break;}
                 if(d.external_pad && !known) devs.push_back(std::move(d));
                 else ::close(d.fd);
             }
         }
         stick_keys=0;
         for(const auto& d:devs) if(!d.disconnected) stick_keys|=d.held_stick;
-        in_keys = hot ? 0 : keys | stick_keys;''')
+''' + in_prefix)
+rep("                RETAIN_CPAD_FD", 
+    "                if(it->fd==cpad_fd || it->fd==cpad_right_fd){it->held_pad=it->held_stick=0;++it;continue;}" if cpad_pinned else "")
+
 rep('    for (auto& d : devs) ::close(d.fd);','    if(pad_watch>=0) ::close(pad_watch);\n    for (auto& d : devs) ::close(d.fd);')
 p.write_text(s)

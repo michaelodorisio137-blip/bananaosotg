@@ -5,7 +5,7 @@ s=(Path(sys.argv[1])/'bananads/src/frontend_kms.cpp').read_text()
 assert 'id.bustype==BUS_USB || id.bustype==BUS_BLUETOOTH' in s
 assert 'if ((mt || st) && !dv.external_pad)' in s
 assert s.index('inotify_add_watch')<s.index('std::vector<InputDev> devs = open_inputs(touch)')
-assert s.index('pfd.push_back({pad_watch,POLLIN,0});')>s.index('pfd.push_back({d.fd, POLLIN, 0});')
+assert s.index('pfd.push_back({pad_watch,POLLIN,0});')>s.index('pfd.push_back({d.disconnected?-1:d.fd, POLLIN, 0});' if 'int cpad_fd=-1;' in s else 'pfd.push_back({d.fd, POLLIN, 0});')
 assert 'if(d.external_pad && !known) devs.push_back' in s
 assert 'd.held_stick = stick_dpad(d.x, d.y, d.stick);' in s
 assert 'if(!d.disconnected) stick_keys|=d.held_stick;' in s

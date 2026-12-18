@@ -1,7 +1,7 @@
-name: Verify Michael DS filters, PCM smoothing and external P1
+name: Verify Michael DS live filters and PCM smoothing
 on:
   push:
-    branches: [mikeos-ds-l3-audio-input-preview]
+    branches: [mikeos-ds-l3-audio-preview]
 permissions:
   contents: read
   actions: read
@@ -45,20 +45,18 @@ jobs:
           cp tools/ds-aa-240/{integrate.py,az-edge240.h} BananaLinux/buildroot/package/bananads/
           cp tools/ds-l3-audio/l3.py BananaLinux/buildroot/package/bananads/az-l3.py
           cp tools/ds-l3-audio/audio.py BananaLinux/buildroot/package/bananads/az-pcm-smoothing.py
-          cp tools/ds-l3-audio/external.py BananaLinux/buildroot/package/bananads/az-external-pad.py
           python3 - <<'PY'
           from pathlib import Path
           p=Path("BananaLinux/buildroot/package/bananads/bananads.mk")
           s=p.read_text()
           a='$(eval $(cmake-package))'
           assert s.count(a)==1
-          p.write_text(s.replace(a,"define BANANADS_AZ_LAYERS\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-ds-layers.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_LAYERS\ndefine BANANADS_AZ_EDGE240\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/integrate.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_EDGE240\ndefine BANANADS_AZ_L3_AUDIO\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-l3.py $(@D)\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-pcm-smoothing.py $(@D)\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-external-pad.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_L3_AUDIO\n"+a))
+          p.write_text(s.replace(a,"define BANANADS_AZ_LAYERS\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-ds-layers.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_LAYERS\ndefine BANANADS_AZ_EDGE240\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/integrate.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_EDGE240\ndefine BANANADS_AZ_L3_AUDIO\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-l3.py $(@D)\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-pcm-smoothing.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_L3_AUDIO\n"+a))
           PY
           bash tools/azeezos-2-build-components.sh ds
           ds_src=$(find BananaLinux/output/rgds/build -path '*/bananads/src/frontend_kms.cpp' -printf '%h\n' | head -n1)
           test -n "$ds_src"
           python3 tools/ds-l3-audio/test-filter.py "$(dirname "$(dirname "$ds_src")")"
-          python3 tools/ds-l3-audio/test-external.py "$(dirname "$(dirname "$ds_src")")"
           mkdir -p native-ds
           install -m755 component-output/usr/bin/bananads native-ds/
           readelf -h native-ds/bananads | grep 'Machine:.*AArch64'
