@@ -24,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y g++-aarch64-linux-gnu qemu-user squashfs-tools libegl-mesa0 libgl1-mesa-dri libgles2 libsdl2-2.0-0
+          sudo apt-get install -y g++-aarch64-linux-gnu qemu-user squashfs-tools libegl-dev libgles-dev libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 libsdl2-2.0-0
           bash tools/michael64-ota/package-315.sh
       - uses: actions/upload-artifact@v4
         with:
