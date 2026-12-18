@@ -1,0 +1,160 @@
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <vector>
+using u32=uint32_t;
+using u64=uint64_t;
+using Byte=uint8_t;
+using Bytes=std::vector<Byte>;
+static u32 word(const Bytes& b,size_t at){
+    return (u32(b.at(at))<<24)|(u32(b.at(at+1))<<16)|(u32(b.at(at+2))<<8)|b.at(at+3);
+}
+static void put(Bytes& b,size_t at,u32 v,unsigned n){
+    for(unsigned i=0;i<n;++i)b.at(at+i)=Byte(v >> (8*(n-i-1)));
+}
+static Bytes normalize(Bytes b){
+    if(b.size()<0x1004 || b.size()%4)throw std::runtime_error("Invalid cartridge length");
+    const auto m=word(b,0);
+    if(m==0x37804012u){ for(size_t i=0;i<b.size();i+=2)std::swap(b[i],b[i+1]);}
+    else if(m==0x40123780u){for(size_t i=0;i<b.size();i+=4){std::swap(b[i],b[i+3]);std::swap(b[i+1],b[i+2]);}}
+    else if(m!=0x80371240u)throw std::runtime_error("Unknown cartridge byte order");
+    return b;
+}
+struct Machine{
+    static constexpr u32 ramSize=8u<<20, viBase=0x04400000u;
+    Bytes ram=Bytes(ramSize,0),cart;
+    std::array<u32,14> vi{};
+    std::array<u64,32> r{};
+    u32 pc=0,next=0;
+    static u32 phys(u32 a){
+        if(a>=0x80000000u && a<0xc0000000u)return a&0x1fffffffu;
+        throw std::runtime_error("TLB or special virtual address not implemented");
+    }
+    static u64 s32(u32 x){return (x&0x80000000u)?(0xffffffff00000000ull|x):x;}
+    static int32_t s16(u32 x){return int32_t(x&65535u)-((x&32768u)?65536:0);}
+    void load(Bytes c){
+        cart=normalize(std::move(c));
+        pc=word(cart,8);next=pc+4;
+        u32 dst=phys(pc);
+        if((pc&3)||dst>=ram.size()||cart.size()-0x1000>ram.size()-dst)
+            throw std::runtime_error("Direct-boot fixture does not fit RDRAM");
+        std::copy(cart.begin()+0x1000,cart.end(),ram.begin()+dst);
+    }
+    u32 read(u32 a,unsigned n)const{
+        if(a&(n-1))throw std::runtime_error("Unaligned CPU read");
+        a=phys(a);
+        if(a<ramSize && n<=ramSize-a){
+            u32 v=0;
+            for(unsigned i=0;i<n;++i)v=(v<<8)|ram[a+i];
+            return v;
+        }
+        if(n==4 && a>=viBase && (a-viBase)/4<vi.size())return vi[(a-viBase)/4];
+        throw std::runtime_error("Unmapped CPU read");
+    }
+    void write(u32 a,u32 v,unsigned n){
+        if(a&(n-1))throw std::runtime_error("Unaligned CPU write");
+        a=phys(a);
+        if(a<ramSize && n<=ramSize-a){put(ram,a,v,n);return;}
+        if(n==4 && a>=viBase && (a-viBase)/4<vi.size()){vi[(a-viBase)/4]=v;return;}
+        throw std::runtime_error("Unmapped CPU write");
+    }
+    void step(){
+        const u32 here=pc, ins=read(here,4), op=ins>>26;
+        const unsigned a=(ins>>21)&31,b=(ins>>16)&31,d=(ins>>11)&31,shift=(ins>>6)&31;
+        const u32 imm=ins&65535u, addr=u32(r[a])+u32(s16(imm));
+        pc=next;next+=4;
+        switch(op){
+        case 0:
+            switch(ins&63u){
+            case 0:r[d]=s32(u32(r[b])<<shift);break;
+            case 2:r[d]=s32(u32(r[b])>>shift);break;
+            case 8:next=u32(r[a]);break;
+            case 0x21:r[d]=s32(u32(r[a])+u32(r[b]));break;
+            case 0x24:r[d]=r[a]&r[b];break;
+            case 0x25:r[d]=r[a]|r[b];break;
+            case 0x26:r[d]=r[a]^r[b];break;
+            default:throw std::runtime_error("Unsupported SPECIAL opcode");
+            }break;
+        case 2:case 3:
+            if(op==3)r[31]=s32(here+8);
+            next=((here+4)&0xf0000000u)|((ins&0x03ffffffu)<<2);break;
+        case 4:case 5:
+            if((r[a]==r[b])==(op==4))next=here+4+u32(s16(imm)*4);
+            break;
+        case 9:r[b]=s32(addr);break;
+        case 0xc:r[b]=r[a]&imm;break;
+        case 0xd:r[b]=r[a]|imm;break;
+        case 0xe:r[b]=r[a]^imm;break;
+        case 0xf:r[b]=s32(imm<<16);break;
+        case 0x21:r[b]=u64(int64_t(s16(read(addr,2))));break;
+        case 0x23:r[b]=s32(read(addr,4));break;
+        case 0x25:r[b]=read(addr,2);break;
+        case 0x28:write(addr,u32(r[b]),1);break;
+        case 0x29:write(addr,u32(r[b]),2);break;
+        case 0x2b:write(addr,u32(r[b]),4);break;
+        default:throw std::runtime_error("Unsupported primary opcode");
+        }
+        r[0]=0;
+    }
+    Bytes scanout320x240() const {
+        // This first VI slice supports progressive fixtures configured as RGBA5551
+        // with exactly 320 pixels per row; it does not simulate VI filters/timing.
+        const size_t org=vi[1]&0x00ffffffu;
+        if((vi[0]&3u)!=2 || (vi[0]&0x40u) || vi[2]!=320 || (org&1) ||
+           org>=ram.size() || 320u*240u*2>ram.size()-org)
+            throw std::runtime_error("Not a supported 320x240 VI fixture");
+        Bytes rgb(320u*240u*3);
+        for(size_t i=0;i<320u*240u;++i){
+            const auto p=(u32(ram[org+2*i])<<8)|ram[org+2*i+1];
+            for(unsigned j=0;j<3;++j){const auto v=(p>>(11-5*j))&31;rgb[3*i+j]=Byte((v<<3)|(v>>2));}
+        }
+        return rgb;
+    }
+};
+static Bytes fixture(){
+    // Original test program, ROM bytes only; no Nintendo IPL, code or assets.
+    constexpr u32 code[] = {
+        0x3c08a440, 0x34090002, 0xad090000, // VI control = RGBA5551
+        0x3c090010, 0xad090004, 0x34090140, 0xad090008, // origin, width
+        0x3c0a8010, 0x3c0b0001, 0x356b2c00, 0x340c07c1, // ptr, 76800 px, green
+        0xa54c0000, 0x256bffff, 0x1560fffd, 0x254a0002, // store, loop, delay advances ptr
+        0x1000ffff, 0x00000000 // idle loop
+    };
+    Bytes rom(0x1000+sizeof code,0);
+    put(rom,0,0x80371240u,4);put(rom,8,0x80000400u,4);
+    for(size_t i=0;i<sizeof code/4;++i)put(rom,0x1000+i*4,code[i],4);
+    return rom;
+}
+static void demand(bool ok,const char* s){if(!ok)throw std::runtime_error(s);}
+int main(int argc,char**argv){
+    try{
+        if(argc>2)throw std::runtime_error("usage: fresh64 [path-to-fixture.ppm]");
+        Bytes ref;
+        for(unsigned order=0;order<3;++order){
+            auto rom=fixture();
+            if(order==1)for(size_t i=0;i<rom.size();i+=2)std::swap(rom[i],rom[i+1]);
+            if(order==2)for(size_t i=0;i<rom.size();i+=4){std::swap(rom[i],rom[i+3]);std::swap(rom[i+1],rom[i+2]);}
+            Machine m;m.load(std::move(rom));
+            for(unsigned i=0;i<11+76800u*4;++i)m.step();
+            demand(m.r[0]==0 && m.r[10]==0xffffffff80125800ull && m.r[11]==0,"CPU loop or delay slot failed");
+            auto rgb=m.scanout320x240();
+            for(size_t i=0;i<rgb.size();i+=3)demand(rgb[i]==0&&rgb[i+1]==255&&rgb[i+2]==0,"Missing guest-drawn pixel");
+            if(order==0)ref=std::move(rgb);else demand(rgb==ref,"Byte order changed the image");
+            bool stopped=false;
+            try{(void)m.read(0x80100001u,2);}catch(const std::runtime_error&){stopped=true;}
+            demand(stopped,"Unaligned CPU read did not trap");
+        }
+        if(argc==2){
+            std::ofstream f(argv[1],std::ios::binary);
+            f<<"P6\n320 240\n255\n";f.write(reinterpret_cast<const char*>(ref.data()),ref.size());
+            demand(bool(f),"Cannot write PPM");
+        }
+        std::cout<<"PASS: three cartridge byte orders, MIPS delay slot, and all 76800 guest-written pixels\n";
+        return 0;
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

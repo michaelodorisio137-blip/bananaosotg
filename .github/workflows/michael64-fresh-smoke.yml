@@ -1,0 +1,22 @@
+name: Michael64 fresh cartridge framebuffer test
+on:
+  push:
+    branches: [michael64-fresh]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the independent R4300 to VI path
+        working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror fresh64.cpp -o fresh64
+          ./fresh64 smoke.ppm
+          echo '98b8246eae47ffad392ed23412ff7c7a1cf8c341c08348925c7993d8febeca73  smoke.ppm' | sha256sum -c -
+          c++ -std=c++17 -g -O1 -fsanitize=undefined -fno-sanitize-recover=all fresh64.cpp -o fresh64-ubsan
+          ./fresh64-ubsan
