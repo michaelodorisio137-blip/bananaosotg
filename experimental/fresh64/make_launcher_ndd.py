@@ -12,7 +12,9 @@ def create():
     disk=bytearray(b'\xff')*SIZE
     disk[:24*BLOCK]=b'\0'*(24*BLOCK)
     system=bytearray(232)
-    struct.pack_into('>IBB H',system,0,0x2263ee56,0x10,6,1)
+    # Replicate formatting type in the disk-type byte (retail format 0x10
+    # plus type 6). The original IPL rejects type-only 0x06 metadata.
+    struct.pack_into('>IBB H',system,0,0x2263ee56,0x10,0x16,1)
     for i in range(16):
         system[8+i]=(i+1)*12
         n=TRACKS[i%8]

@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <stdexcept>
 
@@ -33,6 +34,10 @@ public:
         checkMem(offset,width);
         const auto& bank=(offset&BankSize)?imem:dmem;
         const unsigned from=offset&(BankSize-1);
+#if !defined(FRESH64_REFERENCE_SP) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        if(width==4){uint32_t v;std::memcpy(&v,bank.data()+from,4);return __builtin_bswap32(v);}
+        if(width==2){uint16_t v;std::memcpy(&v,bank.data()+from,2);return __builtin_bswap16(v);}
+#endif
         uint32_t v=0;
         for(unsigned i=0;i<width;++i)v=(v<<8)|bank[from+i];
         return v;

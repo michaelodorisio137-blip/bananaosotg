@@ -23,7 +23,7 @@ struct Snapshot {
     bool connected=false;
     std::uint16_t buttons=0;
     std::int8_t x=0,y=0;
-    bool gs=false;
+    bool gs=false,filter=false;
 };
 
 enum : std::uint16_t {
@@ -38,7 +38,7 @@ class PadEvents {
     std::bitset<KEY_CNT> keys;
     Snapshot published;
     bool builtin=false, dropped=false;
-    unsigned gsPresses=0;
+    unsigned gsPresses=0,filterPresses=0;
     static int mapped_axis(const Axis& a) {
         if(a.maximum<=a.minimum)return 0;
         const auto min=std::int64_t(a.minimum), max=std::int64_t(a.maximum);
@@ -74,11 +74,13 @@ class PadEvents {
         set(cx<=-44,CLeft);set(cx>=44,CRight);
         const bool gs=keys[BTN_SELECT];
         if(gs&&!published.gs)++gsPresses;
-        published={true,b,std::int8_t(mapped_axis(abs[ABS_X])),std::int8_t(-mapped_axis(abs[ABS_Y])),gs};
+        const bool filter=keys[BTN_THUMBL];
+        if(filter&&!published.filter)++filterPresses;
+        published={true,b,std::int8_t(mapped_axis(abs[ABS_X])),std::int8_t(-mapped_axis(abs[ABS_Y])),gs,filter};
     }
 public:
     void connect(bool is_builtin) {disconnect();builtin=is_builtin;publish();}
-    void disconnect(){abs={};keys.reset();published={};builtin=false;dropped=false;gsPresses=0;}
+    void disconnect(){abs={};keys.reset();published={};builtin=false;dropped=false;gsPresses=filterPresses=0;}
     void axis(unsigned code,const input_absinfo& a) {
         if(code<ABS_CNT)abs[code]={a.minimum,a.maximum,a.flat,a.value};
     }
@@ -96,6 +98,7 @@ public:
     }
     Snapshot snapshot() const{return published;}
     unsigned takeGsPresses(){const auto n=gsPresses;gsPresses=0;return n;}
+    unsigned takeFilterPresses(){const auto n=filterPresses;filterPresses=0;return n;}
 };
 
 class LinuxPads {
@@ -229,6 +232,7 @@ public:
         return result;
     }
     unsigned takeGsPresses(unsigned port){return port<slots.size()?slots[port].events.takeGsPresses():0;}
+    unsigned takeFilterPresses(unsigned port){return port<slots.size()?slots[port].events.takeFilterPresses():0;}
     bool set_rumble(unsigned port,bool on){
         if(port>=slots.size())return false;
         auto& s=slots[port];

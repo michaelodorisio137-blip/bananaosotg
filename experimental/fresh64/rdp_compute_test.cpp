@@ -1,0 +1,103 @@
+// Headless regression: EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 ./rdp-compute-test
+#include "rdp_compute.hpp"
+using namespace fresh64::rdp;
+static void require(bool ok,const char* what){if(!ok)throw std::runtime_error(what);}
+static U64 pair32(U32 hi,U32 lo){return (U64(hi)<<32)|lo;}
+static void compare(const Pipeline& cpu,const Pipeline& gpu,const Memory& a,const Memory& b){
+    require(a==b,"Color or Z differs");
+    const auto& l=cpu.expanded;const auto& r=gpu.expanded;
+    require(l.rgb==r.rgb&&l.coverage==r.coverage&&l.depth==r.depth&&l.covered==r.covered,"Expanded surface differs");
+    for(unsigned i=cpu.color.base;i<cpu.color.base+cpu.color.width*128*2;i+=2)
+        require(cpu.hidden.get(i)==gpu.hidden.get(i),"Hidden coverage differs");
+}
+int main(){
+    ComputeRdp gl;require(gl.start("gles"),"Need OpenGL ES 3.1");
+    Pipeline cpu,gpu;Memory a(1<<20,0xff),b=a;
+    cpu.color={0,2,320,0x1000};cpu.scissor={3,2,315,240};cpu.zBase=0x80000;cpu.zSet=true;
+    cpu.expanded.begin(cpu.color.base,320,240);
+    gpu=cpu;
+    auto draw=[&](unsigned op,const U64* command){
+        cpu.execute(a,op,command);
+        require(gl.submit(gpu,b,op,command),"Draw not submitted");
+    };
+    auto retire=[&](){
+        const auto before=gl.batches();
+        gl.flush(gpu,b);
+        require(gl.active()&&gl.batches()==before+1,"Compute dispatch missing");
+        compare(cpu,gpu,a,b);
+    };
+    const U64 rect[]={pair32(0x241000fc,0),pair32(0x00080010,0x02000300)};
+    for(unsigned format:{0u,2u,3u,4u})for(unsigned size=0;size<4;++size){
+        if((format==3&&size==3)||((format==2||format==4)&&size>=2))continue;
+        for(unsigned filter=0;filter<4;++filter){
+            const auto op=filter&1?0x24:0x25;
+            for(auto* r:{&cpu,&gpu}){
+                r->filter=Pipeline::Filter(filter);
+                r->modes=(U64(1)<<45)|(filter==1?U64(1)<<46:0);
+                auto& t=r->tiles[0];t.format=format;t.size=size;t.tmem=507;t.line=2;t.palette=3;
+                t.maskS=4;t.maskT=3;t.cmT=1;t.sh=60;t.th=28;
+                for(unsigned i=0;i<4096;++i)r->tmem[i]=Byte(i*71+format*31+size*11+filter*137);
+                for(unsigned i=0;i<256;++i)r->tlut[i]=i*257;
+                ++r->textureLoads;
+            }
+            draw(op,rect);
+            retire();
+        }
+    }
+    // Two draws in one batch with a texture reload, changed alpha and Z.
+    for(unsigned i=0;i<2;++i){
+        for(auto* r:{&cpu,&gpu}){
+            r->modes=(U64(1)<<52)|0x34;
+            r->primitiveDepth=18000-i*1000;
+            r->tiles[1]=r->tiles[0];
+            r->combineSet=true;
+            r->combine=(U64(1)<<52)|(U64(3)<<47)|(U64(1)<<37)|(U64(3)<<32)|
+                       (U64(7)<<28)|(U64(7)<<24)|(2<<6)|1;
+            r->primitive=0x443333aau+i*0x11000000;
+            r->tmem.fill(Byte(17+i));++r->textureLoads;
+        }
+        draw(0x24,rect);
+    }
+    retire();
+    // Shaded, textured perspective triangle with gradients, staggered edge
+    // samples, clipped native pixels, a separate expanded pass and depth.
+    U64 tri[22]={pair32(0x0f000180,0x00200020),pair32(140u<<16,0xffff0000),
+                 pair32(0xfffc0000,0x00008000),pair32(140u<<16,0xffff0000)};
+    tri[4]=0x00640050007800ffull;tri[5]=0x0001000000000000ull;tri[8]=0x00000001ffff0000ull;
+    tri[12]=0x0000000004000000ull;tri[13]=0x0001000000000000ull;tri[16]=0x0000000100000000ull;
+    tri[20]=pair32(1000u<<16,1u<<16);tri[21]=pair32(2u<<16,0);
+    for(auto width:{320u,640u}){
+        for(auto* r:{&cpu,&gpu}){
+            r->color.width=width;r->scissor.right=int(width)-3;
+            r->expanded.begin(r->color.base,width,width*3/4);
+            r->modes=(U64(1)<<51)|0x30;r->combineSet=false;
+        }
+        draw(15,tri);retire();
+        for(auto* r:{&cpu,&gpu})r->combineSet=true,r->combine=0x104;
+        tri[20]=pair32(700u<<16,1u<<16);
+        draw(15,tri);retire();
+    }
+    require(cpu.expanded.covered>500,"No covered samples");
+    draw(15,tri);
+    require(gl.touches(0x1000,4)&&gl.touches(0x80000,4)&&!gl.touches(0,4),"Dependency range");
+    gpu.texture={0,2,320,0x1000};
+    U64 load=pair32(0x34000000,0x0000c004);
+    require(!gl.submit(gpu,b,0x34,&load)&&!gl.pending(),"Framebuffer texture dependency");
+    compare(cpu,gpu,a,b);
+    // A 16.16 low bit puts t just above 33.5, but a single precision
+    // interpolation can lose it. The opposite half of the filter has a
+    // different third tap. CPU truncation must still produce 127, not 128.
+    for(auto* r:{&cpu,&gpu}){
+        r->color={0,3,320,0x1000};r->scissor={0,0,320,240};
+        r->expanded.begin(r->color.base,320,240,false,3);
+        r->modes=U64(1)<<51;r->combineSet=false;r->filter=Pipeline::Filter::ThreePoint;
+        auto& t=r->tiles[0];t={};t.format=4;t.size=1;t.line=1;t.maskS=t.maskT=1;
+        r->tmem.fill(128);r->tmem[1]=0;++r->textureLoads;
+    }
+    U64 diagonal[12]={pair32(0x0a000080,0x00000000),pair32(32u<<16,0xffff0000u),0,0,
+                      (U64(520)<<48)|(U64(536)<<32)|(U64(16384)<<16),0,U64(1)<<32};
+    draw(10,diagonal);retire();
+    require(a[0x1000]==127,"Diagonal filter precision fixture");
+    gl.report();
+    std::cout<<"PASS: OpenGL ES RDP compute matches CPU textures, triangles, hidden coverage, color, expanded pixels and depth\n";
+}

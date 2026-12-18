@@ -3,7 +3,7 @@ Independent C++17 implementation. No ROM, IPL, BIOS, or code from the existing
 emulator is included. This branch does not build or publish an OTA.
 
 ```sh
-c++ -std=c++17 -O2 -Wall -Wextra -Werror fresh64.cpp -o fresh64
+c++ -std=c++17 -O2 -Wall -Wextra -Werror -frounding-math fresh64.cpp -o fresh64
 ./fresh64 smoke.ppm
 ```
 
@@ -17,7 +17,14 @@ runs original retail IPL3 code, not a real-time game frontend. See the
 for actual evidence, limitations and the next compatibility gates.
 No retail gameplay or RG DS speed is established.
 
-## OpenGL ES 3 RDP fill backend
+## OpenGL ES 3.1 game renderer
+
+The standalone handheld build has a [batched compute renderer](M315_OPENGL.md).
+It runs on the cartridge path through `--rgds-dd` and the scripted
+`--check-dd-pad` diagnostic. Set `MICHAEL64_RENDERER` to `auto` (default),
+`gles` or `software`. The handheld build resolves EGL and GLES at runtime.
+
+## Legacy OpenGL ES 3 fill test
 
 The optional GLES backend executes the same guest RDP fill/scissor commands as
 the CPU reference. It uses an EGL pbuffer and offscreen RGBA8 framebuffer.
@@ -31,12 +38,8 @@ cmp smoke.ppm gles.ppm
 ```
 
 CI runs this with Mesa llvmpipe and checks the full frame, both fill halfwords,
-and untouched pixels. This is an offscreen 320×240 bring-up path, not an RG DS
-display integration or a speed benchmark. Textured and shaded primitives and
-expanded rendering now use the separate CPU reference; the GLES backend still
-only accelerates the supported fill path. GPU-resident general RDP rendering
-and Vulkan are not implemented. Do not infer handheld performance from the
-correctness readback.
+and untouched pixels. The separate `-DFRESH64_GLES` fixture only tests fills.
+Use the handheld build above to exercise the compute renderer.
 
 ## Joybus and game storage
 
@@ -115,3 +118,14 @@ port 1; external gamepads use ports 2–4. The GS event is latched until consume
 no effective cheat action is claimed until a code evaluator is connected.
 The actual handheld still needs an end-to-end run. See
 [retail validation checkpoint](RETAIL_VALIDATION_2026-12-18.md).
+
+## Latest development checkpoint
+
+See the [CPU, RSP, rendering and display measurements](M315_PERFORMANCE.md)
+for the current performance results and remaining release constraints.
+
+See the [five-cartridge I/O results and reproduction command](M315_CARTRIDGE_IO.md)
+for the current development baseline. Earlier checkpoints cover the
+[disk IPL handoff and display](M315_BOOT_DISPLAY.md) and the
+[CPU, RSP, RDP and audio](M315_CHECKPOINT.md).
+This branch remains a development test, not the RG DS OTA release channel.

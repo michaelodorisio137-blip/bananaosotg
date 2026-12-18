@@ -27,6 +27,7 @@ struct Joybus {
     using Packet=std::array<uint8_t,Size>;
     Packet pif{};
     std::array<Controller,4> ports{};
+    std::array<uint64_t,4> padReads{},pressedReads{};
     std::array<PortDevice,4> devices{};
     std::array<JoybusMouse,4> mice{};
     std::array<JoybusVru,4> voices{};
@@ -122,6 +123,8 @@ struct Joybus {
             return true;
         }
         if(tx==1 && rx==4 && in[0]==1){
+            ++padReads[port];
+            if(pad.buttons)++pressedReads[port];
             out[0]=uint8_t(pad.buttons>>8);
             out[1]=uint8_t(pad.buttons);
             out[2]=uint8_t(pad.x);
@@ -151,26 +154,46 @@ struct Joybus {
         }
         return false;
     }
-    void exchange() {
-        if(pif[Control]!=1)throw std::runtime_error("Unsupported PIF control byte");
+    // SI write configures the channel layout; each subsequent SI read
+    // performs a fresh transaction over that same layout. Some SDK packet
+    // builders leave a stray length byte just before the end marker.
+    static constexpr std::size_t Inactive=Size;
+    std::array<std::size_t,5> channels{Inactive,Inactive,Inactive,Inactive,Inactive};
+    void clearChannels(){channels.fill(Inactive);}
+    void setupChannels(){
+        clearChannels();
         unsigned port=0;
-        for(std::size_t cursor=0; cursor<Control;){
-            const unsigned tx=pif[cursor++];
-            if(tx==0xfe)break;
-            if(tx==0xff)continue;
-            if(tx==0){++port;continue;}
-            if(tx>63 || cursor>=Control)throw std::runtime_error("Unsupported PIF packet descriptor");
-            auto& status=pif[cursor++];
-            const unsigned rx=status&63;
-            if(tx+rx>Control-cursor)throw std::runtime_error("PIF packet crosses control byte");
-            const auto* const in=pif.data()+cursor;
-            auto* const out=pif.data()+cursor+tx;
+        for(std::size_t cursor=0;cursor<Control && port<channels.size();){
+            const unsigned descriptor=pif[cursor];
+            if(descriptor==0xfe)break;
+            if(descriptor==0xff){++cursor;continue;}
+            if(descriptor==0 || descriptor==0xfd){++cursor;++port;continue;}
+            if(cursor+1>=Control)break;
+            if(pif[cursor+1]==0xfe)break;
+            const unsigned tx=descriptor&63u,rx=pif[cursor+1]&63u;
+            if(!tx || tx+rx>Control-cursor-2){
+                pif[cursor+1]=uint8_t(rx|0x80u);
+                break; // invalid guest buffer cannot overrun RAM or abort the host
+            }
+            channels[port++]=cursor;
+            cursor+=2+tx+rx;
+        }
+        pif[Control]&=uint8_t(~1u);
+    }
+    void transfer(){
+        for(unsigned port=0;port<channels.size();++port){
+            const auto cursor=channels[port];
+            if(cursor==Inactive)continue;
+            const unsigned tx=pif[cursor]&63u,rx=pif[cursor+1]&63u;
+            auto& status=pif[cursor+1];
+            if(!tx || tx+rx>Control-cursor-2){status=uint8_t(rx|0x80u);continue;}
+            const auto* in=pif.data()+cursor+2;
+            auto* out=pif.data()+cursor+2+tx;
             const bool ok=port<ports.size()?controller(port,in,tx,out,rx):
                           port==ports.size() && cartridge(in,tx,out,rx);
             status=uint8_t(rx|(ok?0:0x80u));
-            cursor+=tx+rx;
-            ++port;
         }
-        pif[Control]=0;
     }
+    // Synchronous convenience for isolated byte-level device fixtures.
+    void exchange() {setupChannels();transfer();}
 };

@@ -1,0 +1,304 @@
+#pragma once
+#include "rdp_reference.hpp"
+#include "gles_compute.hpp"
+#include "rdp_shader.hpp"
+
+namespace fresh64::rdp {
+class ComputeRdp final : private SpanSink {
+    ComputeDevice device;
+    bool enabled=false,forced=false;
+    struct Draw {
+        U64 modes,combine;
+        U32 prim,env,lod,depth,blend;
+        Pipeline::Filter filter;
+        bool combineSet;
+        unsigned op,tile,tmem,start,end;
+        Tile tiles[2];
+        std::array<U64,22> command{};
+        Draw(const Pipeline& r,unsigned code,unsigned t,unsigned snapshot,unsigned first):
+            modes(r.modes),combine(r.combine),prim(r.primitive),env(r.environment),lod(r.primitiveLod),
+            depth(r.primitiveDepth),blend(r.blend),filter(r.filter),combineSet(r.combineSet),
+            op(code),tile(t),tmem(snapshot),start(first),end(first),tiles{r.tiles[t],r.tiles[(t+1)&7]}{}
+        void restore(Pipeline& r)const{
+            r.modes=modes;r.combine=combine;r.primitive=prim;r.environment=env;r.primitiveLod=lod;
+            r.primitiveDepth=depth;r.blend=blend;r.filter=filter;r.combineSet=combineSet;
+            r.tiles[tile]=tiles[0];r.tiles[(tile+1)&7]=tiles[1];
+        }
+    };
+    struct Row {int x,y;unsigned count,start;bool projected;double anchor,dy;};
+    std::vector<Draw> draws;
+    std::vector<Row> rows;
+    std::vector<U32> packet{0},blocks,output;
+    const ExpandedSurface* surface=nullptr;
+    U64 snapshotSerial=0;
+    unsigned snapshot=0,commandBase=0,fragments=0;
+    U64 triangles=0,rectangles=0,pixels=0,dispatches=0,replayed=0,ties=0,zTies=0;
+    struct Range {
+        unsigned begin=0,end=0;
+        bool touches(unsigned a,unsigned bytes)const{return a<end&&begin<a+bytes;}
+    } color,z;
+    static U32 fp(double d){
+        float f=float(d);U32 u;std::memcpy(&u,&f,4);return u;
+    }
+    // Eight staggered tests reduce to four packed half-open intervals.
+    // Convert at double precision, so steep edges retain the CPU sample rule.
+    void row(int x,int y,int end,bool projected,double dx,double dy,double step,double anchor,
+             const double* left,const double* right) override {
+        const auto n=unsigned(end-x),addr=unsigned(packet.size());
+        rows.push_back({x,y,n,fragments,projected,anchor,dy});
+        packet.insert(packet.end(),{commandBase,n,fragments,fp(dx),fp(dy),fp(step)});
+        if(left){
+            auto edge=[&](double u){
+                const double v=((projected?surface->screenX(u):u)-x)*8;
+                auto sample=unsigned(std::clamp(std::ceil(v),0.0,65535.0));
+                if(projected){
+                    // An edge exactly on a projected sample can round in
+                    // opposite directions under the inverse transform.
+                    if(sample&&surface->sourceX(x+(sample-1)*0.125)>=u)--sample;
+                    else if(sample<65535&&surface->sourceX(x+sample*0.125)<u)++sample;
+                }
+                return sample;
+            };
+            for(unsigned i=0;i<4;++i)packet.push_back(edge(left[i])|(edge(right[i])<<16));
+        }
+        for(unsigned i=0;i<n;i+=32){blocks.push_back(addr);blocks.push_back(i);}
+        fragments+=n;
+    }
+    static bool supported(const Pipeline& r,const Tile& t){
+        return t.format==0||(t.format==3&&t.size<=2)||
+               (t.size<=1&&(t.format==2||t.format==4||((r.modes>>47)&1)));
+    }
+    static void encodeTile(U32* dst,const Tile& t){
+        const unsigned bits=std::min(16u,4u<<t.size);
+        const unsigned width=unsigned(std::max(0,int(t.sh/4)-int(t.sl/4)))+1;
+        dst[0]=(t.tmem<<22)|(t.palette<<8)|(t.format<<2)|t.size;
+        dst[1]=t.line?t.line*64:((width*bits+63)&~63u);
+        dst[2]=t.sl|(t.sh<<16);dst[3]=t.tl|(t.th<<16);
+        dst[4]=t.shiftS|(t.maskS<<4)|(t.cmS<<8);dst[5]=t.shiftT|(t.maskT<<4)|(t.cmT<<8);
+    }
+    unsigned snapshotTexture(const Pipeline& r){
+        if(snapshot&&snapshotSerial==r.textureLoads)return snapshot;
+        snapshotSerial=r.textureLoads;snapshot=unsigned(packet.size());
+        packet.resize(snapshot+1280);
+        for(unsigned i=0;i<1024;++i){
+            const auto* src=&r.tmem[4*i];
+            packet[snapshot+i]=(U32(src[0])<<24)|(U32(src[1])<<16)|(U32(src[2])<<8)|src[3];
+        }
+        std::copy(r.tlut.begin(),r.tlut.end(),packet.begin()+snapshot+1024);
+        return snapshot;
+    }
+    void encode(const Pipeline& r,const Draw& d,unsigned inputs){
+        commandBase=unsigned(packet.size());packet.resize(commandBase+48);
+        U32* p=packet.data()+commandBase;
+        const auto op=d.op;
+        const bool rect=op>=0x24;
+        const auto filter=r.filter;
+        const unsigned mode=r.cycle()==2||filter==Pipeline::Filter::Point||
+            (filter==Pipeline::Filter::Guest&&!(d.modes&(U64(1)<<45)))?0:filter==Pipeline::Filter::Bilinear?2:1;
+        p[0]=inputs|(rect?1024u:(op&4)|((op&1)<<3))|unsigned((d.modes>>51)&1)*16u|
+             (d.combineSet?32u:0u)|(mode<<6)|(r.cycle()<<8)|unsigned((d.modes>>47)&1)*4096u|
+             unsigned((d.modes>>46)&1)*8192u;
+        p[1]=d.prim;p[2]=d.env;p[3]=U32(d.combine>>32);p[4]=U32(d.combine);
+        p[5]=d.lod;p[6]=d.depth;p[7]=d.tmem;
+        if(rect){
+            const auto st=d.command[1];
+            p[20]=fp(sign(unsigned(st>>48),16)/32.0);p[21]=fp(sign(unsigned(st>>32),16)/32.0);
+            p[op==0x25?28:24]=fp(sign(unsigned(st>>16),16)/(r.cycle()==2?4096.0:1024.0));
+            p[op==0x25?25:29]=fp(sign(unsigned(st),16)/1024.0);
+        }else{
+            const auto* src=d.command.data()+4;
+            const auto plane=[&](U32* dst){
+                for(unsigned k=0;k<4;++k){
+                    const auto c=[&](unsigned i){return fp(fixed((U32(src[i]>>(48-16*k))<<16)|
+                                                        (U32(src[i+2]>>(48-16*k))&65535)));};
+                    dst[k]=c(0);dst[k+4]=c(1);dst[k+8]=c(4);
+                }
+                src+=8;
+            };
+            if(op&4)plane(p+8);
+            if(op&2)plane(p+20);
+            if(op&1){
+                const double z0=fixed(U32(src[0]>>32));
+                if(!U32(src[0])&&!U32(src[1]>>32)){
+                    // A flat depth plane needs no per-pixel interpolation
+                    // or precision correction on the GPU.
+                    p[0]&=~8u;p[6]=U32(std::clamp(z0*8.0,0.0,262143.0));
+                }else{
+                    p[32]=fp(z0);p[33]=fp(fixed(U32(src[0])));p[34]=fp(fixed(U32(src[1]>>32)));
+                }
+            }
+        }
+        for(unsigned i=0;i<2;++i)if(inputs&(1u<<i))encodeTile(p+36+i*6,d.tiles[i]);
+    }
+    void restoreTexture(Pipeline& r,unsigned offset){
+        for(unsigned i=0;i<4096;++i)r.tmem[i]=Byte(packet[offset+i/4]>>(24-8*(i&3)));
+        std::copy_n(packet.begin()+offset+1024,256,r.tlut.begin());
+    }
+    void replay(Pipeline& r,Memory& ram){
+        const Draw saved(r,0,0,0,0);const auto tiles=r.tiles;const auto mem=r.tmem;const auto lut=r.tlut;
+        unsigned previous=0;
+        auto tri=r.triangles,rect=r.rectangles;
+        for(const auto& d:draws){
+            d.restore(r);
+            if(d.tmem&&d.tmem!=previous){
+                previous=d.tmem;
+                restoreTexture(r,previous);
+            }
+            r.execute(ram,d.op,d.command.data());
+        }
+        saved.restore(r);r.tiles=tiles;r.tmem=mem;r.tlut=lut;
+        r.triangles=tri;r.rectangles=rect;replayed+=draws.size();
+    }
+    // Re-evaluate only values that could straddle an integer truncation in
+    // highp. Resolve texture data from the matching load, never the last draw.
+    static Color preciseColor(const Pipeline& r,const Draw& d,double dx,double dy){
+        const auto* p=d.command.data();
+        Color shade=rgba(d.prim);
+        double s=0,t=0;
+        if(d.op>=0x24){
+            if(d.op==0x25)std::swap(dx,dy);
+            s=sign(unsigned(p[1]>>48),16)/32.0+dx*sign(unsigned(p[1]>>16),16)/(r.cycle()==2?4096.0:1024.0);
+            t=sign(unsigned(p[1]>>32),16)/32.0+dy*sign(unsigned(p[1]),16)/1024.0;
+        }else{
+            p+=4;
+            if(d.op&4){
+                const auto v=Pipeline::vectorCoeff(p,dx,dy);
+                for(unsigned k=0;k<4;++k)shade[k]=clamp8(v[k]);
+                p+=8;
+            }
+            if(d.op&2){
+                const auto v=Pipeline::vectorCoeff(p,dx,dy);
+                if((d.modes&(U64(1)<<51))&&std::abs(v[2])>0.00001){s=v[0]/v[2]*1024;t=v[1]/v[2]*1024;}
+                else{s=v[0]/32;t=v[1]/32;}
+            }
+        }
+        return r.fragment(shade,r.textureInputs(d.op>=0x24||(d.op&2)),d.tile,s,t);
+    }
+    void resolve(Pipeline& r,Memory& ram){
+        const Draw saved(r,0,0,0,0);const auto tiles=r.tiles;
+        const auto mem=r.tmem;const auto lut=r.tlut;
+        unsigned restored=0;
+        for(const auto& d:draws){
+            d.restore(r);
+            bool zTest=(d.op<16&&(d.op&1))||(d.modes&4);
+            if(d.op<16)++triangles;else ++rectangles;
+            for(unsigned j=d.start;j<d.end;++j){
+                const auto& line=rows[j];
+                const auto* src=output.data()+2*line.start;
+                for(unsigned i=0;i<line.count;++i,src+=2){
+                    const unsigned cv=src[1]>>24;
+                    if(!cv)continue;
+                    auto c=rgba(src[0]);auto depth=src[1]&0xfffff;
+                    if(src[1]&0x300000){
+                        double x=line.x+int(i)+0.5;
+                        if(line.projected)x=surface->sourceX(x);
+                        const auto dx=x-(d.op>=0x24?0.5:0)-line.anchor;
+                        if(src[1]&0x100000){
+                            if(d.tmem&&d.tmem!=restored){restored=d.tmem;restoreTexture(r,restored);}
+                            c=preciseColor(r,d,dx,line.dy);++ties;
+                        }
+                        if(src[1]&0x200000){
+                            const U64* z=d.command.data()+commandWords(d.op)-2;
+                            const double value=fixed(U32(z[0]>>32))+fixed(U32(z[0]))*dx+fixed(U32(z[1]>>32))*line.dy;
+                            depth=U32(std::clamp(value*8.0,0.0,262143.0));++zTies;
+                        }
+                    }
+                    if(line.projected)r.projectedPixel(line.x+int(i),line.y,c,zTest,depth,false,cv);
+                    else r.pixel(ram,line.x+int(i),line.y,c,zTest,depth,false,cv);
+                }
+            }
+        }
+        saved.restore(r);r.tiles=tiles;if(restored){r.tmem=mem;r.tlut=lut;}
+    }
+    bool textureHazard(const Image& t,unsigned op,U64 cmd)const{
+        const U32 a=U32(cmd>>32),b=U32(cmd);
+        const unsigned sl=(a>>12)&4095,tl=a&4095,sh=(b>>12)&4095,th=b&4095;
+        const unsigned first=op==0x33?tl*t.width+sl:(tl/4)*t.width+sl/4;
+        const unsigned last=op==0x33?first+4096:op==0x30?first+256:(th/4)*t.width+sh/4+1;
+        const unsigned n=4u<<t.size;
+        return last>first&&touches(t.base+first*n/8,((last-first)*n+14)/8);
+    }
+public:
+    bool start(const char* requested=nullptr){
+        const char* env=requested?requested:std::getenv("MICHAEL64_RENDERER");
+        const std::string mode=env?env:"auto";
+        if(mode=="software")return false;
+        if(mode!="gles"&&mode!="auto")throw std::runtime_error("MICHAEL64_RENDERER must be auto, gles or software");
+        forced=mode=="gles";
+        try{device.start(rdpComputeShader,forced);enabled=true;}
+        catch(const std::exception& e){
+            std::cerr<<"RDP falling back to software: "<<e.what()<<'\n';
+        }
+        return enabled;
+    }
+    bool active()const{return enabled;}
+    bool pending()const{return !draws.empty();}
+    bool touches(unsigned a,unsigned bytes)const{return color.touches(a,bytes)||z.touches(a,bytes);}
+    U64 batches()const{return dispatches;}
+    void report()const{
+        std::cerr<<"RDP compute batches="<<dispatches<<" triangles="<<triangles<<" texrects="<<rectangles
+                 <<" candidates="<<pixels<<" colorTies="<<ties<<" zTies="<<zTies<<" CPU replay="<<replayed<<" active="<<enabled<<'\n';
+    }
+    void flush(Pipeline& r,Memory& ram){
+        if(!pending())return;
+        if(!forced&&fragments<4096)replay(r,ram);
+        else{
+            packet[0]=unsigned(packet.size());packet.insert(packet.end(),blocks.begin(),blocks.end());
+            output.resize(2*fragments);
+            try{
+                device.dispatch(packet,unsigned(blocks.size()/2),output);
+                ++dispatches;pixels+=fragments;
+            }catch(const std::exception& e){
+                enabled=false;
+                std::cerr<<"RDP compute failed, replaying in software: "<<e.what()<<'\n';
+            }
+            if(enabled)resolve(r,ram);else replay(r,ram);
+        }
+        blocks.clear();rows.clear();draws.clear();packet.resize(1);fragments=snapshot=0;
+        color={};z={};surface=nullptr;
+    }
+    // Submit only draws. State setters remain synchronous. Before any
+    // dependency, retire earlier spans in command order (including Z/alpha).
+    bool submit(Pipeline& r,Memory& ram,unsigned op,const U64* cmd){
+        if(!enabled)return false;
+        const bool tri=op>=8&&op<16;
+        if(!tri&&op!=0x24&&op!=0x25){
+            if(pending()&&(op==0x29||op==0x36||op==0x3e||op==0x3f||op==0x2d||
+               ((op==0x30||op==0x33||op==0x34)&&textureHazard(r.texture,op,*cmd))))flush(r,ram);
+            return false;
+        }
+        const unsigned inputs=r.textureInputs(!tri||(op&2));
+        const unsigned tile=unsigned(*cmd>>(tri?48:24))&7;
+        if(!r.color.width||r.cycle()==3||r.color.size<1||r.color.size>3||
+           (r.color.size!=1&&r.color.format!=0)||
+           ((inputs&1)&&!supported(r,r.tiles[tile]))||((inputs&2)&&!supported(r,r.tiles[(tile+1)&7]))){
+            flush(r,ram);return false;
+        }
+        const auto bound=r.drawingBounds();
+        const auto w=unsigned(std::max(0,bound.right-bound.left)),h=unsigned(std::max(0,bound.bottom-bound.top));
+        // One draw must fit the minimum ES dispatch limit. Leave room for
+        // the second, directly projected pass of oversized progressive modes.
+        const auto worst=((w+31)/32)*h+(r.projecting()?2400u:0u);
+        if(worst>65535){flush(r,ram);return false;}
+        if(blocks.size()/2+worst>65535||packet.size()>(4u<<20)||draws.size()>=4096)flush(r,ram);
+        if(!enabled)return false;
+        if(!pending()){
+            const unsigned size=r.color.width*unsigned(std::max(0,r.scissor.bottom));
+            color={r.color.base,r.color.base+(size<<(r.color.size-1))};
+            if(r.zSet)z={r.zBase,r.zBase+2*size};
+            surface=&r.expanded;
+        }
+        const auto first=unsigned(rows.size());
+        draws.emplace_back(r,op,tile,inputs?snapshotTexture(r):0,first);
+        auto& d=draws.back();std::copy_n(cmd,commandWords(op),d.command.begin());
+        encode(r,d,inputs);
+        if(tri)r.triangle(ram,op,cmd,this);else r.rectangle(ram,op,cmd,this);
+        d.end=unsigned(rows.size());
+        if(first==d.end){
+            draws.pop_back();
+            if(!pending()){packet.resize(1);snapshot=0;color={};z={};surface=nullptr;}
+        }
+        return true;
+    }
+};
+}

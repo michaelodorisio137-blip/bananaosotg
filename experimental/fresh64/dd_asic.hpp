@@ -70,12 +70,19 @@ public:
         }
     }
     void nextSector(){
-        status&=~(DataReq|C2Req);status|=BmIrq;
+        status&=~(DataReq|C2Req|BmError);status|=BmIrq;
+        bm&=~0x00e10000u;err=0;
         currentSector=(index+(media.blocks[lba].physicalBlock?90:0))<<16;
         if(index<85){
             const auto size=media.blocks[lba].sectorSize;
-            if(((hostSize>>16)&255)+1!=size||!media.readSector(lba,index,sector.data(),size)){
+            if(((hostSize>>16)&255)+1!=size){
                 status|=BmError;bm=0x04000000;err=0x80000000;transferBlocks=0;return;
+            }
+            // Protected/reserved retail sectors are present but have invalid
+            // correction codes. Return data and C1-error indications; the
+            // guest libleo driver counts them and reports unrecoverable read.
+            if(!media.readSector(lba,index,sector.data(),size)){
+                sector.fill(0xff);bm|=0x00600000u;
             }
             status|=DataReq;
         }else if(index==88){c2.fill(0);status|=C2Req;} // clean virtual medium: no correction needed
@@ -131,12 +138,12 @@ public:
         case 0x508:if(commandTicks){fail(0x00200000);return;}command=value>>16;status=(status&~MechError)|Busy;commandTicks=64;return;
         case 0x510:
             if(value&0x01000000)status&=~MechIrq;
-            if(value&0x10000000){bm=0;transferBlocks=sectorTicks=0;status&=~(BmError|BmIrq|DataReq|C2Req);return;}
+            if(value&0x10000000){bm=0;err=0;transferBlocks=sectorTicks=0;status&=~(BmError|BmIrq|DataReq|C2Req);return;}
             if(value&0x80000000){
                 const auto block=((value>>16)&0xff)>=90?1u:0u;
                 const auto i=media.find((track>>28)&1,(track>>16)&0xfff,block);
                 if(!(value&0x40000000)||i<0){bm=0x04000000;status|=BmError|BmIrq;return;}
-                lba=unsigned(i);index=0;transferBlocks=(value&0x02000000)?2:1;bm=0x80000000;sectorTicks=32;
+                lba=unsigned(i);index=((value>>16)&0xff)%90;transferBlocks=(value&0x02000000)?2:1;bm=0x80000000;sectorTicks=32;
             }return;
         case 0x518:seq=value&0xf0000000;return;
         case 0x520:if(value==0xaaaa0000)reset();return;

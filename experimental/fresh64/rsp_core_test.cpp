@@ -158,7 +158,33 @@ static void transfersAndDivider(){
                 "Divider output, high/low latch and negative edge");
     require(t.rsp.reg(10)==0x1205,"Vector byte clipping/wrap on COP2 transfers");
 }
+static void vectorCorpus(){
+    // Reference signature covers all element selectors, a running accumulator,
+    // saturated signed arithmetic, carry flags and overlapping destinations.
+    uint64_t hash=14695981039346656037ull;
+    for(unsigned e=0;e<16;++e){
+        Test t;
+        t.data(0,{0x8000,0x7fff,0x1111,0x9001,0xffff,0,0x7a02,0x8b0f});
+        t.data(16,{0x8000,0x7fff,0x8001,0x3d04,0x1122,0xffff,0x7a06,0x8123});
+        t.emit(mem(false,4,1,0,0));t.emit(mem(false,4,2,0,1));
+        for(unsigned op=0;op<16;++op){
+            t.emit(vec(op,3,op&1?2:1,2,e));
+            for(unsigned part=0;part<3;++part)t.emit(vec(0x1d,4+part,0,0,8+part));
+        }
+        t.emit(vec(0x14,7,1,2,e));t.emit(vec(0x10,2,1,2,e));
+        t.emit(vec(0x15,7,2,1,e));t.emit(vec(0x11,1,2,1,e));
+        t.emit(vec(0x1d,8,0,0,10));t.emit(13);t.start();
+        for(unsigned step=0;step<72;++step){
+            t.rsp.step(t.sp,[](unsigned){return 0u;},[](unsigned,U){});
+            for(unsigned v=1;v<=8;++v)for(unsigned i=0;i<8;++i)
+                hash=(hash^t.rsp.lane(v,i))*1099511628211ull;
+        }
+        require(t.sp.halted(),"Vector corpus did not halt");
+    }
+    require(hash==0x4a60d823a4fda118ull,"Vector results or accumulator differ from the reference");
+}
 int main(){
+    vectorCorpus();
     scalar();arithmetic();clipping();transfersAndDivider();
     std::cout<<"PASS: RSP scalar control, DMEM/IMEM wrap, vector carry/compare/MAC, transpose and divide\n";
 }

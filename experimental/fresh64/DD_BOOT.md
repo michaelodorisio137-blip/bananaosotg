@@ -18,13 +18,18 @@ c++ -std=c++17 -O2 -Wall -Wextra -Werror fresh64.cpp -o fresh64
 ./fresh64 --trace-dd /path/to/ipl.n64 Michael64_Launcher.ndd /path/to/game.z64 100000000
 ```
 The file is 64,931,840 bytes, SHA-256
-720d21886e859cdbedcbba596b77a7c78fcce8250ed5f9156879c71e02a5b6a2.
-The read-only disk uses a synthetic defect map, redundant system data, a
+6710e0711b29eba264816cea7a309f1f28561b904b56f933303ff074a14c74e4.
+The read-only disk uses the formatted type-6 system byte 0x16, a synthetic defect map, redundant system data, a
 custom M64B disk identifier, and original guest MIPS code. A Michael64-only
 doorbell requests the reset/handoff; not a physical 64DD compatible loader.
 Only type-6 logical US NDD is implemented. The drive's geometry, timing,
 reserved block errors and command set are partial; disk writes and RTC writes
 are not implemented. No host-side bypass is used by --trace-dd.
+
+## Latest result
+The authentic IPL now reads the original launcher NDD and reaches the cartridge
+application in all five supplied retail ROMs. See [current boot/display/input
+checkpoint](M315_BOOT_DISPLAY.md) for bounded retail traces and outstanding gates.
 
 ## December 18 initial host results (historical checkpoint)
 A user-supplied US region-free IPL executes its original IPL3, passes its
@@ -65,10 +70,10 @@ output verified. Prior framebuffer regression remains byte-identical.
 - The presentation latch accepts complete real 320x240 or 640x480 scenes;
   rejects incomplete/undersized surfaces, keeps last completed frame through
   reset/resolution changes, and does not manufacture an initial black frame.
-  Intentional guest-authored black remains valid. It does not reconstruct
-  interlaced fields, infer scene validity, or promise motion while waiting.
-  It is a tested presentation primitive, not yet integrated with physical
-  RG DS LCD scanout or the real 64DD-to-cartridge path.
+  The machine now holds the last completed nonblack frame on a fully black
+  guest frame, including intentionally authored black, as required by the user.
+  Interlaced fields are assembled by the expanded renderer. Retaining an IPL
+  frame is not proof of motion or gameplay. Physical RG DS remains unverified.
 - Pass only after validating actual expanded gameplay frames with all edges,
   all five retail test images, multiple video modes, no transient cleared
   output, stable timing, no frameskip and RG DS performance. Wave Race's
@@ -85,5 +90,5 @@ These test only media layout, a drive command/sector-DMA path, exact integer
 presentation, and acceptance/retention rules. They are included in host CI.
 
 The later RDP/Expansion Pak work and actual IPL retest are documented in
-[N64DOCS_AUDIT.md](N64DOCS_AUDIT.md). Full IPL-mediated launcher load remains
-a separate acceptance gate.
+[N64DOCS_AUDIT.md](N64DOCS_AUDIT.md). Authentic IPL-mediated launcher load now passes; full game rendering and
+physical display verification remain separate acceptance gates.

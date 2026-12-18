@@ -46,6 +46,7 @@ public:
         default: return 48681812u;
         }
     }
+    uint32_t samplePeriodTicks() const { return period(); }
     double sampleRateHz() const { return static_cast<double>(clockHz(region_)) / period(); }
     double bitClockHz() const {
         return bit_ == 0 ? 0 : static_cast<double>(clockHz(region_)) / (2 * (bit_ + 1));

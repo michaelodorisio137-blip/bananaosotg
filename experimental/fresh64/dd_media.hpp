@@ -45,8 +45,8 @@ public:
     bool launcher=false;
     void load(Bytes b){
         if(b.size()!=Size)throw std::runtime_error("Expected logical NDD size 0x3dec800");
-        if(be(b,0)!=0x2263ee56u || b[4]!=0x10 || (b[5]&15)!=6)
-            throw std::runtime_error("Only US retail type-6 logical NDD is implemented");
+        if(be(b,0)!=0x2263ee56u || b[4]!=0x10 || b[5]!=0x16)
+            throw std::runtime_error("Expected formatted US retail type-6 logical NDD (format/type 0x16)");
         // Both primary system data and redundant copy must be bit-identical.
         if(!std::equal(b.begin(),b.begin()+232,b.begin()+8*FirstBlock))throw std::runtime_error("NDD system copy mismatch");
         initialBlocks=be(b,6,2);entry=be(b,0x1c);

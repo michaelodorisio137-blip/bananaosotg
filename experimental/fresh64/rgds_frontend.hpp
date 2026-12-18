@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <thread>
 #include "rgds_font.hpp"
+#include "audio_resampler.hpp"
 namespace rgds {
 using Clock=std::chrono::steady_clock;
 using fresh64::linux_input::LinuxPads;
@@ -25,6 +26,7 @@ public:
     SDL_FN(Texture*,CreateTexture,Renderer*,uint32_t,int,int,int) SDL_FN(void,DestroyTexture,Texture*)
     SDL_FN(int,UpdateTexture,Texture*,const Rect*,const void*,int)
     SDL_FN(int,RenderCopy,Renderer*,Texture*,const Rect*,const Rect*) SDL_FN(void,RenderPresent,Renderer*)
+    SDL_FN(int,RenderReadPixels,Renderer*,const Rect*,uint32_t,void*,int)
     SDL_FN(int,SetHint,const char*,const char*) SDL_FN(int,PollEvent,void*)
     SDL_FN(const uint8_t*,GetKeyboardState,int*)
     SDL_FN(uint32_t,OpenAudioDevice,const char*,int,const AudioSpec*,AudioSpec*,int)
@@ -40,7 +42,7 @@ public:
           LOAD(Init) LOAD(Quit) LOAD(GetError) LOAD(CreateWindow) LOAD(DestroyWindow)
           LOAD(CreateRenderer) LOAD(DestroyRenderer) LOAD(GetRendererOutputSize)
           LOAD(CreateTexture) LOAD(DestroyTexture) LOAD(UpdateTexture) LOAD(RenderCopy)
-          LOAD(RenderPresent) LOAD(SetHint) LOAD(PollEvent) LOAD(GetKeyboardState)
+          LOAD(RenderReadPixels) LOAD(RenderPresent) LOAD(SetHint) LOAD(PollEvent) LOAD(GetKeyboardState)
           LOAD(OpenAudioDevice) LOAD(CloseAudioDevice) LOAD(PauseAudioDevice)
           LOAD(QueueAudio) LOAD(GetQueuedAudioSize) LOAD(InitSubSystem)
 #undef LOAD
@@ -51,25 +53,42 @@ public:
 };
 class Display {
     Sdl& s;Window* window=nullptr;Renderer* renderer=nullptr;Texture* texture=nullptr;
+    Texture* progressive=nullptr;
+    Texture* hud=nullptr;
+    static constexpr uint32_t rgb24=0x17101803u;
     bool init=false;
-    void close(){if(texture)s.DestroyTexture(texture);if(renderer)s.DestroyRenderer(renderer);if(window)s.DestroyWindow(window);if(init)s.Quit();}
+    void close(){
+        if(hud)s.DestroyTexture(hud);
+        if(progressive)s.DestroyTexture(progressive);
+        if(texture)s.DestroyTexture(texture);
+        if(renderer)s.DestroyRenderer(renderer);
+        if(window)s.DestroyWindow(window);
+        if(init)s.Quit();
+    }
     void check(bool ok,const char* context){if(!ok)throw std::runtime_error(std::string(context)+": "+s.GetError());}
 public:
     explicit Display(Sdl& api):s(api){
         try{
             check(s.Init(0x20u)==0,"SDL video");init=true;
-            s.SetHint("SDL_RENDER_SCALE_QUALITY","0");
+            const bool nearest=s.SetHint("SDL_RENDER_SCALE_QUALITY","0")!=0;
             const char* driver=std::getenv("SDL_VIDEODRIVER");
             const bool dummy=driver&&std::string(driver)=="dummy";
             window=s.CreateWindow("Michael64 experimental",0x2fff0000,0x2fff0000,640,480,dummy?0u:1u);
             check(window!=nullptr,"640x480 KMS window");
-            renderer=s.CreateRenderer(window,-1,2);if(!renderer)renderer=s.CreateRenderer(window,-1,1);
+            renderer=s.CreateRenderer(window,-1,2);
+            const bool accelerated=renderer!=nullptr;
+            if(!renderer)renderer=s.CreateRenderer(window,-1,1);
             check(renderer!=nullptr,"SDL renderer");
             int w=0,h=0;check(s.GetRendererOutputSize(renderer,&w,&h)==0,"SDL display mode");
             if(w!=640||h!=480)throw std::runtime_error("Top LCD is not exactly 640x480; refuse to scale");
             // SDL_PIXELFORMAT_RGB24 (array RGB, 24 bits, 3 bytes).
-            texture=s.CreateTexture(renderer,0x17101803u,1,640,480);
+            texture=s.CreateTexture(renderer,rgb24,1,640,480);
             check(texture!=nullptr,"RGB24 streaming texture");
+            if(nearest)progressive=s.CreateTexture(renderer,rgb24,1,320,240);
+            hud=s.CreateTexture(renderer,rgb24,1,176,20);
+            std::cerr<<"SDL renderer="<<(accelerated?"accelerated":"software")
+                     <<" 240p upload="<<(progressive?"320x240":"640x480")
+                     <<" HUD="<<(hud?"separate":"composited")<<'\n';
         }catch(...){close();throw;}
     }
     ~Display(){close();}
@@ -77,6 +96,37 @@ public:
         if(rgb.size()!=640u*480u*3u)throw std::runtime_error("Invalid LCD frame length");
         check(s.UpdateTexture(texture,nullptr,rgb.data(),640*3)==0,"LCD texture");
         check(s.RenderCopy(renderer,texture,nullptr,nullptr)==0,"LCD copy");s.RenderPresent(renderer);
+    }
+    // Scale only a complete 320x240 scene, never the guest's cropped VI
+    // window. Draw the HUD in output coordinates. Full 480i stays 1:1.
+    void showGame(const fresh64::presentation::Latch& latch,const Bytes* strip=nullptr,bool verify=false){
+        if(!latch.source()||(strip&&strip->size()!=640*20*3))throw std::runtime_error("Invalid game display data");
+        const Rect dst{4,4,176,20};
+        const bool small=progressive&&latch.sourceWidth()==320;
+        if(strip&&!hud){
+            Bytes composited=*latch.current();
+            for(int y=0;y<dst.h;++y)std::copy_n(strip->data()+y*640*3,dst.w*3,
+                composited.data()+((y+dst.y)*640+dst.x)*3);
+            show(composited);return;
+        }
+        auto* target=small?progressive:texture;
+        const auto& pixels=small?*latch.source():*latch.current();
+        check(s.UpdateTexture(target,nullptr,pixels.data(),small?960:1920)==0,"Game upload");
+        check(s.RenderCopy(renderer,target,nullptr,nullptr)==0,"Game presentation");
+        if(strip){
+            check(s.UpdateTexture(hud,nullptr,strip->data(),640*3)==0,"HUD upload");
+            check(s.RenderCopy(renderer,hud,nullptr,&dst)==0,"HUD presentation");
+        }
+        // Only the test fixture pays for readback.
+        if(verify){
+            auto expected=*latch.current();
+            if(strip)for(int y=0;y<dst.h;++y)std::copy_n(strip->data()+y*640*3,dst.w*3,
+                expected.data()+((y+dst.y)*640+dst.x)*3);
+            Bytes actual(expected.size());
+            check(s.RenderReadPixels(renderer,nullptr,rgb24,actual.data(),640*3)==0,"Display readback");
+            if(actual!=expected)throw std::runtime_error("Display pixels differ from LCD reference");
+        }
+        s.RenderPresent(renderer);
     }
     bool quit(){
         // SDL_Event is 56 bytes on supported SDL2 ABIs; aligned oversized buffer.
@@ -134,33 +184,49 @@ static int choose(){
 }
 class Audio{
     Sdl& s;uint32_t dev=0;std::vector<int16_t> samples;
-    double phase=0;
+    michael64::AudioResampler resampler;
+    bool started=false;
 public:
     explicit Audio(Sdl& api):s(api){
         if(s.InitSubSystem(0x10u)!=0){std::cerr<<"Audio unavailable: "<<s.GetError()<<'\n';return;}
         AudioSpec wanted{};wanted.freq=44100;wanted.format=0x8010;wanted.channels=2;wanted.samples=1024;
         dev=s.OpenAudioDevice(nullptr,0,&wanted,nullptr,0);
-        if(dev){samples.reserve(4096);s.PauseAudioDevice(dev,0);}
+        if(dev){samples.reserve(4096);}
         else std::cerr<<"Audio unavailable: "<<s.GetError()<<'\n';
     }
     ~Audio(){if(dev)s.CloseAudioDevice(dev);}
-    void sample(michael64::AiPcmFrame f,double nativeRate){
-        if(!dev||nativeRate<1000||nativeRate>200000)return;
-        phase+=44100.0/nativeRate;
-        while(phase>=1){phase-=1;samples.push_back(f.left);samples.push_back(f.right);}
+    void sample(michael64::AiPcmFrame frame,uint32_t sourceClock,uint32_t period){
+        if(!dev||!period||sourceClock/period<1000||sourceClock/period>200000)return;
+        resampler.push(frame,sourceClock,period,[&](michael64::AiPcmFrame f){
+            samples.push_back(f.left);samples.push_back(f.right);
+        });
         if(samples.size()>=2048){
-            if(s.GetQueuedAudioSize(dev)<44100u*4u/5u)s.QueueAudio(dev,samples.data(),unsigned(samples.size()*2));
+            if(s.QueueAudio(dev,samples.data(),unsigned(samples.size()*2))!=0)
+                throw std::runtime_error(std::string("Audio queue: ")+s.GetError());
             samples.clear();
+            if(!started&&s.GetQueuedAudioSize(dev)>=44100u*4u/20u){
+                started=true;s.PauseAudioDevice(dev,0);
+            }
         }
+    }
+    void pace(){
+        // Never discard valid PCM to hide an overfilled queue. Bound latency
+        // using backpressure outside the CPU/AI timing path.
+        while(dev&&started&&s.GetQueuedAudioSize(dev)>44100u*4u/8u&&!interrupted)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 };
 static int run(const char* rom,const char* ipl,const char* disk,const char* saves,bool fixture,uint64_t limit=0){
     Sdl s;Display d(s);Audio audio(s);Machine m;LinuxPads pads("/dev/input",true);
+#ifdef FRESH64_COMPUTE
+    fresh64::rdp::ComputeRdp gpu;
+    if(gpu.start())m.compute=&gpu;
+#endif
     const auto message=fixture?"Isolated NDD handoff test":"Authentic 64DD IPL test";
     d.show(card(message,"Waiting for first complete frame","No gameplay or speed guarantee"));
     struct Context{Machine* machine;Audio* audio;} context{&m,&audio};
     m.audioContext=&context;m.audioSink=[](michael64::AiPcmFrame f,void* p){
-        auto& c=*static_cast<Context*>(p);c.audio->sample(f,c.machine->ai.sampleRateHz());
+        auto& c=*static_cast<Context*>(p);c.audio->sample(f,michael64::NativeAi::clockHz(c.machine->audioRegion),c.machine->ai.samplePeriodTicks());
     };
     m.linuxInput=&pads;
     bool storageAttached=false;
@@ -169,39 +235,51 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
         if(fixture)m.stageLauncherFixture();
         m.pollLinuxInput();
         uint64_t shown=0;auto start=Clock::now(),last=start;uint64_t prevFields=0,prevShown=0,prevSteps=0;
-        std::string fps="LCD 0.0 FPS";Bytes overlay;
+        std::string fps="LCD 0.0 FPS";Bytes overlay(640*20*3);
+        const auto updateHud=[&]{
+            fillRect(overlay,0,0,176,20,12,24,38);text(overlay,4,3,fps,1);
+        };
+        updateHud();
         while(!interrupted&&(!limit||m.guestSteps<limit)){
             if(d.quit())break;
             auto snapshots=pads.snapshot();
             constexpr auto quitChord=pad::L|pad::R|pad::Start;
             if((snapshots[0].buttons&quitChord)==quitChord)break;
             for(unsigned i=0;i<8192&&(!limit||m.guestSteps<limit);++i){
-                m.step();
+                if(m.delaySlot&&m.next+4==m.pc){
+                    const auto budget=limit?std::min<uint64_t>(8192-i,limit-m.guestSteps):8192-i;
+                    const auto skipped=m.skipIdle(unsigned(budget));
+                    if(skipped){i+=skipped-1;continue;}
+                }
+                m.stepScheduled();
                 if(!storageAttached&&m.bootStage==fresh64::dd::Stage::CartridgeIpl3){
                     for(auto& p:m.joybus.paks)p.type=Joybus::Accessory::ControllerPak;
                     m.attachStorage(saves);storageAttached=true;
                 }
                 auto gen=m.lcdFrame.generation();
                 if(gen!=shown){
-                    shown=gen;overlay=*m.lcdFrame.current();
-                    // HUD is separate from the guest frame; don't alter the latch.
-                    fillRect(overlay,4,4,176,20,12,24,38);text(overlay,8,7,fps,1);
-                    d.show(overlay);
+                    shown=gen;
+                    d.showGame(m.lcdFrame,&overlay);
                 }
             }
             const auto now=Clock::now();const double secs=std::chrono::duration<double>(now-last).count();
             if(secs>=1){
-                std::ostringstream label;label<<std::fixed<<std::setprecision(1)<<"LCD "<<(shown-prevShown)/secs<<" FPS";fps=label.str();
+                std::ostringstream label;label<<std::fixed<<std::setprecision(1)<<"LCD "<<(shown-prevShown)/secs<<" FPS";fps=label.str();updateHud();
                 std::cerr<<fps<<" VI "<<(m.viFields-prevFields)/secs<<" fields/s CPU "<<(m.guestSteps-prevSteps)/secs
                     <<" steps/s stage "<<fresh64::dd::stageName(m.bootStage)<<" held "<<m.heldClearFrames
-                    <<" GS "<<m.gsPresses<<'\n';
+                    <<" black "<<m.heldBlackFrames<<" GS "<<m.gsPresses<<'\n';
                 if(!shown)d.show(card(message,"Waiting for first complete frame",fps));
                 last=now;prevFields=m.viFields;prevShown=shown;prevSteps=m.guestSteps;
             }
             // At most nominal guest CPU speed; no frameskip.
             const auto target=start+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(m.guestSteps)/93750000.0));
             if(target>now)std::this_thread::sleep_until(target);
+            audio.pace();
         }
+        m.retireRdp();
+#ifdef FRESH64_COMPUTE
+        if(m.compute)gpu.report();
+#endif
         if(storageAttached)m.flushStorage();
         std::cerr<<"Experimental session ended: steps="<<m.guestSteps<<" LCD candidates="<<m.expandedFrames
                  <<" stage="<<fresh64::dd::stageName(m.bootStage)<<'\n';
@@ -221,7 +299,27 @@ static int notice(){
 }
 static int smoke(){
     Sdl s;Display d(s);Audio a(s);auto b=card("Original display fixture","640x480 output");
-    d.show(b);for(int i=0;i<2048;++i)a.sample({0,0},44100);
+    d.show(b);
+#ifdef FRESH64_COMPUTE
+    const char* mode=std::getenv("MICHAEL64_RENDERER");
+    if(mode&&std::string(mode)=="gles"){
+        fresh64::rdp::ComputeRdp gpu;
+        demand(gpu.start("gles"),"Requested compute test needs ES 3.1");
+        testExpandedMachine(&gpu);
+        demand(gpu.active()&&gpu.batches(),"GLES integration test used CPU fallback");
+        gpu.report();
+    }
+#endif
+    fresh64::presentation::Latch fixture;
+    Bytes strip(640*20*3,37);text(strip,4,3,"LCD 60.0 FPS",1);
+    for(unsigned width:{320u,640u,320u}){
+        Bytes rgb(width*(width*3/4)*3);
+        for(size_t i=0;i<rgb.size();++i)rgb[i]=Byte(i*37+(i>>10));
+        if(!fixture.submit(rgb,width,width*3/4,true))throw std::runtime_error("Display fixture rejected");
+        d.showGame(fixture,nullptr,true);
+        d.showGame(fixture,&strip,true);
+    }
+    for(int i=0;i<2048;++i)a.sample({0,0},44100,1);
     std::cout<<"PASS: SDL2 exact 640x480 upload and 44100 Hz audio adapter\n";return 0;
 }
 }
