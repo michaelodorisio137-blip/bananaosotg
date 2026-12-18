@@ -29,6 +29,13 @@ inline CartridgeProfile cartridgeProfile(const std::vector<uint8_t>& rom) {
        ((rom[0x3c]=='G' && rom[0x3d]=='E' && rom[0x3f]==0) ||
         (rom[0x3c]=='S' && rom[0x3d]=='W' && rom[0x3f]<=2)))
         return {SaveHardware::Eeprom4Kbit,false};
+    // Audited US rev 0 retail cartridge board save capacities. The values
+    // are bits, not bytes: 4 Kbit = 512 bytes, 16 Kbit = 2048 bytes.
+    // https://micro-64.com/database/gamesave.shtml
+    if(rom[0x3b]=='N' && rom[0x3e]=='E' && rom[0x3f]==0){
+        if(rom[0x3c]=='R' && rom[0x3d]=='S')return {SaveHardware::Eeprom4Kbit,false};
+        if(rom[0x3c]=='F' && rom[0x3d]=='U')return {SaveHardware::Eeprom16Kbit,false};
+    }
     if(rom[0x3b]=='C' && rom[0x3c]=='D' && rom[0x3d]=='Z' && rom[0x3e]=='J')
         return {SaveHardware::Sram96KiB,false};
     if(rom[0x3b]=='N' && rom[0x3c]=='A' && rom[0x3d]=='F' && rom[0x3e]=='J')

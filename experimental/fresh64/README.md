@@ -94,3 +94,24 @@ have original tests but are not retail gameplay. Real microcode compatibility,
 VI beam scheduling/filtering, and a runtime audio/display adapter are open.
 
 See [RSP](RSP.md) for scalar/vector execution and the guest XBUS graphics test.
+
+## RG DS Joybus bindings and retail checkpoint
+
+| RG DS control | N64 action |
+| --- | --- |
+| Left stick | Analog stick |
+| Right stick | C-up/down/left/right |
+| D-pad | D-pad |
+| A | A |
+| B or X | B |
+| Y or L2 or R2 | Z |
+| L / R | L / R |
+| Start | Start |
+| Select | GameShark button event (host-side, not a Joybus wire bit) |
+
+The diagnostic `--trace-rgds ROM STEPS /dev/input` attaches real Linux input
+without fabricating pad presses. The built-in RG DS controller is reserved for
+port 1; external gamepads use ports 2–4. The GS event is latched until consumed;
+no effective cheat action is claimed until a code evaluator is connected.
+The actual handheld still needs an end-to-end run. See
+[retail validation checkpoint](RETAIL_VALIDATION_2026-12-18.md).

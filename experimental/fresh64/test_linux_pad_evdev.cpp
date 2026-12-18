@@ -1,4 +1,4 @@
-#include "linux_pad.hpp"
+#include "joybus_linux.hpp"
 #include <cassert>
 #include <cstdarg>
 #include <cstdlib>
@@ -6,7 +6,7 @@
 
 using namespace fresh64::linux_input;
 namespace {
-struct Fake {bool exists=true;bool builtin=false;bool ff=false;bool started=false;bool available=false;bool down=false;int effect=0;int closes=0;int removals=0;};
+struct Fake {bool exists=true;bool builtin=false;bool ff=false;bool started=false;bool available=false;bool down=false;bool select=false;int effect=0;int closes=0;int removals=0;};
 std::array<Fake,5> pads{};
 constexpr int first=110;
 bool fake(int fd){return fd>=first && fd<first+int(pads.size());}
@@ -63,6 +63,7 @@ extern "C" int __wrap_ioctl(int fd,unsigned long request,...){
     }
     if(_IOC_NR(request)==_IOC_NR(EVIOCGKEY(1))){
         if(d.down)set_bit(BTN_SOUTH);
+        if(d.select)set_bit(BTN_SELECT);
         return 0;
     }
     if(request==EVIOCGID){
@@ -87,9 +88,10 @@ extern "C" ssize_t __wrap_read(int fd,void* out,size_t size){
     if(!d.exists){errno=ENODEV;return -1;}
     if(!d.available){errno=EAGAIN;return -1;}
     d.available=false;
-    input_event events[2]{};
+    input_event events[3]{};
     events[0].type=EV_KEY;events[0].code=BTN_SOUTH;events[0].value=d.down?1:0;
-    events[1].type=EV_SYN;events[1].code=SYN_REPORT;
+    events[1].type=EV_KEY;events[1].code=BTN_SELECT;events[1].value=d.select?1:0;
+    events[2].type=EV_SYN;events[2].code=SYN_REPORT;
     assert(size>=sizeof events);
     std::memcpy(out,events,sizeof events);return sizeof events;
 }
@@ -115,12 +117,28 @@ int main(){
     pads[4].builtin=true;pads[4].ff=true;pads[4].down=true;
     pads[0].down=true;
     {
-        LinuxPads host(dirname);
+        LinuxPads host(dirname,true);
         host.poll();
         auto snapshot=host.snapshot();
         for(const auto& s:snapshot)assert(s.connected);
         assert(snapshot[0].buttons==B && snapshot[1].buttons==A);
         assert(snapshot[2].buttons==0 && pads[3].closes==1); // no fifth slot
+        Joybus bus;pollJoybus(bus,host);
+        bus.pif.fill(0xff);bus.pif[0]=1;bus.pif[1]=4;bus.pif[2]=1;bus.pif[7]=0xfe;bus.pif.back()=1;bus.exchange();
+        assert(bus.pif[3]==0x40 && bus.pif[4]==0 && bus.pif[5]==0 && bus.pif[6]==0);
+        pads[4].select=true;pads[4].available=true;
+        assert(pollJoybus(bus,host)==1 && bus.ports[0].buttons==B);
+        assert(pollJoybus(bus,host)==0);
+        pads[4].select=false;pads[4].available=true;
+        assert(pollJoybus(bus,host)==0);
+        bus.paks[0].type=Joybus::Accessory::RumblePak;
+        auto rumble=[&](bool on){
+            bus.pif.fill(0xff);bus.pif[0]=35;bus.pif[1]=1;bus.pif[2]=3;
+            auto addr=Joybus::addressWithCrc(0xc000);bus.pif[3]=uint8_t(addr>>8);bus.pif[4]=uint8_t(addr);
+            std::fill_n(bus.pif.begin()+5,32,uint8_t(on));bus.pif[38]=0xfe;bus.pif.back()=1;
+            bus.exchange();forwardRumble(bus,host);assert(pads[4].started==on);
+        };
+        rumble(true);rumble(false);
         assert(host.set_rumble(0,true) && pads[4].started);
         assert(host.set_rumble(0,false) && !pads[4].started);
         assert(!host.set_rumble(1,true));
@@ -134,6 +152,7 @@ int main(){
         host.poll();
         assert(!host.snapshot()[0].connected && !host.snapshot()[3].connected);
         assert(pads[4].removals==1);
+        pollJoybus(bus,host);assert(!bus.ports[0].connected&&!bus.paks[0].motor); // external pads cannot steal RG DS port 1
     }
     for(const auto& p:paths)assert(unlink(p.c_str())==0);
     assert(rmdir(dirname)==0);

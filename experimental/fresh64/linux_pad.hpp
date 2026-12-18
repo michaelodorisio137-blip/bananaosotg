@@ -23,6 +23,7 @@ struct Snapshot {
     bool connected=false;
     std::uint16_t buttons=0;
     std::int8_t x=0,y=0;
+    bool gs=false;
 };
 
 enum : std::uint16_t {
@@ -37,6 +38,7 @@ class PadEvents {
     std::bitset<KEY_CNT> keys;
     Snapshot published;
     bool builtin=false, dropped=false;
+    unsigned gsPresses=0;
     static int mapped_axis(const Axis& a) {
         if(a.maximum<=a.minimum)return 0;
         const auto min=std::int64_t(a.minimum), max=std::int64_t(a.maximum);
@@ -58,8 +60,8 @@ class PadEvents {
         std::uint16_t b=0;
         auto set=[&](bool pressed,std::uint16_t mask){if(pressed)b|=mask;};
         set(keys[builtin?BTN_EAST:BTN_SOUTH],A);
-        set(keys[builtin?BTN_SOUTH:BTN_EAST],B);
-        set(keys[BTN_TL2] || (!builtin && trigger(ABS_Z)),Z);
+        set(keys[builtin?BTN_SOUTH:BTN_EAST] || keys[builtin?BTN_NORTH:BTN_WEST],B);
+        set(keys[builtin?BTN_WEST:BTN_NORTH] || keys[BTN_TL2] || keys[BTN_TR2] || (!builtin && (trigger(ABS_Z)||trigger(ABS_RZ))),Z);
         set(keys[BTN_START],Start);
         set(keys[BTN_DPAD_UP] || abs[ABS_HAT0Y].value<0,Up);
         set(keys[BTN_DPAD_DOWN] || abs[ABS_HAT0Y].value>0,Down);
@@ -67,17 +69,16 @@ class PadEvents {
         set(keys[BTN_DPAD_RIGHT] || abs[ABS_HAT0X].value>0,Right);
         set(keys[BTN_TL],L);set(keys[BTN_TR],R);
         const int cx=mapped_axis(abs[ABS_RX]),cy=mapped_axis(abs[ABS_RY]);
-        // On RG DS these buttons match the packaged N64 bindings. The right
-        // stick adds C input; releasing one source cannot release the other.
-        set((builtin && keys[BTN_THUMBR]) || cy<=-44,CUp);
-        set((builtin && keys[BTN_NORTH]) || cy>=44,CDown);
-        set((builtin && keys[BTN_WEST]) || cx<=-44,CLeft);
-        set((builtin && keys[BTN_TR2]) || cx>=44,CRight);
-        published={true,b,std::int8_t(mapped_axis(abs[ABS_X])),std::int8_t(-mapped_axis(abs[ABS_Y]))};
+        // C-buttons are exclusively the four right-stick directions.
+        set(cy<=-44,CUp);set(cy>=44,CDown);
+        set(cx<=-44,CLeft);set(cx>=44,CRight);
+        const bool gs=keys[BTN_SELECT];
+        if(gs&&!published.gs)++gsPresses;
+        published={true,b,std::int8_t(mapped_axis(abs[ABS_X])),std::int8_t(-mapped_axis(abs[ABS_Y])),gs};
     }
 public:
     void connect(bool is_builtin) {disconnect();builtin=is_builtin;publish();}
-    void disconnect(){abs={};keys.reset();published={};builtin=false;dropped=false;}
+    void disconnect(){abs={};keys.reset();published={};builtin=false;dropped=false;gsPresses=0;}
     void axis(unsigned code,const input_absinfo& a) {
         if(code<ABS_CNT)abs[code]={a.minimum,a.maximum,a.flat,a.value};
     }
@@ -94,6 +95,7 @@ public:
         return false;
     }
     Snapshot snapshot() const{return published;}
+    unsigned takeGsPresses(){const auto n=gsPresses;gsPresses=0;return n;}
 };
 
 class LinuxPads {
@@ -110,6 +112,7 @@ class LinuxPads {
     struct Candidate {int fd=-1;bool builtin=false,can_rumble=false;std::string path;};
     std::array<Slot,4> slots;
     std::string directory;
+    bool reserveBuiltinPort=false;
     Clock::time_point next_scan{};
     template<std::size_t N>
     static bool bit(const std::array<unsigned char,N>& bits,unsigned n){
@@ -174,8 +177,10 @@ class LinuxPads {
             return a.path.size()!=b.path.size()?a.path.size()<b.path.size():a.path<b.path;
         });
         for(auto& c:candidates){
-            auto s=std::find_if(slots.begin(),slots.end(),[](const Slot& v){return v.fd<0;});
-            if(s==slots.end()){close(c.fd);continue;}
+            auto begin=slots.begin(),end=slots.end();
+            if(reserveBuiltinPort){if(c.builtin)end=begin+1;else ++begin;}
+            auto s=std::find_if(begin,end,[](const Slot& v){return v.fd<0;});
+            if(s==end){close(c.fd);continue;}
             s->fd=c.fd;s->path=std::move(c.path);s->can_rumble=c.can_rumble;
             s->events.connect(c.builtin);
             if(!read_state(*s))close_slot(*s);
@@ -202,7 +207,7 @@ class LinuxPads {
         return true;
     }
 public:
-    explicit LinuxPads(std::string input_directory="/dev/input"):directory(std::move(input_directory)){}
+    explicit LinuxPads(std::string input_directory="/dev/input",bool reserve_builtin=false):directory(std::move(input_directory)),reserveBuiltinPort(reserve_builtin){}
     ~LinuxPads(){for(auto& s:slots)close_slot(s);}
     LinuxPads(const LinuxPads&)=delete;
     LinuxPads& operator=(const LinuxPads&)=delete;
@@ -223,6 +228,7 @@ public:
         for(unsigned i=0;i<4;++i)result[i]=slots[i].events.snapshot();
         return result;
     }
+    unsigned takeGsPresses(unsigned port){return port<slots.size()?slots[port].events.takeGsPresses():0;}
     bool set_rumble(unsigned port,bool on){
         if(port>=slots.size())return false;
         auto& s=slots[port];
