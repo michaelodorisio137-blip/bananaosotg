@@ -1,18 +1,15 @@
-"""Deterministically encode Nintendo-published period images as C color runs."""
+"""Deterministically encode Nintendo-published N64 wordmark as C color runs."""
 from pathlib import Path
 import hashlib
 from PIL import Image
-import sys
 
-def asset(src, sha, crop=None, thumb=None):
+def asset(src, sha, crop=None):
     p=Path(src)
     if hashlib.sha256(p.read_bytes()).hexdigest() != sha:
         raise SystemExit(f"Unexpected official source checksum: {p}")
     im=Image.open(p).convert("RGBA")
     if crop:
         im=im.crop(crop)
-    if thumb:
-        im.thumbnail(thumb, Image.Resampling.NEAREST)
     pal = {rgb:i for i,rgb in enumerate(sorted(set((r,g,b) for r,g,b,a in im.getdata() if a)))}
     assert len(pal)<=256
     result=[]
@@ -28,13 +25,11 @@ def asset(src, sha, crop=None, thumb=None):
     return im.size,pal,result
 
 self=Path(__file__).resolve().parent
-out=['/* Nintendo original artwork, encoded as unchanged RGB pixel spans. See SOURCES.md. */',
+out=['/* Nintendo original artwork, encoded as unchanged RGB pixel spans. See N64-GUI-SOURCES.md. */',
      'struct gui_span { uint16_t x; uint8_t y, n, index; };']
-spec=[("wordmark","h_logo.gif","651d56eebc3f0bee569a624135f6b1ed221721d49f3f1467967a538ad025f216",(0,0,352,55),None)]
-if len(sys.argv)>1:
-    spec.append(("banjo",sys.argv[1],sys.argv[2],None,(82,65)))
-for name,src,sha,crop,thumb in spec:
-    (w,h),pal,result=asset(self/src,sha,crop,thumb)
+spec=[("wordmark","h_logo.gif","651d56eebc3f0bee569a624135f6b1ed221721d49f3f1467967a538ad025f216",(0,0,352,55))]
+for name,src,sha,crop in spec:
+    (w,h),pal,result=asset(self/src,sha,crop)
     assert max((n for x,y,n,p in result),default=0)<=255
     out.append(f"enum {{ {name}_w = {w}, {name}_h = {h} }};")
     palette=[f"0x{r:02x}{g:02x}{b:02x}" for r,g,b in pal]

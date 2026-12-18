@@ -1,4 +1,4 @@
-/* Nintendo original artwork, encoded as unchanged RGB pixel spans. See SOURCES.md. */
+/* Nintendo original artwork, encoded as unchanged RGB pixel spans. See N64-GUI-SOURCES.md. */
 struct gui_span { uint16_t x; uint8_t y, n, index; };
 enum { wordmark_w = 352, wordmark_h = 55 };
 static const uint32_t wordmark_colors[]={
