@@ -1,14 +1,17 @@
+#define _POSIX_C_SOURCE 200809L
 #include <SDL.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <linux/input.h>
+#include <time.h>
 void fake_prepare(int mode);
 void fake_finish(int mode);
 void fake_input_begin(void);
 void fake_input_end(void);
 void fake_button(unsigned code,int value);
 uint32_t fake_menu_pixel(void);
+void fake_write_menu_pixel(uint32_t pixel);
 void fake_core_pump(void);
 int fake_core_state(void);
 int main(int argc,char **argv)
@@ -26,6 +29,15 @@ int main(int argc,char **argv)
     fake_button(BTN_MODE,1);fake_core_pump();
     if(usable){
         assert(fake_core_state()==3&&fake_menu_pixel()!=idle);
+        /* Idle core polls must not redraw the bottom display. */
+        const uint32_t marker=UINT32_C(0xdecafbad);
+        fake_write_menu_pixel(marker);
+        const struct timespec idle_delay={.tv_nsec=150000000};
+        assert(nanosleep(&idle_delay,NULL)==0);
+        fake_core_pump();
+        assert(fake_menu_pixel()==marker);
+        fake_button(BTN_DPAD_DOWN,1);fake_core_pump();
+        assert(fake_menu_pixel()!=marker); /* Input still redraws. */
         fake_button(BTN_SOUTH,1);fake_core_pump();
         fake_button(BTN_SOUTH,0);fake_core_pump();
         assert(fake_core_state()==2);

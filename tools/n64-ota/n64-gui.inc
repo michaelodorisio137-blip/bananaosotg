@@ -1,4 +1,4 @@
-/* Michael64 bottom-panel skin. Nintendo-published N64 and Banjo-Kazooie art.
+/* Michael64 bottom-panel skin. Nintendo-published N64 wordmark.
  * Include after the existing 640x480 rect() and label() primitives.
  * All draws happen only on a menu update, not on the gameplay frame path. */
 #ifndef MICHAEL64_N64_GUI_INC
@@ -23,24 +23,11 @@ static void gui_text(unsigned x,unsigned y,const char *text,unsigned scale,uint3
     label(x,y,fitted,scale,color);
 }
 
-/* The two actual period-authored images are native RGB pixel spans.
- * Animation only moves the original Banjo/Kazooie raster, at integer pixels. */
+/* Original Nintendo 64 wordmark, drawn at native size. */
 #include "n64-official-art.inc"
-static unsigned gui_tick;
-static inline void gui_set_tick(unsigned tick) {gui_tick=tick;}
 static void gui_art(unsigned x,unsigned y,const struct gui_span *span,size_t n,const uint32_t *colors)
 {
     for(size_t i=0;i<n;i++)rect(x+span[i].x,y+span[i].y,span[i].n,1,colors[span[i].index]);
-}
-static inline void gui_animate_header(void)
-{
-    /* Short entry, then a slow four-pixel bob on the dedicated artwork stage. */
-    const unsigned t=gui_tick%32;
-    const unsigned bob=(t<16?t:31-t)/4;
-    const unsigned enter=gui_tick<7 ? 7-gui_tick : 0;
-    rect(547,7,74,67,0x3b2945);
-    rect(621,7,14,67,0x34253b);
-    gui_art(550,14+bob+enter,banjo_runs,sizeof banjo_runs/sizeof banjo_runs[0],banjo_colors);
 }
 
 /* Provided by the host after preparing the current game's image once. */
@@ -50,8 +37,7 @@ static void gui_header(const char *title,const char *subtitle)
 {
     if(gui_cover_available())gui_cover_blit();
     else rect(0,0,640,480,0x1d192a);
-    /* Layered frame and chapter strip evoke a colorful adventure-game menu.
-     * The imagery in the frame is sourced, rather than an imitation. */
+    /* Fixed header; leave the cover visible behind the menu rows. */
     rect(0,0,640,84,0x3b2945);
     rect(0,0,640,3,0x886140);
     rect(0,77,640,7,0x2b1a31);
@@ -60,8 +46,7 @@ static void gui_header(const char *title,const char *subtitle)
     rect(381,10,2,64,0x62464d);
     gui_art(22,13,wordmark_runs,sizeof wordmark_runs/sizeof wordmark_runs[0],wordmark_colors);
     gui_text(393,18,title,2,0xffe2a0,9);
-    gui_text(393,48,subtitle,1,0xf0d6bf,18);
-    gui_animate_header();
+    gui_text(393,48,subtitle,1,0xf0d6bf,27);
     rect(0,84,640,2,0xc0814b);
 }
 

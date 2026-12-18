@@ -216,3 +216,8 @@ uint32_t fake_menu_pixel(void)
 {
     uint32_t p=0;assert(pread(device,&p,sizeof p,0)==sizeof p);return p;
 }
+
+void fake_write_menu_pixel(uint32_t pixel)
+{
+    assert(pwrite(device,&pixel,sizeof pixel,0)==sizeof pixel);
+}

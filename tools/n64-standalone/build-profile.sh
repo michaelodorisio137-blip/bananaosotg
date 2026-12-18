@@ -45,8 +45,13 @@ python3 tools/n64-standalone/gl-speed-trace.py GLideN64
 python3 tools/n64-standalone/gl-native-pack.py GLideN64
 python3 tools/n64-standalone/gl-phase-trace.py GLideN64
 python3 tools/n64-standalone/native-readback-test.py
+python3 tools/n64-standalone/test-draw-reuse.py GLideN64 50000
+python3 tools/n64-standalone/gl-runtime-speed.py GLideN64
+python3 tools/n64-standalone/test-draw-reuse.py GLideN64
+g++ -std=c++17 -Wall -Wextra -Werror -O2 -IGLideN64/src tools/n64-standalone/test-runtime-speed.cpp -o /tmp/mike-runtime-speed
+/tmp/mike-runtime-speed
 git -C GLideN64 diff --check
-for f in gSP.cpp FrameBuffer.cpp GraphicsDrawer.cpp SoftwareRender.cpp BufferCopy/ColorBufferToRDRAM.cpp Performance.cpp DepthBufferRender/ClipPolygon.cpp uCodes/S2DEX.cpp; do
+for f in gSP.cpp FrameBuffer.cpp GraphicsDrawer.cpp SoftwareRender.cpp Graphics/ColorBufferReader.cpp BufferCopy/ColorBufferToRDRAM.cpp Performance.cpp DepthBufferRender/ClipPolygon.cpp uCodes/S2DEX.cpp; do
     g++ -std=c++17 -fsyntax-only -IGLideN64/src -IGLideN64/src/inc -IGLideN64/src/Graphics \
         -D__UNIX__ -DMUPENPLUSAPI "GLideN64/src/$f"
 done

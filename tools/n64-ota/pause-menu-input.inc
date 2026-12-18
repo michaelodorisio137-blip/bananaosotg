@@ -8,7 +8,6 @@
 #include <stdatomic.h>
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
-#include <time.h>
 #include <unistd.h>
 
 static atomic_int menu_scanout_ready;
@@ -37,22 +36,17 @@ static void gui_cover_blit(void){}
 #endif
 #include "n64-gui.inc"
 
-static unsigned menu_tick;
-static unsigned menu_transition;
 static void menu_draw(void)
 {
     const char *title="GAME PAUSED";
     if(mc_open)title="NINTENDO 64 CHEATS";
     if(mo_page==1)title="MUPEN64PLUS SETTINGS";
     if(mo_page==2 && mo_group<mo_ng)title=mo_groups[mo_group].name;
-    gui_set_tick(menu_tick-menu_transition);
-    const unsigned age=menu_tick-menu_transition;
-    const unsigned row_offset=age<4?(4-age)*3:0;
     gui_header("MICHAEL64",title);
     if(mc_open){
         const unsigned first=mc_pos/MO_ROWS*MO_ROWS;
         for(unsigned i=first;i<first+MO_ROWS&&i<mc_count;i++)
-            gui_row(100+38*(i-first)+row_offset,mc_entries[i].name,
+            gui_row(100+38*(i-first),mc_entries[i].name,
                     mc_entries[i].enabled?"ON":"OFF",i==mc_pos,1);
         char page[40];
         snprintf(page,sizeof page,"%u / %u%s",mc_count?mc_pos+1:0,mc_count,
@@ -61,14 +55,14 @@ static void menu_draw(void)
     } else if(!mo_page){
         const char *main_labels[]={"RESUME GAME","QUIT TO LIBRARY","SETTINGS","CHEATS"};
         for(unsigned i=0;i<4;++i)
-            gui_row(110+64*i+row_offset,main_labels[i],"",i==qmenu.selected,1);
+            gui_row(110+64*i,main_labels[i],"",i==qmenu.selected,1);
         gui_footer("A: SELECT   B: RESUME","D-PAD: MOVE");
     } else {
         const size_t selected=mo_page==1?mo_group:mo_pos;
         const size_t count=mo_page==1?mo_ng:mo_ni;
         const size_t first=selected/MO_ROWS*MO_ROWS;
         for(size_t i=first;i<first+MO_ROWS && i<count;++i) {
-            const unsigned y=100+38*(unsigned)(i-first)+row_offset;
+            const unsigned y=100+38*(unsigned)(i-first);
             if(mo_page==1) gui_row(y,mo_groups[i].name,">",selected==i,1);
             else {
                 struct mo_option *e=&mo_items[i];
@@ -122,10 +116,9 @@ static enum qmenu_action menu_navigation(enum qmenu_key key,unsigned down)
         if(!(mo_buttons&bit))return QM_NONE;
         mo_buttons=0;
         if(key==QM_BACK){
-            menu_transition=menu_tick;
             if(mo_page==2){mo_page=1;mo_notice=NULL;}
             else mo_clear();
-        } else if(mo_page==1){menu_transition=menu_tick;mo_open_group();}
+        } else if(mo_page==1){mo_open_group();}
         else mo_toggle();
         return QM_REDRAW;
     }
@@ -223,13 +216,12 @@ static void menu_perform(enum qmenu_action act)
            menu_core(MENU_PAUSE,0,NULL))return;
         if(menu_core(MENU_QUERY,MENU_STATE,&state)||state!=MENU_PAUSED)return;
         qmenu=(struct qmenu){.open=1};
-        menu_transition=menu_tick;
         gui_cover_load();
         menu_draw();
         break;
     case QM_REDRAW: menu_draw();break;
-    case QM_CHEATS: menu_transition=menu_tick;mc_enter();menu_draw();break;
-    case QM_OPTIONS: menu_transition=menu_tick;mo_buttons=0;mo_enter();menu_draw();break;
+    case QM_CHEATS: mc_enter();menu_draw();break;
+    case QM_OPTIONS: mo_buttons=0;mo_enter();menu_draw();break;
     case QM_RESUME:
     case QM_QUIT:
         /* M64CMD_STOP performs the normal save and shutdown path. */
@@ -310,16 +302,4 @@ void SDL_PumpEvents(void)
         }
     }
     menu_read();
-    if(qmenu.open) {
-        static unsigned last;
-        struct timespec tp;
-        if(!clock_gettime(CLOCK_MONOTONIC,&tp)){
-            const unsigned tick=(unsigned)tp.tv_sec*10u+(unsigned)(tp.tv_nsec/100000000L);
-            if(tick!=last){
-                last=tick;
-                if(menu_tick==0 || tick-menu_tick>5)menu_transition=tick;
-                menu_tick=tick;menu_draw();
-            }
-        }
-    }
 }

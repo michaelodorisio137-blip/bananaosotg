@@ -27,17 +27,20 @@ static void gui_cover_blit(void){rect(0,0,640,480,0x182831);}
 #include "n64-gui.inc"
 int main(int argc,char **argv)
 {
-    gui_set_tick(0);
-    gui_header("Michael64","Banjo-Kazooie");
-    uint32_t old[74][640];
+    gui_header("Michael64","Game Paused");
+    static uint32_t old[480][640];
     memcpy(old,p,sizeof old);
-    gui_set_tick(15);
-    gui_animate_header();
-    assert(memcmp(old,p,sizeof old)!=0);
-    for(unsigned y=0;y<74;y++) assert(memcmp(p[y],old[y],547*sizeof(uint32_t))==0);
+    gui_header("Michael64","Game Paused");
+    assert(memcmp(old,p,sizeof old)==0);
+    /* No decorative character stage; right of the fixed text is plain header. */
+    assert(p[32][560]==0x3b2945 && p[60][630]==0x3b2945);
+    unsigned branded_pixels=0;
+    for(unsigned y=13;y<68;y++)for(unsigned x=22;x<374;x++)
+        branded_pixels+=p[y][x]!=0x21152b;
+    assert(branded_pixels>1000);
     assert(p[90][2]==0x1d192a);
     cover=1;
-    gui_header("Michael64","Banjo-Kazooie");
+    gui_header("Michael64","Game Paused");
     assert(p[90][2]==0x182831 && p[400][400]==0x182831);
     gui_row(100,"Resume Game",NULL,1,1);
     gui_row(138,"Render Resolution","240p",0,1);
