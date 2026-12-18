@@ -91,3 +91,19 @@ for a fresh Start press. Holding Start while entering the screen does not
 launch. B returns to the library. The prompt executes no guest instructions
 and is excluded from the speed counters. The cartridge-test route still
 uses the original isolated handoff fixture. Trace-only commands are unchanged.
+
+### Native empty-drive startup candidate
+
+The 64DD mode starts with a connected drive but no inserted media. It
+shows native IPL video without the 3.0.17 frontend prompt or FPS overlay.
+After the empty-drive status has been observed and the logo intro has
+had 240 visible fields, a new Start press sets Disk Present and Disk
+Changed in the running ASIC. The cartridge-test mode bypasses this
+screen so it remains an explicitly separate diagnostic.
+
+The supplied US IPL reached its own animated logo and clock on the host.
+Cold boot with media present reached the cartridge application. In the
+empty-drive run, inserting the same disk after the animation let the
+IPL acknowledge media change, but it kept polling RTC without seeking
+or handing off. That is an unresolved release blocker; no OTA is produced
+by this development branch.

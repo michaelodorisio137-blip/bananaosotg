@@ -1,0 +1,30 @@
+name: Michael64 native Insert Disk validation
+on:
+  push:
+    branches: [michael64-native-insert]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y g++-aarch64-linux-gnu qemu-user libegl-dev libgles-dev libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 libsdl2-2.0-0
+      - working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          python3 make_launcher_ndd.py launcher.ndd
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all dd_asic_test.cpp -o dd-asic
+          ./dd-asic launcher.ndd
+          flags=(-std=c++17 -O2 -frounding-math -Wall -Wextra -Werror -DFRESH64_RGDS)
+          c++ "${flags[@]}" fresh64.cpp -ldl -o michael64-host
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./michael64-host --rgds-smoke
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 MICHAEL64_RENDERER=gles SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./michael64-host --rgds-smoke
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 fresh64.cpp -ldl -o michael64-arm64
+          ./michael64-host host.ppm
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./michael64-arm64 arm64.ppm
+          cmp host.ppm arm64.ppm

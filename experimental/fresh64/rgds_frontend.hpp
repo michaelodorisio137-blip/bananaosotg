@@ -268,31 +268,17 @@ static bool pauseGame(Display& d,Audio& audio,LinuxPads& pads,const std::string&
     }
     return false;
 }
-// Pause at the launcher entry, before its guest store requests the cartridge.
-struct LauncherStart {
-    enum Result { Wait, Start, Cancel };
-    uint16_t previous;
-    explicit LauncherStart(uint16_t held):previous(held){}
-    Result input(uint16_t buttons){
-        const uint16_t pressed=buttons&~previous;
-        previous=buttons;
-        if((buttons&(pad::L|pad::R|pad::Start))==(pad::L|pad::R|pad::Start)||(pressed&pad::B))return Cancel;
-        return pressed&pad::Start?Start:Wait;
+// Early or held Start is not carried into the Insert Disk screen.
+struct InsertDiskInput {
+    bool priorStart;
+    explicit InsertDiskInput(uint16_t initial):priorStart(initial&pad::Start){}
+    bool take(uint16_t buttons,bool ready){
+        const bool pressed=buttons&pad::Start;
+        const bool insert=ready&&pressed&&!priorStart;
+        priorStart=pressed;
+        return insert;
     }
 };
-static bool waitForLauncherStart(Display& d,LinuxPads& pads){
-    pads.poll();
-    LauncherStart gate(pads.snapshot()[0].buttons);
-    d.show(card("Michael64 64DD", "Press START to launch", "B: return to library"));
-    while(!interrupted&&!d.quit()){
-        pads.poll();
-        const auto selection=gate.input(pads.snapshot()[0].buttons);
-        if(selection==LauncherStart::Start)return true;
-        if(selection==LauncherStart::Cancel)return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(8));
-    }
-    return false;
-}
 static int run(const char* rom,const char* ipl,const char* disk,const char* saves,bool fixture,uint64_t limit=0){
     Sdl s;Display d(s);Audio audio(s);Machine m;LinuxPads pads("/dev/input",true);
 #ifdef FRESH64_COMPUTE
@@ -301,7 +287,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
     auto prevMetrics=gpu.metrics();
 #endif
     const auto message=fixture?"Isolated NDD handoff test":"Authentic 64DD IPL test";
-    d.show(card(message,"Waiting for first complete frame","No gameplay or speed guarantee"));
+    if(fixture)d.show(card(message,"Waiting for first complete frame"));
     struct Context{Machine* machine;Audio* audio;} context{&m,&audio};
     m.audioContext=&context;m.audioSink=[](michael64::AiPcmFrame f,void* p){
         auto& c=*static_cast<Context*>(p);c.audio->sample(f,michael64::NativeAi::clockHz(c.machine->audioRegion),c.machine->ai.samplePeriodTicks());
@@ -309,7 +295,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
     m.linuxInput=&pads;
     bool storageAttached=false;
     try{
-        m.startDd(fileBytes(rom),fileBytes(ipl),fileBytes(disk));
+        m.startDd(fileBytes(rom),fileBytes(ipl),fileBytes(disk),!fixture);
         if(fixture)m.stageLauncherFixture();
         m.pollLinuxInput();
         uint64_t shown=0;auto start=Clock::now(),last=start;uint64_t prevFields=0,prevShown=0,prevSteps=0;
@@ -321,17 +307,10 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
             fillRect(overlay,0,0,176,20,12,24,38);text(overlay,4,3,fps,1);
         };
         updateHud();
-        bool launchConfirmed=false;
+        pads.poll();
+        InsertDiskInput insertDisk(pads.snapshot()[0].buttons);
         while(!interrupted&&(!limit||m.guestSteps<limit)){
             if(d.quit())break;
-            if(!launchConfirmed&&m.bootStage==fresh64::dd::Stage::Launcher){
-                const auto opened=Clock::now();
-                if(!waitForLauncherStart(d,pads))break;
-                launchConfirmed=true;
-                const auto elapsed=Clock::now()-opened;
-                start+=elapsed;last+=elapsed;
-                std::cerr<<"64DD launch confirmed at step "<<m.guestSteps<<'\n';
-            }
             // Service system controls by host time, even when the game does
             // not read Joybus, skips an idle loop or is still in the IPL.
             const auto hostTime=Clock::now();
@@ -341,6 +320,10 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
             auto snapshots=pads.snapshot();
             constexpr auto quitChord=pad::L|pad::R|pad::Start;
             if((snapshots[0].buttons&quitChord)==quitChord)break;
+            if(!fixture&&!m.ddDrive.inserted&&insertDisk.take(snapshots[0].buttons,m.diskVideoReady)){
+                if(!m.ddDrive.insert())throw std::runtime_error("64DD virtual disk is unavailable");
+                std::cerr<<"64DD disk inserted at step "<<m.guestSteps<<" after guest video "<<shown<<'\n';
+            }
             if(pads.takeMenu()){
                 std::string driver="CPU rasterizer",status="Software rendering";
 #ifdef FRESH64_COMPUTE
@@ -353,8 +336,8 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 }
                 std::cerr<<"Resumed at step "<<m.guestSteps<<'\n';
                 m.pollLinuxInput();pad::forwardRumble(m.joybus,pads);
-                if(shown)d.showGame(m.lcdFrame,&overlay);
-                else d.show(card(message,"Waiting for first complete frame",fps));
+                if(shown)d.showGame(m.lcdFrame,m.showingDiskIpl()?nullptr:&overlay);
+                else if(fixture)d.show(card(message,"Waiting for first complete frame",fps));
                 const auto duration=Clock::now()-hostTime;
                 start+=duration;last+=duration;
                 continue;
@@ -366,9 +349,6 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                     if(skipped){i+=skipped-1;continue;}
                 }
                 m.stepScheduled();
-                // The launcher may be entered inside this batch. Return to the
-                // frontend before executing any of its cartridge-switch code.
-                if(!launchConfirmed&&m.bootStage==fresh64::dd::Stage::Launcher)break;
                 if(!storageAttached&&m.bootStage==fresh64::dd::Stage::CartridgeIpl3){
                     prevRsp=0; // The disk-to-cartridge handoff resets the RSP.
                     for(auto& p:m.joybus.paks)p.type=Joybus::Accessory::ControllerPak;
@@ -377,7 +357,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 auto gen=m.lcdFrame.generation();
                 if(gen!=shown){
                     shown=gen;
-                    d.showGame(m.lcdFrame,&overlay);
+                    d.showGame(m.lcdFrame,m.showingDiskIpl()?nullptr:&overlay);
                 }
             }
             const auto now=Clock::now();const double secs=std::chrono::duration<double>(now-last).count();
@@ -440,15 +420,30 @@ static int notice(){
 static int smoke(){
     Sdl s;Display d(s);Audio a(s);auto b=card("Original display fixture","640x480 output");
     d.show(b);
-    LauncherStart launcher(pad::Start);
-    demand(launcher.input(pad::Start)==LauncherStart::Wait,"Held Start auto-launched");
-    demand(launcher.input(0)==LauncherStart::Wait,"Start release auto-launched");
-    demand(launcher.input(pad::A)==LauncherStart::Wait,"A auto-launched");
-    demand(launcher.input(pad::Start)==LauncherStart::Start,"Fresh Start did not launch");
-    demand(launcher.input(pad::B)==LauncherStart::Cancel,"B did not cancel");
-    LauncherStart quit(0);
-    demand(quit.input(pad::L|pad::R|pad::Start)==LauncherStart::Cancel,"Quit chord launched");
-    std::cout<<"PASS: 64DD launcher requires a fresh Start press\n";
+    InsertDiskInput insert(0);
+    demand(!insert.take(pad::Start,false),"Early Start inserted disk");
+    demand(!insert.take(pad::Start,true),"Early held Start inserted disk");
+    demand(!insert.take(0,true)&&!insert.take(pad::A,true),"Non-Start inserted disk");
+    demand(insert.take(pad::Start,true),"Fresh Start failed to request insertion");
+    Machine boot;
+    boot.nativeDiskBoot=true;
+    boot.bootStage=fresh64::dd::Stage::DiskIplApplication;
+    boot.vi[0]=3;boot.vi[1]=0x1000;boot.vi[2]=320;
+    boot.vi[9]=(108u<<16)|748;boot.vi[10]=(37u<<16)|517;
+    boot.vi[12]=512;boot.vi[13]=1024;
+    boot.ram[0x1000]=213;
+    boot.presentDiskIpl();
+    demand(!boot.diskVideoReady,"Frame before drive poll armed insertion");
+    boot.ddDrive.emptyObserved=true;
+    boot.presentDiskIpl();
+    demand(!boot.diskVideoReady,"First intro frame armed insertion");
+    boot.diskIntroFields=Machine::DiskIntroVisibleFields-1;
+    boot.presentDiskIpl();
+    const auto* frame=boot.lcdFrame.source();
+    demand(boot.diskVideoReady&&frame&&(*frame)[0]==213&&(*frame)[640*3]==213,
+           "IPL frame not shown at exact line doubling before insertion");
+    d.showGame(boot.lcdFrame,nullptr,true);
+    std::cout<<"PASS: native IPL video, empty-drive handshake and fresh Start\n";
     PauseMenu menu(pad::A);
     demand(menu.input(pad::A,false)==PauseMenu::Wait,"Held A entered menu");
     demand(menu.input(pad::Down,false)==PauseMenu::Redraw,"Down must select quit");
