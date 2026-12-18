@@ -84,25 +84,16 @@ def experimental(rom, choice, data, package, log, env):
         print(f"Experimental mode {mode}; 8 MiB, DD attached, saves isolated", file=log, flush=True)
         return child([exe, mode, rom.resolve(), ipl.resolve(), package/"Michael64_Launcher.ndd", saves], log, env)
 
-def select(rom, data, package=PACKAGE):
-    """None means launch original mode. All other return values end selection."""
-    exe = package / "michael64"
-    if not exe.is_file():
-        return None
+def launch_selected(rom, mode, data, package=PACKAGE):
+    """Explicit selection never invokes or falls back to the existing emulator."""
+    if mode not in ("experimental_dd", "experimental_cart"):
+        raise ValueError("Invalid experimental mode")
     logs = data / "banana/launch-logs"
     logs.mkdir(parents=True, exist_ok=True)
     with (logs/"n64-experimental.log").open("w") as log:
-        env = env_for_device()
-        try:
-            choice = child([exe, "--choose"], log, env)
-        except OSError as e:
-            print(f"Chooser unavailable: {e}; preserving existing emulator", file=log, flush=True)
-            return None
-        if choice == 10:
-            return None
-        if choice == 13:
-            return 0
-        if choice not in (11, 12):
-            print(f"Chooser unavailable ({choice}); preserving existing emulator", file=log, flush=True)
-            return None if choice == 1 else 128-choice if choice < 0 else choice
-        return experimental(rom, choice, data, package, log, env)
+        exe = package / "michael64"
+        if not exe.is_file():
+            print("Experimental binary is missing; refusing fallback", file=log, flush=True)
+            return 2
+        return experimental(rom, 11 if mode == "experimental_dd" else 12,
+                            data, package, log, env_for_device())

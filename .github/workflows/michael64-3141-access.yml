@@ -1,0 +1,112 @@
+name: Publish MikeOS 3.0.14.1 experimental standalone Michael64
+on:
+  push:
+    branches: [mikeos-3.0.14.1-access-fix]
+permissions:
+  contents: read
+env:
+  OTA_VERSION: 3.0.14.1
+concurrency:
+  group: rgds-cheats-stable
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: fddd35aa0c2d1d68d531d486e3f153d6c0d914f0
+          path: ui-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: ui-recipes/BananaLinux
+          persist-credentials: false
+      - name: Reconstruct the released UI and add the explicit experimental menu entries
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y g++-aarch64-linux-gnu gcc-aarch64-linux-gnu qemu-user squashfs-tools build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev libsdl2-dev
+          cd ui-recipes
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/native-vulkan-menu.py BananaLinux
+          python3 tools/wireless-display/menu.py BananaLinux
+          python3 tools/miracast/menu.py BananaLinux
+          python3 tools/wireless-display/feedback.py BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/bold-dark-settings-hook.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/n64-ota/ui.py" BananaLinux
+          git -C BananaLinux apply --recount --include=ui/src/kms.cpp --include=ui/src/kms.h --include=ui/src/main.cpp "$GITHUB_WORKSPACE/tools/display-mask/system-menu.patch"
+          python3 "$GITHUB_WORKSPACE/tools/display-mask/ui-settings.py" BananaLinux
+          git -C BananaLinux apply --check "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          git -C BananaLinux apply "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          python3 "$GITHUB_WORKSPACE/tools/genre-playlists/integrate.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/menu-cleanup/ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad/list-ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/mikeos/menu.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/michael64-ota/list-ui.py" BananaLinux
+          cd "$GITHUB_WORKSPACE"
+          python3 tools/michael64-ota/test-launch.py
+          cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror tools/michael64-ota/test-p1-mirror.c $(pkg-config --cflags --libs sdl2) -o /tmp/test-n64-external
+          /tmp/test-n64-external
+          bash tools/michael64-ota/package-revision.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-3141-access
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-3141-access
+          path: ota
+      - name: Verify upload and publish to normal OTA
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/mikeos-3.0.14.1-access-fix" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name')
+          test "$current" = v3.0.14
+          cd ota
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sums=SHA256SUMS-rgds.txt
+          tag=v$OTA_VERSION
+          sha256sum -c "$sums"
+          source=gliden64-corresponding-source.tar.gz
+          test -s "$source"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 4
+          input_source=mupen64plus-input-sdl-corresponding-source.tar.gz
+          test -s "$input_source"
+          test "$(stat -c %s "$asset")" -le 268435456
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" "$source" "$input_source" \
+              --target "$GITHUB_SHA" --draft --latest=false \
+              --title "MikeOS RG DS $OTA_VERSION: experimental independent Michael64" \
+              --notes '3.0.14 test revision: explicit Michael64 Experimental choices in Settings > Other systems > Nintendo 64 > Graphics mode, no chooser or silent fallback. Existing N64 external standard controller support is additive Player 1, built-in mapping preserved. SMB permits authenticated writes to user storage and logs underlying storage-write failures, without changing login or secrets policy. Place the user-owned 64DD_IPL_US_region-free.zip directly in /data/bios. Physical gameplay, controller connectivity, SMB client writes, black borders and full-speed performance still require RG DS validation.'
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums" "$source" "$input_source"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+

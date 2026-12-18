@@ -136,6 +136,7 @@ def execute(mode, rom, data, package, log):
         env[key] = str(base)
     env["LD_LIBRARY_PATH"] = str(package / "lib")
     env["SDL_AUDIODRIVER"] = "alsa"
+    env["AZEEZ_N64_EXTERNAL_P1"] = "1"
     env["SDL_KMSDRM_FIRST"] = env.get("BANANA_TOP") or "DSI-2"
     env["SDL_VIDEODRIVER"] = "kmsdrm" if api == "opengl" else "dummy"
     if api == "vulkan":
@@ -237,7 +238,7 @@ def execute(mode, rom, data, package, log):
         return rc if rc >= 0 else 128 - rc
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in MODES:
+    if len(sys.argv) != 3 or sys.argv[1] not in {*MODES,"experimental_dd","experimental_cart"}:
         sys.exit("Expected a graphics mode and ROM file")
     if os.environ.get("BANANA_DRM_LEASE_FD"):
         sys.exit("N64 standalone needs the menu to release KMS, not lease a RetroArch panel")
@@ -245,10 +246,9 @@ if __name__ == "__main__":
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / "n64-standalone.log").open("w") as log:
         try:
-            from michael64_experimental import select
-            selected = select(Path(sys.argv[2]), DATA)
-            if selected is not None:
-                sys.exit(selected)
+            if sys.argv[1] in ("experimental_dd","experimental_cart"):
+                from michael64_experimental import launch_selected
+                sys.exit(launch_selected(Path(sys.argv[2]), sys.argv[1], DATA))
             sys.exit(execute(sys.argv[1], Path(sys.argv[2]), DATA, PACKAGE, log))
         except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as e:
             print(f"N64 standalone: {e}", file=log)
