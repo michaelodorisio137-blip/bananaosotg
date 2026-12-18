@@ -15,14 +15,17 @@ X105 PIF challenge and exact presentation. The standalone host diagnostic
 runs original retail IPL3 code, not a real-time game frontend. See the
 [current documentation audit and five-cartridge retest](N64DOCS_AUDIT.md)
 for actual evidence, limitations and the next compatibility gates.
-No retail gameplay or RG DS speed is established.
+See the [RG DS handheld test and menu](M316_HANDHELD.md) for physical
+gameplay reports and host regression measurements.
 
 ## OpenGL ES 3.1 game renderer
 
 The standalone handheld build has a [batched compute renderer](M315_OPENGL.md).
 It runs on the cartridge path through `--rgds-dd` and the scripted
-`--check-dd-pad` diagnostic. Set `MICHAEL64_RENDERER` to `auto` (default),
-`gles` or `software`. The handheld build resolves EGL and GLES at runtime.
+`--check-dd-pad` diagnostic. The handheld frontend defaults to `hardware`.
+The diagnostic defaults to `auto`. Both reject software GL implementations.
+Use `MICHAEL64_RENDERER=gles` for host shader tests or `software` for the CPU
+reference. The handheld build resolves EGL and GLES at runtime.
 
 ## Legacy OpenGL ES 3 fill test
 
@@ -110,13 +113,16 @@ See [RSP](RSP.md) for scalar/vector execution and the guest XBUS graphics test. 
 | Y or L2 or R2 | Z |
 | L / R | L / R |
 | Start | Start |
+| Menu or click right stick (R3) | Pause and open Resume / Quit to library |
+| L + R + Start | Quit to library directly |
+| L3 | Cycle texture filter |
 | Select | GameShark button event (host-side, not a Joybus wire bit) |
 
 The diagnostic `--trace-rgds ROM STEPS /dev/input` attaches real Linux input
 without fabricating pad presses. The built-in RG DS controller is reserved for
 port 1; external gamepads use ports 2–4. The GS event is latched until consumed;
 no effective cheat action is claimed until a code evaluator is connected.
-The actual handheld still needs an end-to-end run. See
+For the original scripted tests see
 [retail validation checkpoint](RETAIL_VALIDATION_2026-12-18.md).
 
 ## Latest development checkpoint

@@ -11,7 +11,16 @@ static void compare(const Pipeline& cpu,const Pipeline& gpu,const Memory& a,cons
         require(cpu.hidden.get(i)==gpu.hidden.get(i),"Hidden coverage differs");
 }
 int main(){
+    using Kind=ComputeDevice::Renderer;
+    require(ComputeDevice::classify("Mali-G52 (Panfrost)")==Kind::Board,"Mali GPU identification");
+    require(ComputeDevice::classify("llvmpipe (LLVM)")==Kind::Software,"CPU GL identification");
+    require(ComputeDevice::classify("Mali SwiftShader")==Kind::Software,"Software must take precedence");
+    if(std::getenv("LIBGL_ALWAYS_SOFTWARE")&&std::string(std::getenv("LIBGL_ALWAYS_SOFTWARE"))=="1"){
+        ComputeRdp hw;
+        require(!hw.start("hardware")&&!hw.reason().empty()&&std::string(hw.label(0))=="CPU","Software claimed as hardware");
+    }
     ComputeRdp gl;require(gl.start("gles"),"Need OpenGL ES 3.1");
+    require(std::string(gl.label(0))=="CPU","Idle GL context counted as GPU work");
     Pipeline cpu,gpu;Memory a(1<<20,0xff),b=a;
     cpu.color={0,2,320,0x1000};cpu.scissor={3,2,315,240};cpu.zBase=0x80000;cpu.zSet=true;
     cpu.expanded.begin(cpu.color.base,320,240);
@@ -24,6 +33,7 @@ int main(){
         const auto before=gl.batches();
         gl.flush(gpu,b);
         require(gl.active()&&gl.batches()==before+1,"Compute dispatch missing");
+        require(std::string(gl.label(before))!="CPU"&&std::string(gl.label(gl.batches()))=="CPU","Batch activity indicator");
         compare(cpu,gpu,a,b);
     };
     const U64 rect[]={pair32(0x241000fc,0),pair32(0x00080010,0x02000300)};

@@ -2,6 +2,7 @@
 // Linux EGL/GLES runtime ABI. Keep the handheld executable usable on images
 // without an ES 3.1 driver. Never issue GL calls against SDL's render context.
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <cstdint>
 #include <cstddef>
@@ -20,6 +21,8 @@ class ComputeDevice {
     U program=0,buffers[2]{};
     Size capacity[2]{};
     bool initialized=false;
+    std::string driver;
+    bool boardGpu=false;
     static constexpr U storage=0x90d2;
 #define MICHAEL_EGL(X) \
     X(Handle,eglGetDisplay,Handle) X(U,eglInitialize,Handle,int*,int*) \
@@ -69,6 +72,17 @@ class ComputeDevice {
         if(auto code=glGetError())throw std::runtime_error(std::string(stage)+" GL error "+std::to_string(code));
     }
 public:
+    const std::string& name()const{return driver;}
+    bool onBoardGpu()const{return boardGpu;}
+    enum class Renderer{Software,Board,Other};
+    static Renderer classify(std::string name){
+        for(char& c:name)c=char(std::tolower(static_cast<unsigned char>(c)));
+        for(auto s:{"llvmpipe","softpipe","software rasterizer","swiftshader","swrast","lavapipe"})
+            if(name.find(s)!=std::string::npos)return Renderer::Software;
+        for(auto s:{"mali","panfrost","panthor"})
+            if(name.find(s)!=std::string::npos)return Renderer::Board;
+        return Renderer::Other;
+    }
     ComputeDevice()=default;
     ComputeDevice(const ComputeDevice&)=delete;
     ComputeDevice& operator=(const ComputeDevice&)=delete;
@@ -88,20 +102,40 @@ public:
         MICHAEL_EGL(GET_EGL)
 #undef GET_EGL
         Binding save(*this);
-        display=save.original?save.original:eglGetDisplay(nullptr);
-        if(!display||(!save.original&&!eglInitialize(display,nullptr,nullptr)))
-            throw std::runtime_error("No usable EGL display");
-        initialized=!save.original;
+        display=save.original;
+        if(!display){
+            // SDL's software presenter has no current EGL display. Ask Mesa
+            // for a render-node display without touching KMS scanout.
+            using GetPlatform=Handle(*)(U,Handle,const int*);
+            auto platform=reinterpret_cast<GetPlatform>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+            if(platform)display=platform(0x31dd,nullptr,nullptr); // EGL_PLATFORM_SURFACELESS_MESA
+            if(!display||!eglInitialize(display,nullptr,nullptr)){
+                display=eglGetDisplay(nullptr);
+                if(!display||!eglInitialize(display,nullptr,nullptr))
+                    throw std::runtime_error("No usable EGL display");
+            }
+            initialized=true;
+        }
         if(!eglBindAPI(0x30a0))throw std::runtime_error("OpenGL ES unavailable");
-        const int configAttrs[]={0x3033,1,0x3040,0x40,0x3038}; // pbuffer + ES3
-        Handle config=nullptr;int count=0;
-        if(!eglChooseConfig(display,configAttrs,&config,1,&count)||!count)
-            throw std::runtime_error("Missing EGL ES3 configuration");
+        // KMS/GBM may expose only window-capable configs. A compute-only
+        // context needs no default framebuffer. Try a surfaceless binding
+        // on that display when a pbuffer is unavailable.
         const int attrs[]={0x3098,3,0x3038},size[]={0x3057,1,0x3056,1,0x3038};
-        context=eglCreateContext(display,config,nullptr,attrs);
-        if(!context)throw std::runtime_error("Cannot create OpenGL ES 3 context");
-        surface=eglCreatePbufferSurface(display,config,size);
-        activate();
+        for(int surfaceBits:{1,0}){
+#ifdef FRESH64_TEST_SURFACELESS
+            if(surfaceBits)continue;
+#endif
+            const int configAttrs[]={0x3033,surfaceBits,0x3040,0x40,0x3038};
+            Handle config=nullptr;int count=0;
+            if(!eglChooseConfig(display,configAttrs,&config,1,&count)||!count)continue;
+            context=eglCreateContext(display,config,nullptr,attrs);
+            if(!context)continue;
+            if(surfaceBits)surface=eglCreatePbufferSurface(display,config,size);
+            if(eglMakeCurrent(display,surface,surface,context))break;
+            if(surface){eglDestroySurface(display,surface);surface=nullptr;}
+            eglDestroyContext(display,context);context=nullptr;
+        }
+        if(!context)throw std::runtime_error("No usable pbuffer or surfaceless ES 3 context");
 #define GET_GL(ret,name,...) {auto addr=dlsym(gl,#name);if(!addr)addr=eglGetProcAddress(#name);if(!addr)throw std::runtime_error("Missing " #name);name=reinterpret_cast<decltype(name)>(addr);}
         MICHAEL_GL(GET_GL)
 #undef GET_GL
@@ -109,15 +143,14 @@ public:
 #undef MICHAEL_GL
         int major=0,minor=0;
         glGetIntegerv(0x821b,&major);glGetIntegerv(0x821c,&minor);
-        if(major<3||(major==3&&minor<1))throw std::runtime_error("OpenGL ES 3.1 required");
         auto name=glGetString(0x1f01);
         if(!name)throw std::runtime_error("Missing renderer string");
-        std::string renderer(reinterpret_cast<const char*>(name));
-        std::cerr<<"RDP OpenGL ES "<<major<<"."<<minor<<" renderer="<<renderer<<'\n';
-        if(!softwareOk){
-            for(auto s:{"llvmpipe","softpipe","Software Rasterizer","SwiftShader","swrast"})
-                if(renderer.find(s)!=std::string::npos)throw std::runtime_error("Software OpenGL device");
-        }
+        driver=reinterpret_cast<const char*>(name);
+        std::cerr<<"RDP OpenGL ES "<<major<<"."<<minor<<" renderer="<<driver<<" binding="<<(surface?"pbuffer":"surfaceless")<<'\n';
+        if(major<3||(major==3&&minor<1))throw std::runtime_error("OpenGL ES 3.1 required");
+        const auto kind=classify(driver);
+        if(!softwareOk&&kind==Renderer::Software)throw std::runtime_error("Software OpenGL device");
+        boardGpu=kind==Renderer::Board;
         const U compute=glCreateShader(0x91b9);
         glShaderSource(compute,1,&shader,nullptr);glCompileShader(compute);
         int ok=0;char log[2048]{};

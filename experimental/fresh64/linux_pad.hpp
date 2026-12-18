@@ -38,6 +38,8 @@ class PadEvents {
     std::bitset<KEY_CNT> keys;
     Snapshot published;
     bool builtin=false, dropped=false;
+    bool menuDown=false,menuPending=false;
+    std::uint16_t masked=0;
     unsigned gsPresses=0,filterPresses=0;
     static int mapped_axis(const Axis& a) {
         if(a.maximum<=a.minimum)return 0;
@@ -76,11 +78,16 @@ class PadEvents {
         if(gs&&!published.gs)++gsPresses;
         const bool filter=keys[BTN_THUMBL];
         if(filter&&!published.filter)++filterPresses;
-        published={true,b,std::int8_t(mapped_axis(abs[ABS_X])),std::int8_t(-mapped_axis(abs[ABS_Y])),gs,filter};
+        const bool menu=keys[BTN_MODE]||keys[KEY_F1]||(builtin&&keys[BTN_THUMBR]);
+        menuPending|=menu&&!menuDown;
+        menuDown=menu;
+        masked&=b;
+        published={true,std::uint16_t(b&~masked),std::int8_t(mapped_axis(abs[ABS_X])),std::int8_t(-mapped_axis(abs[ABS_Y])),gs,filter};
     }
 public:
     void connect(bool is_builtin) {disconnect();builtin=is_builtin;publish();}
-    void disconnect(){abs={};keys.reset();published={};builtin=false;dropped=false;gsPresses=filterPresses=0;}
+    void disconnect(){abs={};keys.reset();published={};builtin=false;dropped=false;gsPresses=filterPresses=0;
+        menuPending=menuDown=false;masked=0;}
     void axis(unsigned code,const input_absinfo& a) {
         if(code<ABS_CNT)abs[code]={a.minimum,a.maximum,a.flat,a.value};
     }
@@ -97,6 +104,13 @@ public:
         return false;
     }
     Snapshot snapshot() const{return published;}
+    bool takeMenu(){return std::exchange(menuPending,false);}
+    void endMenu(){
+        masked|=published.buttons&(Up|Down|A|B|Start);
+        published.buttons&=~masked;
+        gsPresses=filterPresses=0;
+        menuPending=false;
+    }
     unsigned takeGsPresses(){const auto n=gsPresses;gsPresses=0;return n;}
     unsigned takeFilterPresses(){const auto n=filterPresses;filterPresses=0;return n;}
 };
@@ -114,6 +128,10 @@ class LinuxPads {
     };
     struct Candidate {int fd=-1;bool builtin=false,can_rumble=false;std::string path;};
     std::array<Slot,4> slots;
+    // The board can put its function button on a separate gpio-keys node.
+    // Keep those nodes out of all four Joybus ports.
+    std::vector<Slot> menuKeys;
+    Clock::time_point nextMenuPoll{};
     std::string directory;
     bool reserveBuiltinPort=false;
     Clock::time_point next_scan{};
@@ -144,14 +162,24 @@ class LinuxPads {
         if(s.fd>=0)close(s.fd);
         s=Slot{};
     }
-    static Candidate open_pad(std::string path){
+    Candidate open_pad(std::string path){
         bool rw=true;
         int fd=open(path.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC);
         if(fd<0){rw=false;fd=open(path.c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC);}
         if(fd<0)return {};
         std::array<unsigned char,(KEY_CNT+7)/8> keys{};
-        if(ioctl(fd,EVIOCGBIT(EV_KEY,keys.size()),keys.data())<0 || !bit(keys,BTN_GAMEPAD)){
-            close(fd);return {};
+        if(ioctl(fd,EVIOCGBIT(EV_KEY,keys.size()),keys.data())<0){close(fd);return {};}
+        if(!bit(keys,BTN_GAMEPAD)){
+            if(!reserveBuiltinPort||(!bit(keys,BTN_MODE)&&!bit(keys,KEY_F1))){close(fd);return {};}
+            keys.fill(0);
+            for(unsigned k:{BTN_MODE,KEY_F1})keys[k/8]|=1u<<(k%8);
+            input_mask mask{EV_KEY,unsigned(keys.size()),reinterpret_cast<uintptr_t>(keys.data())};
+            ioctl(fd,EVIOCSMASK,&mask);
+            auto& node=menuKeys.emplace_back();
+            node.fd=fd;node.path=std::move(path);node.events.connect(false);
+            if(!read_state(node)){close_slot(node);menuKeys.pop_back();}
+            else node.events.takeMenu();
+            return {};
         }
         input_id id{};
         char name[128]{};
@@ -171,6 +199,7 @@ class LinuxPads {
                name.find_first_not_of("0123456789",5)!=std::string::npos)continue;
             std::string path=directory+"/"+name;
             if(std::any_of(slots.begin(),slots.end(),[&](const Slot& s){return s.path==path;}))continue;
+            if(std::any_of(menuKeys.begin(),menuKeys.end(),[&](const Slot& s){return s.path==path;}))continue;
             auto c=open_pad(std::move(path));
             if(c.fd>=0)candidates.push_back(std::move(c));
         }
@@ -187,6 +216,7 @@ class LinuxPads {
             s->fd=c.fd;s->path=std::move(c.path);s->can_rumble=c.can_rumble;
             s->events.connect(c.builtin);
             if(!read_state(*s))close_slot(*s);
+            else s->events.takeMenu(); // Don't pause on a key held at launch.
         }
     }
     static bool pump(Slot& s){
@@ -211,7 +241,7 @@ class LinuxPads {
     }
 public:
     explicit LinuxPads(std::string input_directory="/dev/input",bool reserve_builtin=false):directory(std::move(input_directory)),reserveBuiltinPort(reserve_builtin){}
-    ~LinuxPads(){for(auto& s:slots)close_slot(s);}
+    ~LinuxPads(){for(auto& s:slots)close_slot(s);for(auto& s:menuKeys)close_slot(s);}
     LinuxPads(const LinuxPads&)=delete;
     LinuxPads& operator=(const LinuxPads&)=delete;
     void poll(){
@@ -221,8 +251,15 @@ public:
             if(!pump(s)){close_slot(s);next_scan=now;continue;}
             if(!tick_rumble(s,now))s.want_rumble=false;
         }
+        if(now>=nextMenuPoll){
+            for(auto it=menuKeys.begin();it!=menuKeys.end();){
+                if(pump(*it)){++it;continue;}
+                close_slot(*it);it=menuKeys.erase(it);next_scan=now;
+            }
+            nextMenuPoll=now+std::chrono::milliseconds(5);
+        }
         if(now>=next_scan){
-            if(std::any_of(slots.begin(),slots.end(),[](const Slot& s){return s.fd<0;}))scan();
+            if((reserveBuiltinPort&&menuKeys.empty())||std::any_of(slots.begin(),slots.end(),[](const Slot& s){return s.fd<0;}))scan();
             next_scan=now+std::chrono::milliseconds(500);
         }
     }
@@ -232,6 +269,12 @@ public:
         return result;
     }
     unsigned takeGsPresses(unsigned port){return port<slots.size()?slots[port].events.takeGsPresses():0;}
+    bool takeMenu(){
+        bool pressed=slots[0].events.takeMenu();
+        for(auto& s:menuKeys)pressed|=s.events.takeMenu();
+        return pressed;
+    }
+    void endMenu(){slots[0].events.endMenu();for(auto& s:menuKeys)s.events.endMenu();}
     unsigned takeFilterPresses(unsigned port){return port<slots.size()?slots[port].events.takeFilterPresses():0;}
     bool set_rumble(unsigned port,bool on){
         if(port>=slots.size())return false;

@@ -7,6 +7,7 @@ namespace fresh64::rdp {
 class ComputeRdp final : private SpanSink {
     ComputeDevice device;
     bool enabled=false,forced=false;
+    std::string failure="Software selected";
     struct Draw {
         U64 modes,combine;
         U32 prim,env,lod,depth,blend;
@@ -223,15 +224,25 @@ public:
         const char* env=requested?requested:std::getenv("MICHAEL64_RENDERER");
         const std::string mode=env?env:"auto";
         if(mode=="software")return false;
-        if(mode!="gles"&&mode!="auto")throw std::runtime_error("MICHAEL64_RENDERER must be auto, gles or software");
-        forced=mode=="gles";
-        try{device.start(rdpComputeShader,forced);enabled=true;}
+        if(mode!="gles"&&mode!="auto"&&mode!="hardware")
+            throw std::runtime_error("MICHAEL64_RENDERER must be auto, hardware, gles or software");
+        // Hardware submits even small supported batches, without ever
+        // opting into a CPU OpenGL implementation like the host tests do.
+        forced=mode=="gles"||mode=="hardware";
+        try{device.start(rdpComputeShader,mode=="gles");enabled=true;failure.clear();}
         catch(const std::exception& e){
+            failure=e.what();
             std::cerr<<"RDP falling back to software: "<<e.what()<<'\n';
         }
         return enabled;
     }
     bool active()const{return enabled;}
+    const std::string& driver()const{return device.name();}
+    const std::string& reason()const{return failure;}
+    const char* label(U64 previous)const{
+        if(!enabled||dispatches==previous)return "CPU";
+        return device.onBoardGpu()?"GPU":"GL";
+    }
     bool pending()const{return !draws.empty();}
     bool touches(unsigned a,unsigned bytes)const{return color.touches(a,bytes)||z.touches(a,bytes);}
     U64 batches()const{return dispatches;}
@@ -249,7 +260,7 @@ public:
                 device.dispatch(packet,unsigned(blocks.size()/2),output);
                 ++dispatches;pixels+=fragments;
             }catch(const std::exception& e){
-                enabled=false;
+                enabled=false;failure=e.what();
                 std::cerr<<"RDP compute failed, replaying in software: "<<e.what()<<'\n';
             }
             if(enabled)resolve(r,ram);else replay(r,ram);
@@ -267,6 +278,7 @@ public:
                ((op==0x30||op==0x33||op==0x34)&&textureHazard(r.texture,op,*cmd))))flush(r,ram);
             return false;
         }
+        r.mask.phase=0; // An intervening queued primitive cancels the paired edge fills.
         const unsigned inputs=r.textureInputs(!tri||(op&2));
         const unsigned tile=unsigned(*cmd>>(tri?48:24))&7;
         if(!r.color.width||r.cycle()==3||r.color.size<1||r.color.size>3||
