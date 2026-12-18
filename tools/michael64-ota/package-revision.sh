@@ -35,31 +35,15 @@ linkflags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
 # config header to an isolated header tree, not the host libc include path.
 mkdir -p cross-inc/SDL2
 if test -f /usr/include/x86_64-linux-gnu/SDL2/_real_SDL_config.h; then
-    cp /usr/include/x86_64-linux-gnu/SDL2/_real_SDL_config.h cross-inc/SDL2/
+    sed -E "/^#define HAVE_(IMMINTRIN|MMINTRIN|XMMINTRIN|EMMINTRIN|PMMINTRIN|TMMINTRIN|SMMINTRIN|NMMINTRIN|AVXINTRIN)_H/d" /usr/include/x86_64-linux-gnu/SDL2/_real_SDL_config.h > cross-inc/SDL2/_real_SDL_config.h
 fi
-cflags="-O2 -mcpu=cortex-a55 -idirafter /usr/include -I$PWD/cross-inc"
-ui="$PWD/ui-recipes/BananaLinux/ui"
-# Header and code sources were patched in the exact released UI recipe.
-make -C "$ui" banana-ui -j4 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ CXXFLAGS="$cflags" LDFLAGS="$linkflags"
-readelf -h "$ui/banana-ui" | grep 'Machine:.*AArch64'
-for label in 'Michael64 Experimental: 64DD' 'Michael64 Experimental: cartridge test' 'experimental_dd' 'experimental_cart' 'OpenGL ES 240p (2x)' 'OpenGL ES 240p (renderer test)' 'opengl240test' 'CPAD Games' 'MikeOS '; do
-  strings "$ui/banana-ui" | grep -F -- "$label" >/dev/null
-done
-# Headless native ARM64 startup uses the shipped sysroot; both mode tokens
-# must be accepted by production defaults and present in the production binary.
-mkdir -p headless/{roms,data}
-qemu-aarch64 -L "$board" "$ui/banana-ui" --headless "$PWD/headless/render-" --assets "$ui/assets/rnds" --roms "$PWD/headless/roms" --data "$PWD/headless/data" --systems "$board/etc/banana/systems.conf" --script 'home 0; shot home'
-test -s headless/render-home-top.png
-test -s headless/render-home-bot.png
-readelf -d "$ui/banana-ui" | grep NEEDED
-sudo install -m755 "$ui/banana-ui" rootfs/usr/bin/banana-ui
 # Compile isolated Mupen input plugin, no renderer or GPU dependency.
 mkdir -p n64-source native
 get() { git init -q "$3"; git -C "$3" fetch --depth=1 "https://github.com/$1.git" "$2"; git -C "$3" checkout -q --detach FETCH_HEAD; test "$(git -C "$3" rev-parse HEAD)" = "$2"; }
 get mupen64plus/mupen64plus-core eb403312affbf1e17ad3338367e9a998b2dc90a0 n64-source/core
 get mupen64plus/mupen64plus-input-sdl 744d5c02840dbcaad2e8ebbd762409328fc536cd n64-source/input
 python3 tools/michael64-ota/apply-n64-mirror.py n64-source/input
-make -C n64-source/input/projects/unix -j4 HOST_CPU=aarch64 CROSS_COMPILE=aarch64-linux-gnu- PKG_CONFIG=pkg-config OPTFLAGS="-O3 -mcpu=cortex-a55" APIDIR="$PWD/n64-source/core/src/api" SDL_CFLAGS="$(pkg-config --cflags sdl2) -I$PWD/cross-inc -idirafter /usr/include" SDL_LDLIBS="$linkflags -lSDL2" all
+make -C n64-source/input/projects/unix -j4 HOST_CPU=aarch64 CROSS_COMPILE=aarch64-linux-gnu- PKG_CONFIG=pkg-config OPTFLAGS="-O3 -mcpu=cortex-a55" APIDIR="$PWD/n64-source/core/src/api" SDL_CFLAGS="$(pkg-config --cflags sdl2) -DSDL_DISABLE_IMMINTRIN_H -I$PWD/cross-inc -idirafter /usr/include" SDL_LDLIBS="$linkflags -lSDL2" all
 plugin=n64-source/input/projects/unix/mupen64plus-input-sdl.so
 readelf -h "$plugin" | grep 'Machine:.*AArch64'
 nm -D --defined-only "$plugin" | grep ' GetKeys$'
@@ -80,6 +64,23 @@ nm -D --defined-only "$renderer" | grep ' ProcessDList$'
 sudo install -m755 "$renderer" rootfs/usr/lib/azeez-n64/lib/mupen64plus-video-GLideN64-test.so
 install -m644 "$srcarchive" ota/gliden64-test-corresponding-source.tar.gz
 tar --exclude=.git --exclude='*.o' --exclude='*.so' -czf ota/mupen64plus-input-sdl-corresponding-source.tar.gz -C n64-source input
+
+cflags="-O2 -mcpu=cortex-a55 -idirafter /usr/include -I$PWD/cross-inc"
+ui="$PWD/ui-recipes/BananaLinux/ui"
+# Header and code sources were patched in the exact released UI recipe.
+make -C "$ui" banana-ui -j4 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ CXXFLAGS="$cflags" LDFLAGS="$linkflags"
+readelf -h "$ui/banana-ui" | grep 'Machine:.*AArch64'
+for label in 'Michael64 Experimental: 64DD' 'Michael64 Experimental: cartridge test' 'experimental_dd' 'experimental_cart' 'OpenGL ES 240p (2x)' 'OpenGL ES 240p (renderer test)' 'opengl240test' 'CPAD Games' 'MikeOS '; do
+  strings "$ui/banana-ui" | grep -F -- "$label" >/dev/null
+done
+# Headless native ARM64 startup uses the shipped sysroot; both mode tokens
+# must be accepted by production defaults and present in the production binary.
+mkdir -p headless/{roms,data}
+qemu-aarch64 -L "$board" "$ui/banana-ui" --headless "$PWD/headless/render-" --assets "$ui/assets/rnds" --roms "$PWD/headless/roms" --data "$PWD/headless/data" --systems "$board/etc/banana/systems.conf" --script 'home 0; shot home'
+test -s headless/render-home-top.png
+test -s headless/render-home-bot.png
+readelf -d "$ui/banana-ui" | grep NEEDED
+sudo install -m755 "$ui/banana-ui" rootfs/usr/bin/banana-ui
 
 sudo install -m755 tools/michael64-ota/run-n64-standalone rootfs/usr/libexec/banana/run-n64-standalone
 sudo install -m644 tools/michael64-ota/michael64_experimental.py rootfs/usr/libexec/banana/michael64_experimental.py
