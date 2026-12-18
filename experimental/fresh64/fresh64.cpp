@@ -31,6 +31,9 @@ struct Machine{
     std::array<u32,14> vi{};
     std::array<u64,32> r{};
     u32 pc=0,next=0;
+    u32 dpcStart=0, colorBase=0, fill=0;
+    unsigned colorWidth=0, cycleMode=0;
+    std::array<unsigned,4> scissor{0,0,0,0};
     static u32 phys(u32 a){
         if(a>=0x80000000u && a<0xc0000000u)return a&0x1fffffffu;
         throw std::runtime_error("TLB or special virtual address not implemented");
@@ -56,11 +59,60 @@ struct Machine{
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size())return vi[(a-viBase)/4];
         throw std::runtime_error("Unmapped CPU read");
     }
+    static unsigned coord(u32 v){return (v&0xfffu)>>2;}
+    void runRdp(u32 end) {
+        // Direct RDRAM display lists only. No SP/DMEM, DMA or interrupt model yet.
+        if(end<dpcStart || (end|dpcStart)&7u || end>ram.size())
+            throw std::runtime_error("Invalid direct RDP range");
+        for(u32 k=dpcStart;k<end;k+=8){
+            const auto a=word(ram,k),b=word(ram,k+4);
+            switch(a>>24){
+            case 0xff:
+                if(((a>>21)&7)!=0 || ((a>>19)&3)!=2)
+                    throw std::runtime_error("RDP fixture only supports RGBA5551");
+                colorWidth=(a&1023u)+1;
+                colorBase=b&0x00ffffffu;
+                if(colorBase&7)throw std::runtime_error("Unaligned RDP color image");
+                break;
+            case 0xef: cycleMode=(a>>20)&3;break;
+            case 0xed:
+                if((b>>24)&3)throw std::runtime_error("RDP interlaced scissor not implemented");
+                scissor={coord(a>>12),coord(a),coord(b>>12),coord(b)};
+                break;
+            case 0xf7: fill=b;break;
+            case 0xf6: {
+                if(cycleMode!=3 || !colorWidth)
+                    throw std::runtime_error("RDP fixture requires fill cycle and color image");
+                // Integer rectangles: fill-cycle lower-right is inclusive;
+                // the independently set scissor is exclusive.
+                if((a&0x003003u)||(b&0x003003u))
+                    throw std::runtime_error("Fractional RDP rectangle not supported");
+                unsigned l=std::max(scissor[0],coord(b>>12)),t=std::max(scissor[1],coord(b));
+                unsigned r=std::min({scissor[2],coord(a>>12)+1,colorWidth});
+                unsigned bottom=std::min(scissor[3],coord(a)+1);
+                if(r<=l || bottom<=t)break;
+                const auto last=size_t(colorBase)+2*(size_t(bottom-1)*colorWidth+r);
+                if(last>ram.size())throw std::runtime_error("RDP color write outside RDRAM");
+                for(unsigned y=t;y<bottom;++y)for(unsigned x=l;x<r;++x){
+                    const size_t i=size_t(y)*colorWidth+x;
+                    put(ram,colorBase+2*i,(i&1)?fill:fill>>16,2);
+                }
+                break;
+            }
+            case 0xe9: // Full sync: this synchronous fixture has no interrupt model.
+                break;
+            default:throw std::runtime_error("Unsupported RDP command");
+            }
+        }
+        dpcStart=end;
+    }
     void write(u32 a,u32 v,unsigned n){
         if(a&(n-1))throw std::runtime_error("Unaligned CPU write");
         a=phys(a);
         if(a<ramSize && n<=ramSize-a){put(ram,a,v,n);return;}
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size()){vi[(a-viBase)/4]=v;return;}
+        if(n==4 && a==0x04100000u){dpcStart=v&0x00fffff8u;return;}
+        if(n==4 && a==0x04100004u){runRdp(v&0x00fffff8u);return;}
         throw std::runtime_error("Unmapped CPU write");
     }
     void step(){
@@ -130,6 +182,31 @@ static Bytes fixture(){
     for(size_t i=0;i<sizeof code/4;++i)put(rom,0x1000+i*4,code[i],4);
     return rom;
 }
+static Bytes rdpFixture(){
+    constexpr u32 code[]={
+        0x3c08a440,0x34090002,0xad090000,
+        0x3c090010,0xad090004,0x34090140,0xad090008,
+        0x3c08a410,0x34090500,0xad090000,0x34090548,0xad090004,
+        0x1000ffff,0
+    };
+    const auto xy=[](u32 x,u32 y){return (x<<14)|(y<<2);};
+    const u32 list[]={
+        0xff10013f,0x00100000, // image 320 wide, RGBA5551
+        0xef300000,0, // fill cycle
+        0xed000000,xy(320,240),
+        0xf7000000,0x003f003fu,
+        0xf6000000|xy(319,239),xy(0,0),
+        0xed000000|xy(40,60),xy(80,90),
+        0xf7000000,0xf801f801u,
+        0xf6000000|xy(110,110),xy(20,20),
+        0xe9000000,0
+    };
+    Bytes rom(0x1000+0x100+sizeof list,0);
+    put(rom,0,0x80371240u,4);put(rom,8,0x80000400u,4);
+    for(size_t i=0;i<sizeof code/4;++i)put(rom,0x1000+4*i,code[i],4);
+    for(size_t i=0;i<sizeof list/4;++i)put(rom,0x1100+4*i,list[i],4);
+    return rom;
+}
 static void demand(bool ok,const char* s){if(!ok)throw std::runtime_error(s);}
 int main(int argc,char**argv){
     try{
@@ -149,9 +226,20 @@ int main(int argc,char**argv){
             try{(void)m.read(0x80100001u,2);}catch(const std::runtime_error&){stopped=true;}
             demand(stopped,"Unaligned CPU read did not trap");
         }
+        Machine gfx;
+        gfx.load(rdpFixture());
+        for(unsigned i=0;i<12;++i)gfx.step();
+        auto frame=gfx.scanout320x240();
+        for(unsigned y=0;y<240;++y)for(unsigned x=0;x<320;++x){
+            const auto i=3u*(y*320+x);
+            const bool inside=x>=40 && x<80 && y>=60 && y<90;
+            demand(frame[i]==(inside?255:0) && frame[i+1]==0 && frame[i+2]==(inside?0:255),
+                   "RDP scissor or fill rectangle produced an incorrect pixel");
+        }
+        std::cout<<"PASS: guest-triggered RDP list, full 320x240 fill, 40x30 clipped rectangle\n";
         if(argc==2){
             std::ofstream f(argv[1],std::ios::binary);
-            f<<"P6\n320 240\n255\n";f.write(reinterpret_cast<const char*>(ref.data()),ref.size());
+            f<<"P6\n320 240\n255\n";f.write(reinterpret_cast<const char*>(frame.data()),frame.size());
             demand(bool(f),"Cannot write PPM");
         }
         std::cout<<"PASS: three cartridge byte orders, MIPS delay slot, and all 76800 guest-written pixels\n";
