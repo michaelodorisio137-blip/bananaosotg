@@ -24,6 +24,8 @@ fi
 grep -F 'Assertion' /tmp/stock-gate.log | grep -F 'gSPCullVertices'
 python3 tools/n64-standalone/gl-early-visible.py GLideN64
 python3 tools/n64-standalone/test-early-visible.py GLideN64
+python3 tools/n64-standalone/gl-extend-sprites.py GLideN64
+python3 tools/n64-standalone/test-sprite-edge.py GLideN64
 python3 tools/n64-standalone/split-depth-test.py GLideN64
 python3 tools/n64-standalone/gl-native-readback.py GLideN64
 python3 tools/n64-standalone/gl-speed-trace.py GLideN64
