@@ -142,6 +142,12 @@ public:
         cell=Byte((cell&~(3u<<sh))|((value&3)<<sh));
     }
 };
+// Optional scanline consumer for the compute backend. The reference and
+// accelerated paths share bounds, clipping, and native/projected sample centers.
+struct SpanSink {
+    virtual void row(int x,int y,int end,bool projected,double dx,double dy,double step,double anchor,
+                     const double* left,const double* right)=0;
+};
 class Pipeline {
     static constexpr unsigned bits(unsigned size){return 4u<<size;}
     static unsigned texel(const Memory& buf,std::size_t bitAddr,unsigned count){
@@ -241,6 +247,7 @@ class Pipeline {
         if((tile.format==4||tile.format==0)&&tile.size<2){int v=tile.size==0?int(raw)*17:int(raw);return {v,v,v,v};}
         throw std::runtime_error("Unsupported RDP texture format "+std::to_string(tile.format)+"/"+std::to_string(tile.size));
     }
+    friend class ComputeRdp;
     static double coeff(const U64* p,unsigned high,unsigned low,unsigned c){
         const unsigned sh=48-16*c;
         return fixed(U32(((p[high]>>sh)&65535)<<16)|U32((p[low]>>sh)&65535));
@@ -525,7 +532,7 @@ public:
         return true;
     }
 #endif
-    void rectangle(Memory& ram,unsigned op,const U64* p){
+    void rectangle(Memory& ram,unsigned op,const U64* p,SpanSink* spans=nullptr){
         if(!color.width)return;
         U32 a=U32(p[0]>>32),b=U32(p[0]);
         const bool tex=op!=0x36;const bool raw=!tex&&cycle()==3;
@@ -562,8 +569,11 @@ public:
                 if(y<y0||y>=y1||x<x0||x>=x1)
                     projectedPixel(x+viewport.offsetX,y+viewport.offsetY,constant,false,0,raw);
         }
+        if(spans){
+            for(int y=y0;y<y1&&x0<x1;++y)spans->row(x0,y,x1,false,x0-left,y-top,1,left,nullptr,nullptr);
+        }
         const bool solid=!tex&&(!raw||color.size==3||(fill>>16)==(fill&65535));
-        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)
+        if(!spans)for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)
             pixel(ram,x,y,solid?constant:shadeAt(x,y),modes&4,primitiveDepth,raw);
         if(projecting()){
             const auto& e=expanded;
@@ -573,12 +583,15 @@ public:
             const int r=std::min(int(e.width),int(std::ceil(e.screenX(right+0.5)-0.5)));
             const int t0=std::max(0,int(std::ceil(e.screenY(top+0.5)-0.5)));
             const int b0=std::min(int(e.height),int(std::ceil(e.screenY(bottom+0.5)-0.5)));
-            for(int y=t0;y<b0;++y)for(int x=l;x<r;++x)
+            if(spans){
+                for(int y=t0;y<b0&&l<r;++y)spans->row(l,y,r,true,e.sourceX(l+0.5)-0.5-left,
+                    e.sourceY(y+0.5)-0.5-top,1/e.projectionScale,left,nullptr,nullptr);
+            }else for(int y=t0;y<b0;++y)for(int x=l;x<r;++x)
                 projectedPixel(x,y,shadeAt(e.sourceX(x+0.5)-0.5,e.sourceY(y+0.5)-0.5),modes&4,primitiveDepth,raw);
         }
         ++rectangles;
     }
-    void triangle(Memory& ram,unsigned op,const U64* p){
+    void triangle(Memory& ram,unsigned op,const U64* p,SpanSink* spans=nullptr){
         if(!color.width)return;
         const U32 a=U32(p[0]>>32),b=U32(p[0]);
         const double yl=sign(a&0x3fff,14)/4.0,ym=sign(b>>16,14)/4.0,yh=sign(b,14)/4.0;
@@ -642,6 +655,11 @@ public:
                 innerLeft=std::max(innerLeft,coverageLeft[row]);
                 innerRight=std::min(innerRight,coverageRight[row]);
             }
+            if(spans){
+                if(left<right)spans->row(left,y,right,false,left+0.5-major,fy-originY,1,major,
+                                         coverageLeft.data(),coverageRight.data());
+                continue;
+            }
 #endif
             for(int x=left;x<right;++x){
                 unsigned coverage=0;
@@ -685,6 +703,11 @@ public:
                     if(qy<yh||qy>=yl)continue;
                     const double eh=xh+dh*(qy-originY),em=qy<ym?xm+dm*(qy-originY):xl+dl*(qy-ym);
                     lower[row]=std::min(eh,em);upper[row]=std::max(eh,em);
+                }
+                if(spans){
+                    if(left<right)spans->row(left,y,right,true,e.sourceX(left+0.5)-major,fy-originY,
+                                             1/e.projectionScale,major,lower.data(),upper.data());
+                    continue;
                 }
                 for(int x=left;x<right;++x){
                     unsigned cv=0;

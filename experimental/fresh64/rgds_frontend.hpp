@@ -218,6 +218,10 @@ public:
 };
 static int run(const char* rom,const char* ipl,const char* disk,const char* saves,bool fixture,uint64_t limit=0){
     Sdl s;Display d(s);Audio audio(s);Machine m;LinuxPads pads("/dev/input",true);
+#ifdef FRESH64_COMPUTE
+    fresh64::rdp::ComputeRdp gpu;
+    if(gpu.start())m.compute=&gpu;
+#endif
     const auto message=fixture?"Isolated NDD handoff test":"Authentic 64DD IPL test";
     d.show(card(message,"Waiting for first complete frame","No gameplay or speed guarantee"));
     struct Context{Machine* machine;Audio* audio;} context{&m,&audio};
@@ -272,6 +276,10 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
             if(target>now)std::this_thread::sleep_until(target);
             audio.pace();
         }
+        m.retireRdp();
+#ifdef FRESH64_COMPUTE
+        if(m.compute)gpu.report();
+#endif
         if(storageAttached)m.flushStorage();
         std::cerr<<"Experimental session ended: steps="<<m.guestSteps<<" LCD candidates="<<m.expandedFrames
                  <<" stage="<<fresh64::dd::stageName(m.bootStage)<<'\n';
@@ -292,6 +300,16 @@ static int notice(){
 static int smoke(){
     Sdl s;Display d(s);Audio a(s);auto b=card("Original display fixture","640x480 output");
     d.show(b);
+#ifdef FRESH64_COMPUTE
+    const char* mode=std::getenv("MICHAEL64_RENDERER");
+    if(mode&&std::string(mode)=="gles"){
+        fresh64::rdp::ComputeRdp gpu;
+        demand(gpu.start("gles"),"Requested compute test needs ES 3.1");
+        testExpandedMachine(&gpu);
+        demand(gpu.active()&&gpu.batches(),"GLES integration test used CPU fallback");
+        gpu.report();
+    }
+#endif
     fresh64::presentation::Latch fixture;
     Bytes strip(640*20*3,37);text(strip,4,3,"LCD 60.0 FPS",1);
     for(unsigned width:{320u,640u,320u}){

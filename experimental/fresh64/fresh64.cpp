@@ -25,6 +25,10 @@
 #include "dd_asic.hpp"
 #include "presentation_latch.hpp"
 #include "rdp_reference.hpp"
+#if defined(FRESH64_RGDS) && !defined(FRESH64_REFERENCE_RDP)
+#define FRESH64_COMPUTE
+#include "rdp_compute.hpp"
+#endif
 #include "cic_x105.hpp"
 #include "gs_button.hpp"
 #ifdef __linux__
@@ -169,6 +173,18 @@ struct Machine{
     unsigned colorWidth=0, cycleMode=0;
     std::array<u64,64> rdpState{};
     fresh64::rdp::Pipeline renderer;
+#ifdef FRESH64_COMPUTE
+    fresh64::rdp::ComputeRdp* compute=nullptr;
+    void retireRdp(){
+        if(compute&&compute->pending())compute->flush(renderer,ram);
+    }
+    void syncRdp(u32 at,unsigned bytes){
+        if(compute&&compute->touches(at,bytes))compute->flush(renderer,ram);
+    }
+#else
+    void retireRdp(){}
+    void syncRdp(u32,unsigned){}
+#endif
     fresh64::presentation::Latch lcdFrame;
     // Cached shadow targets hold only genuinely rasterized pixels. The native
     // guest framebuffer is always written with its original clipping.
@@ -220,6 +236,7 @@ struct Machine{
         renderer.expandedActive=true;
     }
     void presentExpanded(){
+        retireRdp();
         const auto v=nativeVideo();
         if(!autoExpanded||!v.visible())return;
         const unsigned size=v.bytesPerPixel()==2?2u:3u;
@@ -340,6 +357,7 @@ struct Machine{
     // IPL3 are copied to SP DMEM and executed as guest instructions. The PIF
     // ROM and CIC serial authentication itself are NOT emulated yet.
     void enterIpl3(bool disk){
+        retireRdp();
         const Bytes& src=disk?ddIpl.bytes:cart;
         if(src.size()<4096)throw std::runtime_error("Missing IPL3");
         const uint8_t seed=disk?0xde:fresh64::dd::cartSeed(fresh64::dd::crc32(src.data()+64,4032));
@@ -438,14 +456,14 @@ struct Machine{
             return flash.dmaWrite(address-flashBase,in,n);
         return sram.write(address,in,n);
     }
-    void syncAudio() const {
+    void syncAudio() {
         // Time adapter for the bring-up interpreter: one CPU step per call,
         // not a claim of calibrated instruction or memory timing.
         if(aiLastStep==guestSteps)return;
         uint64_t ticks=(guestSteps-aiLastStep)*michael64::NativeAi::clockHz(audioRegion)+aiPhase;
         aiLastStep=guestSteps;
         aiPhase=ticks%93750000u;
-        ai.advance(ticks/93750000u,[this](u32 addr){return addr<=ram.size()-4?word(ram,addr):0u;},
+        ai.advance(ticks/93750000u,[this](u32 addr){syncRdp(addr,4);return addr<=ram.size()-4?word(ram,addr):0u;},
             [this](michael64::AiPcmFrame frame){if(audioSink)audioSink(frame,audioContext);});
     }
     u32 pendingMi() const {return (siInterrupt?miSi:0)|(pi.irq()?miPi:0)|
@@ -478,6 +496,7 @@ struct Machine{
         if(a&(n-1))throw GuestException(4,0,a,true);
         a=phys(a);
         if(a<ramSize && n<=ramSize-a){
+            syncRdp(a,n);
             if(n==4){
 #if !defined(FRESH64_REFERENCE_READ) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
                 u32 value;std::memcpy(&value,ram.data()+a,sizeof value);return __builtin_bswap32(value);
@@ -543,6 +562,7 @@ struct Machine{
         if(end<dpcStart||(end|dpcStart)&7u||(!xbus&&end>ram.size()))throw std::runtime_error("Invalid RDP range");
         const auto readWord=[&](u32 p){return xbus?sp.readMem(p&0xfffu,4):word(ram,p);};
         while(dpcStart<end){
+            if(!xbus)syncRdp(dpcStart,8);
             if(!rdpPacketCount){
                 rdpPacketAddress=dpcStart;
                 const unsigned opcode=(readWord(dpcStart)>>24)&63;
@@ -585,6 +605,9 @@ struct Machine{
                 }
                 if(!consumed)gles->flush(ram);
             }
+#endif
+#ifdef FRESH64_COMPUTE
+            if(compute&&!consumed)consumed=compute->submit(renderer,ram,command,rdpPacket.data());
 #endif
             if(!consumed)renderer.execute(ram,command,rdpPacket.data());
             if(command==0x29){
@@ -667,6 +690,7 @@ struct Machine{
     }
     void clockSi(){
         if(!siRemaining || --siRemaining)return;
+        syncRdp(siLatchedAddress,Joybus::Size);
         auto rdram=ram.begin()+siLatchedAddress;
         if(siToPif){
             std::copy_n(rdram,Joybus::Size,joybus.pif.begin());
@@ -876,6 +900,7 @@ struct Machine{
         a=phys(a,true);
         if(llBit&&(a&~15u)==llAddress)llBit=false;
         if(a<ramSize&&n<=ramSize-a){
+            syncRdp(a,n);
 #if !defined(FRESH64_REFERENCE_READ) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
             if(n==4){v=__builtin_bswap32(v);std::memcpy(ram.data()+a,&v,4);return;}
             if(n==2){const auto h=__builtin_bswap16(uint16_t(v));std::memcpy(ram.data()+a,&h,2);return;}
@@ -905,6 +930,7 @@ struct Machine{
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size()){
             const auto index=(a-viBase)/4;
             if(index==4){viInterrupt=false;return;}
+            if(vi[index]!=v)retireRdp();
             vi[index]=v;
             if(index==6||index==7){viRemainder=0;scheduleVi();}
             return;
@@ -994,6 +1020,7 @@ struct Machine{
         if((status&7)==1&&(readCause()&status&0xff00u))return 0;
         u32 a;
         try{a=phys(next);}catch(const TlbFault&){return 0;}
+        syncRdp(a,8);
         if(a>ramSize-8||word(ram,a+4)!=0)return 0;
         const u32 branch=word(ram,a);
         if(branch!=0x1000ffffu &&
@@ -1033,11 +1060,13 @@ struct Machine{
         llAddress=p&~15u;
         llBit=llAddress<=ramSize-16;
         cp0[17]=p>>4;
+        if(llBit)syncRdp(llAddress,16);
         if(llBit)std::copy_n(ram.begin()+llAddress,16,llBytes.begin());
     }
     bool conditionalStore(u32 addr,unsigned width,u64 value){
         if(addr&(width-1))throw GuestException(5,0,addr,true);
         const u32 p=phys(addr,true);
+        if(llBit)syncRdp(llAddress,16);
         const bool ok=llBit&&(p&~15u)==llAddress&&p<=ramSize-width&&
             std::equal(llBytes.begin(),llBytes.end(),ram.begin()+llAddress);
         llBit=false;
@@ -1057,6 +1086,12 @@ struct Machine{
         if(!(guestSteps&1u) && countReg()==cp0[11])timerPending=true;
         // Only advance devices with work pending. AI uses batches so empty
         // queues do not impose one oscillator update per interpreted opcode.
+#ifdef FRESH64_COMPUTE
+        if(compute&&compute->pending()){
+            if(sp.readReg(6))syncRdp(sp.readReg(1),8);
+            if(pi.active())retireRdp();
+        }
+#endif
         if(pi.active())pi.tick(ram.data(),ram.size(),
             [this](u32 a,Byte* out,size_t n){return dmaReadCart(a,out,n);},
             [this](u32 a,const Byte* in,size_t n){return dmaWriteCart(a,in,n);});
@@ -1115,6 +1150,7 @@ struct Machine{
         // Aligned cached/uncached aliases of the installed 8 MiB only.
         // Always reload the word so CPU stores and DMA remain visible.
         if((addr&0xdf800003u)==0x80000000u){
+            syncRdp(addr&(ramSize-1),4);
             u32 op;std::memcpy(&op,ram.data()+(addr&(ramSize-1)),4);
             return __builtin_bswap32(op);
         }
@@ -1727,8 +1763,13 @@ static void testIdle(){
     demand(!fast.skipIdle(32),"Pending SI transfer skipped");
     std::cout<<"PASS: idle CPU dispatch agrees through SP control, VI, audio and timer interrupt\n";
 }
+#ifdef FRESH64_COMPUTE
+static void testExpandedMachine(fresh64::rdp::ComputeRdp* compute=nullptr){
+    Machine m;m.compute=compute;
+#else
 static void testExpandedMachine(){
     Machine m;
+#endif
     constexpr u32 base=0x600000,list=0x500000;
     m.vi={2,base,320,0,0,0,525,3093,0,640,474,0,512,1024};
     const u64 entries[]={
@@ -1968,6 +2009,10 @@ struct OutputDigest {
 static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit){
     using Stage=fresh64::dd::Stage;
     Machine m;
+#ifdef FRESH64_COMPUTE
+    fresh64::rdp::ComputeRdp gpu;
+    if(gpu.start())m.compute=&gpu;
+#endif
     m.startDd(fileBytes(rom),fileBytes(ipl),fileBytes(disk));
     m.joybus.ports[0].connected=true;
     m.joybus.paks[0].type=Joybus::Accessory::ControllerPak;
@@ -2008,6 +2053,10 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
             }
         }
     }
+    m.retireRdp();
+#ifdef FRESH64_COMPUTE
+    if(m.compute)gpu.report();
+#endif
     nonzero=audio.nonzero;
     memory.bytes(m.ram);
     for(auto x:m.r)cpu.add(x);

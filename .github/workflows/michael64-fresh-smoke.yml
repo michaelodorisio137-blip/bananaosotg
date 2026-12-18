@@ -45,6 +45,15 @@ jobs:
           c++ -std=c++17 -frounding-math -O2 -Wall -Wextra -Werror -DFRESH64_GLES fresh64.cpp -lEGL -lGLESv2 -o fresh64-gles
           ./fresh64-gles --gles gles.ppm
           cmp smoke.ppm gles.ppm
+      - name: Compare batched ES 3.1 triangles and textures with the CPU renderer
+        working-directory: experimental/fresh64
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -O2 -frounding-math -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all rdp_compute_test.cpp -ldl -o rdp-compute-test
+          ./rdp-compute-test
       - name: Verify controller accessories, per-game saves, RTC and Linux input
         working-directory: experimental/fresh64
         run: |
@@ -97,6 +106,8 @@ jobs:
           ./audio-resampler-test
           c++ -std=c++17 -O2 -frounding-math -Wall -Wextra -Werror -DFRESH64_RGDS fresh64.cpp -ldl -o host-rgds
           SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./host-rgds --rgds-smoke
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 MICHAEL64_RENDERER=gles \
+            SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./host-rgds --rgds-smoke
           aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -frounding-math -DFRESH64_RGDS fresh64.cpp -ldl -o arm64-rgds
           qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm64-rgds arm64.ppm
           cmp smoke.ppm arm64.ppm
