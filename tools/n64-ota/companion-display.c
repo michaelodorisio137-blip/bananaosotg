@@ -19,19 +19,23 @@
 #include "output-filter.inc"
 
 static SDL_Window *owner;
-static int fd = -1, tried;
+static int fd = -1;
+static unsigned card_attempts;
+static uint32_t next_card_attempt;
 static int menu_flag(void);
 static void card_mask(void);
+#include <errno.h>
+#include <strings.h>
 static uint32_t fb, crtc, handle;
 static uint32_t *pixels;
 static size_t bytes;
 static uint32_t pitch;
+#include "bottom-panel-kms.inc"
 
 static void reset_card(void)
 {
     if (fd < 0) return;
-    /* Only a previously inactive CRTC was selected. Leave the top panel alone. */
-    if (crtc) drmModeSetCrtc(fd, crtc, 0, 0, 0, NULL, 0, NULL);
+    end_bottom_route();
     if (fb) drmModeRmFB(fd, fb);
     if (pixels) munmap(pixels, bytes);
     if (handle) {
@@ -39,7 +43,8 @@ static void reset_card(void)
         drmIoctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d);
     }
     fd = -1;
-    crtc = fb = handle = 0;
+    crtc = fb = handle = bottom_connector = 0;
+    memset(&previous_bottom,0,sizeof previous_bottom);
     pixels = NULL;
     owner = NULL;
 }
@@ -85,72 +90,67 @@ static void draw_card(void)
     label(24,367,"F + START TO RETURN TO LIBRARY",2,ink);
     label(24,415,"SETTINGS > OTHER SYSTEMS > NINTENDO 64",1,muted);
 }
-static int compatible(drmModeConnector *c, drmModeRes *r, unsigned i)
+static void draw_idle_card(void)
 {
-    if(i>=32)return 0;
-    for(int j=0;j<c->count_encoders;++j) {
-        drmModeEncoder *e=drmModeGetEncoder(fd,c->encoders[j]);
-        int ok=e && (e->possible_crtcs & (1u<<i));
-        if(e)drmModeFreeEncoder(e);
-        if(ok) {
-            drmModeCrtc *d=drmModeGetCrtc(fd,r->crtcs[i]);
-            const int spare=d && !d->mode_valid && !d->buffer_id;
-            if(d)drmModeFreeCrtc(d);
-            if(spare)return 1;
-        }
-    }
-    return 0;
+    if(getenv("AZEEZ_N64_CARD_TITLE")) { draw_card();card_mask();return; }
+    rect(0,0,640,480,0x090f1b);
+    label(24,23,"MICHAEL64",3,0xffe2a0);
+    label(24,70,"PRESS MENU FOR QUICK SETTINGS",2,0xd5ddeb);
 }
-static void start_card(SDL_Window *w)
+static int start_card(SDL_Window *w)
 {
-    if((!getenv("AZEEZ_N64_CARD_TITLE") && !menu_flag()) || strcmp(SDL_GetCurrentVideoDriver()?SDL_GetCurrentVideoDriver():"","KMSDRM"))return;
-    SDL_SysWMinfo info;
+    if(!getenv("AZEEZ_N64_CARD_TITLE") && !menu_flag())return 0;
+    const char *stage="SDL KMSDRM window";
+    const char *driver=SDL_GetCurrentVideoDriver();
+    if(!driver || strcasecmp(driver,"KMSDRM"))goto fail;
+    SDL_SysWMinfo info={0};
     SDL_VERSION(&info.version);
-    if(!SDL_GetWindowWMInfo(w,&info) || info.subsystem!=SDL_SYSWM_KMSDRM || info.info.kmsdrm.drm_fd<0)return;
+    if(!SDL_GetWindowWMInfo(w,&info) || info.subsystem!=SDL_SYSWM_KMSDRM || info.info.kmsdrm.drm_fd<0)goto fail;
     fd=info.info.kmsdrm.drm_fd;
-    const char *top=getenv("SDL_KMSDRM_FIRST");
-    if(!top || strcmp(top,"DSI-2"))goto fail;
-    drmModeRes *r=drmModeGetResources(fd);
-    if(!r)goto fail;
-    uint32_t conn=0, spare=0;
-    drmModeModeInfo mode;
-    for(int i=0;i<r->count_connectors && !spare;++i) {
-        drmModeConnector *c=drmModeGetConnector(fd,r->connectors[i]);
-        if(!c)continue;
-        if(c->connector_type==DRM_MODE_CONNECTOR_DSI && c->connector_type_id==1 &&
-           c->connection==DRM_MODE_CONNECTED)
-            for(int m=0;m<c->count_modes && !spare;++m)
-                if(c->modes[m].hdisplay==640 && c->modes[m].vdisplay==480)
-                    for(int j=0;j<r->count_crtcs;++j)
-                        if(compatible(c,r,(unsigned)j)) {
-                            conn=c->connector_id;
-                            mode=c->modes[m];
-                            spare=r->crtcs[j];
-                            break;
-                        }
-        drmModeFreeConnector(c);
-    }
-    drmModeFreeResources(r);
-    if(!spare)goto fail;
+    stage="distinct DSI-2 top and 640x480 DSI-1 bottom routes";
+    const char *top_name=getenv("SDL_KMSDRM_FIRST");
+    if(!top_name || strcmp(top_name,"DSI-2"))goto fail;
+    struct n64_panel_output output[32]={0};
+    struct n64_panel_crtc state[32]={0};
+    drmModeCrtc snapshots[32]={0};
+    drmModeModeInfo mode={0};
+    size_t n=0,m=0;
+    uint32_t top=0,bottom=0;
+    if(!bottom_plan(fd,output,&n,state,snapshots,&m,&top,&bottom,&mode))goto fail;
+    int next=n64_panel_route(output,n,state,m,top,bottom,0);
+    if(next<0)goto fail;
+    stage="create XRGB8888 bottom scanout";
     struct drm_mode_create_dumb d={.width=640,.height=480,.bpp=32};
     if(drmIoctl(fd,DRM_IOCTL_MODE_CREATE_DUMB,&d)<0)goto fail;
     handle=d.handle; pitch=d.pitch; bytes=d.size;
-    if(pitch<640*4 || bytes<(size_t)pitch*480 ||
+    if(pitch<640*4 || bytes<(size_t)pitch*480)goto fail;
+    uint32_t handles[4]={handle}, pitches[4]={pitch}, offsets[4]={0};
+    if(drmModeAddFB2(fd,640,480,DRM_FORMAT_XRGB8888,handles,pitches,offsets,&fb,0)<0 &&
        drmModeAddFB(fd,640,480,24,32,pitch,handle,&fb)<0)goto fail;
-    struct drm_mode_map_dumb m={.handle=handle};
-    if(drmIoctl(fd,DRM_IOCTL_MODE_MAP_DUMB,&m)<0)goto fail;
-    void *mem=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,m.offset);
+    struct drm_mode_map_dumb map={.handle=handle};
+    if(drmIoctl(fd,DRM_IOCTL_MODE_MAP_DUMB,&map)<0)goto fail;
+    void *mem=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,map.offset);
     if(mem==MAP_FAILED)goto fail;
     pixels=mem;
-    if(getenv("AZEEZ_N64_CARD_TITLE")) { draw_card();card_mask(); }
-    else rect(0,0,640,480,0);
-    if(drmModeSetCrtc(fd,spare,fb,0,0,&conn,1,&mode)<0)goto fail;
-    crtc=spare; owner=w;
-    fprintf(stderr,"AZN64 bottom: OpenGL spare panel active\n");
-    return;
+    draw_idle_card();
+    stage="mode-set bottom CRTC only";
+    uint32_t rejected=0;
+    while(next>=0){
+        drmModeCrtc *old=snapshots+next;
+        drmModeModeInfo actual_mode=mode;
+        if(old->mode_valid && old->mode.hdisplay==640 && old->mode.vdisplay==480)actual_mode=old->mode;
+        if(drmModeSetCrtc(fd,old->crtc_id,fb,0,0,&bottom,1,&actual_mode)==0){
+            crtc=old->crtc_id;bottom_connector=bottom;previous_bottom=*old;owner=w;
+            fprintf(stderr,"AZN64 bottom: DSI-1 active (CRTC %u, previous fb %u)\n",crtc,old->buffer_id);
+            return 1;
+        }
+        rejected|=1u<<next;
+        next=n64_panel_route(output,n,state,m,top,bottom,rejected);
+    }
 fail:
+    fprintf(stderr,"AZN64 bottom unavailable: %s (errno=%d, SDL=%s)\n",stage,errno,SDL_GetError());
     reset_card();
-    fprintf(stderr,"AZN64 bottom: no safe spare 640x480 DSI-1 scanout; unchanged\n");
+    return 0;
 }
 static void card_mask(void)
 {
@@ -170,10 +170,13 @@ void SDL_GL_SwapWindow(SDL_Window *w)
     static void (*real_swap)(SDL_Window *);
     if(!real_swap) real_swap=dlsym(RTLD_NEXT,"SDL_GL_SwapWindow");
     if(real_swap){draw_mask(w);real_swap(w);}
-    if(!tried) {
-        tried=1;start_card(w);
-        if(owner==w && menu_flag())
-            atomic_store_explicit(&menu_scanout_ready,1,memory_order_release);
+    if(!owner && card_attempts<5 && (menu_flag()||getenv("AZEEZ_N64_CARD_TITLE"))) {
+        const uint32_t now=SDL_GetTicks();
+        if(!card_attempts || (int32_t)(now-next_card_attempt)>=0){
+            ++card_attempts;next_card_attempt=now+1000;
+            if(start_card(w) && menu_flag())
+                atomic_store_explicit(&menu_scanout_ready,1,memory_order_release);
+        }
     }
 }
 void SDL_DestroyWindow(SDL_Window *w)

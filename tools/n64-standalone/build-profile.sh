@@ -30,6 +30,8 @@ python3 tools/n64-standalone/test-sprite-edge.py GLideN64
 python3 tools/n64-standalone/split-depth-test.py GLideN64
 python3 tools/n64-standalone/gl-native-readback.py GLideN64
 python3 tools/n64-standalone/gl-speed-trace.py GLideN64
+python3 tools/n64-standalone/gl-native-pack.py GLideN64
+python3 tools/n64-standalone/gl-phase-trace.py GLideN64
 python3 tools/n64-standalone/native-readback-test.py
 git -C GLideN64 diff --check
 for f in gSP.cpp FrameBuffer.cpp GraphicsDrawer.cpp SoftwareRender.cpp BufferCopy/ColorBufferToRDRAM.cpp Performance.cpp DepthBufferRender/ClipPolygon.cpp uCodes/S2DEX.cpp; do
@@ -45,6 +47,7 @@ sysroot=$("$cc" -print-sysroot)
 export PATH="$host/bin:$PATH"
 export PKG_CONFIG_SYSROOT_DIR="$sysroot"
 export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
+CXX="${prefix}g++" python3 tools/n64-standalone/test-native-pack.py
 mkdir -p native
 git -C GLideN64 diff -- src > native/gliden64-azeezos.patch
 tar --exclude=.git -czf native/gliden64-corresponding-source.tar.gz GLideN64

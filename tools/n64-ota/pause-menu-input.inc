@@ -27,6 +27,7 @@ static int menu_flag(void) {
 }
 
 #include "pause-options.inc"
+#include "pause-cheats.inc"
 #ifdef N64_PAUSE_HOST_TEST
 static void gui_cover_load(void){}
 static int gui_cover_available(void){return 0;}
@@ -41,16 +42,26 @@ static unsigned menu_transition;
 static void menu_draw(void)
 {
     const char *title="GAME PAUSED";
+    if(mc_open)title="NINTENDO 64 CHEATS";
     if(mo_page==1)title="MUPEN64PLUS SETTINGS";
     if(mo_page==2 && mo_group<mo_ng)title=mo_groups[mo_group].name;
     gui_set_tick(menu_tick-menu_transition);
     const unsigned age=menu_tick-menu_transition;
     const unsigned row_offset=age<4?(4-age)*3:0;
     gui_header("MICHAEL64",title);
-    if(!mo_page){
-        const char *main_labels[]={"RESUME GAME","QUIT TO LIBRARY","SETTINGS"};
-        for(unsigned i=0;i<3;++i)
-            gui_row(120+68*i+row_offset,main_labels[i],"",i==qmenu.selected,1);
+    if(mc_open){
+        const unsigned first=mc_pos/MO_ROWS*MO_ROWS;
+        for(unsigned i=first;i<first+MO_ROWS&&i<mc_count;i++)
+            gui_row(100+38*(i-first)+row_offset,mc_entries[i].name,
+                    mc_entries[i].enabled?"ON":"OFF",i==mc_pos,1);
+        char page[40];
+        snprintf(page,sizeof page,"%u / %u%s",mc_count?mc_pos+1:0,mc_count,
+                 mc_skipped?" COMPATIBLE":"");
+        gui_footer(mc_notice?mc_notice:"A: TOGGLE   B: BACK",page);
+    } else if(!mo_page){
+        const char *main_labels[]={"RESUME GAME","QUIT TO LIBRARY","SETTINGS","CHEATS"};
+        for(unsigned i=0;i<4;++i)
+            gui_row(110+64*i+row_offset,main_labels[i],"",i==qmenu.selected,1);
         gui_footer("A: SELECT   B: RESUME","D-PAD: MOVE");
     } else {
         const size_t selected=mo_page==1?mo_group:mo_pos;
@@ -77,6 +88,21 @@ static void menu_draw(void)
 static unsigned mo_buttons;
 static enum qmenu_action menu_navigation(enum qmenu_key key,unsigned down)
 {
+    if(mc_open && key!=QM_MENU){
+        if(key==QM_UP||key==QM_DOWN||key==QM_LEFT||key==QM_RIGHT){
+            if(!down||!mc_count)return QM_NONE;
+            const unsigned n=(key==QM_LEFT||key==QM_RIGHT)?MO_ROWS:1;
+            if(key==QM_UP||key==QM_LEFT)mc_pos=mc_pos>n?mc_pos-n:0;
+            else mc_pos=mc_pos+n<mc_count?mc_pos+n:mc_count-1;
+            return QM_REDRAW;
+        }
+        const unsigned bit=key==QM_ACCEPT?1u:2u;
+        if(down){mc_buttons|=bit;return QM_NONE;}
+        if(!(mc_buttons&bit))return QM_NONE;
+        mc_buttons=0;
+        if(key==QM_BACK)mc_open=0;else mc_toggle();
+        return QM_REDRAW;
+    }
     if(!mo_page || key==QM_MENU)return qmenu_event(&qmenu,key,down);
     switch(key){
     case QM_UP: case QM_DOWN: case QM_LEFT: case QM_RIGHT: {
@@ -108,8 +134,12 @@ static enum qmenu_action menu_navigation(enum qmenu_key key,unsigned down)
 }
 static void menu_restore(void)
 {
+#ifdef N64_PAUSE_HOST_TEST
     if(getenv("AZEEZ_N64_CARD_TITLE")) {draw_card();card_mask();}
     else rect(0,0,640,480,0);
+#else
+    draw_idle_card();
+#endif
 }
 
 #define MENU_WORDS(n) (((n) / (sizeof(unsigned long)*8))+1)
@@ -181,6 +211,7 @@ static int menu_load_api(void)
     if(!menu_core_handle) return 0;
     menu_core=(menu_core_command)dlsym(menu_core_handle,"CoreDoCommand");
     (void)mo_bind(menu_core_handle);
+    mc_bind(menu_core_handle);
     return menu_core!=NULL;
 }
 static void menu_perform(enum qmenu_action act)
@@ -197,6 +228,7 @@ static void menu_perform(enum qmenu_action act)
         menu_draw();
         break;
     case QM_REDRAW: menu_draw();break;
+    case QM_CHEATS: menu_transition=menu_tick;mc_enter();menu_draw();break;
     case QM_OPTIONS: menu_transition=menu_tick;mo_buttons=0;mo_enter();menu_draw();break;
     case QM_RESUME:
     case QM_QUIT:
@@ -204,6 +236,7 @@ static void menu_perform(enum qmenu_action act)
         if(menu_core(act==QM_RESUME?MENU_RESUME:MENU_STOP,0,NULL))return;
         qmenu=(struct qmenu){0};
         mo_clear();
+        mc_open=mc_buttons=0;
         menu_restore();
         break;
     default:break;
@@ -272,6 +305,7 @@ void SDL_PumpEvents(void)
         if(menu_core(MENU_QUERY,MENU_STATE,&state)||state!=MENU_PAUSED) {
             qmenu=(struct qmenu){0};
             mo_clear();
+            mc_open=mc_buttons=0;
             menu_restore();
         }
     }

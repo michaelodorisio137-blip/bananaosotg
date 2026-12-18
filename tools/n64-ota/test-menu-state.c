@@ -18,9 +18,12 @@ int main(void)
     assert(qmenu_event(&menu,QM_ACCEPT,1)==QM_NONE);
     assert(qmenu_event(&menu,QM_ACCEPT,0)==QM_QUIT);
     assert(qmenu_event(&menu,QM_DOWN,1)==QM_REDRAW);
-    assert(qmenu_event(&menu,QM_DOWN,1)==QM_NONE);
     assert(qmenu_event(&menu,QM_ACCEPT,1)==QM_NONE);
     assert(qmenu_event(&menu,QM_ACCEPT,0)==QM_OPTIONS);
+    assert(qmenu_event(&menu,QM_DOWN,1)==QM_REDRAW);
+    assert(qmenu_event(&menu,QM_DOWN,1)==QM_NONE);
+    assert(qmenu_event(&menu,QM_ACCEPT,1)==QM_NONE);
+    assert(qmenu_event(&menu,QM_ACCEPT,0)==QM_CHEATS);
     assert(qmenu_event(&menu,QM_BACK,1)==QM_NONE);
     assert(qmenu_event(&menu,QM_BACK,0)==QM_RESUME);
     assert(qmenu_event(&menu,QM_MENU,1)==QM_RESUME);
