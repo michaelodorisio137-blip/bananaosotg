@@ -1,0 +1,95 @@
+name: Verify Michael DS filters, PCM smoothing and external P1
+on:
+  push:
+    branches: [mikeos-ds-l3-audio-input-preview]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-cpad-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-cpad-
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Verify catalog matching and build standalone ARM64 DS
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev glslang-tools
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/beebono/DSperate/c8e573ad10d2d3cea2445dd605f6502e890793d9/src/core/cheat/analog_db/usrcheat-analog.dat -o /tmp/catalog.dat
+          printf '%s  %s\n' cf1a7920d9fa708ae97ac478228737f2b8d37b72a6e059c03651ae52708423c6 /tmp/catalog.dat | sha256sum -c -
+          c++ -std=c++17 -Wall -Wextra -Werror tools/ds-cpad/test-catalog.cpp -o /tmp/catalog-test
+          python3 tools/ds-cpad/test-catalog.py /tmp/catalog-test /tmp/catalog.dat
+          c++ -std=c++17 -Wall -Wextra -Werror tools/ds-cpad/test.cpp -o /tmp/cpad-test
+          /tmp/cpad-test
+          cc -O3 -std=c11 -Wall -Wextra -Werror tools/ds-aa-240/test-edge240.c -o /tmp/edge240-test
+          /tmp/edge240-test
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/ds-cpad/integrate.py BananaLinux
+          cp tools/ds-cpad/ds-layers.py BananaLinux/buildroot/package/bananads/az-ds-layers.py
+          cp tools/ds-aa-240/{integrate.py,az-edge240.h} BananaLinux/buildroot/package/bananads/
+          cp tools/ds-l3-audio/l3.py BananaLinux/buildroot/package/bananads/az-l3.py
+          cp tools/ds-l3-audio/audio.py BananaLinux/buildroot/package/bananads/az-pcm-smoothing.py
+          cp tools/ds-l3-audio/external.py BananaLinux/buildroot/package/bananads/az-external-pad.py
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/bananads/bananads.mk")
+          s=p.read_text()
+          a='$(eval $(cmake-package))'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,"define BANANADS_AZ_LAYERS\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-ds-layers.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_LAYERS\ndefine BANANADS_AZ_EDGE240\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/integrate.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_EDGE240\ndefine BANANADS_AZ_L3_AUDIO\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-l3.py $(@D)\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-pcm-smoothing.py $(@D)\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-external-pad.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_L3_AUDIO\n"+a))
+          PY
+          bash tools/azeezos-2-build-components.sh ds
+          ds_src=$(find BananaLinux/output/rgds/build -path '*/bananads/src/frontend_kms.cpp' -printf '%h\n' | head -n1)
+          test -n "$ds_src"
+          python3 tools/ds-l3-audio/test-filter.py "$(dirname "$(dirname "$ds_src")")"
+          python3 tools/ds-l3-audio/test-external.py "$(dirname "$(dirname "$ds_src")")"
+          mkdir -p native-ds
+          install -m755 component-output/usr/bin/bananads native-ds/
+          readelf -h native-ds/bananads | grep 'Machine:.*AArch64'
+          for marker in 'Engine A: BG0 / 3D' 'Engine B: OBJ' 'input.cpad_stick' 'usrcheat-analog.dat' 'right-stick events received' '240p directional coverage' '3D Texture Filter' 'PCM smoothing enabled; 48000 Hz output'; do
+            strings native-ds/bananads | grep -F "$marker" >/dev/null
+          done
+      - name: Validate the exact 240p and 480p AA compute shaders
+        run: |
+          set -euo pipefail
+          shader=$(find BananaLinux/output/rgds/build -path '*/bananads/src/azeez-ds-gles-shaders.h' -print -quit)
+          test -n "$shader"
+          python3 - "$shader" <<'PY'
+          import sys
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text().split('inline std::string polygon_aa_source',1)[1]
+          body=s.split('R"(',1)[1].split(')";',1)[0]
+          for w,h in [(320,240),(640,480)]:
+              Path(f"/tmp/aa-{w}.comp").write_text(f"#version 310 es\n#define W {w}\n#define H {h}\n"+body)
+          PY
+          glslangValidator /tmp/aa-320.comp
+          glslangValidator /tmp/aa-640.comp
+      - name: Execute the actual Hunters aim hooks in isolation
+        run: |
+          python3 -m venv /tmp/az-hunters-test
+          /tmp/az-hunters-test/bin/pip install unicorn==2.1.4
+          cp /tmp/catalog.dat catalog.dat
+          /tmp/az-hunters-test/bin/python tools/ds-cpad/verify-hunters-camera.py
+          rm catalog.dat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: michael-ds-l3-audio-preview
+          path: native-ds/
+          if-no-files-found: error
+
