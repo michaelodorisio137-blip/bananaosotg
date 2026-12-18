@@ -34,10 +34,15 @@ sample rates, and use different modes in different scenes.
   catalog is not a game-by-game verification.
 
 The decoder handles packed geometry and status fields directly, provides
-nearest-point source bounds, and exposes an approximate field cadence from a
-separately selected console clock. This slice does not emulate beam time,
-interrupt delivery, leap correction, field weaving, VI pixel effects,
-overscan blanking, changing registers mid-field or real viewport expansion.
+nearest-point source bounds and nominal field cadence/interrupts. The
+reference renderer now retains genuinely submitted primitives outside the
+guest RDP scissor on a separate shadow target, and a logical presentation
+fixture assembles complementary interlaced draw fields. The VI timing window
+does not determine a full-width framebuffer's 240/480-line allocation.
+Exact leap correction, field-origin synchronization in retail scenes, VI
+pixel effects, physical panel timing, arbitrary guest render resolutions
+and geometry/2D data discarded before the RDP remain open.
+See [the current audit](N64DOCS_AUDIT.md).
 
 References:
 - [Nintendo osViSetMode](https://ultra64.ca/files/documentation/online-manuals/man-v5-1/n64man/os/osViSetMode.htm)

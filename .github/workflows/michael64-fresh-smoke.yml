@@ -80,3 +80,11 @@ jobs:
           ./dd_asic_test launcher.ndd
           c++ -std=c++17 -O2 -Wall -Wextra -Werror presentation_latch_test.cpp -o presentation_latch_test
           ./presentation_latch_test
+      - name: Verify native RDP packets, expanded 2D/3D and interlaced fields
+        working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror rdp_reference_test.cpp -o rdp_reference_test
+          ./rdp_reference_test
+          c++ -std=c++17 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all rdp_reference_test.cpp -o rdp-reference-ubsan
+          ./rdp-reference-ubsan

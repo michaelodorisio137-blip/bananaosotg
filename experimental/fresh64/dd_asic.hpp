@@ -95,7 +95,11 @@ public:
         if(transferBlocks){++index;sectorTicks=32;}
     }
     bool dmaRead(uint32_t addr,uint8_t* out,size_t n){
-        if(!attached||!transferBlocks)return false;
+        if(!attached)return false;
+        if(addr>=Base+0x580&&addr<=End&&n<=End-addr){
+            std::copy_n(micro.data()+(addr-Base-0x580),n,out);return true;
+        }
+        if(!transferBlocks)return false;
         if(addr==Base+0x400&&(status&DataReq)&&n==media.blocks[lba].sectorSize){
             std::copy_n(sector.begin(),n,out);status&=~DataReq;advance();return true;
         }
@@ -103,6 +107,10 @@ public:
             std::copy_n(c2.begin(),n,out);status&=~C2Req;advance();return true;
         }
         return false;
+    }
+    bool dmaWrite(uint32_t addr,const uint8_t* in,size_t n){
+        if(!attached||addr<Base+0x580||addr>End||n>End-addr)return false;
+        std::copy_n(in,n,micro.data()+(addr-Base-0x580));return true;
     }
     uint32_t read(uint32_t addr){
         const uint32_t off=addr-Base;

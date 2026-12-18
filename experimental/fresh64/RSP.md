@@ -30,6 +30,9 @@ Still open before release: instruction-by-instruction hardware differential
 runs, illegal/undocumented encodings and corner cases, simultaneous scalar/vector
 issue and accurate hazards, DMA contention and interrupt ordering, and memory
 profiling on the RG DS. The 2:3 clock adapter is nominal, not calibrated.
-RDP execution is still fill/scissor only: real graphics lists need triangle
-setup, texture formats/sampling, depth, blending, and framebuffer effects.
+RDP execution now has variable-length triangle decoding, shaded/textured
+reference rasterization, rectangle/TMEM and approximate depth, blending and
+hidden coverage bits. See [the current audit](N64DOCS_AUDIT.md); exact RDP
+hardware equivalence, GPU acceleration and pre-RSP viewport expansion remain
+open.
 Correct RSP execution alone does not make retail games boot or reach full speed.

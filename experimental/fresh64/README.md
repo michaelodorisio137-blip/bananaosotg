@@ -7,17 +7,15 @@ c++ -std=c++17 -O2 -Wall -Wextra -Werror fresh64.cpp -o fresh64
 ./fresh64 smoke.ppm
 ```
 
-The test creates its own cartridge image and direct-loads it, executes a narrow
-R4300 instruction subset with branch delay slots, writes big-endian RDRAM and
-VI registers, and decodes every pixel of a 320x240 RGBA5551 frame. The same test
-runs from byte-swapped cartridge layouts.
-A second original guest program submits a display list to the DPC. The new RDP
-fill/scissor slice then paints the frame and clips a second rectangle. Both
-fixtures compare all 76,800 pixels. It intentionally skips console boot,
-full cycle timing, cartridge DMA, RSP, textured RDP or triangle setup, audio, and unimplemented instructions. It does not yet run games or establish device speed.
-The display test assumes a progressive, non-interlaced 320x240 frame. Hardware
-render state, scissor and output bounds must remain separate as the renderer
-is added.
+Original synthetic cartridge and RSP programs exercise big-endian guest
+execution, device DMA, interrupt handling and all 76,800 pixels of an RDP
+fill/scissor frame. Additional original fixtures verify shaded/textured native
+RDP primitives, extended scissor rasterization, 8 MiB RDRAM, COP1 exceptions,
+X105 PIF challenge and exact presentation. The standalone host diagnostic
+runs original retail IPL3 code, not a real-time game frontend. See the
+[current documentation audit and five-cartridge retest](N64DOCS_AUDIT.md)
+for actual evidence, limitations and the next compatibility gates.
+No retail gameplay or RG DS speed is established.
 
 ## OpenGL ES 3 RDP fill backend
 
@@ -34,9 +32,11 @@ cmp smoke.ppm gles.ppm
 
 CI runs this with Mesa llvmpipe and checks the full frame, both fill halfwords,
 and untouched pixels. This is an offscreen 320×240 bring-up path, not an RG DS
-display integration or a speed benchmark. Textured triangles, RSP execution,
-rendering beyond the native draw area, and GPU-resident presentation are not
-implemented. Do not infer handheld performance from the correctness readback.
+display integration or a speed benchmark. Textured and shaded primitives and
+expanded rendering now use the separate CPU reference; the GLES backend still
+only accelerates the supported fill path. GPU-resident general RDP rendering
+and Vulkan are not implemented. Do not infer handheld performance from the
+correctness readback.
 
 ## Joybus and game storage
 
@@ -93,7 +93,7 @@ The core now routes PI, SP memory/DMA, AI, and VI register operations. These
 have original tests but are not retail gameplay. Real microcode compatibility,
 VI beam scheduling/filtering, and a runtime audio/display adapter are open.
 
-See [RSP](RSP.md) for scalar/vector execution and the guest XBUS graphics test.
+See [RSP](RSP.md) for scalar/vector execution and the guest XBUS graphics test. See [N64 hardware audit](N64DOCS_AUDIT.md) for the latest reference RDP, Expansion Pak and viewport tests.
 
 ## RG DS Joybus bindings and retail checkpoint
 

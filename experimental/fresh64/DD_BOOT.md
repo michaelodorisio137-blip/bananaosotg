@@ -26,7 +26,7 @@ Only type-6 logical US NDD is implemented. The drive's geometry, timing,
 reserved block errors and command set are partial; disk writes and RTC writes
 are not implemented. No host-side bypass is used by --trace-dd.
 
-## December 18 host results
+## December 18 initial host results (historical checkpoint)
 A user-supplied US region-free IPL executes its original IPL3, passes its
 guest checksum and reaches original IPL application at step 3,739,870.
 At step 96,685,673 the application stops on unsupported RDP command 12
@@ -59,8 +59,9 @@ output verified. Prior framebuffer regression remains byte-identical.
 - This requires expansion at the geometry/viewport and 2D drawing stages,
   before irreversible clipping. Original software may never submit data
   outside its intended region: universal coverage has to be validated, not
-  inferred from VI registers or a ROM name. Existing reference RDP has only
-  fill/scissor support; general expanded 3D and 2D are NOT implemented.
+  inferred from VI registers or a ROM name. At this initial checkpoint the reference RDP had only fill/scissor support.
+  The subsequent [hardware audit](N64DOCS_AUDIT.md) covers native triangle
+  and textured rectangle expansion while retaining the unresolved pre-RDP clipping limits.
 - The presentation latch accepts complete real 320x240 or 640x480 scenes;
   rejects incomplete/undersized surfaces, keeps last completed frame through
   reset/resolution changes, and does not manufacture an initial black frame.
@@ -82,3 +83,7 @@ c++ -std=c++17 -O2 -Wall -Wextra -Werror presentation_latch_test.cpp -o presenta
 ```
 These test only media layout, a drive command/sector-DMA path, exact integer
 presentation, and acceptance/retention rules. They are included in host CI.
+
+The later RDP/Expansion Pak work and actual IPL retest are documented in
+[N64DOCS_AUDIT.md](N64DOCS_AUDIT.md). Full IPL-mediated launcher load remains
+a separate acceptance gate.

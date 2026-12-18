@@ -19,6 +19,12 @@ int main(int argc,char** argv){
     assert(disk.readSector(24,0,data.data(),data.size()));
     assert(std::equal(program.begin(),program.end(),data.begin()));
     Asic dd;dd.attach(std::move(disk));
+    const std::array<uint8_t,4> micro={0xde,0xad,0xbe,0xef};
+    std::array<uint8_t,4> readback{};
+    assert(dd.dmaWrite(Asic::Base+0x580,micro.data(),micro.size()));
+    assert(dd.dmaRead(Asic::Base+0x580,readback.data(),readback.size())&&readback==micro);
+    assert(dd.read(Asic::Base+0x580)==0xdeadbeefu);
+    assert(!dd.dmaWrite(Asic::End-2,micro.data(),micro.size()));
     assert((dd.status&(Asic::Present|Asic::Reset))==(Asic::Present|Asic::Reset));
     const auto ticks=[&dd](unsigned n){while(n--)dd.tick();};
     dd.write(Asic::Base+0x508,9u<<16);ticks(64);

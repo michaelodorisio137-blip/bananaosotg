@@ -1,0 +1,81 @@
+#include "rdp_reference.hpp"
+#include "presentation_latch.hpp"
+#include <cassert>
+#include <iostream>
+using namespace fresh64::rdp;
+static U64 packet(unsigned op,U32 a=0,U32 b=0){return (U64((op<<24)|a)<<32)|b;}
+static U64 rect(unsigned op,unsigned l,unsigned t,unsigned r,unsigned b){return packet(op,(r*4<<12)|b*4,(l*4<<12)|t*4);}
+static U32 fx(int x){return U32(std::int64_t(x)*65536);}
+static U64 pair(U32 a,U32 b){return (U64(a)<<32)|b;}
+static void send(Pipeline& p,Memory& ram,U64 w){p.execute(ram,unsigned(w>>56)&63,&w);}
+static Color at(const ExpandedSurface& e,unsigned x,unsigned y){
+    auto i=3*(y*e.width+x);return {e.rgb[i],e.rgb[i+1],e.rgb[i+2],255};
+}
+int main(){
+    static_assert(commandWords(8)==4&&commandWords(9)==6&&commandWords(10)==12&&commandWords(11)==14);
+    static_assert(commandWords(12)==12&&commandWords(13)==14&&commandWords(14)==20&&commandWords(15)==22);
+    static_assert(commandWords(0x24)==2&&commandWords(0x25)==2);
+    Pipeline p;Memory ram(8u<<20,0x5a);
+    constexpr U32 tex=0x400000,color=0x500000;
+    // 2x2 texture, red/green/blue/white, with real texels in Expansion Pak.
+    assert(store(ram,tex,2,0xf801));assert(store(ram,tex+2,2,0x07c1));
+    assert(store(ram,tex+4,2,0x003f));assert(store(ram,tex+6,2,0xffff));
+    send(p,ram,packet(0x3d,(2u<<19)|1,tex));
+    send(p,ram,packet(0x35,(2u<<19)|(1<<9),(1<<14)|(1<<4)));
+    send(p,ram,packet(0x34,0,(4u<<12)|4));
+    send(p,ram,packet(0x32,0,(4u<<12)|4));
+    send(p,ram,packet(0x3f,(2u<<19)|319,color));
+    send(p,ram,packet(0x2d,(32*4<<12)|8*4,(288*4<<12)|232*4));
+    p.expanded.begin(color,320,240);
+    send(p,ram,packet(0x2f,2<<20,0)); // Copy mode: positive texture rectangle.
+    U64 r[2]={rect(0x24,0,0,319,239),pair(0,(4096u<<16)|1024u)};
+    p.execute(ram,0x24,r);
+    assert(p.expanded.complete());
+    assert((at(p.expanded,0,0)==Color{255,0,0,255}));
+    assert((at(p.expanded,319,239)==Color{255,255,255,255}));
+    assert((at(p.expanded,0,239)==Color{0,0,255,255}));
+    // Outside native guest scissor was genuinely drawn only on the shadow.
+    U32 v=0;assert(load(ram,color,2,v)&&v==0x5a5a);
+    assert(load(ram,color+2*(10*320+32),2,v)&&v==0xf801);
+    // Draw an original shaded triangle spanning the native left clip.
+    send(p,ram,packet(0x2f,0,0));
+    send(p,ram,packet(0x3c,0,(4<<6)|4)); // combiner output = shade
+    U64 tr[12]={};
+    tr[0]=packet(0x0c,60*4,(10*4<<16)|10*4);
+    tr[1]=pair(fx(50),fx(-1));tr[2]=pair(fx(-10),0);tr[3]=pair(fx(50),fx(-1));
+    tr[4]=(U64(255)<<32)|(U64(255)<<16)|255; // green/blue/alpha = 255, red 0
+    p.execute(ram,0x0c,tr);
+    assert((at(p.expanded,1,20)==Color{0,255,255,255})); // outside native scissor
+    assert((at(p.expanded,33,12)==Color{0,255,255,255}));
+    assert(load(ram,color+2*(20*320+1),2,v)&&v==0x5a5a);
+    assert(load(ram,color+2*(12*320+33),2,v)&&v==0x07ff);
+    assert(p.hidden.get(color+2*(12*320+33))==3);
+    // Exact progressive 2x; incomplete next frame may not replace the latch.
+    p.expanded.seal(1);
+    fresh64::presentation::Latch lcd;
+    assert(lcd.submit(p.expanded.rgb,320,240,p.expanded.complete()&&p.expanded.sealed));
+    const auto old=*lcd.current();p.execute(ram,0x0c,tr);p.expanded.seal(2);
+    assert(!p.expanded.complete()&&!lcd.submit(p.expanded.rgb,320,240,p.expanded.complete()));
+    assert(*lcd.current()==old&&p.expanded.readySerial==1&&!p.expanded.readyRgb.empty());
+    // Center an originally narrower guest target without stretching, and
+    // prove that negative original coordinates reach the exposed left/top.
+    ExpandedSurface narrower;narrower.begin(color,256,224);
+    narrower.draw(-32,-8,{17,42,99,255},false,false,0,false);
+    assert((at(narrower,0,0)==Color{17,42,99,255}));
+    assert(narrower.offsetX==32&&narrower.offsetY==8&&!narrower.complete());
+    // Two actual complementary 480i field draws assemble without fabricated rows.
+    ExpandedSurface fields;fields.begin(color,640,480,true);
+    for(int y=0;y<480;y+=2)for(int x=0;x<640;++x)fields.draw(x,y,{255,0,0,255},false,false,0,false,2);
+    fields.seal(3);assert(!fields.complete());
+    for(int y=1;y<480;y+=2)for(int x=0;x<640;++x)fields.draw(x,y,{0,255,0,255},false,false,0,false,3);
+    fields.seal(4);assert(fields.complete()&&fields.sealed);
+    assert((at(fields,639,478)==Color{255,0,0,255})&&(at(fields,639,479)==Color{0,255,0,255}));
+    assert(lcd.submit(fields.rgb,640,480,true)&&*lcd.current()==fields.rgb);
+    // Bare clears and black guest-authored primitives are distinguished.
+    ExpandedSurface cleared;cleared.begin(color,320,240);
+    for(int y=0;y<240;++y)for(int x=0;x<320;++x)cleared.draw(x,y,{0,0,0,255},false,false,0,false,0,true,true);
+    cleared.seal(5);assert(cleared.complete()&&cleared.readyClearOnly);
+    for(int y=0;y<240;++y)for(int x=0;x<320;++x)cleared.draw(x,y,{0,0,0,255},false,false,0,false,0,true,false);
+    cleared.seal(6);assert(cleared.complete()&&!cleared.readyClearOnly);
+    std::cout<<"PASS: actual 2D textured and 3D shaded primitives expose clipped pixels; original RDRAM scissor retained; 480-field pairing and latch\n";
+}
