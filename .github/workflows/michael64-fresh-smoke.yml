@@ -17,6 +17,16 @@ jobs:
           set -euo pipefail
           c++ -std=c++17 -O2 -Wall -Wextra -Werror fresh64.cpp -o fresh64
           ./fresh64 smoke.ppm
-          echo '62ad56bfecb6517a9c824ba0aaa792639743defa73c5ace2074c5db8e135  smoke.ppm' | sha256sum -c -
+          python3 - <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          expected = b"P6\n320 240\n255\n" + b"".join(
+              bytes((255, 0, 0) if 40 <= x < 80 and 60 <= y < 90 else (0, 0, 255))
+              for y in range(240) for x in range(320)
+          )
+          frame = Path("smoke.ppm").read_bytes()
+          assert frame == expected, "Frame differs from independently generated golden image"
+          print(f"Verified full frame SHA-256: {sha256(frame).hexdigest()}")
+          PY
           c++ -std=c++17 -g -O1 -fsanitize=undefined -fno-sanitize-recover=all fresh64.cpp -o fresh64-ubsan
           ./fresh64-ubsan
