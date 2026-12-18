@@ -148,11 +148,24 @@ def execute(mode, rom, data, package, log):
         if profile_frames:
             env["AZEEZ_N64_FRAME_STATS"] = "1"
     plugin = "parallel" if api == "vulkan" else "GLideN64"
+    rsp = "mupen64plus-rsp-cxd4.so"
+    rsp_options = []
+    # Lab-only: change only RSP behavior, with a low-level fallback.
+    if api == "opengl" and env.pop("AZEEZ_N64_RSP_AB", "") == "hle":
+        fallback = (package / "lib" / rsp).resolve()
+        rsp = "mupen64plus-rsp-hle.so"
+        if not fallback.is_file() or not (package / "lib" / rsp).is_file():
+            raise ValueError("N64 HLE probe requires both pinned RSP plugins")
+        rsp_options = ["--nosaveoptions",
+                       "--set", f"Rsp-HLE[RspFallback]={fallback}",
+                       "--set", "Rsp-HLE[DisplayListToGraphicsPlugin]=True",
+                       "--set", "Rsp-HLE[AudioListToAudioPlugin]=False"]
+        print("AZN64 lab: HLE RSP with CXD4 fallback", file=log, flush=True)
     args = [str(package / "bin/mupen64plus"), "--corelib", str(package / "lib/libmupen64plus.so.2"),
             "--datadir", str(package / "share"), "--plugindir", str(package / "lib"),
             "--configdir", str(settings), "--gfx", f"mupen64plus-video-{plugin}.so",
             "--audio", "mupen64plus-audio-sdl.so", "--input", "mupen64plus-input-sdl.so",
-            "--rsp", "mupen64plus-rsp-cxd4.so",
+            "--rsp", rsp, *rsp_options,
             "--set", f"Core[SaveSRAMPath]={saves}", "--set", f"Core[SaveStatePath]={states}",
             "--set", "Video-General[ScreenWidth]=640", "--set", "Video-General[ScreenHeight]=480"]
     if api == "vulkan":
