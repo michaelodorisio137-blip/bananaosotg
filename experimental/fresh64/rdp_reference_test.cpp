@@ -73,7 +73,38 @@ static void testBackgroundAndMasks(){
     assert(ram[p.color.base+1]==129&&p.hidden.get(p.color.base)==3);
     assert(p.expanded.covered==0);
 }
+static void testClearRows(){
+    constexpr U32 base=0x400000;
+    Memory ram(8u<<20,0x55);Pipeline p;
+    p.color={0,2,320,base};p.scissor={0,0,320,240};
+    p.expanded.begin(base,320,240);p.modes=U64(3)<<52;
+    constexpr auto bytes=320u*240u*2u;
+    for(unsigned cycle=0;cycle<3;++cycle){
+        p.fill=cycle==0?0xf801f801:cycle==1?0x00000000:0x003f003f;
+        send(p,ram,rect(0x36,0,0,319,239));
+        p.expanded.seal(cycle+1);
+        const auto& e=p.expanded;
+        assert(e.complete()&&e.sealed&&e.readySerial==cycle+1&&e.fieldMask==3);
+        assert(e.readyClearOnly==(cycle==1)&&e.readyBlack==(cycle==1)&&e.readyRgb==e.rgb);
+        for(unsigned offset=0;offset<bytes;offset+=2){
+            const auto i=base+offset;
+            assert(ram[i]==Byte(p.fill>>8)&&ram[i+1]==Byte(p.fill));
+            assert(p.hidden.get(i)==((p.fill&1)?3u:0u));
+            const auto index=offset/2;
+            assert(e.coverage[index]&&e.depth[index]==0xffffffffu);
+            const auto c=rgba16(p.fill);
+            for(unsigned k=0;k<3;++k)assert(e.rgb[index*3+k]==c[k]);
+        }
+        assert(ram[base-1]==0x55&&ram[base+bytes]==0x55&&p.hidden.get(base+bytes)==0);
+        p.expanded.markPresented(cycle+1);
+    }
+    p.scissor={1,0,320,240};p.fill=0xf80107c1;
+    send(p,ram,rect(0x36,0,0,319,239));
+    assert(ram[base]==0&&ram[base+1]==0x3f&&ram[base+2]==7&&ram[base+3]==0xc1);
+    assert(at(p.expanded,0,0)==rgba16(0xf801)&&at(p.expanded,1,0)==rgba16(0x07c1));
+}
 int main(){
+    testClearRows();
     testTextureMemory();testBackgroundAndMasks();
     static_assert(commandWords(8)==4&&commandWords(9)==6&&commandWords(10)==12&&commandWords(11)==14);
     static_assert(commandWords(12)==12&&commandWords(13)==14&&commandWords(14)==20&&commandWords(15)==22);

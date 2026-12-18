@@ -3,7 +3,7 @@ Independent C++17 implementation. No ROM, IPL, BIOS, or code from the existing
 emulator is included. This branch does not build or publish an OTA.
 
 ```sh
-c++ -std=c++17 -O2 -Wall -Wextra -Werror fresh64.cpp -o fresh64
+c++ -std=c++17 -O2 -Wall -Wextra -Werror -frounding-math fresh64.cpp -o fresh64
 ./fresh64 smoke.ppm
 ```
 
@@ -118,8 +118,8 @@ The actual handheld still needs an end-to-end run. See
 
 ## Latest development checkpoint
 
-See [latest boot, display and Joybus checkpoint](M315_BOOT_DISPLAY.md) for
-authentic IPL-mediated handoffs, five connected-controller traces, and the
-remaining release blockers. [Prior CPU, RSP, RDP and audio checkpoint](M315_CHECKPOINT.md)
-records the previous development baseline.
+See the [five-cartridge I/O results and reproduction command](M315_CARTRIDGE_IO.md)
+for the current development baseline. Earlier checkpoints cover the
+[disk IPL handoff and display](M315_BOOT_DISPLAY.md) and the
+[CPU, RSP, RDP and audio](M315_CHECKPOINT.md).
 This branch remains a development test, not the RG DS OTA release channel.

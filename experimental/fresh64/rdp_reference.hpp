@@ -131,6 +131,11 @@ public:
         if(address/8>=data_.size())throw std::runtime_error("RDP hidden read outside RDRAM");
         return (data_[address/8]>>(address&6))&3;
     }
+    bool clearAligned(std::size_t address,std::size_t bytes,bool setBits){
+        if((address|bytes)&7||address/8>data_.size()||bytes/8>data_.size()-address/8)return false;
+        std::fill_n(data_.begin()+address/8,bytes/8,setBits?255:0);
+        return true;
+    }
     void set(std::size_t address,unsigned value){
         if(address/8>=data_.size())throw std::runtime_error("RDP hidden write outside RDRAM");
         const auto sh=address&6;auto& cell=data_[address/8];
@@ -418,6 +423,38 @@ public:
         if(!combineSet)return inputs?tx:shade;
         return combiner(shade,tx,tx1);
     }
+#ifndef FRESH64_REFERENCE_RDP
+    // Common 16-bit color/depth clear. Only touch a contiguous, uniformly
+    // filled, unclipped rectangle. Other primitives keep the scalar path.
+    bool clearRows(Memory& ram,int x0,int y0,int x1,int y1){
+        if(color.format||color.size!=2||scissorField||x0||y0||x1!=int(color.width)||y1<=0||
+           scissor.left>0||scissor.top>0||scissor.right<x1||scissor.bottom<y1||
+           (fill>>16)!=(fill&65535)||(modes&0x30))return false;
+        const bool shadow=expandedActive&&expanded.matches(color);
+        if(shadow&&(expanded.width!=color.width||expanded.projected||expanded.offsetY||
+                   int(expanded.height)!=y1||expanded.sourceHeight!=expanded.height))return false;
+        const auto n=std::size_t(y1)*color.width*2;
+        if(color.base>ram.size()||n>ram.size()-color.base||
+           !hidden.clearAligned(color.base,n,fill&1))return false;
+        const auto hi=Byte(fill>>8),lo=Byte(fill);
+        auto* dst=ram.data()+color.base;
+        for(std::size_t i=0;i<n;i+=2){dst[i]=hi;dst[i+1]=lo;}
+        if(shadow){
+            // Use the normal first write for seal, VI consumption, depth
+            // lifetime, field tracking and black-clear classification.
+            const auto c=rgba16(fill);
+            expanded.drawLogical(0,0,c,false,false,0,false,0,true,true);
+            std::fill(expanded.coverage.begin(),expanded.coverage.end(),1);
+            expanded.covered=expanded.coverage.size();
+            auto& rgb=expanded.rgb;
+            if(c[0]==c[1]&&c[1]==c[2])std::fill(rgb.begin(),rgb.end(),Byte(c[0]));
+            else for(std::size_t i=0;i<rgb.size();i+=3){
+                rgb[i]=Byte(c[0]);rgb[i+1]=Byte(c[1]);rgb[i+2]=Byte(c[2]);
+            }
+        }
+        return true;
+    }
+#endif
     void rectangle(Memory& ram,unsigned op,const U64* p){
         if(!color.width)return;
         U32 a=U32(p[0]>>32),b=U32(p[0]);
@@ -427,6 +464,9 @@ public:
         auto bound=drawingBounds();
         const int x0=std::max(bound.left,int(std::ceil(left))),y0=std::max(bound.top,int(std::ceil(top)));
         const int x1=std::min(bound.right,int(std::ceil(right))),y1=std::min(bound.bottom,int(std::ceil(bottom)));
+#ifndef FRESH64_REFERENCE_RDP
+        if(raw&&clearRows(ram,x0,y0,x1,y1)){++rectangles;return;}
+#endif
         double s=0,t=0,ds=0,dt=0;
         if(tex){s=sign(unsigned(p[1]>>48),16)/32.0;t=sign(unsigned(p[1]>>32),16)/32.0;
             ds=sign(unsigned(p[1]>>16),16)/1024.0;dt=sign(unsigned(p[1]),16)/1024.0;if(cycle()==2)ds/=4;}
