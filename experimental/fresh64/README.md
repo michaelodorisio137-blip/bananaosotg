@@ -14,8 +14,7 @@ runs from byte-swapped cartridge layouts.
 A second original guest program submits a display list to the DPC. The new RDP
 fill/scissor slice then paints the frame and clips a second rectangle. Both
 fixtures compare all 76,800 pixels. It intentionally skips console boot,
-cycle timing, cartridge DMA, interrupts, RSP, textured RDP or triangle setup, audio, controllers, and
-unimplemented instructions. It does not yet run games or establish device speed.
+cycle timing, cartridge DMA, interrupts, RSP, textured RDP or triangle setup, audio, and unimplemented instructions. It does not yet run games or establish device speed.
 The display test assumes a progressive, non-interlaced 320x240 frame. Hardware
 render state, scissor and output bounds must remain separate as the renderer
 is added.
@@ -38,3 +37,19 @@ and untouched pixels. This is an offscreen 320×240 bring-up path, not an RG DS
 display integration or a speed benchmark. Textured triangles, RSP execution,
 rendering beyond the native draw area, and GPU-resident presentation are not
 implemented. Do not infer handheld performance from the correctness readback.
+
+## Joybus controller bring-up
+
+A third original cartridge submits a 64-byte PIF packet via SI registers. It
+checks controller identification and input polling on the four controller
+ports, C-buttons, signed stick axes, no-response flags, and SI status
+acknowledgment. The current SI transfer is synchronous, without MI interrupt
+delivery or timing. Host input is still injected by the fixture.
+
+Full coverage remains open: Controller Pak persistence, Rumble Pak and physical
+rumble output, Transfer Pak, mouse and VRU, plus cartridge EEPROM and RTC on
+the fifth channel. These belong behind the same PIF transaction interface, not
+in the GPU renderer or in per-game input patches.
+
+Protocol references: [Nintendo SI Devices](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro26/26-01.html)
+and [libdragon Joybus command documentation](https://libdragon.dev/ref/group__joybus__commands.html).

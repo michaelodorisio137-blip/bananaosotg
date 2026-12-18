@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "joybus.hpp"
 #ifdef FRESH64_GLES
 #include "rdp_gles.hpp"
 #include <memory>
@@ -31,7 +32,11 @@ static Bytes normalize(Bytes b){
 }
 struct Machine{
     static constexpr u32 ramSize=8u<<20, viBase=0x04400000u;
+    static constexpr u32 siBase=0x04800000u, pifRamBase=0x1fc007c0u;
     Bytes ram=Bytes(ramSize,0),cart;
+    Joybus joybus;
+    u32 siAddress=0;
+    bool siInterrupt=false;
     std::array<u32,14> vi{};
     std::array<u64,32> r{};
     u32 pc=0,next=0;
@@ -64,6 +69,8 @@ struct Machine{
             return v;
         }
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size())return vi[(a-viBase)/4];
+        if(n==4 && a==siBase)return siAddress;
+        if(n==4 && a==siBase+0x18)return siInterrupt?0x1000:0;
         throw std::runtime_error("Unmapped CPU read");
     }
     static unsigned coord(u32 v){return (v&0xfffu)>>2;}
@@ -130,6 +137,19 @@ struct Machine{
 #endif
         dpcStart=end;
     }
+    void siDma(bool toPif,u32 address){
+        if(address!=pifRamBase || (siAddress&7) || siAddress>ramSize-Joybus::Size)
+            throw std::runtime_error("Unsupported SI DMA address");
+        auto rdram=ram.begin()+siAddress;
+        if(toPif){
+            std::copy_n(rdram,Joybus::Size,joybus.pif.begin());
+            joybus.exchange();
+        }else{
+            std::copy(joybus.pif.begin(),joybus.pif.end(),rdram);
+        }
+        // Synchronous for now: status is visible, but no MI signal or cycle timing.
+        siInterrupt=true;
+    }
     void write(u32 a,u32 v,unsigned n){
         if(a&(n-1))throw std::runtime_error("Unaligned CPU write");
         a=phys(a);
@@ -137,6 +157,10 @@ struct Machine{
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size()){vi[(a-viBase)/4]=v;return;}
         if(n==4 && a==0x04100000u){dpcStart=v&0x00fffff8u;return;}
         if(n==4 && a==0x04100004u){runRdp(v&0x00fffff8u);return;}
+        if(n==4 && a==siBase){siAddress=v&0x00ffffffu;return;}
+        if(n==4 && a==siBase+0x10){siDma(true,v);return;}
+        if(n==4 && a==siBase+0x04){siDma(false,v);return;}
+        if(n==4 && a==siBase+0x18){siInterrupt=false;return;}
         throw std::runtime_error("Unmapped CPU write");
     }
     void step(){
@@ -232,6 +256,47 @@ static Bytes rdpFixture(){
     return rom;
 }
 static void demand(bool ok,const char* s){if(!ok)throw std::runtime_error(s);}
+static void testJoybus(){
+    // A direct-boot guest sends an ordinary 64-byte PIF request through SI,
+    // reads completion, fetches the reply, and acknowledges SI status.
+    constexpr u32 code[]={
+        0x3c08a480,0x34090600,0xad090000, // SI_DRAM_ADDR=600
+        0x3c091fc0,0x352907c0,0xad090010, // SI_PIF_ADDR_WR64B
+        0x8d0a0018,0xad090004,0xad000018, // status, RD64B, ack
+        0x8d0b0018,0x1000ffff,0
+    };
+    const Joybus::Packet request={
+        0xff,1,3,0,0x55,0x55,0x55, // padding, port 1 identify
+        1,4,1,0x55,0x55,0x55,0x55, // port 2 read
+        1,4,1,0x55,0x55,0x55,0x55, // port 3 disconnected
+        1,4,1,0x55,0x55,0x55,0x55, // port 4 read
+        1,3,0,0x55,0x55,0x55,0xfe   // cartridge channel, end
+    };
+    Bytes rom(0x1240,0);
+    put(rom,0,0x80371240u,4);put(rom,8,0x80000400u,4);
+    for(size_t i=0;i<sizeof code/4;++i)put(rom,0x1000+4*i,code[i],4);
+    std::copy(request.begin(),request.end(),rom.begin()+0x1200);
+    rom.back()=1;
+    Machine m;
+    m.joybus.ports={Joybus::Controller{true,0,0,0},Joybus::Controller{true,0x800f,-73,61},
+                    Joybus::Controller{},Joybus::Controller{true,0x2030,43,-82}};
+    m.load(std::move(rom));
+    for(unsigned i=0;i<10;++i)m.step();
+    auto expected=request;
+    expected[4]=5;expected[5]=0;expected[6]=2;
+    expected[10]=0x80;expected[11]=0x0f;expected[12]=183;expected[13]=61;
+    expected[15]=0x84;
+    expected[24]=0x20;expected[25]=0x30;expected[26]=43;expected[27]=174;
+    expected[29]=0x83;
+    demand(std::equal(expected.begin(),expected.end(),m.ram.begin()+0x600),"Joybus reply differs from golden bytes");
+    demand(m.r[10]==0x1000 && m.r[11]==0,"SI completion or acknowledge failed");
+    Joybus malformed;
+    malformed.pif[0]=63;malformed.pif[1]=63;malformed.pif.back()=1;
+    bool blocked=false;
+    try{malformed.exchange();}catch(const std::runtime_error&){blocked=true;}
+    demand(blocked,"Joybus packet escaped PIF RAM");
+    std::cout<<"PASS: guest SI DMA and four controller ports, analog and C-buttons, disconnected device status\n";
+}
 int main(int argc,char**argv){
     try{
         bool useGles=argc>1 && std::string(argv[1])=="--gles";
@@ -240,6 +305,7 @@ int main(int argc,char**argv){
 #ifndef FRESH64_GLES
         demand(!useGles,"This executable was built without OpenGL ES");
 #endif
+        testJoybus();
         Bytes ref;
         for(unsigned order=0;order<3;++order){
             auto rom=fixture();
