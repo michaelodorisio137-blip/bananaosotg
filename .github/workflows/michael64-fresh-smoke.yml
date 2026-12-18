@@ -54,6 +54,8 @@ jobs:
           set -euo pipefail
           c++ -std=c++17 -O2 -frounding-math -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all rdp_compute_test.cpp -ldl -o rdp-compute-test
           ./rdp-compute-test
+          c++ -std=c++17 -O2 -frounding-math -Wall -Wextra -Werror -DFRESH64_TEST_SURFACELESS rdp_compute_test.cpp -ldl -o rdp-no-pbuffer
+          ./rdp-no-pbuffer
       - name: Verify controller accessories, per-game saves, RTC and Linux input
         working-directory: experimental/fresh64
         run: |
@@ -111,6 +113,8 @@ jobs:
           aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -frounding-math -DFRESH64_RGDS fresh64.cpp -ldl -o arm64-rgds
           qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm64-rgds arm64.ppm
           cmp smoke.ppm arm64.ppm
+          aarch64-linux-gnu-g++ -std=c++17 -O3 -mcpu=cortex-a55 -Wall -Wextra -Werror rsp_core_test.cpp -o arm64-rsp
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm64-rsp
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_REFERENCE_SP rsp_core_test.cpp -o rsp-core-reference
           ./rsp-core-reference
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_REFERENCE_RDP rdp_reference_test.cpp -o rdp-reference

@@ -4,6 +4,15 @@
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#if !defined(FRESH64_REFERENCE_SP) && !defined(FRESH64_SCALAR_RSP) && defined(__GNUC__) && \
+    (defined(__aarch64__) || defined(__SSE2__))
+#define FRESH64_RSP_SIMD
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#else
+#include <emmintrin.h>
+#endif
+#endif
 
 namespace fresh64 {
 // Original instruction-level RSP reference. DMA and bus timing are separate;
@@ -16,7 +25,13 @@ class RspCore {
     std::array<U,32> gpr_{};
     std::array<Vec,32> vr_{};
     // Valid bits are [47:0]; unsigned storage gives defined modular arithmetic.
+#ifdef FRESH64_RSP_SIMD
+    // Store the 48-bit accumulator in the three planes read by VSAR.
+    using Quad = uint16_t __attribute__((vector_size(16)));
+    Quad accLo_{},accMid_{},accHi_{};
+#else
     std::array<uint64_t,8> acc_{};
+#endif
     H vco_=0,vcc_=0;
     uint8_t vce_=0;
     H dividerIn_=0,dividerOut_=0;
@@ -37,11 +52,25 @@ class RspCore {
         const S d=S{1}<<n;
         return a/d-(a%d<0);
     }
+#ifdef FRESH64_RSP_SIMD
+    uint64_t rawAcc(unsigned i)const{
+        return accLo_[i]|(uint64_t(accMid_[i])<<16)|(uint64_t(accHi_[i])<<32);
+    }
+    S accumulator(unsigned i)const{
+        return S(rawAcc(i))-((accHi_[i]>>15)?(S{1}<<48):0);
+    }
+    void setAcc(unsigned i,S v){
+        const auto u=uint64_t(v);accLo_[i]=H(u);accMid_[i]=H(u>>16);accHi_[i]=H(u>>32);
+    }
+    void setLow(unsigned i,H v){accLo_[i]=v;}
+#else
+    uint64_t rawAcc(unsigned i)const{return acc_[i];}
     S accumulator(unsigned lane) const {
         return S(acc_[lane])-((acc_[lane]>>47)?(S{1}<<48):0);
     }
     void setAcc(unsigned lane,S a){acc_[lane]=uint64_t(a)&Mask;}
     void setLow(unsigned lane,H a){acc_[lane]=(acc_[lane]&~uint64_t{65535})|a;}
+#endif
     static constexpr unsigned sel(unsigned e,unsigned lane){
         return e>=8?e&7:e>=4?(lane&4)|(e&3):e>=2?(lane&6)|(e&1):lane;
     }
@@ -82,6 +111,20 @@ class RspCore {
                 first=writing?e+16-n:16-n;
                 address&=~15u;
             }else if(!writing)n=std::min(n,16-e);
+#ifndef FRESH64_REFERENCE_SP
+            // Aligned LQV/SQV and LDV/SDV can exchange full halfwords.
+            const unsigned off=address&4095;
+            if((n==16||n==8)&&!(first&1)&&first+n<=16&&off+n<=4096){
+                auto* data=sp.dmem.data()+off;
+                auto* lanes=vr_[vt].data()+first/2;
+                if(writing){
+                    for(unsigned i=0;i<n/2;++i){data[i*2]=uint8_t(lanes[i]>>8);data[i*2+1]=uint8_t(lanes[i]);}
+                }else{
+                    for(unsigned i=0;i<n/2;++i)lanes[i]=H((U(data[i*2])<<8)|data[i*2+1]);
+                }
+                return;
+            }
+#endif
             for(unsigned i=0;i<n;++i){
                 auto& mem=sp.dmem[(address+i)&0xfff];
                 const unsigned pos=(first+i)&15;
@@ -203,6 +246,95 @@ class RspCore {
         const U result=divisionApprox(input,fn>=0x34);
         dividerOut_=H(result>>16);vr_[vd][de]=H(result);doubleDivider_=false;
     }
+#ifdef FRESH64_RSP_SIMD
+    static Quad lanes(const Vec& v){Quad out;std::memcpy(&out,v.data(),16);return out;}
+    static void putLanes(Vec& v,Quad value){std::memcpy(v.data(),&value,16);}
+    static Quad selected(const Vec& v,unsigned e){
+        if(e<2)return lanes(v);
+        if(e>=8)return Quad{}+v[e&7];
+        const Quad x=lanes(v);
+        switch(e){
+        case 2:return __builtin_shufflevector(x,x,0,0,2,2,4,4,6,6);
+        case 3:return __builtin_shufflevector(x,x,1,1,3,3,5,5,7,7);
+        case 4:return __builtin_shufflevector(x,x,0,0,0,0,4,4,4,4);
+        case 5:return __builtin_shufflevector(x,x,1,1,1,1,5,5,5,5);
+        case 6:return __builtin_shufflevector(x,x,2,2,2,2,6,6,6,6);
+        default:return __builtin_shufflevector(x,x,3,3,3,3,7,7,7,7);
+        }
+    }
+    static Quad highProduct(Quad a,Quad b){
+#if defined(__aarch64__)
+        const auto low=vmull_u16(vget_low_u16(a),vget_low_u16(b));
+        const auto high=vmull_high_u16(a,b);
+        return vuzp2q_u16(vreinterpretq_u16_u32(low),vreinterpretq_u16_u32(high));
+#else
+        return (Quad)_mm_mulhi_epu16((__m128i)a,(__m128i)b);
+#endif
+    }
+    static Quad signMask(Quad a){return -(a>>15);}
+    static Quad choose(Quad mask,Quad yes,Quad no){return (yes&mask)|(no&~mask);}
+    static Quad one(H v){return Quad{}+v;}
+    template<unsigned Fn> void multiplyPacked(unsigned vs,unsigned vt,unsigned vd,unsigned e){
+        const Quad a=lanes(vr_[vs]),b=selected(vr_[vt],e);
+        Quad lo=a*b,mid=highProduct(a,b),hi{};
+        constexpr unsigned kind=Fn&7;
+        // Correct the unsigned high product for each signed operand.
+        if constexpr(kind!=4&&kind!=6)mid-=signMask(a)&b;
+        if constexpr(kind!=4&&kind!=5)mid-=signMask(b)&a;
+        if constexpr(kind==4){lo=mid;mid=Quad{};}
+        else if constexpr(kind==7){hi=mid;mid=lo;lo=Quad{};}
+        else if constexpr(kind==5||kind==6)hi=signMask(mid);
+        else{
+            // Fractional multiply doubles the product. VMULF/U alone add
+            // 0x8000. Preserve the 33rd bit and a carry across zero.
+            hi=signMask(mid);
+            const Quad carry=lo>>15;
+            mid=(mid<<1)+carry;
+            lo<<=1;
+            if constexpr(Fn<2){
+                mid+=lo>>15;
+                lo^=one(0x8000);
+                hi&=~(Quad)(mid==Quad{});
+            }
+        }
+        if constexpr(Fn>=8){
+            const Quad l=lo+accLo_,m=mid+accMid_;
+            const Quad borrow=(Quad)(l<lo);
+            hi+=accHi_-(Quad)(m<mid)-(borrow&(Quad)(m==one(65535)));
+            mid=m-borrow;lo=l;
+        }
+        accLo_=lo;accMid_=mid;accHi_=hi;
+        Quad out;
+        const Quad fits=(Quad)(hi==signMask(mid)),negative=signMask(hi);
+        if constexpr(Fn==4||Fn==6)out=lo;
+        else if constexpr(Fn==12||Fn==14)out=choose(fits,lo,~negative);
+        else if constexpr(Fn==1||Fn==9)out=choose(fits,mid,one(65535))&~negative;
+        else out=choose(fits,mid,negative^one(32767));
+        putLanes(vr_[vd],out);
+    }
+    void binaryPacked(unsigned fn,unsigned vs,unsigned vt,unsigned vd,unsigned e){
+        const Quad a=lanes(vr_[vs]),b=selected(vr_[vt],e);
+        Quad value;
+        switch(fn){
+        case 0x10:case 0x11:{
+            const Quad bits={1,2,4,8,16,32,64,128};
+            const Quad carry=(Quad)((bits&one(vco_))!=Quad{});
+            const Quad sum=fn==0x10?a+b-carry:a-b+carry;
+            const Quad same=fn==0x10?~(a^b):(a^b);
+            const Quad overflow=signMask(same&(a^sum));
+            putLanes(vr_[vd],choose(overflow,signMask(a)^one(32767),sum));
+            accLo_=sum;vco_=0;return;
+        }
+        case 0x28:value=a&b;break;
+        case 0x29:value=~(a&b);break;
+        case 0x2a:value=a|b;break;
+        case 0x2b:value=~(a|b);break;
+        case 0x2c:value=a^b;break;
+        default:value=~(a^b);break;
+        }
+        putLanes(vr_[vd],value);accLo_=value;
+    }
+#endif
     // Decode VMUL / VMAC once per vector so the eight lanes execute
     // the same arithmetic without an opcode switch inside the loop.
     void multiply(unsigned fn,unsigned vs,unsigned vt,unsigned vd,unsigned e){
@@ -231,6 +363,10 @@ class RspCore {
     }
     template<unsigned Opcode>
     void multiplyLanes(unsigned runtimeFn,unsigned vs,unsigned vt,unsigned vd,unsigned e){
+#ifdef FRESH64_RSP_SIMD
+        if constexpr(Opcode!=2&&Opcode!=3&&Opcode!=10&&Opcode!=11)
+            return multiplyPacked<Opcode>(vs,vt,vd,e);
+#endif
         const unsigned fn=Opcode<16?Opcode:runtimeFn;
         const auto src=vr_[vs],other=vr_[vt];
         Vec out{};
@@ -269,9 +405,9 @@ class RspCore {
 #else
             // Dropping the bottom 16 bits leaves a signed 32-bit value,
             // including the wrap and carry at bit 47.
-            const S mid=sx(U(acc_[i]>>16),32);
+            const S mid=sx(U(rawAcc(i)>>16),32);
 #endif
-            const H lo=H(acc_[i]);
+            const H lo=H(rawAcc(i));
             if(fn==1 || fn==9)out[i]=H(mid<0?0:mid>32767?65535:mid);
             else if(fn==3 || fn==11)out[i]=H(sat(floorShift(accumulator(i),17))&0xfff0u);
             else if(fn==4 || fn==6)out[i]=lo;
@@ -296,6 +432,9 @@ class RspCore {
     void operate(U op){
         const unsigned e=(op>>21)&15,vt=(op>>16)&31,vs=(op>>11)&31,vd=(op>>6)&31,fn=op&63;
         if(fn<16){multiply(fn,vs,vt,vd,e);return;}
+#ifdef FRESH64_RSP_SIMD
+        if(fn==0x10||fn==0x11||(fn>=0x28&&fn<=0x2d))return binaryPacked(fn,vs,vt,vd,e);
+#endif
 #ifndef FRESH64_REFERENCE_SP
         if(fn==0x10)return addVector<false>(vs,vt,vd,e);
         if(fn==0x11)return addVector<true>(vs,vt,vd,e);
@@ -322,7 +461,7 @@ class RspCore {
             case 0x13:value=s<0?-t:s>0?t:0;out[i]=sat(value);break;
             case 0x14:value=U(a)+b;out[i]=H(value);if(value>65535)carry|=lo;break;
             case 0x15:value=S(a)-b;out[i]=H(value);if(a<b)carry|=lo;if(a!=b)carry|=hi;break;
-            case 0x1d:out[i]=e>=8 && e<=10?H(acc_[i]>>(16*(10-e))):0;continue;
+            case 0x1d:out[i]=e>=8 && e<=10?H(rawAcc(i)>>(16*(10-e))):0;continue;
             case 0x20:case 0x21:case 0x22:case 0x23:{
                 const bool useS=fn==0x20?(s<t || (s==t && oldLo && oldHi)):
                     fn==0x21?(s==t && !oldHi):fn==0x22?(s!=t || oldHi):

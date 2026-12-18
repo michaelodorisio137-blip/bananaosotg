@@ -183,8 +183,46 @@ static void vectorCorpus(){
     }
     require(hash==0x4a60d823a4fda118ull,"Vector results or accumulator differ from the reference");
 }
+// The same stream runs on the reference, x86 SIMD and AArch64 NEON.
+// Include carry propagation across both boundaries of all eight 48-bit lanes.
+static void packedCorpus(){
+    U seed=0x13f0627d;
+    const auto next=[&](){seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;return seed;};
+    uint64_t hash=14695981039346656037ull;
+    const auto add=[&](U v){hash=(hash^v)*1099511628211ull;};
+    Test t;t.start();
+    const auto run=[&](U op){
+        t.rsp.stepFetched(t.sp,op,[](unsigned){return 0u;},[](unsigned,U){});
+    };
+    constexpr H edges[]={0,1,2,0x3fff,0x4000,0x7fff,0x8000,0x8001,0xc000,0xfffd,0xfffe,0xffff};
+    constexpr unsigned ops[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,0x10,0x11,0x14,0x15,
+                              0x28,0x29,0x2a,0x2b,0x2c,0x2d};
+    for(unsigned round=0;round<4096;++round){
+        V x{},y{};
+        for(unsigned i=0;i<8;++i){
+            x[i]=(round&1)?H(next()):edges[next()%12];
+            y[i]=(round&1)?H(next()):edges[next()%12];
+        }
+        t.data(0,x);t.data(16,y);
+        run(mem(false,4,1,0,0));run(mem(false,4,2,0,1));
+        for(unsigned j=0;j<16;++j){
+            const auto op=ops[next()%(sizeof(ops)/sizeof(*ops))];
+            const unsigned vd=1+next()%3;
+            run(vec(op,vd,1,2,next()&15));
+            for(unsigned i=0;i<8;++i)add(t.rsp.lane(vd,i));
+            for(unsigned part=0;part<3;++part){
+                run(vec(0x1d,4,0,0,8+part));
+                for(unsigned i=0;i<8;++i)add(t.rsp.lane(4,i));
+            }
+        }
+        run(mem(true,3,1,0,4,8));run(mem(false,3,2,0,4));
+        for(unsigned i=0;i<8;++i)add(t.rsp.lane(2,i));
+    }
+    require(hash==0xba2fd4087d12a3ddull,"RSP packed arithmetic diverged from scalar reference");
+    std::cout<<"PASS: 65536 mixed vector operations and all three accumulator planes\n";
+}
 int main(){
-    vectorCorpus();
+    packedCorpus();vectorCorpus();
     scalar();arithmetic();clipping();transfersAndDivider();
     std::cout<<"PASS: RSP scalar control, DMEM/IMEM wrap, vector carry/compare/MAC, transpose and divide\n";
 }

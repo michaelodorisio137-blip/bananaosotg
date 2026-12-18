@@ -3,11 +3,12 @@
 #include <cstdarg>
 #include <cstdlib>
 #include <iostream>
+#include <thread>
 
 using namespace fresh64::linux_input;
 namespace {
 struct Fake {bool exists=true;bool builtin=false;bool ff=false;bool started=false;bool available=false;bool down=false;bool select=false;int effect=0;int closes=0;int removals=0;};
-std::array<Fake,5> pads{};
+std::array<Fake,6> pads{};
 constexpr int first=110;
 bool fake(int fd){return fd>=first && fd<first+int(pads.size());}
 Fake& get(int fd){return pads.at(unsigned(fd-first));}
@@ -19,7 +20,7 @@ extern "C" ssize_t __real_write(int,const void*,size_t);
 extern "C" int __real_ioctl(int,unsigned long,...);
 extern "C" int __wrap_open(const char* path,int flags,...){
     const char* slash=strrchr(path,'/');
-    if(slash && !strncmp(slash,"/event",6) && slash[6]>='1' && slash[6]<='5' && !slash[7]){
+    if(slash && !strncmp(slash,"/event",6) && slash[6]>='1' && slash[6]<='6' && !slash[7]){
         auto index=unsigned(slash[6]-'1');
         if(pads[index].exists)return first+int(index);
         errno=ENOENT;return -1;
@@ -44,6 +45,7 @@ extern "C" int __wrap_ioctl(int fd,unsigned long request,...){
     }
     void* arg=nullptr;
     if(request==EVIOCGID)arg=va_arg(args,input_id*);
+    else if(request==EVIOCSMASK)arg=va_arg(args,input_mask*);
     else if(request==EVIOCSFF)arg=va_arg(args,ff_effect*);
     else if(_IOC_NR(request)==_IOC_NR(EVIOCGNAME(1)))arg=va_arg(args,char*);
     else if(_IOC_NR(request)>=_IOC_NR(EVIOCGABS(0)) && _IOC_NR(request)<=_IOC_NR(EVIOCGABS(ABS_MAX)))
@@ -55,7 +57,7 @@ extern "C" int __wrap_ioctl(int fd,unsigned long request,...){
     if(!d.exists){errno=ENODEV;return -1;}
     auto set_bit=[&](unsigned bit){static_cast<unsigned char*>(arg)[bit/8]|=1u<<(bit%8);};
     if(_IOC_NR(request)==_IOC_NR(EVIOCGBIT(EV_KEY,1))){
-        set_bit(BTN_GAMEPAD);return 0;
+        set_bit(fd==first+5?KEY_F1:BTN_GAMEPAD);return 0;
     }
     if(_IOC_NR(request)==_IOC_NR(EVIOCGBIT(EV_FF,1))){
         if(d.ff)set_bit(FF_RUMBLE);
@@ -89,7 +91,7 @@ extern "C" ssize_t __wrap_read(int fd,void* out,size_t size){
     if(!d.available){errno=EAGAIN;return -1;}
     d.available=false;
     input_event events[3]{};
-    events[0].type=EV_KEY;events[0].code=BTN_SOUTH;events[0].value=d.down?1:0;
+    events[0].type=EV_KEY;events[0].code=fd==first+5?KEY_F1:BTN_SOUTH;events[0].value=d.down?1:0;
     events[1].type=EV_KEY;events[1].code=BTN_SELECT;events[1].value=d.select?1:0;
     events[2].type=EV_SYN;events[2].code=SYN_REPORT;
     assert(size>=sizeof events);
@@ -107,7 +109,7 @@ extern "C" ssize_t __wrap_write(int fd,const void* in,size_t size){
 int main(){
     char dirname[]="/tmp/fresh64-evdev-test.XXXXXX";
     assert(mkdtemp(dirname));
-    std::array<std::string,5> paths;
+    std::array<std::string,6> paths;
     for(unsigned i=0;i<paths.size();++i){
         paths[i]=std::string(dirname)+"/event"+std::to_string(i+1);
         const int fd=__real_open(paths[i].c_str(),O_CREAT|O_EXCL|O_WRONLY,0600);
@@ -123,6 +125,10 @@ int main(){
         for(const auto& s:snapshot)assert(s.connected);
         assert(snapshot[0].buttons==B && snapshot[1].buttons==A);
         assert(snapshot[2].buttons==0 && pads[3].closes==1); // no fifth slot
+        pads[5].down=true;pads[5].available=true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        host.poll();
+        assert(host.takeMenu()&&!host.takeMenu()&&host.snapshot()[0].buttons==B);
         Joybus bus;pollJoybus(bus,host);
         bus.pif.fill(0xff);bus.pif[0]=1;bus.pif[1]=4;bus.pif[2]=1;bus.pif[7]=0xfe;bus.pif.back()=1;bus.exchange();
         assert(bus.pif[3]==0x40 && bus.pif[4]==0 && bus.pif[5]==0 && bus.pif[6]==0);
@@ -154,6 +160,7 @@ int main(){
         assert(pads[4].removals==1);
         pollJoybus(bus,host);assert(!bus.ports[0].connected&&!bus.paks[0].motor); // external pads cannot steal RG DS port 1
     }
+    assert(pads[5].closes==1);
     for(const auto& p:paths)assert(unlink(p.c_str())==0);
     assert(rmdir(dirname)==0);
     std::cout<<"PASS: mocked Linux device scans, all four slots, hot unplug, and FF_RUMBLE ioctl/event path\n";

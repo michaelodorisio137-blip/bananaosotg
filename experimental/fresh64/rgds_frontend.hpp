@@ -73,6 +73,7 @@ public:
             const bool nearest=s.SetHint("SDL_RENDER_SCALE_QUALITY","0")!=0;
             const char* driver=std::getenv("SDL_VIDEODRIVER");
             const bool dummy=driver&&std::string(driver)=="dummy";
+            if(driver&&!std::strcmp(driver,"kmsdrm"))s.SetHint("SDL_RENDER_DRIVER","opengles2");
             window=s.CreateWindow("Michael64 experimental",0x2fff0000,0x2fff0000,640,480,dummy?0u:1u);
             check(window!=nullptr,"640x480 KMS window");
             renderer=s.CreateRenderer(window,-1,2);
@@ -154,7 +155,7 @@ static Bytes card(const std::string& heading,const std::string& line,const std::
     Bytes b(640u*480u*3u);fillRect(b,0,0,640,480,12,24,38);
     text(b,24,32,"MICHAEL64",3);text(b,24,80,heading);text(b,24,150,line);
     if(!extra.empty())text(b,24,182,extra);
-    text(b,24,430,"L + R + START: quit",2);return b;
+    text(b,24,430,"Menu or R3: pause   L+R+Start: quit",2);return b;
 }
 static volatile std::sig_atomic_t interrupted=0;
 static void stop(int){interrupted=1;}
@@ -195,6 +196,7 @@ public:
         else std::cerr<<"Audio unavailable: "<<s.GetError()<<'\n';
     }
     ~Audio(){if(dev)s.CloseAudioDevice(dev);}
+    void pause(bool on){if(dev&&started)s.PauseAudioDevice(dev,on?1:0);}
     void sample(michael64::AiPcmFrame frame,uint32_t sourceClock,uint32_t period){
         if(!dev||!period||sourceClock/period<1000||sourceClock/period>200000)return;
         resampler.push(frame,sourceClock,period,[&](michael64::AiPcmFrame f){
@@ -216,11 +218,60 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 };
+struct PauseMenu {
+    enum Action {Wait,Redraw,Resume,Quit};
+    uint16_t prior;
+    bool exitSelected=false;
+    explicit PauseMenu(uint16_t held):prior(held){}
+    Action input(uint16_t buttons,bool menu){
+        const auto pressed=buttons&~prior;prior=buttons;
+        if(menu||(pressed&pad::B))return Resume;
+        if(pressed&(pad::Up|pad::Down)){exitSelected=!exitSelected;return Redraw;}
+        if(pressed&(pad::A|pad::Start))return exitSelected?Quit:Resume;
+        return Wait;
+    }
+    Bytes draw(const std::string& fps,const std::string& driver,const std::string& status)const{
+        Bytes b(640*480*3);
+        fillRect(b,0,0,640,480,12,24,38);
+        text(b,32,32,"MICHAEL64",3);text(b,494,38,"PAUSED",2,98,222,207);
+        fillRect(b,32,82,576,2,60,92,112);
+        text(b,32,104,fps,2);
+        text(b,32,137,driver.substr(0,36),2,171,200,214);
+        text(b,32,165,status.substr(0,36),2,171,200,214);
+        for(int i=0;i<2;++i){
+            const int y=217+i*70;
+            if(i==int(exitSelected))fillRect(b,24,y,592,58,26,100,134);
+            text(b,48,y+21,i?"Quit to library":"Resume game");
+        }
+        text(b,32,370,"Use the game's save before quitting.",2,171,200,214);
+        text(b,32,436,"D-pad: move   A: choose   B: resume");
+        return b;
+    }
+};
+static bool pauseGame(Display& d,Audio& audio,LinuxPads& pads,const std::string& fps,
+                      const std::string& driver,const std::string& status){
+    audio.pause(true);
+    for(unsigned i=0;i<4;++i)pads.set_rumble(i,false);
+    PauseMenu menu(pads.snapshot()[0].buttons);
+    auto draw=[&]{d.show(menu.draw(fps,driver,status));};
+    draw();
+    while(!interrupted&&!d.quit()){
+        pads.poll();
+        switch(menu.input(pads.snapshot()[0].buttons,pads.takeMenu())){
+            case PauseMenu::Wait:break;
+            case PauseMenu::Redraw:draw();break;
+            case PauseMenu::Resume:pads.endMenu();audio.pause(false);return true;
+            case PauseMenu::Quit:return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    }
+    return false;
+}
 static int run(const char* rom,const char* ipl,const char* disk,const char* saves,bool fixture,uint64_t limit=0){
     Sdl s;Display d(s);Audio audio(s);Machine m;LinuxPads pads("/dev/input",true);
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp gpu;
-    if(gpu.start())m.compute=&gpu;
+    if(gpu.start(std::getenv("MICHAEL64_RENDERER")?nullptr:"hardware"))m.compute=&gpu;
 #endif
     const auto message=fixture?"Isolated NDD handoff test":"Authentic 64DD IPL test";
     d.show(card(message,"Waiting for first complete frame","No gameplay or speed guarantee"));
@@ -235,6 +286,9 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
         if(fixture)m.stageLauncherFixture();
         m.pollLinuxInput();
         uint64_t shown=0;auto start=Clock::now(),last=start;uint64_t prevFields=0,prevShown=0,prevSteps=0;
+        [[maybe_unused]] uint64_t prevBatches=0;
+        uint64_t prevRsp=0;
+        auto nextInput=start;
         std::string fps="LCD 0.0 FPS";Bytes overlay(640*20*3);
         const auto updateHud=[&]{
             fillRect(overlay,0,0,176,20,12,24,38);text(overlay,4,3,fps,1);
@@ -242,9 +296,33 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
         updateHud();
         while(!interrupted&&(!limit||m.guestSteps<limit)){
             if(d.quit())break;
+            // Service system controls by host time, even when the game does
+            // not read Joybus, skips an idle loop or is still in the IPL.
+            const auto hostTime=Clock::now();
+            if(hostTime>=nextInput){
+                pads.poll();nextInput=hostTime+std::chrono::milliseconds(6);
+            }
             auto snapshots=pads.snapshot();
             constexpr auto quitChord=pad::L|pad::R|pad::Start;
             if((snapshots[0].buttons&quitChord)==quitChord)break;
+            if(pads.takeMenu()){
+                std::string driver="CPU rasterizer",status="Software rendering";
+#ifdef FRESH64_COMPUTE
+                if(!gpu.driver().empty())driver=gpu.driver();
+                status=gpu.active()?"OpenGL ES batches "+std::to_string(gpu.batches()):"CPU: "+gpu.reason();
+#endif
+                std::cerr<<"Pause menu opened at step "<<m.guestSteps<<" "<<driver<<" "<<status<<'\n';
+                if(!pauseGame(d,audio,pads,fps,driver,status)){
+                    std::cerr<<"Quit to library at step "<<m.guestSteps<<'\n';break;
+                }
+                std::cerr<<"Resumed at step "<<m.guestSteps<<'\n';
+                m.pollLinuxInput();pad::forwardRumble(m.joybus,pads);
+                if(shown)d.showGame(m.lcdFrame,&overlay);
+                else d.show(card(message,"Waiting for first complete frame",fps));
+                const auto duration=Clock::now()-hostTime;
+                start+=duration;last+=duration;
+                continue;
+            }
             for(unsigned i=0;i<8192&&(!limit||m.guestSteps<limit);++i){
                 if(m.delaySlot&&m.next+4==m.pc){
                     const auto budget=limit?std::min<uint64_t>(8192-i,limit-m.guestSteps):8192-i;
@@ -253,6 +331,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 }
                 m.stepScheduled();
                 if(!storageAttached&&m.bootStage==fresh64::dd::Stage::CartridgeIpl3){
+                    prevRsp=0; // The disk-to-cartridge handoff resets the RSP.
                     for(auto& p:m.joybus.paks)p.type=Joybus::Accessory::ControllerPak;
                     m.attachStorage(saves);storageAttached=true;
                 }
@@ -264,11 +343,23 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
             }
             const auto now=Clock::now();const double secs=std::chrono::duration<double>(now-last).count();
             if(secs>=1){
-                std::ostringstream label;label<<std::fixed<<std::setprecision(1)<<"LCD "<<(shown-prevShown)/secs<<" FPS";fps=label.str();updateHud();
+                uint64_t batches=0;
+                const char* backend="CPU";
+#ifdef FRESH64_COMPUTE
+                batches=gpu.batches();
+                backend=gpu.label(prevBatches);
+#endif
+                // Count successful RDP dispatches, not SDL texture uploads.
+                std::ostringstream label;
+                label<<std::fixed<<std::setprecision(1)<<"LCD "<<(shown-prevShown)/secs
+                     <<" FPS "<<backend;
+                fps=label.str();updateHud();
                 std::cerr<<fps<<" VI "<<(m.viFields-prevFields)/secs<<" fields/s CPU "<<(m.guestSteps-prevSteps)/secs
-                    <<" steps/s stage "<<fresh64::dd::stageName(m.bootStage)<<" held "<<m.heldClearFrames
+                    <<" steps/s RSP "<<(uint32_t(m.rsp.instructions-prevRsp)/secs)
+                    <<" inst/s GL batches "<<(batches-prevBatches)<<" stage "<<fresh64::dd::stageName(m.bootStage)<<" held "<<m.heldClearFrames
                     <<" black "<<m.heldBlackFrames<<" GS "<<m.gsPresses<<'\n';
                 if(!shown)d.show(card(message,"Waiting for first complete frame",fps));
+                prevBatches=batches;prevRsp=m.rsp.instructions;
                 last=now;prevFields=m.viFields;prevShown=shown;prevSteps=m.guestSteps;
             }
             // At most nominal guest CPU speed; no frameskip.
@@ -280,7 +371,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
 #ifdef FRESH64_COMPUTE
         if(m.compute)gpu.report();
 #endif
-        if(storageAttached)m.flushStorage();
+        if(storageAttached){m.flushStorage();std::cerr<<"Game storage flushed\n";}
         std::cerr<<"Experimental session ended: steps="<<m.guestSteps<<" LCD candidates="<<m.expandedFrames
                  <<" stage="<<fresh64::dd::stageName(m.bootStage)<<'\n';
     }catch(const std::exception& e){
@@ -300,6 +391,16 @@ static int notice(){
 static int smoke(){
     Sdl s;Display d(s);Audio a(s);auto b=card("Original display fixture","640x480 output");
     d.show(b);
+    PauseMenu menu(pad::A);
+    demand(menu.input(pad::A,false)==PauseMenu::Wait,"Held A entered menu");
+    demand(menu.input(pad::Down,false)==PauseMenu::Redraw,"Down must select quit");
+    d.show(menu.draw("LCD 6.0 FPS CPU","Software renderer","No GPU dispatch"));
+    demand(menu.input(pad::Down,false)==PauseMenu::Wait,"Held button repeated");
+    demand(menu.input(pad::A,false)==PauseMenu::Quit,"Menu quit");
+    demand(menu.input(pad::B,false)==PauseMenu::Resume&&menu.input(0,true)==PauseMenu::Resume,"Menu resume");
+    PauseMenu initial(0);
+    demand(initial.input(pad::A,false)==PauseMenu::Resume,"Default resume");
+    std::cout<<"PASS: pause menu, held input, resume and quit selection\n";
 #ifdef FRESH64_COMPUTE
     const char* mode=std::getenv("MICHAEL64_RENDERER");
     if(mode&&std::string(mode)=="gles"){

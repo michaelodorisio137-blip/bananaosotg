@@ -504,28 +504,34 @@ public:
     // Common 16-bit color/depth clear. Only touch a contiguous, uniformly
     // filled, unclipped rectangle. Other primitives keep the scalar path.
     bool clearRows(Memory& ram,int x0,int y0,int x1,int y1){
-        if(color.format||color.size!=2||scissorField||x0||y0||x1!=int(color.width)||y1<=0||
-           scissor.left>0||scissor.top>0||scissor.right<x1||scissor.bottom<y1||
+        if(color.format||color.size!=2||scissorField||x0||y0<0||x1!=int(color.width)||y1<=y0||
+           scissor.left>0||scissor.top>y0||scissor.right<x1||scissor.bottom<y1||
            (fill>>16)!=(fill&65535)||(modes&0x30))return false;
         const bool shadow=expandedActive&&expanded.matches(color);
         if(shadow&&(expanded.width!=color.width||expanded.projected||expanded.offsetY||
-                   int(expanded.height)!=y1||expanded.sourceHeight!=expanded.height))return false;
-        const auto n=std::size_t(y1)*color.width*2;
-        if(color.base>ram.size()||n>ram.size()-color.base||
-           !hidden.clearAligned(color.base,n,fill&1))return false;
+                   int(expanded.height)<y1||expanded.sourceHeight!=expanded.height))return false;
+        const auto first=std::size_t(y0)*color.width;
+        const auto base=std::size_t(color.base)+first*2;
+        const auto n=std::size_t(y1-y0)*color.width*2;
+        if(base>ram.size()||n>ram.size()-base||!hidden.clearAligned(base,n,fill&1))return false;
         const auto hi=Byte(fill>>8),lo=Byte(fill);
-        auto* dst=ram.data()+color.base;
+        auto* dst=ram.data()+base;
         for(std::size_t i=0;i<n;i+=2){dst[i]=hi;dst[i+1]=lo;}
         if(shadow){
             // Use the normal first write for seal, VI consumption, depth
             // lifetime, field tracking and black-clear classification.
             const auto c=rgba16(fill);
-            expanded.drawLogical(0,0,c,false,false,0,false,0,true,true);
-            std::fill(expanded.coverage.begin(),expanded.coverage.end(),1);
-            expanded.covered=expanded.coverage.size();
-            auto& rgb=expanded.rgb;
-            if(c[0]==c[1]&&c[1]==c[2])std::fill(rgb.begin(),rgb.end(),Byte(c[0]));
-            else for(std::size_t i=0;i<rgb.size();i+=3){
+            expanded.drawLogical(0,y0,c,false,false,0,false,0,true,true);
+            const auto pixels=n/2;
+            if(!expanded.complete()){
+                auto begin=expanded.coverage.begin()+first;
+                if(pixels==expanded.coverage.size())expanded.covered=pixels;
+                else expanded.covered+=std::count(begin,begin+pixels,0);
+                std::fill_n(begin,pixels,1);
+            }
+            auto* rgb=expanded.rgb.data()+first*3;
+            if(c[0]==c[1]&&c[1]==c[2])std::fill_n(rgb,pixels*3,Byte(c[0]));
+            else for(std::size_t i=0;i<pixels*3;i+=3){
                 rgb[i]=Byte(c[0]);rgb[i+1]=Byte(c[1]);rgb[i+2]=Byte(c[2]);
             }
         }
@@ -724,8 +730,53 @@ public:
         }
         ++triangles;
     }
+private:
+    // Some display lists restore full scissor and then blank both edges
+    // immediately before FullSync. Keep the exact pixels already drawn
+    // outside the narrower scissor, only on the presentation surface.
+    struct EdgeMask {
+        unsigned rows=0,phase=0;
+        U32 base=0;
+        Memory saved;
+    } mask;
+    void trackEdges(unsigned op,U32 a,U32 b){
+        auto& e=expanded;
+        if(op==0x2d){
+            mask.phase=0;
+            if(!expandedActive||!e.matches(color)||e.projected||e.width!=320||e.height!=240||
+               e.sourceWidth!=320||e.sourceHeight!=240||color.size!=2||scissorField||
+               !e.complete()||!e.dirty||e.onlyClear||e.sealed)return;
+            if(scissor.left||scissor.right!=320||scissor.top<=0||scissor.top>16||
+               scissor.bottom!=240-scissor.top||(a&0xffffff)||b!=((320u*4<<12)|240u*4))return;
+            mask.rows=unsigned(scissor.top);mask.base=color.base;mask.phase=1;
+            return;
+        }
+        if(!mask.phase)return;
+        if(!expandedActive||!e.matches(color)||color.base!=mask.base||!e.complete()||
+           !e.dirty||e.sealed||e.width!=320||e.height!=240){mask.phase=0;return;}
+        const auto bytes=mask.rows*320*3;
+        if(op==0x29&&mask.phase==3){
+            std::copy_n(mask.saved.begin(),bytes,e.rgb.begin());
+            std::copy_n(mask.saved.begin()+bytes,bytes,e.rgb.end()-bytes);
+            mask.phase=0;return;
+        }
+        if(op==0x27||op==0x2f||op==0x37)return;
+        if(op==0x36&&cycle()==3&&!(modes&0x30)&&!fill&&mask.phase<=2){
+            const unsigned start=mask.phase==1?0:240-mask.rows;
+            if(b==4*start&&(a&0xffffff)==((319u*4<<12)|4*(start+mask.rows-1))){
+                if(mask.phase==1)mask.saved.resize(bytes*2);
+                std::copy_n(e.rgb.begin()+start*320*3,bytes,mask.saved.begin()+(mask.phase-1)*bytes);
+                ++mask.phase;return;
+            }
+        }
+        mask.phase=0;
+    }
+public:
     void execute(Memory& ram,unsigned op,const U64* p){
         const U32 a=U32(p[0]>>32),b=U32(p[0]);
+#ifndef FRESH64_KEEP_EDGE_MASKS
+        if(mask.phase||op==0x2d)trackEdges(op,a,b);
+#endif
         if(op>=8&&op<=15){triangle(ram,op,p);return;}
         switch(op){
         case 0x00:case 0x26:case 0x27:case 0x28:break;

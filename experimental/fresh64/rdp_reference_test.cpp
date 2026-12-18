@@ -122,7 +122,39 @@ static void textureCorpus(){
     }
     assert(hash==0x1c9e098aa32e8b19ull);
 }
+static void edgeMasks(){
+    constexpr U32 base=0x40000;
+    for(unsigned mode=0;mode<7;++mode){
+        Memory ram(1<<20,0x55);Pipeline p;
+        p.color={0,2,320,base};p.scissor={0,0,320,240};p.expanded.begin(base,320,240);
+        p.modes=U64(3)<<52;p.fill=0xf801f801;
+        // One frame has no underlying pixels at the edges. Never invent them.
+        send(p,ram,mode==3?rect(0x36,0,8,319,231):rect(0x36,0,0,319,239));
+        assert(p.expanded.covered==(mode==3?320u*224u:320u*240u));
+        if(mode!=4)send(p,ram,packet(0x2d,8*4,(320*4<<12)|232*4));
+        send(p,ram,packet(0x2d,0,(320*4<<12)|240*4));
+        send(p,ram,packet(0x37,0,mode==5?0x003f003fu:0));
+        send(p,ram,rect(0x36,0,0,319,7));
+        if(mode!=1)send(p,ram,rect(0x36,0,mode==2?233:232,319,239));
+        if(mode==6)send(p,ram,rect(0x36,4,100,6,102));
+        send(p,ram,packet(0x29));
+        p.expanded.seal();
+        assert(p.expanded.complete());
+        assert(p.expanded.readyRgb==p.expanded.rgb);
+        U32 word=0;
+        assert(load(ram,base,2,word)&&word==(mode==5?0x003fu:0u));
+        assert(p.hidden.get(base)==(mode==5?3u:0u));
+        assert(load(ram,base+320*239*2,2,word)&&word==(mode==1?0xf801u:mode==5?0x003fu:0u));
+        assert(load(ram,base+320*8*2,2,word)&&word==0xf801);
+        const auto red=rgba16(0xf801);
+        assert((at(p.expanded,0,0)==red)==(mode==0));
+        assert((at(p.expanded,319,239)==red)==(mode==0||mode==1));
+        assert(at(p.expanded,30,80)==red);
+    }
+    std::cout<<"PASS: matched terminal masks expose existing pixels only, guest color and hidden bits preserved\n";
+}
 int main(){
+    edgeMasks();
     textureCorpus();
     testClearRows();
     testTextureMemory();testBackgroundAndMasks();
