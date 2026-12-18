@@ -27,6 +27,18 @@ python3 tools/n64-standalone/test-early-visible.py GLideN64
 python3 tools/n64-standalone/gl-extend-sprites.py GLideN64
 python3 tools/n64-standalone/gl-extend-backgrounds.py GLideN64
 python3 tools/n64-standalone/test-sprite-edge.py GLideN64
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -IGLideN64/src tools/n64-standalone/test-centered-coverage.cpp -o /tmp/mike-stock-coverage
+ulimit -c 0
+if /tmp/mike-stock-coverage >/tmp/mike-stock-coverage.log 2>&1; then
+  echo 'Expected smaller centered scene to fail old policy'
+  exit 1
+fi
+grep -E 'Assertion.*edge::outer' /tmp/mike-stock-coverage.log
+python3 tools/n64-standalone/gl-centered-coverage.py GLideN64
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -IGLideN64/src tools/n64-standalone/test-centered-coverage.cpp -o /tmp/mike-wide-coverage
+python3 tools/n64-standalone/gl-edge-raster-test.py /tmp/mike-wide-coverage
+python3 tools/n64-standalone/test-early-visible.py GLideN64
+python3 tools/n64-standalone/test-sprite-edge.py GLideN64
 python3 tools/n64-standalone/split-depth-test.py GLideN64
 python3 tools/n64-standalone/gl-native-readback.py GLideN64
 python3 tools/n64-standalone/gl-speed-trace.py GLideN64
