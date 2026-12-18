@@ -45,3 +45,15 @@ jobs:
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_GLES fresh64.cpp -lEGL -lGLESv2 -o fresh64-gles
           ./fresh64-gles --gles gles.ppm
           cmp smoke.ppm gles.ppm
+      - name: Verify controller accessories, per-game saves, RTC and Linux input
+        working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          for test in joybus_accessory_test joybus_devices_test test_transfer_pak test_linux_pad; do
+            c++ -std=c++17 -O2 -Wall -Wextra -Werror "$test.cpp" -o "$test"
+            "./$test"
+          done
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -DFRESH64_RTC_TEST_MAIN cartridge_rtc_test.cpp -o cartridge_rtc_test
+          ./cartridge_rtc_test
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror test_linux_pad_evdev.cpp -Wl,--wrap=open,--wrap=close,--wrap=read,--wrap=write,--wrap=ioctl -o test_linux_pad_evdev
+          ./test_linux_pad_evdev

@@ -8,6 +8,9 @@
 #include <string>
 #include <vector>
 #include "joybus.hpp"
+#ifdef __linux__
+#include "linux_pad.hpp"
+#endif
 #ifdef FRESH64_GLES
 #include "rdp_gles.hpp"
 #include <memory>
@@ -35,8 +38,20 @@ struct Machine{
     static constexpr u32 siBase=0x04800000u, pifRamBase=0x1fc007c0u;
     Bytes ram=Bytes(ramSize,0),cart;
     Joybus joybus;
+    GameStorage storage;
+#ifdef __linux__
+    fresh64::linux_input::LinuxPads* linuxInput=nullptr;
+#endif
     u32 siAddress=0;
-    bool siInterrupt=false;
+    static constexpr u32 miBase=0x04300000u, miSi=2;
+    static constexpr u32 rcpIp=1u<<10, exl=2, erl=4, bev=1u<<22;
+    // Bring-up scheduler ticks are CPU steps, not measured SI bus cycles.
+    static constexpr unsigned siDmaTicks=64;
+    unsigned siRemaining=0;
+    u32 siLatchedAddress=0, miMask=0;
+    bool siToPif=false, siInterrupt=false, siDmaError=false;
+    bool delaySlot=false;
+    u32 status=0, cause=0, epc=0, errorEpc=0;
     std::array<u32,14> vi{};
     std::array<u64,32> r{};
     u32 pc=0,next=0;
@@ -54,6 +69,7 @@ struct Machine{
     static int32_t s16(u32 x){return int32_t(x&65535u)-((x&32768u)?65536:0);}
     void load(Bytes c){
         cart=normalize(std::move(c));
+        storage.setTitle(cart);
         pc=word(cart,8);next=pc+4;
         u32 dst=phys(pc);
         if((pc&3)||dst>=ram.size()||cart.size()-0x1000>ram.size()-dst)
@@ -70,7 +86,10 @@ struct Machine{
         }
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size())return vi[(a-viBase)/4];
         if(n==4 && a==siBase)return siAddress;
-        if(n==4 && a==siBase+0x18)return siInterrupt?0x1000:0;
+        if(n==4 && a==siBase+0x18)
+            return (siRemaining?1u:0u)|(siDmaError?8u:0u)|(siInterrupt?0x1000u:0u);
+        if(n==4 && a==miBase+8)return siInterrupt?miSi:0;
+        if(n==4 && a==miBase+0xc)return miMask;
         throw std::runtime_error("Unmapped CPU read");
     }
     static unsigned coord(u32 v){return (v&0xfffu)>>2;}
@@ -138,17 +157,81 @@ struct Machine{
         dpcStart=end;
     }
     void siDma(bool toPif,u32 address){
+        if(siRemaining){siDmaError=true;return;}
         if(address!=pifRamBase || (siAddress&7) || siAddress>ramSize-Joybus::Size)
             throw std::runtime_error("Unsupported SI DMA address");
-        auto rdram=ram.begin()+siAddress;
-        if(toPif){
+        siDmaError=false;
+        siLatchedAddress=siAddress;
+        siToPif=toPif;
+        siRemaining=siDmaTicks;
+    }
+    void attachStorage(const std::filesystem::path& folder){
+        storage.bind(folder);
+        joybus.loadStorage(storage);
+    }
+    void flushStorage(){
+        if(storage.available())joybus.flushStorage(storage);
+    }
+    void clockSi(){
+        if(!siRemaining || --siRemaining)return;
+        auto rdram=ram.begin()+siLatchedAddress;
+        if(siToPif){
             std::copy_n(rdram,Joybus::Size,joybus.pif.begin());
-            joybus.exchange();
+            if(joybus.pif.back()!=0){
+#ifdef __linux__
+                if(linuxInput){
+                    linuxInput->poll();
+                    const auto ports=linuxInput->snapshot();
+                    for(unsigned i=0;i<ports.size();++i){
+                        const auto& pad=ports[i];
+                        joybus.ports[i]={pad.connected,pad.buttons,pad.x,pad.y};
+                        if(!pad.connected)joybus.paks[i].motor=false;
+                    }
+                }
+#endif
+                joybus.exchange();
+#ifdef __linux__
+                if(linuxInput)for(unsigned i=0;i<joybus.ports.size();++i){
+                    const auto& pak=joybus.paks[i];
+                    linuxInput->set_rumble(i,pak.type==Joybus::Accessory::RumblePak && pak.motor);
+                }
+#endif
+            }
         }else{
             std::copy(joybus.pif.begin(),joybus.pif.end(),rdram);
         }
-        // Synchronous for now: status is visible, but no MI signal or cycle timing.
         siInterrupt=true;
+    }
+    u32 readCause() const {
+        return cause|((siInterrupt && (miMask&miSi))?rcpIp:0);
+    }
+    void interruptEntry(){
+        epc=delaySlot?pc-4:pc;
+        cause=(cause&~0x8000007cu)|(delaySlot?0x80000000u:0u);
+        status|=exl;
+        pc=(status&bev)?0xbfc00380u:0x80000180u;
+        next=pc+4;
+        delaySlot=false;
+    }
+    void cop0(u32 ins,unsigned op,unsigned b,unsigned d){
+        if(ins==0x42000018u){
+            if(status&erl){pc=errorEpc;status&=~erl;}
+            else {pc=epc;status&=~exl;}
+            next=pc+4;
+            delaySlot=false;
+            return;
+        }
+        if((ins&0x7ffu) || (op!=0 && op!=4))
+            throw std::runtime_error("Unsupported COP0 opcode");
+        if(d==13){
+            if(op==0)r[b]=s32(readCause());
+            else cause=(cause&~0x300u)|(u32(r[b])&0x300u);
+            return;
+        }
+        u32* reg=d==12?&status:d==14?&epc:d==30?&errorEpc:nullptr;
+        if(!reg)throw std::runtime_error("Unsupported COP0 register");
+        if(op==0)r[b]=s32(*reg);
+        else *reg=u32(r[b]);
     }
     void write(u32 a,u32 v,unsigned n){
         if(a&(n-1))throw std::runtime_error("Unaligned CPU write");
@@ -161,19 +244,31 @@ struct Machine{
         if(n==4 && a==siBase+0x10){siDma(true,v);return;}
         if(n==4 && a==siBase+0x04){siDma(false,v);return;}
         if(n==4 && a==siBase+0x18){siInterrupt=false;return;}
+        if(n==4 && a==miBase+0xc){
+            for(unsigned i=0;i<6;++i){
+                if(v&(1u<<(2*i)))miMask&=~(1u<<i);
+                if(v&(2u<<(2*i)))miMask|=1u<<i;
+            }
+            return;
+        }
         throw std::runtime_error("Unmapped CPU write");
     }
     void step(){
+        clockSi();
+        if((status&7)==1 && (readCause()&status&0xff00u)){
+            interruptEntry();
+            return;
+        }
         const u32 here=pc, ins=read(here,4), op=ins>>26;
         const unsigned a=(ins>>21)&31,b=(ins>>16)&31,d=(ins>>11)&31,shift=(ins>>6)&31;
         const u32 imm=ins&65535u, addr=u32(r[a])+u32(s16(imm));
-        pc=next;next+=4;
+        pc=next;next+=4;delaySlot=false;
         switch(op){
         case 0:
             switch(ins&63u){
             case 0:r[d]=s32(u32(r[b])<<shift);break;
             case 2:r[d]=s32(u32(r[b])>>shift);break;
-            case 8:next=u32(r[a]);break;
+            case 8:next=u32(r[a]);delaySlot=true;break;
             case 0x21:r[d]=s32(u32(r[a])+u32(r[b]));break;
             case 0x24:r[d]=r[a]&r[b];break;
             case 0x25:r[d]=r[a]|r[b];break;
@@ -182,8 +277,9 @@ struct Machine{
             }break;
         case 2:case 3:
             if(op==3)r[31]=s32(here+8);
-            next=((here+4)&0xf0000000u)|((ins&0x03ffffffu)<<2);break;
+            next=((here+4)&0xf0000000u)|((ins&0x03ffffffu)<<2);delaySlot=true;break;
         case 4:case 5:
+            delaySlot=true;
             if((r[a]==r[b])==(op==4))next=here+4+u32(s16(imm)*4);
             break;
         case 9:r[b]=s32(addr);break;
@@ -191,6 +287,7 @@ struct Machine{
         case 0xd:r[b]=r[a]|imm;break;
         case 0xe:r[b]=r[a]^imm;break;
         case 0xf:r[b]=s32(imm<<16);break;
+        case 0x10:cop0(ins,a,b,d);break;
         case 0x21:r[b]=u64(int64_t(s16(read(addr,2))));break;
         case 0x23:r[b]=s32(read(addr,4));break;
         case 0x25:r[b]=read(addr,2);break;
@@ -262,8 +359,10 @@ static void testJoybus(){
     constexpr u32 code[]={
         0x3c08a480,0x34090600,0xad090000, // SI_DRAM_ADDR=600
         0x3c091fc0,0x352907c0,0xad090010, // SI_PIF_ADDR_WR64B
-        0x8d0a0018,0xad090004,0xad000018, // status, RD64B, ack
-        0x8d0b0018,0x1000ffff,0
+        0x8d0a0018,0x314c0001,0x1580fffd,0, // wait for write DMA
+        0xad090004, // SI_PIF_ADDR_RD64B
+        0x8d0a0018,0x314c0001,0x1580fffd,0, // wait for read DMA
+        0xad000018,0x8d0b0018,0x1000ffff,0
     };
     const Joybus::Packet request={
         0xff,1,3,0,0x55,0x55,0x55, // padding, port 1 identify
@@ -281,7 +380,7 @@ static void testJoybus(){
     m.joybus.ports={Joybus::Controller{true,0,0,0},Joybus::Controller{true,0x800f,-73,61},
                     Joybus::Controller{},Joybus::Controller{true,0x2030,43,-82}};
     m.load(std::move(rom));
-    for(unsigned i=0;i<10;++i)m.step();
+    for(unsigned i=0;i<256;++i)m.step();
     auto expected=request;
     expected[4]=5;expected[5]=0;expected[6]=2;
     expected[10]=0x80;expected[11]=0x0f;expected[12]=183;expected[13]=61;
@@ -297,6 +396,51 @@ static void testJoybus(){
     demand(blocked,"Joybus packet escaped PIF RAM");
     std::cout<<"PASS: guest SI DMA and four controller ports, analog and C-buttons, disconnected device status\n";
 }
+static void testSerialInterrupt(){
+    Machine m;
+    constexpr u32 base=0x80000000u;
+    for(unsigned i=0;i<4;++i)put(m.ram,0x400+i*4,0,4);
+    put(m.ram,0x400,0x10000002u,4); // taken branch to 0x40c
+    put(m.ram,0x404,0x24420001u,4); // addiu v0,v0,1 in delay slot
+    const u32 handler[]={
+        0x40036800, // mfc0 v1,Cause
+        0x40047000, // mfc0 a0,EPC
+        0x40056000, // mfc0 a1,Status
+        0x3c06a430,0x8cc70008, // read MI_INTR
+        0x3c06a480,0xacc00018, // acknowledge SI
+        0x42000018 // eret
+    };
+    for(size_t i=0;i<sizeof handler/sizeof *handler;++i)put(m.ram,0x180+i*4,handler[i],4);
+    m.pc=base+0x400;m.next=m.pc+4;
+    m.ram[0x600]=0xfe;m.ram[0x63f]=1;
+    m.write(0xa4800000,0x600,4);
+    m.write(0xa4800010,Machine::pifRamBase,4);
+    demand(m.read(0xa4800018,4)==1 && m.read(0xa4300008,4)==0,"SI busy/completion order wrong");
+    // Time the DMA completion across the taken branch delay slot.
+    for(unsigned i=0;i<Machine::siDmaTicks-2;++i)m.clockSi();
+    m.write(0xa430000c,8,4);
+    demand(m.read(0xa430000c,4)==Machine::miSi,"MI did not set SI mask");
+    m.status=0x401;
+    m.step();
+    m.step();
+    demand(m.pc==base+0x180 && m.r[2]==0,"SI interrupt did not enter before delay slot");
+    for(unsigned i=0;i<sizeof handler/sizeof *handler;++i)m.step();
+    demand(u32(m.r[3])==0x80000400u && u32(m.r[4])==base+0x400 && m.r[5]==0x403,
+           "SI interrupt Cause, EPC or Status wrong");
+    demand(m.r[7]==Machine::miSi && m.read(0xa4300008,4)==0 && m.readCause()==0x80000000u,
+           "MI pending did not follow SI acknowledgment");
+    demand(m.pc==base+0x400 && m.status==0x401,"ERET did not restore execution");
+    m.step();m.step();
+    demand(m.pc==base+0x40c && m.r[2]==1,"ERET replayed delay slot incorrectly");
+    m.write(0xa430000c,4,4);
+    m.write(0xa4800004,Machine::pifRamBase,4);
+    for(unsigned i=0;i<Machine::siDmaTicks;++i)m.clockSi();
+    demand(m.read(0xa4300008,4)==Machine::miSi && !(m.readCause()&Machine::rcpIp),
+           "MI mask must not erase pending SI IRQ or assert CPU IP2");
+    m.write(0xa430000c,8,4);
+    demand(m.readCause()&Machine::rcpIp,"MI unmask did not forward pending SI IRQ");
+    std::cout<<"PASS: timed SI DMA busy/complete, MI mask, CP0 delay-slot interrupt and guest ERET\n";
+}
 int main(int argc,char**argv){
     try{
         bool useGles=argc>1 && std::string(argv[1])=="--gles";
@@ -306,6 +450,7 @@ int main(int argc,char**argv){
         demand(!useGles,"This executable was built without OpenGL ES");
 #endif
         testJoybus();
+        testSerialInterrupt();
         Bytes ref;
         for(unsigned order=0;order<3;++order){
             auto rom=fixture();

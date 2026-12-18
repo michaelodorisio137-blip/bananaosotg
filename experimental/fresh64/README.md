@@ -14,7 +14,7 @@ runs from byte-swapped cartridge layouts.
 A second original guest program submits a display list to the DPC. The new RDP
 fill/scissor slice then paints the frame and clips a second rectangle. Both
 fixtures compare all 76,800 pixels. It intentionally skips console boot,
-cycle timing, cartridge DMA, interrupts, RSP, textured RDP or triangle setup, audio, and unimplemented instructions. It does not yet run games or establish device speed.
+full cycle timing, cartridge DMA, RSP, textured RDP or triangle setup, audio, and unimplemented instructions. It does not yet run games or establish device speed.
 The display test assumes a progressive, non-interlaced 320x240 frame. Hardware
 render state, scissor and output bounds must remain separate as the renderer
 is added.
@@ -38,18 +38,49 @@ display integration or a speed benchmark. Textured triangles, RSP execution,
 rendering beyond the native draw area, and GPU-resident presentation are not
 implemented. Do not infer handheld performance from the correctness readback.
 
-## Joybus controller bring-up
+## Joybus and game storage
 
-A third original cartridge submits a 64-byte PIF packet via SI registers. It
-checks controller identification and input polling on the four controller
-ports, C-buttons, signed stick axes, no-response flags, and SI status
-acknowledgment. The current SI transfer is synchronous, without MI interrupt
-delivery or timing. Host input is still injected by the fixture.
+The original guest fixture runs four-port input polling through queued SI DMA.
+A second fixture tests MI masking and pending interrupts, guest CP0 exception
+entry and ERET, and correct replay across a branch delay slot. The current
+instruction-based SI delay is a functional approximation, not calibrated
+against real N64 timing.
 
-Full coverage remains open: Controller Pak persistence, Rumble Pak and physical
-rumble output, Transfer Pak, mouse and VRU, plus cartridge EEPROM and RTC on
-the fifth channel. These belong behind the same PIF transaction interface, not
-in the GPU renderer or in per-game input patches.
+- Controller Pak supports checksummed 32-byte reads/writes and persistent
+  per-port images. A missing image starts blank; formatting is not emulated
+  by the filesystem layer. Rumble Pak supports software motor state.
+- EEPROM 4 Kbit and 16 Kbit read/write and persistence are covered. Device
+  selection is explicit; EEPROM busy/write timing is not implemented.
+- Transfer Pak covers power, window banking, and ROM-only/MBC1/non-RTC MBC3/
+  non-rumble MBC5 cartridge access. There is a RAM import/export API, but
+  the launcher does not yet persist a GB cart's RAM separately.
+- Mouse covers standard relative motion and buttons. VRU covers captured
+  initialization and dictionary/result transfers, without pretending to
+  recognize speech. Microphone/recognizer integration remains open.
+- Cartridge RTC covers control/calendar, BCD, write protection and stop/resume.
+  It does not implement battery-backed persistence or the separate 64DD RTC.
+- The optional Linux evdev adapter supplies four controller slots and force
+  feedback to SI polling. Mapping, hotplug and rumble are tested with mocks;
+  physical RG DS input and rumble remain untested.
 
-Protocol references: [Nintendo SI Devices](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro26/26-01.html)
-and [libdragon Joybus command documentation](https://libdragon.dev/ref/group__joybus__commands.html).
+`GameStorage` resolves all per-game paths from the trimmed internal title in
+the normalized ROM header, never the filename or a ROM hash. Unsafe filename
+characters are escaped; blank titles cannot share persistent storage. Cartridge
+variants with the same header title share that namespace by design. Pak and
+EEPROM data are written through staged files at explicit flush. States,
+settings and controller profiles should use the same resolver when added.
+
+Protocol references: [Nintendo SI Devices](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro26/26-01.html),
+[libdragon Joybus commands](https://libdragon.dev/ref/group__joybus__commands.html),
+and [cartridge RTC](https://libdragon.dev/ref/group__rtc.html).
+
+## Release gates
+
+1. Boot test software, then retail games, with CPU, memory, DMA, timing, RSP,
+   textured/depth/blended RDP rendering, and audio in place.
+2. Verify a centered 320×240 viewport with genuine expanded scene content for
+   2D and 3D. Present at exact 2× to 640×480 without stretch, crop, or bars.
+3. Validate game storage, controllers, accessories, and the actual RG DS
+   frontend. Treat 64DD as separate compatibility work.
+4. Measure sustained 100% emulation speed without frameskip on the RG DS.
+   This branch doesn't publish an OTA.
