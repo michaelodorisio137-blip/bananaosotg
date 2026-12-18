@@ -50,6 +50,14 @@ python3 tools/n64-standalone/gl-runtime-speed.py GLideN64
 python3 tools/n64-standalone/test-draw-reuse.py GLideN64
 g++ -std=c++17 -Wall -Wextra -Werror -O2 -IGLideN64/src tools/n64-standalone/test-runtime-speed.cpp -o /tmp/mike-runtime-speed
 /tmp/mike-runtime-speed
+ulimit -c 0
+if python3 tools/n64-standalone/test-preserve-native-z.py GLideN64 >/tmp/mike-z-old.log 2>&1; then
+    echo 'Expected original expanded-only triangles to write native depth'
+    exit 1
+fi
+grep -F 'outside-only wrote native depth' /tmp/mike-z-old.log
+python3 tools/n64-standalone/gl-preserve-native-z.py GLideN64
+python3 tools/n64-standalone/test-preserve-native-z.py GLideN64
 git -C GLideN64 diff --check
 for f in gSP.cpp FrameBuffer.cpp GraphicsDrawer.cpp SoftwareRender.cpp Graphics/ColorBufferReader.cpp BufferCopy/ColorBufferToRDRAM.cpp Performance.cpp DepthBufferRender/ClipPolygon.cpp uCodes/S2DEX.cpp; do
     g++ -std=c++17 -fsyntax-only -IGLideN64/src -IGLideN64/src/inc -IGLideN64/src/Graphics \
