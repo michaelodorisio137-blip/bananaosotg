@@ -65,6 +65,13 @@ static void scalar(){
     w.location=4092;w.emit(imm(9,0,13,1));w.emit(imm(9,13,13,2));w.emit(13);
     w.start(4092);w.run();
     require(w.rsp.reg(13)==3 && w.sp.readPc()==8,"12-bit IMEM PC wrap");
+    // Hardware-observed BREAK behavior inside taken/not-taken delay slots.
+    for(unsigned opcode:{4u,5u}){
+        Test delay;
+        delay.emit(imm(opcode,0,0,6));delay.emit(13);
+        delay.start();delay.run();
+        require(delay.sp.readPc()==(opcode==4?0x1cu:8u),"BREAK stopped at wrong delay-slot successor");
+    }
 }
 
 static void arithmetic(){
@@ -96,6 +103,25 @@ static void arithmetic(){
     t.compare(10,{1,1,0x8000,0x4000,0x4000,0x7fff,9,10},"VEQ selects VT");
     t.compare(11,{0xffff,0x7fff,0x8000,0x4000,0xc000,0x8000,7,8},"VNE selects VS");
     t.compare(12,{0xffff,0x7fff,0x8000,0x4000,0xc000,0x8000,7,8},"VMRG flags");
+}
+
+static void clipping(){
+    Test t;
+    t.data(0,{1,1,1,1,1,1,1,1});
+    t.data(16,{0xfffe,0xfffe,0xfffe,0xfffe,0xfffe,0xfffe,0xfffe,0xfffe});
+    t.data(32,{2,2,2,2,2,2,2,2});
+    t.emit(mem(false,4,1,0,0));t.emit(mem(false,4,2,0,1));t.emit(mem(false,4,3,0,2));
+    t.emit(vec(0x25,4,1,2));
+    t.emit(move(18,2,4,0));t.emit(move(18,2,5,1));t.emit(move(18,2,6,2));
+    t.emit(vec(0x24,5,2,3)); // VCE handles the 0xffff+1 style carry edge.
+    t.emit(move(18,2,7,0));t.emit(move(18,2,8,1));t.emit(move(18,2,9,2));
+    t.emit(vec(0x26,6,1,2));t.emit(13);
+    t.start();t.run();
+    require(t.rsp.lane(4,5)==2 && t.rsp.reg(4)==255 && t.rsp.reg(5)==0xffffffffu &&
+            t.rsp.reg(6)==255,"VCH high-half clip edge");
+    require(t.rsp.lane(5,5)==0xfffe && t.rsp.reg(7)==0 && t.rsp.reg(8)==0xffffffffu &&
+            t.rsp.reg(9)==0,"VCL consumed extension and carry edge");
+    require(t.rsp.lane(6,5)==1,"VCR complement versus VCH negation");
 }
 
 static void transfersAndDivider(){
@@ -133,6 +159,6 @@ static void transfersAndDivider(){
     require(t.rsp.reg(10)==0x1205,"Vector byte clipping/wrap on COP2 transfers");
 }
 int main(){
-    scalar();arithmetic();transfersAndDivider();
+    scalar();arithmetic();clipping();transfersAndDivider();
     std::cout<<"PASS: RSP scalar control, DMEM/IMEM wrap, vector carry/compare/MAC, transpose and divide\n";
 }
