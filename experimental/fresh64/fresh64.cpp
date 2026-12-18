@@ -117,6 +117,11 @@ struct Machine{
     std::array<u32,32> cp0{};
     struct TlbEntry {u32 mask=0,hi=0,lo0=0,lo1=0; bool written=false;};
     std::array<TlbEntry,32> tlb{};
+    // A direct-mapped cache of successful 4 KiB translations. Tags include
+    // the ASID even for global pages. Never cache faults, data or opcodes.
+    struct Translation {u32 tag=0,page=0;};
+    mutable std::array<Translation,128> translations{};
+    u64 quietThrough=0;
     u64 hi=0,lo=0;
     bool llBit=false; u32 llAddress=0; std::array<Byte,16> llBytes{};
     std::array<u64,32> fpr{};
@@ -262,13 +267,27 @@ struct Machine{
     };
     u32 phys(u32 a,bool writing=false) const {
         if(a>=0x80000000u && a<0xc0000000u)return a&0x1fffffffu;
+#ifndef FRESH64_REFERENCE_TLB
+        const u32 tag=(a&0xfffff000u)|(cp0[10]&255u)|0x100u;
+        auto& cached=translations[(a>>12)&(translations.size()-1)];
+        if(cached.tag==tag&&(!writing||(cached.page&1)))
+            return (cached.page&~4095u)|(a&4095u);
+#endif
+        return walkTlb(a,writing);
+    }
+    u32 walkTlb(u32 a,bool writing)const{
         for(const auto& t:tlb){
             if(!tlbMatch(t,a))continue;
             const u32 pageSize=((t.mask|0x1fffu)+1)/2;
             const u32 entry=(a&pageSize)?t.lo1:t.lo0;
             if(!(entry&2u))throw TlbFault(a,writing,false,false);
             if(writing && !(entry&4u))throw TlbFault(a,writing,false,true);
-            return (((entry&0x3fffffc0u)<<6)&~(pageSize-1))|(a&(pageSize-1));
+            const auto result=(((entry&0x3fffffc0u)<<6)&~(pageSize-1))|(a&(pageSize-1));
+#ifndef FRESH64_REFERENCE_TLB
+            translations[(a>>12)&(translations.size()-1)]={
+                (a&0xfffff000u)|(cp0[10]&255u)|0x100u,(result&~4095u)|((entry>>2)&1)};
+#endif
+            return result;
         }
         throw TlbFault(a,writing,true,false);
     }
@@ -324,7 +343,7 @@ struct Machine{
         const Bytes& src=disk?ddIpl.bytes:cart;
         if(src.size()<4096)throw std::runtime_error("Missing IPL3");
         const uint8_t seed=disk?0xde:fresh64::dd::cartSeed(fresh64::dd::crc32(src.data()+64,4032));
-        std::fill(ram.begin(),ram.end(),0);r={};fpr={};cp0={};tlb={};hi=lo=0;
+        std::fill(ram.begin(),ram.end(),0);r={};fpr={};cp0={};tlb={};translations={};quietThrough=0;hi=lo=0;
         status=0x34000000u;cause=epc=errorEpc=fcsr=0;delaySlot=false;timerPending=false;llBit=false;llAddress=0;
         countOffset=0u-u32(guestSteps/2);cp0[16]=3;
         siAddress=siLatchedAddress=miMask=miMode=siRemaining=0;siInterrupt=siDmaError=siToPif=false;
@@ -469,6 +488,10 @@ struct Machine{
             if(n==2)return (u32(ram[a])<<8)|ram[a+1];
             return ram[a];
         }
+        quietThrough=0;
+        return readPeripheral(a,n);
+    }
+    u32 readPeripheral(u32 a,unsigned n){
         if(a>=fresh64::Sp::DmemBase && a<fresh64::Sp::DmemBase+8192)
             return sp.readMem(a-fresh64::Sp::DmemBase,n);
         if(n==4 && a>=fresh64::Sp::RegBase && a<fresh64::Sp::RegBase+32)
@@ -692,7 +715,8 @@ struct Machine{
             case 0x42000001u: {const auto& t=tlb[idx];cp0[5]=t.mask;cp0[10]=t.hi;cp0[2]=t.lo0;cp0[3]=t.lo1;return;}
             case 0x42000002u:case 0x42000006u:{
                 const unsigned i=ins==0x42000002u?idx:unsigned(31-(guestSteps% (32-(cp0[6]&31u))));
-                tlb[i]={cp0[5]&0x01ffe000u,cp0[10],cp0[2],cp0[3],true};return;}
+                tlb[i]={cp0[5]&0x01ffe000u,cp0[10],cp0[2],cp0[3],true};
+                translations={};return;}
             case 0x42000008u:{cp0[0]=0x80000000u;for(unsigned i=0;i<tlb.size();++i)if(tlbMatch(tlb[i],cp0[10])){cp0[0]=i;break;}return;}
             default:throw GuestException(10);
             }
@@ -851,6 +875,18 @@ struct Machine{
         if(a&(n-1))throw GuestException(5,0,a,true);
         a=phys(a,true);
         if(llBit&&(a&~15u)==llAddress)llBit=false;
+        if(a<ramSize&&n<=ramSize-a){
+#if !defined(FRESH64_REFERENCE_READ) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            if(n==4){v=__builtin_bswap32(v);std::memcpy(ram.data()+a,&v,4);return;}
+            if(n==2){const auto h=__builtin_bswap16(uint16_t(v));std::memcpy(ram.data()+a,&h,2);return;}
+            if(n==1){ram[a]=Byte(v);return;}
+#endif
+            put(ram,a,v,n);return;
+        }
+        quietThrough=0;
+        writePeripheral(a,v,n);
+    }
+    void writePeripheral(u32 a,u32 v,unsigned n){
         if(n==4&&a==handoffAddress&&ddDrive.attached){
             if(v!=handoffMagic||bootStage!=fresh64::dd::Stage::Launcher||cartVisible||!launcherBytesMatch())
                 throw std::runtime_error("Rejected Michael64 handoff request");
@@ -858,7 +894,7 @@ struct Machine{
         }
         if(n==4&&ddDrive.attached&&a>=fresh64::dd::Asic::Base&&a<fresh64::dd::Asic::End){ddDrive.write(a,v);return;}
         if(n==4&&a>=0x04700000u&&a<0x04700020u){ri[(a-0x04700000u)/4]=v;return;}
-        if(a<ramSize && n<=ramSize-a){put(ram,a,v,n);return;}
+
         if(a>=fresh64::Sp::DmemBase && a<fresh64::Sp::DmemBase+8192){
             sp.writeMem(a-fresh64::Sp::DmemBase,v,n);return;
         }
@@ -976,7 +1012,7 @@ struct Machine{
             if(rspClockPhase>=1){
                 const u32 op=sp.readMem(4096+sp.readPc(),4);
                 if((op>>21)==0x204u||(op&0xfc00003fu)==13)break;
-                rsp.step(sp,[this](unsigned i){return readDp(i);},
+                rsp.stepFetched(sp,op,[this](unsigned i){return readDp(i);},
                             [this](unsigned i,u32 v){writeDp(i,v);});
                 --rspClockPhase;
             }else rspClockPhase=2;
@@ -1013,11 +1049,11 @@ struct Machine{
         case 0x32:return signed64(a)<signed64(b);case 0x33:return a<b;
         case 0x34:return a==b;case 0x36:return a!=b;default:return false;}
     }
-    void stepImpl(){
-        clockSi();
+    bool clockDevices(){
+        if(siRemaining)clockSi();
         ++guestSteps;
         if(ddDrive.attached)ddDrive.tick();
-        tickVi();
+        if(guestSteps>=viNextStep)tickVi();
         if(!(guestSteps&1u) && countReg()==cp0[11])timerPending=true;
         // Only advance devices with work pending. AI uses batches so empty
         // queues do not impose one oscillator update per interpreted opcode.
@@ -1040,9 +1076,53 @@ struct Machine{
 #endif
         if((status&7)==1 && (readCause()&status&0xff00u)){
             interruptEntry();
-            return;
+            return false;
         }
-        const u32 here=pc, ins=read(here,4), op=ins>>26;
+        return true;
+    }
+    void stepImpl(){if(clockDevices())executeCpu();}
+    // Normal CPU instructions cannot change an IRQ source before the next
+    // scheduled device event. MMIO and COP0 accesses invalidate the window.
+    // Boot/slot transitions and the single-step diagnostic stay on step().
+    void stepScheduled(){
+#ifdef FRESH64_REFERENCE_SCHEDULER
+        step();
+#else
+        if(bootStage!=fresh64::dd::Stage::CartridgeApplication){step();return;}
+        const u32 here=pc;const bool inDelay=delaySlot;
+        try{
+            if(guestSteps<quietThrough){
+                ++guestSteps;
+                rspClockPhase=rspClockPhase?rspClockPhase-1:2;
+            }else{
+                if(!clockDevices())return;
+                if(sp.halted()&&!sp.readReg(6)&&!siRemaining&&!pi.active()&&
+                   !ddDrive.commandTicks&&!ddDrive.sectorTicks&&viNextStep>guestSteps){
+                    // AI and input polling share a 64-tick boundary. Count
+                    // increments on even ticks, including across 32-bit wrap.
+                    const u32 counts=cp0[11]-countReg();
+                    quietThrough=std::min(guestSteps|u64(63),viNextStep-1);
+                    if(counts)quietThrough=std::min(quietThrough,guestSteps+u64(counts)*2-(guestSteps&1)-1);
+                }
+            }
+            executeCpu();
+        }catch(const TlbFault& f){quietThrough=0;tlbException(f,here,inDelay);}
+         catch(const GuestException& e){quietThrough=0;cpuException(e,here,inDelay);}
+#endif
+    }
+    u32 fetchInstruction(u32 addr){
+#if !defined(FRESH64_REFERENCE_READ) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        // Aligned cached/uncached aliases of the installed 8 MiB only.
+        // Always reload the word so CPU stores and DMA remain visible.
+        if((addr&0xdf800003u)==0x80000000u){
+            u32 op;std::memcpy(&op,ram.data()+(addr&(ramSize-1)),4);
+            return __builtin_bswap32(op);
+        }
+#endif
+        return read(addr,4);
+    }
+    void executeCpu(){
+        const u32 here=pc, ins=fetchInstruction(here), op=ins>>26;
         const unsigned a=(ins>>21)&31,b=(ins>>16)&31,d=(ins>>11)&31,shift=(ins>>6)&31;
         const u32 imm=ins&65535u, addr=u32(r[a])+u32(s16(imm));
         // CU1 applies both to COP1 encodings and the four primary
@@ -1167,7 +1247,7 @@ struct Machine{
         case 0xd:r[b]=r[a]|imm;break;
         case 0xe:r[b]=r[a]^imm;break;
         case 0xf:r[b]=s32(imm<<16);break;
-        case 0x10:cop0(ins,a,b,d);break;
+        case 0x10:quietThrough=0;cop0(ins,a,b,d);break;
         case 0x11:cop1(ins,a,b,d,here);break;
         case 0x12:throw GuestException(11,2);
         case 0x13:throw GuestException(11,3);
@@ -1551,6 +1631,72 @@ static void testX105Challenge(){
     demand(std::equal(std::begin(wanted),std::end(wanted),m.joybus.pif.begin()+0x30),"X105 nibble response");
     std::cout<<"PASS: X105 PIF challenge via SI DMA in Expansion Pak\n";
 }
+static void testPageTranslations(){
+    Machine m;
+    m.write(0x807ffffc,0x24030001,4);
+    demand(m.fetchInstruction(0xa07ffffc)==0x24030001,"Uncached instruction alias");
+    m.write(0xa07ffffc,0x24030002,4);
+    demand(m.fetchInstruction(0x807ffffc)==0x24030002,"Stale opcode after store");
+    bool misaligned=false;
+    try{m.fetchInstruction(0x80000001);}catch(const Machine::GuestException& e){misaligned=e.code==4;}
+    demand(misaligned,"Instruction fetch ignored alignment");
+    constexpr u32 va=0x00400000;
+    auto map=[&](u32 index,u32 asid,u32 even,u32 odd,u32 mask=0){
+        m.cp0[0]=index;m.cp0[10]=va|asid;m.cp0[2]=even;m.cp0[3]=odd;m.cp0[5]=mask;
+        m.cop0(0x42000002,16,0,0);
+    };
+    map(0,1,0x42,0x86);
+    m.read(va,4);
+    bool modified=false;
+    try{m.write(va,7,4);}catch(const Machine::TlbFault& f){modified=f.modified&&f.write&&f.address==va;}
+    demand(modified,"Cached read permitted write to a clean page");
+    map(1,2,0xc6,0x106);
+    demand(m.phys(va+8)==0x3008,"ASID 2 translation");
+    m.cp0[10]=va|1;
+    demand(m.phys(va+8)==0x1008,"ASID change reused a foreign mapping");
+    map(0,1,0x146,0x186);
+    demand(m.phys(va+8,true)==0x5008,"TLBWI retained the old physical page");
+    m.write(va+8,0x04050607,4);m.write(va+9,0x80,1);m.write(va+10,0x1234,2);
+    demand(m.read(va+8,4)==0x04801234,"Cached mixed-width store order");
+    m.cp0[6]=31;m.cp0[10]=0x00800002;m.cp0[2]=0x206;m.cp0[3]=0x246;
+    m.cop0(0x42000006,16,0,0);
+    demand(m.phys(0x00800008)==0x8008,"TLBWR initial translation");
+    m.cp0[2]=0x286;m.cop0(0x42000006,16,0,0);
+    demand(m.phys(0x00800008)==0xa008,"TLBWR retained the old physical page");
+    map(0,1,0x407,0x807,0x6000);m.cp0[10]=va|94;
+    for(unsigned k=0;k<8;++k){
+        const auto a=va+4096*k+28;
+        const auto expect=(k<4?0x10000:0x20000)+(k&3)*4096+28;
+        demand(m.phys(a)==expect&&m.phys(a,true)==expect,"Large global TLB mapping");
+    }
+    std::cout<<"PASS: ASIDs, dirty permissions, global superpages and indexed/random remapping\n";
+}
+static void testScheduledCpu(){
+    Machine ref,fast;
+    for(auto* m:{&ref,&fast}){
+        m->bootStage=fresh64::dd::Stage::CartridgeApplication;
+        m->pc=0x80000400;m->next=m->pc+4;
+        m->status=0x8001;m->cp0[11]=500;m->r[1]=0xa4800000;
+        m->r[2]=Machine::pifRamBase;m->r[3]=97;m->r[4]=0xa4040000;m->r[5]=1;
+        m->sp.writeMem(4096+12,13,4);
+        m->vi[6]=13;m->vi[7]=5;m->viNextStep=15;
+        // Begin a transfer inside a quiet window, start SP via MMIO and
+        // reschedule Compare. Check all events against the ordinary step.
+        const u32 program[]={0x24060123,0xac220010,0x24c60001,0xac850010,0x40835800,0x24c60001};
+        for(unsigned i=0;i<sizeof program/4;++i)put(m->ram,0x400+i*4,program[i],4);
+    }
+    for(unsigned i=0;i<250;++i){
+        ref.step();fast.stepScheduled();
+        demand(fast.guestSteps==ref.guestSteps&&fast.pc==ref.pc&&fast.next==ref.next&&fast.r==ref.r&&
+            fast.siRemaining==ref.siRemaining&&fast.readCause()==ref.readCause()&&
+            fast.sp.readPc()==ref.sp.readPc()&&fast.rsp.instructions==ref.rsp.instructions&&
+            fast.rspClockPhase==ref.rspClockPhase&&fast.vi==ref.vi&&fast.viFields==ref.viFields&&
+            fast.aiLastStep==ref.aiLastStep&&fast.aiPhase==ref.aiPhase&&fast.epc==ref.epc,
+            "Scheduled CPU differs from single-step dispatch");
+    }
+    demand(fast.timerPending&&fast.rsp.instructions==4&&fast.siInterrupt,"Scheduled events missing");
+    std::cout<<"PASS: instruction-by-instruction scheduler equivalence during DMA, SP, VI and Compare\n";
+}
 static void testIdle(){
     const auto init=[](Machine& m){
         m.pc=0x80000100;m.next=m.pc+4;m.status=0x8001;
@@ -1809,8 +1955,16 @@ static unsigned setTestPad(Machine& m,u64 elapsed){
         if(next>phase)return next-phase;
     return 1;
 }
-// Measure the cartridge separately. The continuing LCD latch and audio
-// from the disk IPL must never count as an application response.
+// Deterministic diagnostic fingerprints for regression comparisons.
+// Fold video bytes, PCM words and register values in emulated order.
+struct OutputDigest {
+    u64 value=14695981039346656037ull;
+    void add(u64 x){value=(value^x)*1099511628211ull;}
+    void bytes(const Bytes& src){
+        for(auto b:src)add(b);
+    }
+};
+// The LCD latch and audio from the IPL cannot count as game output.
 static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit){
     using Stage=fresh64::dd::Stage;
     Machine m;
@@ -1819,6 +1973,8 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
     m.joybus.paks[0].type=Joybus::Accessory::ControllerPak;
     u64 entry=0,pre=0,first=0,frames=0,changes=0,nonzero=0,reads=0,pressed=0,lastChange=0;
     Bytes previous;
+    struct AudioCheck {u64 nonzero=0;OutputDigest pcm;} audio;
+    OutputDigest video,memory,cpu;
     Stage stage=m.bootStage;
     while(m.guestSteps<limit){
         const auto start=m.guestSteps;
@@ -1826,16 +1982,18 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
         if(entry)end=std::min(end,start+setTestPad(m,start-entry));
         while(m.guestSteps<end){
             if(m.delaySlot&&m.next+4==m.pc&&m.skipIdle(unsigned(end-m.guestSteps)))continue;
-            m.step();
+            m.stepScheduled();
             if(m.bootStage!=stage){
                 stage=m.bootStage;
                 std::cout<<m.guestSteps<<" "<<fresh64::dd::stageName(stage)<<std::endl;
                 if(stage==Stage::CartridgeApplication){
                     entry=m.guestSteps;pre=m.expandedFrames;
                     reads=m.joybus.padReads[0];pressed=m.joybus.pressedReads[0];
-                    m.audioContext=&nonzero;
+                    m.audioContext=&audio;
                     m.audioSink=[](michael64::AiPcmFrame f,void* n){
-                        if(f.left||f.right)++*static_cast<u64*>(n);
+                        auto& a=*static_cast<AudioCheck*>(n);
+                        if(f.left||f.right)++a.nonzero;
+                        a.pcm.add((u32(uint16_t(f.left))<<16)|uint16_t(f.right));
                     };
                 }
                 break;
@@ -1844,11 +2002,20 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
                 if(!frames)first=m.guestSteps;
                 const auto& frame=*m.lcdFrame.current();
                 if(frames&&frame!=previous){++changes;lastChange=m.guestSteps;}
+                video.add(m.guestSteps);video.bytes(frame);
                 previous=frame;
                 ++frames;
             }
         }
     }
+    nonzero=audio.nonzero;
+    memory.bytes(m.ram);
+    for(auto x:m.r)cpu.add(x);
+    for(auto x:m.fpr)cpu.add(x);
+    for(auto x:m.cp0)cpu.add(x);
+    cpu.add(m.pc);cpu.add(m.next);cpu.add(m.status);cpu.add(m.readCause());
+    std::cout<<std::hex<<"video="<<video.value<<" audio="<<audio.pcm.value
+             <<" ram="<<memory.value<<" cpu="<<cpu.value<<std::dec<<'\n';
     const auto polls=entry?m.joybus.padReads[0]-reads:0;
     const auto inputs=entry?m.joybus.pressedReads[0]-pressed:0;
     std::cout<<"steps="<<m.guestSteps<<" idle="<<m.idleSteps<<" entry="<<entry
@@ -2008,7 +2175,7 @@ int main(int argc,char**argv){
         testExpansionPak();
         testDocumentedExceptions();
         testX105Challenge();
-        testIdle();
+        testPageTranslations();testScheduledCpu();testIdle();
         testExpandedMachine();
         testPresentationModeIdentity();
         testNoBlackLcdTransitions();

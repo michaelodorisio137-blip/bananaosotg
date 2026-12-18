@@ -203,7 +203,35 @@ class RspCore {
         const U result=divisionApprox(input,fn>=0x34);
         dividerOut_=H(result>>16);vr_[vd][de]=H(result);doubleDivider_=false;
     }
+    // Decode VMUL / VMAC once per vector so the eight lanes execute
+    // the same arithmetic without an opcode switch inside the loop.
     void multiply(unsigned fn,unsigned vs,unsigned vt,unsigned vd,unsigned e){
+#ifndef FRESH64_REFERENCE_SP
+        switch(fn){
+            case 0:return multiplyLanes<0>(fn,vs,vt,vd,e);
+            case 1:return multiplyLanes<1>(fn,vs,vt,vd,e);
+            case 2:return multiplyLanes<2>(fn,vs,vt,vd,e);
+            case 3:return multiplyLanes<3>(fn,vs,vt,vd,e);
+            case 4:return multiplyLanes<4>(fn,vs,vt,vd,e);
+            case 5:return multiplyLanes<5>(fn,vs,vt,vd,e);
+            case 6:return multiplyLanes<6>(fn,vs,vt,vd,e);
+            case 7:return multiplyLanes<7>(fn,vs,vt,vd,e);
+            case 8:return multiplyLanes<8>(fn,vs,vt,vd,e);
+            case 9:return multiplyLanes<9>(fn,vs,vt,vd,e);
+            case 10:return multiplyLanes<10>(fn,vs,vt,vd,e);
+            case 11:return multiplyLanes<11>(fn,vs,vt,vd,e);
+            case 12:return multiplyLanes<12>(fn,vs,vt,vd,e);
+            case 13:return multiplyLanes<13>(fn,vs,vt,vd,e);
+            case 14:return multiplyLanes<14>(fn,vs,vt,vd,e);
+            case 15:return multiplyLanes<15>(fn,vs,vt,vd,e);
+        }
+#else
+        multiplyLanes<16>(fn,vs,vt,vd,e);
+#endif
+    }
+    template<unsigned Opcode>
+    void multiplyLanes(unsigned runtimeFn,unsigned vs,unsigned vt,unsigned vd,unsigned e){
+        const unsigned fn=Opcode<16?Opcode:runtimeFn;
         const auto src=vr_[vs],other=vr_[vt];
         Vec out{};
         for(unsigned i=0;i<8;++i){
@@ -236,7 +264,13 @@ class RspCore {
             }
             if(fn==8 || fn==9 || fn>=12)next+=accumulator(i);
             setAcc(i,next);
+#ifdef FRESH64_REFERENCE_SP
             const S mid=floorShift(accumulator(i),16);
+#else
+            // Dropping the bottom 16 bits leaves a signed 32-bit value,
+            // including the wrap and carry at bit 47.
+            const S mid=sx(U(acc_[i]>>16),32);
+#endif
             const H lo=H(acc_[i]);
             if(fn==1 || fn==9)out[i]=H(mid<0?0:mid>32767?65535:mid);
             else if(fn==3 || fn==11)out[i]=H(sat(floorShift(accumulator(i),17))&0xfff0u);
@@ -246,9 +280,26 @@ class RspCore {
         }
         vr_[vd]=out;
     }
+#ifndef FRESH64_REFERENCE_SP
+    template<bool subtract>
+    void addVector(unsigned vs,unsigned vt,unsigned vd,unsigned e){
+        const auto src=vr_[vs],other=vr_[vt];
+        Vec result{};
+        for(unsigned i=0;i<8;++i){
+            const auto x=sx(src[i],16),y=sx(other[sel(e,i)],16);
+            const S value=subtract?x-y-((vco_>>i)&1):x+y+((vco_>>i)&1);
+            setLow(i,H(value));result[i]=sat(value);
+        }
+        vr_[vd]=result;vco_=0;
+    }
+#endif
     void operate(U op){
         const unsigned e=(op>>21)&15,vt=(op>>16)&31,vs=(op>>11)&31,vd=(op>>6)&31,fn=op&63;
         if(fn<16){multiply(fn,vs,vt,vd,e);return;}
+#ifndef FRESH64_REFERENCE_SP
+        if(fn==0x10)return addVector<false>(vs,vt,vd,e);
+        if(fn==0x11)return addVector<true>(vs,vt,vd,e);
+#endif
         if(fn==0x37 || fn==0x3f)return; // VNOP / VNULL
         if(fn>=0x30 && fn<=0x36 && fn!=0x33){divide(fn,vs,vt,vd,e);return;}
         const auto src=vr_[vs],other=vr_[vt];
@@ -340,8 +391,13 @@ public:
     template<class DpRead,class DpWrite>
     void step(Sp& sp,DpRead&& dpRead,DpWrite&& dpWrite){
         if(sp.halted())return;
+        stepFetched(sp,sp.readMem(4096+sp.readPc(),4),dpRead,dpWrite);
+    }
+    // Idle dispatch has already checked halt and examined this IMEM word
+    // to stop before SP control transfers. No DMA can run between the two.
+    template<class DpRead,class DpWrite>
+    void stepFetched(Sp& sp,U op,DpRead&& dpRead,DpWrite&& dpWrite){
         const auto pc=sp.readPc();
-        const U op=sp.readMem(4096+pc,4);
         const unsigned p=op>>26,a=(op>>21)&31,b=(op>>16)&31,d=(op>>11)&31,q=(op>>6)&31;
         const U x=gpr_[a],y=gpr_[b],addr=x+U(sx(op,16));
         const U advance=pending_?pendingPc_:pc+4;

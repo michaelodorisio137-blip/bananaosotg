@@ -118,6 +118,9 @@ The actual handheld still needs an end-to-end run. See
 
 ## Latest development checkpoint
 
+See the [CPU, RSP, rendering and display measurements](M315_PERFORMANCE.md)
+for the current performance results and remaining release constraints.
+
 See the [five-cartridge I/O results and reproduction command](M315_CARTRIDGE_IO.md)
 for the current development baseline. Earlier checkpoints cover the
 [disk IPL handoff and display](M315_BOOT_DISPLAY.md) and the

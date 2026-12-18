@@ -103,7 +103,27 @@ static void testClearRows(){
     assert(ram[base]==0&&ram[base+1]==0x3f&&ram[base+2]==7&&ram[base+3]==0xc1);
     assert(at(p.expanded,0,0)==rgba16(0xf801)&&at(p.expanded,1,0)==rgba16(0x07c1));
 }
+static void textureCorpus(){
+    // Test exact eighth-texel fractions on both sides of TMEM wrap.
+    Pipeline p;
+    for(unsigned i=0;i<p.tmem.size();++i)p.tmem[i]=Byte((i*101)^(i>>3));
+    uint64_t hash=14695981039346656037ull;
+    for(unsigned shift:{0u,2u,13u})for(unsigned cm=0;cm<4;++cm){
+        auto& tile=p.tiles[0];tile.format=0;tile.size=2;tile.line=4;tile.tmem=503;
+        tile.sl=3;tile.tl=6;tile.sh=63;tile.th=62;
+        tile.cmS=cm;tile.cmT=cm^1;tile.shiftS=shift;tile.maskS=4;tile.maskT=3;
+        for(auto f:{Pipeline::Filter::Point,Pipeline::Filter::Bilinear,Pipeline::Filter::ThreePoint}){
+            p.filter=f;
+            for(int y=-18;y<80;++y)for(int x=-20;x<120;++x){
+                const auto c=p.sample(0,x/8.0,y/8.0);
+                hash=(hash^encode32(c))*1099511628211ull;
+            }
+        }
+    }
+    assert(hash==0x1c9e098aa32e8b19ull);
+}
 int main(){
+    textureCorpus();
     testClearRows();
     testTextureMemory();testBackgroundAndMasks();
     static_assert(commandWords(8)==4&&commandWords(9)==6&&commandWords(10)==12&&commandWords(11)==14);

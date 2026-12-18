@@ -177,12 +177,24 @@ class Pipeline {
         c=shift<=10?c/double(1u<<shift):c*double(1u<<(16-shift));
         // Bound conversion before rounding: malformed coefficients cannot overflow int.
         int i=int(std::clamp(std::floor(c-double(low)/4),-1000000.0,1000000.0));
+        return wrapAxis(i,low,high,cm,mask);
+    }
+    static int wrapAxis(int i,unsigned low,unsigned high,unsigned cm,unsigned mask){
         if((cm&2)||!mask)i=std::clamp(i,0,std::max(0,int(high/4)-int(low/4)));
         if(mask){
             const unsigned period=1u<<mask,wrapped=unsigned(i)&(period-1);
             i=int((cm&1)&&(unsigned(i)&period)?period-1-wrapped:wrapped);
         }
         return i;
+    }
+    // Adjacent filter taps share the same axis transform. Fast integer
+    // path requires unshifted, integral inputs in the bounded range.
+    static std::array<int,2> taps(double c,unsigned low,unsigned high,unsigned cm,unsigned mask,unsigned shift){
+        if(!shift&&c>=-998000&&c<=998000){
+            const int i=int(c)-int((low+3)/4);
+            return {wrapAxis(i,low,high,cm,mask),wrapAxis(i+1,low,high,cm,mask)};
+        }
+        return {axis(c,low,high,cm,mask,shift),axis(c+1,low,high,cm,mask,shift)};
     }
     // Texture memory exchanges the two 32-bit lanes on odd scanlines.
     // RGBA32 stores RG and BA at corresponding addresses in separate halves.
@@ -195,9 +207,22 @@ class Pipeline {
         }else writeTmem(bit,n,value);
     }
     Color point(unsigned idx,double s,double t)const{
-        const auto& tile=tiles[idx&7];const auto n=bits(tile.size);
+        const auto& tile=tiles[idx&7];
         const auto x=axis(s,tile.sl,tile.sh,tile.cmS,tile.maskS,tile.shiftS);
         const auto y=axis(t,tile.tl,tile.th,tile.cmT,tile.maskT,tile.shiftT);
+        return fetch(tile,x,y);
+    }
+    Color fetch5551(const Tile& tile,int x,int y)const{
+        // TMEM is 2048 halfwords. Its 32-bit lanes reverse on odd lines.
+        const unsigned row=4u*(tile.tmem+unsigned(y)*tile.line);
+        const unsigned slot=((row+unsigned(x))^((unsigned(y)&1)*2))&2047;
+        return rgba16((unsigned(tmem[slot*2])<<8)|tmem[slot*2+1]);
+    }
+    Color fetch(const Tile& tile,int x,int y)const{
+#ifndef FRESH64_REFERENCE_RDP
+        if(tile.format==0&&tile.size==2&&tile.line)return fetch5551(tile,x,y);
+#endif
+        const auto n=bits(tile.size);
         const unsigned line=tile.line?tile.line*64:std::max(64u,((unsigned(std::max(0,int(tile.sh/4)-int(tile.sl/4)))+1)*rowBits(n)+63)&~63u);
         const auto at=(std::size_t(tile.tmem)*64+std::size_t(y)*line+std::size_t(x)*rowBits(n))^((y&1)*32);
         const unsigned raw=n==32?(sampleBits(tmem,at&16383,16)<<16)|sampleBits(tmem,(at&16383)+16384,16):sampleBits(tmem,at,n);
@@ -225,14 +250,44 @@ class Pipeline {
         for(unsigned c=0;c<4;++c)out[c]=coeff(p,0,2,c)+coeff(p,1,3,c)*dx+coeff(p,4,6,c)*dy;
         return out;
     }
+    // Set up interpolation planes once per command. Preserve the summation
+    // order of the scalar path at both native and projected sample centers.
+    struct Plane {
+        std::array<double,4> origin,ddx,dde;
+        void decode(const U64* p){
+            for(unsigned c=0;c<4;++c){
+                origin[c]=coeff(p,0,2,c);ddx[c]=coeff(p,1,3,c);dde[c]=coeff(p,4,6,c);
+            }
+        }
+        std::array<double,4> at(double dx,double dy)const{
+            std::array<double,4> out;
+            for(unsigned c=0;c<4;++c)out[c]=origin[c]+ddx[c]*dx+dde[c]*dy;
+            return out;
+        }
+    };
+    static int mix(int a,int b,int c,int d){
+#ifdef FRESH64_REFERENCE_RDP
+        return clamp8((a-b)*c/255.0+d);
+#else
+        // All four inputs are bytes. Truncate after the sum, including
+        // negative products, just as the scalar double implementation does.
+        return std::clamp((a-b)*c+d*255,0,255*255)/255;
+#endif
+    }
     Color combiner(Color shade,Color tex,Color tex1)const{
         if(cycle()==2)return tex;
         const auto prim=rgba(primitive),env=rgba(environment);
         const U32 a=U32(combine>>32),b=U32(combine);
         Color combined{};
+#ifdef FRESH64_REFERENCE_RDP
         const auto source=[&](unsigned k,unsigned c)->int{
             switch(k){case 0:return combined[c];case 1:return tex[c];case 2:return tex1[c];case 3:return prim[c];case 4:return shade[c];case 5:return env[c];case 6:return 255;default:return 0;}
         };
+#else
+        const Color white{255,255,255,255},zero{};
+        const Color* const sources[]={&combined,&tex,&tex1,&prim,&shade,&env,&white,&zero};
+        const auto source=[&](unsigned k,unsigned c){return (*sources[std::min(k,7u)])[c];};
+#endif
         for(unsigned cy=cycle()==1?0u:1u;cy<2;++cy){
             const unsigned sa=cy?(a>>5)&15:(a>>20)&15,sb=cy?(b>>24)&15:(b>>28)&15,
                 mult=cy?a&31:(a>>15)&31,add=cy?(b>>6)&7:(b>>15)&7,
@@ -241,10 +296,10 @@ class Pipeline {
             Color result{};
             for(unsigned c=0;c<3;++c){
                 int m=mult<6?source(mult,c):mult>=7&&mult<=12?source(mult-7,3):mult==14?int(primitiveLod):0;
-                result[c]=clamp8((source(sa,c)-source(sb,c))*m/255.0+source(add,c));
+                result[c]=mix(source(sa,c),source(sb,c),m,source(add,c));
             }
             const int am=ac>=1&&ac<=5?source(ac,3):ac==6?int(primitiveLod):0;
-            result[3]=clamp8((source(aa,3)-source(ab,3))*am/255.0+source(ad,3));
+            result[3]=mix(source(aa,3),source(ab,3),am,source(ad,3));
             combined=result;
         }
         return combined;
@@ -384,16 +439,31 @@ public:
         if(cycle()==2||filter==Filter::Point||(guest&&!(modes&(U64(1)<<45))))return point(tile,s,t);
         const auto x=std::floor(s),y=std::floor(t),fx=s-x,fy=t-y;
         if(!fx&&!fy)return point(tile,x,y);
-        const auto b=point(tile,x+1,y),c=point(tile,x,y+1);
+#ifdef FRESH64_REFERENCE_RDP
+        const auto tap=[&](unsigned i,unsigned j){return point(tile,x+i,y+j);};
+#else
+        const auto& dsc=tiles[tile&7];
+        const auto xs=taps(x,dsc.sl,dsc.sh,dsc.cmS,dsc.maskS,dsc.shiftS);
+        const auto ys=taps(y,dsc.tl,dsc.th,dsc.cmT,dsc.maskT,dsc.shiftT);
+        if(dsc.format==0&&dsc.size==2&&dsc.line){
+            return filtered(fx,fy,[&](unsigned i,unsigned j){return fetch5551(dsc,xs[i],ys[j]);});
+        }
+        const auto tap=[&](unsigned i,unsigned j){return fetch(dsc,xs[i],ys[j]);};
+#endif
+        return filtered(fx,fy,tap);
+    }
+    template<class Tap>
+    Color filtered(double fx,double fy,const Tap& tap)const{
+        const auto b=tap(1,0),c=tap(0,1);
         Color out{};
         if(filter==Filter::Bilinear){
-            const auto a=point(tile,x,y),d=point(tile,x+1,y+1);
+            const auto a=tap(0,0),d=tap(1,1);
             for(unsigned k=0;k<4;++k)out[k]=clamp8((a[k]*(1-fx)+b[k]*fx)*(1-fy)+(c[k]*(1-fx)+d[k]*fx)*fy);
         }else if(fx+fy<=1.0){
-            const auto a=point(tile,x,y);
+            const auto a=tap(0,0);
             for(unsigned k=0;k<4;++k)out[k]=clamp8(a[k]+(b[k]-a[k])*fx+(c[k]-a[k])*fy);
         }else{
-            const auto d=point(tile,x+1,y+1);
+            const auto d=tap(1,1);
             for(unsigned k=0;k<4;++k)out[k]=clamp8(d[k]+(c[k]-d[k])*(1-fx)+(b[k]-d[k])*(1-fy));
         }
         return out;
@@ -518,14 +588,41 @@ public:
         const U64* shade=p+4;const U64* textureCoeff=shade+(sh?8:0);const U64* zcoeff=textureCoeff+(tx?8:0);
         const auto bound=drawingBounds();const double originY=std::floor(yh);
         const auto inputs=textureInputs(tx);
+#ifndef FRESH64_REFERENCE_RDP
+        Plane shadePlane{},texturePlane{};
+        if(sh)shadePlane.decode(shade);
+        if(tx)texturePlane.decode(textureCoeff);
+        const double z0=zz?fixed(U32(zcoeff[0]>>32)):0,zx=zz?fixed(U32(zcoeff[0])):0,
+                     ze=zz?fixed(U32(zcoeff[1]>>32)):0;
+#endif
         const auto shadeAt=[&](double x,double y,double dx,double dy){
             auto c=rgba(primitive);
-            if(sh){const auto v=vectorCoeff(shade,dx,dy);for(unsigned k=0;k<4;++k)c[k]=clamp8(v[k]);}
+            if(sh){
+#ifdef FRESH64_REFERENCE_RDP
+                const auto v=vectorCoeff(shade,dx,dy);
+#else
+                const auto v=shadePlane.at(dx,dy);
+#endif
+                for(unsigned k=0;k<4;++k)c[k]=clamp8(v[k]);
+            }
             double s=0,t=0;
-            if(tx){const auto v=vectorCoeff(textureCoeff,dx,dy);s=v[0]/32.0;t=v[1]/32.0;
+            if(tx){
+#ifdef FRESH64_REFERENCE_RDP
+                const auto v=vectorCoeff(textureCoeff,dx,dy);
+#else
+                const auto v=texturePlane.at(dx,dy);
+#endif
+                s=v[0]/32.0;t=v[1]/32.0;
                 if((modes&(U64(1)<<51))&&std::abs(v[2])>0.00001){s=v[0]/v[2]*1024.0;t=v[1]/v[2]*1024.0;}}
             U32 z=primitiveDepth;
-            if(zz){double d=fixed(U32(zcoeff[0]>>32))+fixed(U32(zcoeff[0]))*dx+fixed(U32(zcoeff[1]>>32))*dy;z=U32(std::clamp(d*8.0,0.0,262143.0));}
+            if(zz){
+#ifdef FRESH64_REFERENCE_RDP
+                const double d=fixed(U32(zcoeff[0]>>32))+fixed(U32(zcoeff[0]))*dx+fixed(U32(zcoeff[1]>>32))*dy;
+#else
+                const double d=z0+zx*dx+ze*dy;
+#endif
+                z=U32(std::clamp(d*8.0,0.0,262143.0));
+            }
             const auto output=cycle()==3?(color.size==2?rgba16(((std::int64_t(std::floor(y))*color.width+std::int64_t(std::floor(x)))&1)?fill&65535:fill>>16):rgba(fill)):fragment(c,inputs,(a>>16)&7,s,t);
             return std::make_pair(output,z);
         };
@@ -536,15 +633,23 @@ public:
             const int left=std::max(bound.left,int(std::floor(l))-1),right=std::min(bound.right,int(std::ceil(r))+1);
 #ifndef FRESH64_REFERENCE_RDP
             std::array<double,4> coverageLeft{},coverageRight{};
+            double innerLeft=left,innerRight=right;
             for(unsigned row=0;row<4;++row){
                 const double qy=y+(row+0.5)/4.0;
-                if(qy<yh||qy>=yl)continue;
+                if(qy<yh||qy>=yl){innerRight=left;continue;}
                 const double eh=xh+dh*(qy-originY),em=qy<ym?xm+dm*(qy-originY):xl+dl*(qy-ym);
                 coverageLeft[row]=std::min(eh,em);coverageRight[row]=std::max(eh,em);
+                innerLeft=std::max(innerLeft,coverageLeft[row]);
+                innerRight=std::min(innerRight,coverageRight[row]);
             }
 #endif
             for(int x=left;x<right;++x){
                 unsigned coverage=0;
+#ifndef FRESH64_REFERENCE_RDP
+                // Pixels wholly inside every quarter-row have all eight samples.
+                if(x>=innerLeft&&x+1<=innerRight)coverage=8;
+                else
+#endif
                 // Four quarter-line rows, two staggered samples per row.
                 // Reference sampling; not bit-exact RDP edge quantization.
                 for(unsigned row=0;row<4;++row){
