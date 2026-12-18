@@ -1,0 +1,886 @@
+#!/bin/sh
+export MIKEOS_RA_EXTERNAL_P1=1
+if [ "${AZ_CART_ACTIVE:-}" != 1 ] && [ "$BANANA_SYSTEM" = n64 ]; then
+    case "$(basename "$2" | tr '[:upper:]' '[:lower:]')" in
+        *pokemon*stadium*|*pokémon*stadium*) exec /usr/libexec/banana/run-cartridge transfer /usr/libexec/banana/run-retroarch "$@" ;;
+    esac
+fi
+# AzeezOS maximum emulator performance
+/usr/bin/banana-perf performance
+# The other systems: RetroArch with one libretro core, on its KMS driver (no compositor), configuration and saves
+# on the data partition.
+#   run-retroarch <core> <rom>       e.g. run-retroarch gpsp /data/roms/gba/game.gba
+CORE=/usr/lib/libretro/$1_libretro.so
+# setting <key>: the card's value, else the image's template (a card from an older Banana, or a line taken out)
+setting() {
+    v=$(sed -n "/^ *$1 *= */{s///;h};\${x;p}" /data/banana/settings.conf 2>/dev/null)
+    [ -n "$v" ] || v=$(sed -n "/^ *$1 *= */{s///;h};\${x;p}" /etc/banana/settings.conf 2>/dev/null)
+    printf '%s' "$v"
+}
+# RG DS GBA shoulder mirror: preserve L1/R1 and duplicate them on L2/R2
+if [ "$BANANA_SYSTEM" = gba ]; then
+    S=/data/banana/settings.conf
+    if [ -f "$S" ]; then
+        sed -i 's/^ *ra_btn_r2\.gba *= *ff *$/ra_btn_r2.gba = game/' "$S"
+    fi
+fi
+# Settings > Other systems > Frontend (ra_frontend): BananaOS's own BananaFront instead of RetroArch for the 2D
+# systems (the same cores, saves, states and settings; RetroArch stays as the fallback). Auto: BananaFront only for the
+# systems checked on it (BF_SYSTEMS, both handhelds: stress ROM at least as fast, saves carried over, a game played);
+# RetroArch: never. N64 and PlayStation always stay on RetroArch (their cores draw with the GPU).
+BF_SYSTEMS="gb gbc gba megadrive pico-8 nes snes"    # (checked 2026-11-01 on both handhelds: front in overnight-findings)
+# Azeez GPU-only launch routing
+case "$1" in
+    yabasanshiro) BANANA_SYSTEM=saturn ;;
+    ppsspp|ppsspp_azeez) BANANA_SYSTEM=psp ;;
+    vboycolor|mednafen_vb) BANANA_SYSTEM=virtualboy ;;
+esac
+export BANANA_SYSTEM
+AZ_SELECTED=$(setting "core.$BANANA_SYSTEM")
+if [ "$BANANA_SYSTEM" = gba ] && [ "$AZ_SELECTED" = t2mgba ]; then
+    exec /usr/libexec/banana/run-t2mgba "$2"
+fi
+case "$AZ_SELECTED" in ""|auto|*[!A-Za-z0-9_+.-]*) AZ_SELECTED= ;; esac
+AZ_CHOSEN=
+if [ -n "$AZ_SELECTED" ]; then
+    for d in /data/retroarch/cores /usr/lib/libretro; do
+        [ -s "$d/${AZ_SELECTED}_libretro.so" ] && { AZ_CHOSEN="$d/${AZ_SELECTED}_libretro.so"; break; }
+    done
+fi
+# Explicit downloaded and unclassified cores use RetroArch; its core negotiates the graphics API.
+AZ_OTHER=0
+case "$AZ_SELECTED" in
+    ""|gpsp|mgba|mgba_integer|mgba_expanded|gambatte|fceumm|snes9x|bananasnes|genesis_plus_gx_wide|picodrive|mednafen_vb|vboycolor|pcsx_rearmed|mupen64plus_next) ;;
+    *) [ -z "$AZ_CHOSEN" ] || AZ_OTHER=1 ;;
+esac
+case "$AZ_CHOSEN" in /data/retroarch/cores/*) AZ_OTHER=1 ;; esac
+AZ_GBA_GPU=0
+if [ "$BANANA_SYSTEM" = gba ] && [ -s /usr/lib/libretro/mgba_gles_preview_libretro.so ]; then
+    if [ "$AZ_SELECTED" = mgba_gles_preview ] || { [ -z "$AZ_CHOSEN" ] && { [ -f /data/banana/gba-gpu.enable ] || [ -f /data/banana/gba-3d-trace.enable ]; }; }; then
+        AZ_GBA_GPU=1
+    fi
+fi
+case "$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in
+n64:*|psx:*|saturn:*|psp:*|virtualboy:*|:*|gba:1:*|*:*:1) ;;
+*)
+    case $(setting ra_frontend) in
+    bananafront) bf=1 ;;
+    retroarch) bf=0 ;;
+    *) case " $BF_SYSTEMS " in *" $BANANA_SYSTEM "*) bf=1 ;; *) bf=0 ;; esac
+        # BananaSNES (Settings > Other systems > Super Nintendo > core) is made for BananaFront: chosen, it runs there in Auto too
+        [ "$BANANA_SYSTEM" = snes ] && [ "$(setting core.snes)" = bananasnes ] && bf=1
+        # (RetroAchievements in Hardcore: RetroArch, which retroachievements.org knows; an unknown client's hardcore
+        # unlocks are only accepted with its warning)
+        grep -q '^cheevos_hardcore_mode_enable = "true"' /data/retroarch/retroarch.cfg 2>/dev/null && bf=0 ;;
+    esac
+    # (the program in /usr/bin; beside the launchers in a test deploy, which can only replace whole folders)
+    bfbin=/usr/bin/bananafront; [ -x $bfbin ] || bfbin=/usr/libexec/banana/bananafront
+    [ $bf = 1 ] && [ -x $bfbin ] && [ -x /usr/libexec/banana/run-bananafront ] &&
+        BANANAFRONT_BIN=$bfbin exec /usr/libexec/banana/run-bananafront "$@" ;;
+esac
+# Settings > Other systems > Emulators > the system's core (settings.conf's core.<system>, BANANA_SYSTEM from banana-ui): another
+# installed core instead of systems.conf's, e.g. mGBA for the Game Boy Advance (RetroAchievements), or one downloaded
+# with RetroArch's Core Downloader; one not installed is ignored
+if [ -n "$BANANA_SYSTEM" ]; then
+    c=$(setting "core.$BANANA_SYSTEM")
+    # (the image's cores, then the ones RetroArch's Core Downloader put on the card)
+    for d in /usr/lib/libretro /data/retroarch/cores; do
+        [ -n "$c" ] && [ -f $d/${c}_libretro.so ] && { CORE=$d/${c}_libretro.so; break; }
+    done
+fi
+# Azeez PSP GPU core
+if [ "$BANANA_SYSTEM" = psp ]; then
+    [ -s /usr/lib/libretro/ppsspp_azeez_libretro.so ] && CORE=/usr/lib/libretro/ppsspp_azeez_libretro.so
+fi
+# Azeez packaged GPU core resolution (defaults only)
+if [ -z "$AZ_CHOSEN" ]; then
+case "$BANANA_SYSTEM" in
+    saturn)
+        for d in /usr/lib/libretro /data/retroarch/cores; do
+            [ -s "$d/yabasanshiro_libretro.so" ] && { CORE="$d/yabasanshiro_libretro.so"; break; }
+        done ;;
+    psp)
+        [ -s /usr/lib/libretro/ppsspp_azeez_libretro.so ] && CORE=/usr/lib/libretro/ppsspp_azeez_libretro.so ;;
+    virtualboy)
+        [ -s /usr/lib/libretro/mednafen_vb_libretro.so ] && CORE=/usr/lib/libretro/mednafen_vb_libretro.so ;;
+esac
+else
+    CORE="$AZ_CHOSEN"
+fi
+[ "$AZ_GBA_GPU" = 1 ] && CORE=/usr/lib/libretro/mgba_gles_preview_libretro.so
+[ -f "$CORE" ] || { echo "no core $1" >&2; exit 1; }
+# the core that really runs, in banana-ui's log (its "starting" line names systems.conf's)
+c=${CORE##*/}; c=${c%_libretro.so}
+[ "$c" != "$1" ] && echo "run-retroarch: core $c (Settings > Other systems), not $1" >&2 || echo "run-retroarch: core $c" >&2
+# RG DS GBA shoulder mirror: RetroArch core remap
+if [ "$BANANA_SYSTEM" = gba ]; then
+    case $c in
+        gpsp) core_name=gpSP ;;
+        mgba) core_name=mGBA ;;
+        vba_next) core_name="VBA Next" ;;
+        vbam) core_name="VBA-M" ;;
+        *) core_name= ;;
+    esac
+    if [ -n "$core_name" ]; then
+        dir="/data/retroarch/remaps/$core_name"
+        mkdir -p "$dir"
+        remap="$dir/$core_name.rmp"
+        if [ ! -e "$remap" ]; then
+            printf 'input_player1_btn_l2 = "10"\ninput_player1_btn_r2 = "11"\n' > "$remap"
+        fi
+    fi
+fi
+if [ "$(setting azeez_native_integer)" = on ]; then
+    export AZEEZ_EXPANDED_VIEWPORT=1
+    export AZEEZ_GBA_HD_AFFINE="$(setting azeez_gba_hd_affine)"
+    case "$BANANA_SYSTEM" in
+        nes) VCORE=fceumm ;;
+        megadrive) VCORE=genesis_plus_gx_wide ;;
+        snes) VCORE=bananasnes ;;
+        gb|gbc|gba) VCORE=mgba_integer ;;
+        *) VCORE= ;;
+    esac
+    if [ -n "$VCORE" ] && [ -f "/usr/lib/libretro/${VCORE}_libretro.so" ]; then
+        CORE="/usr/lib/libretro/${VCORE}_libretro.so"
+    fi
+fi
+# Honor an explicit installed core after Native Integer routing.
+[ -z "$AZ_CHOSEN" ] || CORE="$AZ_CHOSEN"
+if [ "$AZ_GBA_GPU" = 1 ]; then
+    CORE=/usr/lib/libretro/mgba_gles_preview_libretro.so
+fi
+if [ "$BANANA_SYSTEM" = virtualboy ] && [ "${CORE##*/}" = mednafen_vb_libretro.so ]; then
+    export AZEEZ_EXPANDED_VIEWPORT=1
+fi
+AZ_FIXED_INTEGER=0
+case "$BANANA_SYSTEM:${CORE##*/}" in
+    snes:bananasnes_libretro.so|psx:pcsx_rearmed_libretro.so|n64:mupen64plus_next_libretro.so)
+        export AZEEZ_EXPANDED_VIEWPORT=1
+        AZ_FIXED_INTEGER=1 ;;
+esac
+CFG=/data/retroarch/retroarch.cfg
+[ -f $CFG ] || { mkdir -p /data/retroarch; cp /etc/banana/retroarch.cfg $CFG; }
+mkdir -p /data/saves /data/states /data/screenshots
+# set_cfg <key> <value>: the file left alone when it has the line already (no rewrite of the card's file on every
+# launch), else the key's lines dropped and the line added. The value never goes into a sed expression: a password
+# with & | or \ in it grew or broke the line
+set_cfg() {
+    grep -qxF "$1 = \"$2\"" $CFG && return
+    sed -i "/^$1 = /d" $CFG
+    printf '%s = "%s"\n' "$1" "$2" >> $CFG
+    sync    # (a power cut must not leave the card's config half written)
+}
+# the saves in the one folder the Home server syncs (saves-flat: a card's core folders migrated once per boot)
+[ -x /usr/libexec/banana/saves-flat ] && /usr/libexec/banana/saves-flat
+set_cfg sort_savefiles_enable false   # (always: BananaFront reads the same flat folder, whether or not the move finished)
+# Banana's choices over what RetroArch wrote on a card before they were in retroarch.cfg, once (a change made in
+# RetroArch's menu afterwards is kept): A confirms and B goes back in its menu, F + Start quits with one press, and
+# the N64 core's GLideN64 on its own thread (Super Mario 64 on an RG DS Plus: 40-50 frames a second, 55-60 with it,
+# frame-buffer copies kept)
+M=/data/retroarch/.banana-defaults-1
+if [ ! -f $M ]; then
+    set_cfg menu_swap_ok_cancel_buttons false
+    set_cfg quit_press_twice false
+    O=/data/retroarch/config/Mupen64Plus-Next/Mupen64Plus-Next.opt
+    mkdir -p ${O%/*}
+    grep -q '^mupen64plus-ThreadedRenderer = ' $O 2>/dev/null && sed -i 's|^mupen64plus-ThreadedRenderer = .*|mupen64plus-ThreadedRenderer = "True"|' $O || echo 'mupen64plus-ThreadedRenderer = "True"' >> $O
+    touch $M
+fi
+# The N64 core's frame buffers at the N64's own resolution (GLideN64 "Native res. factor" 1x, the output still
+# 640x480), once (a change in RetroArch's Core Options afterwards is kept). The Plus' Mali-G52 has one shader core and
+# at 640x480 it is the limit: Banjo-Kazooie unthrottled made 64 VIs a second (68 in a cutscene), 50 with the
+# synchronous colour copy Paper Mario's GLideN64 settings force; at 1x 126 (102 in the cutscene, 89 with that copy).
+# NTSC games need 60. (Its own marker: .banana-defaults-2 is used by another branch.)
+M=/data/retroarch/.banana-defaults-n64-1
+if [ ! -f $M ]; then
+    O=/data/retroarch/config/Mupen64Plus-Next/Mupen64Plus-Next.opt
+    mkdir -p ${O%/*}
+    sed -i '/^mupen64plus-EnableNativeResFactor = /d' $O 2>/dev/null
+    echo 'mupen64plus-EnableNativeResFactor = "1"' >> $O
+    touch $M
+fi
+# The N64 core with three swapchain images (RetroArch's core override for it, once; a change saved over it from
+# RetroArch's menu is kept): with the two the other systems get (retroarch.cfg, the lowest latency), RetroArch's KMS
+# context waits for every page flip before the next frame starts, so GLideN64's ~16 ms of GPU work a frame can't
+# overlap the next one. Bomberman 64 in play on an RG DS: 42 frames a second (70% speed) with two, 59.7 (99.4%)
+# with three, the GPU busy 70% -> 100%. A frame more of latency, on a core whose threaded renderer has one already.
+M=/data/retroarch/.banana-defaults-n64-2
+if [ ! -f $M ]; then
+    OV=/data/retroarch/config/Mupen64Plus-Next/Mupen64Plus-Next.cfg
+    mkdir -p ${OV%/*}
+    grep -q '^video_max_swapchain_images = ' $OV 2>/dev/null || echo 'video_max_swapchain_images = "3"' >> $OV
+    touch $M
+fi
+# RG DS native N64 core texturing (GLideN64), independent of screen shaders.
+# Options: mupen64plus-BilinearMode = "3point" or "standard".
+if [ "$BANANA_SYSTEM" = n64 ]; then
+    case $(setting rgds_n64_texfilter) in standard) t=standard ;; nearest) t=nearest ;; *) t=3point ;; esac
+    opt=/data/retroarch/config/Mupen64Plus-Next/Mupen64Plus-Next.opt
+    mkdir -p "$(dirname "$opt")"
+    if ! grep -qxF "mupen64plus-BilinearMode = \"$t\"" "$opt" 2>/dev/null; then
+        sed -i '/^mupen64plus-BilinearMode = /d' "$opt" 2>/dev/null
+        printf 'mupen64plus-BilinearMode = "%s"\n' "$t" >> "$opt"
+    fi
+fi
+# Shaders: Shaders > Load Preset opens the image's libretro GLSL presets (/usr/share/libretro/shaders/glsl), read
+# where they are: copied to the card they took 238 MB (a few thousand small files in exFAT's large clusters) and a long
+# first start. The Online Updater is shown (the core downloader since .banana-assets-1, below).
+S=/data/retroarch/.banana-shaders-1
+if [ ! -f $S ]; then
+    set_cfg video_shader_dir /usr/share/libretro/shaders/glsl
+    set_cfg menu_show_online_updater true
+    set_cfg menu_show_core_updater false
+    touch $S
+fi
+# RetroArch's own menu in more languages, its Core Downloader, and no load-content bar, once (a change made in
+# RetroArch's menu afterwards is kept):
+# - assets: the image's (/usr/share/retroarch/assets): RGUI's fonts for Russian, Belarusian, Ukrainian, Chinese,
+#   Japanese, Korean, Polish, Czech... Without them RGUI went back to English. Only over the card's empty default.
+# - the Core Downloader (Online Updater) installs into /data/retroarch/cores (libretro_directory: the image is
+#   read-only); RetroArch lists the image's cores beside those (patch 0004), which it never touches. Settings > Other
+#   systems picks a downloaded core for a system. libretro's aarch64 Linux cores (RetroArch has no address for them).
+# - the bar RetroArch slides in for 2.6 s at a game's start: with RGUI it never finds a system icon (a white square)
+M=/data/retroarch/.banana-assets-1
+if [ ! -f $M ]; then
+    a=$(sed -n 's/^assets_directory = "\(.*\)"/\1/p' $CFG | tail -n 1)
+    case $a in ""|default|"~/retroarch/assets"|/data/retroarch/retroarch/assets) set_cfg assets_directory /usr/share/retroarch/assets ;; esac
+    l=$(sed -n 's/^libretro_directory = "\(.*\)"/\1/p' $CFG | tail -n 1)
+    case $l in ""|default|/usr/lib/libretro) set_cfg libretro_directory /data/retroarch/cores ;; esac
+    set_cfg core_updater_buildbot_cores_url https://buildbot.libretro.com/nightly/linux/aarch64/latest/
+    set_cfg menu_show_core_updater true
+    set_cfg menu_show_load_content_animation false
+    touch $M
+fi
+[ -d /data/retroarch/cores ] || mkdir -p /data/retroarch/cores
+# RetroArch's menu in the menu's language (Settings > System > Language): its user_language follows Banana's while it
+# is still the one Banana last set (English at first); one picked in RetroArch's own menu is kept. QA #15: the menu in
+# Chinese, RetroArch's still in English. (RetroArch's numbers: 0 English, 3 Spanish, 5 Italian, 23 Finnish, 9 Russian, 12 Simplified Chinese.)
+L=/data/retroarch/.banana-language
+case $(setting language) in es) want=3 ;; fi) want=23 ;; it) want=5 ;; ru) want=9 ;; zh-cn) want=12 ;; *) want=0 ;; esac
+have=$(sed -n 's/^user_language = "\(.*\)"/\1/p' $CFG | tail -n 1)
+if [ "$have" = "$(cat $L 2>/dev/null || echo 0)" ] || [ -z "$have" ]; then
+    [ "$have" = "$want" ] || set_cfg user_language $want
+    [ "$(cat $L 2>/dev/null)" = "$want" ] || echo $want > $L
+fi
+# ...and its on-screen messages (achievements, saves) in a font with the language's characters: its built-in one has
+# none, so a Chinese or Russian title showed as "?????". The menu's Fusion Pixel, Cyrillic too (crisp at whole multiples
+# of 12 px: 24 on the RG DS's 480 lines, 36 on the Plus's 768). Only over the default font or the one Banana set;
+# English: back to the default.
+F=/data/retroarch/.banana-font
+CJK=/usr/share/banana/rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf
+font=$(sed -n 's/^video_font_path = "\(.*\)"/\1/p' $CFG | tail -n 1)
+if [ -z "$font" ] || [ "$font" = "$(cat $F 2>/dev/null)" ]; then
+    if [ $want != 0 ] && [ -f $CJK ]; then
+        size=24; grep -qi plus /proc/device-tree/model 2>/dev/null && size=36
+        set_cfg video_font_path $CJK; set_cfg video_font_size $size; echo $CJK > $F
+    elif [ -n "$font" ]; then
+        set_cfg video_font_path ""; set_cfg video_font_size 32; rm -f $F
+    fi
+fi
+# Settings > Other systems > Picture & sound > Shader: RetroArch's global preset, a reference to one of the image's presets. Only a
+# global.glslp Banana wrote (its first line) is changed or removed: one saved from RetroArch's own menu stays.
+GP=/data/retroarch/config/global.glslp
+look=$(setting ra_shader)
+# A system-specific screen shader overrides only the global screen shader.
+if [ -n "$BANANA_SYSTEM" ]; then
+    choice=$(setting "ra_shader_override.$BANANA_SYSTEM")
+    case $choice in off|lcd|crt|sharp|bilinear|threepoint) look=$choice ;; esac
+fi
+SHADE=/data/banana/.ra-shader
+# Only when Settings' value changed (or on a card from before the marker): a shader picked in RetroArch's own
+# menu is kept from launch to launch, as the comment above says.
+if [ ! -f "$SHADE" ] || [ "$look" != "$(cat "$SHADE" 2>/dev/null)" ]; then
+    case $look in
+    lcd) SP=handheld/zfast-lcd.glslp ;;
+    crt) SP=crt/zfast-crt.glslp ;;
+    sharp) SP=interpolation/sharp-bilinear-simple.glslp ;;
+    sharpadjust) SP=rgds/sharp-image-adjust.glslp ;;
+    bilinear) SP=rgds/bilinear.glslp ;;
+    threepoint) SP=rgds/threepoint.glslp ;;
+    *) SP= ;;
+    esac
+    ours() { head -n 1 $GP 2>/dev/null | grep -q '^# Banana'; }
+    if [ -n "$SP" ]; then
+        if [ ! -f $GP ] || ours; then
+            mkdir -p ${GP%/*}
+            printf '# Banana: Settings > Other systems > Picture & sound > Shader (%s)\n#reference "/usr/share/libretro/shaders/glsl/%s"\n' "$look" "$SP" > $GP
+            set_cfg video_shader_enable true
+        fi
+    elif ours; then
+        rm -f $GP
+        set_cfg video_shader_enable false
+    fi
+    printf '%s\n' "$look" > "$SHADE"
+    sync
+fi
+# Settings > Other systems > Picture & sound > Audio latency and VSync: Banana's values written into RetroArch's config at every start
+# (so these two follow Settings: a change made to them in RetroArch's own menu lasts until the game quits)
+lat=$(setting ra_audio_latency)
+case $lat in 32|64|128) set_cfg audio_latency $lat ;; esac
+vs=$(setting ra_vsync)
+case $vs in on) set_cfg video_vsync true ;; off) set_cfg video_vsync false ;; esac
+# Quick resume: the setting writes savestate_auto_save; loading the state at the start follows it
+q=$(sed -n '/^savestate_auto_save = "\(.*\)"/{s//\1/;h};${x;p}' $CFG)
+set_cfg savestate_auto_load ${q:-false}
+# Settings > Sleep & power > Power off after sleeping: bananad saved this game in RetroArch's automatic slot (the state
+# slot turned down to -1, SAVE_STATE, QUIT) and shut down, and banana-ui started it again at the next boot
+# (/run/banana/resume-once names it): the automatic state loaded this once, Quick resume on or off
+ONCE=0
+[ -f /run/banana/resume-once ] && [ "$(cat /run/banana/resume-once 2>/dev/null)" = "${BANANA_ROM:-$2}" ] && { ONCE=1; rm -f /run/banana/resume-once; echo "run-retroarch: resuming after Power off after sleeping" >&2; }
+# (the slot as it was before the game: bananad's save leaves -1, the automatic one, and RetroArch writes it on exit)
+SLOT=$(sed -n '/^state_slot = "\(-*[0-9]*\)"/{s//\1/;h};${x;p}' $CFG); SLOT=${SLOT:-0}
+# the RetroAchievements account from the setup (banana/accounts.conf) for RetroArch: its name in retroarch.cfg, but its
+# password, and the token RetroArch gets with it, only in a config appended from /run, never in retroarch.cfg, which
+# file sharing shows (it hides accounts.conf). What RetroArch saves of them on exit (a login in its own menu too) goes
+# to accounts.conf instead, now and after the game.
+A=/data/banana/accounts.conf
+RA=/run/banana/retroarch-account.cfg
+acct() { sed -n "s/^$1=//p" $A 2>/dev/null | head -n 1; }
+/usr/libexec/banana/ra-secrets scrub    # (a card from before this, or a game cut short, kept them in retroarch.cfg)
+u=$(acct ra_user)
+(umask 077; : > $RA)
+if [ -n "$u" ]; then
+    set_cfg cheevos_enable true; set_cfg cheevos_username "$u"
+    printf 'cheevos_password = "%s"\ncheevos_token = "%s"\n' "$(acct ra_password)" "$(acct ra_retroarch_token)" > $RA
+elif [ -f $A ]; then
+    set_cfg cheevos_enable false
+fi
+# RetroArch hotkeys Off (a setting before 0.5.1, gone): RetroArch ran with a copy of the joypad profiles in /run and its
+# hotkey lines as nul, the card's own lines kept in KEEP. A run of it cut short (power lost, a hang after RetroArch saved
+# its settings) left retroarch.cfg pointing at the /run folder, gone after a restart: no profile, no way out but the
+# touch tiles. Those lines are put back here.
+HOTKEYS="ai_service audio_mute cheat_index_minus cheat_index_plus cheat_toggle close_content desktop_menu_toggle
+disk_eject_toggle disk_next disk_prev fps_toggle frame_advance game_focus_toggle grab_mouse_toggle halt_replay
+hold_fast_forward hold_slowmotion load_state netplay_fade_chat_toggle netplay_game_watch netplay_host_toggle
+netplay_ping_toggle netplay_player_chat next_replay_checkpoint osk_toggle overlay_next pause_toggle play_replay
+preempt_toggle prev_replay_checkpoint record_replay recording_toggle replay_slot_decrease replay_slot_increase reset
+rewind runahead_toggle save_replay_checkpoint save_state screenshot shader_hold shader_next shader_prev shader_toggle
+state_slot_decrease state_slot_increase streaming_toggle toggle_fast_forward toggle_fullscreen toggle_slowmotion
+toggle_statistics toggle_vrr_runloop turbo_fire_toggle volume_down volume_up"
+KEEP=/data/retroarch/.banana-hotkeys.keep
+names=$(echo $HOTKEYS | tr ' ' '|')
+HKKEYS="^(joypad_autoconfig_dir|input_($names|enable_hotkey|menu_toggle|exit_emulator)_(btn|axis)) = "
+if [ -f $KEEP ]; then
+    sed -i -E "/$HKKEYS/d" $CFG && cat $KEEP >> $CFG && rm -f $KEEP && sync
+    echo "run-retroarch: the hotkey lines of a run cut short put back" >&2
+fi
+grep -q '^joypad_autoconfig_dir = "/run/' $CFG && set_cfg joypad_autoconfig_dir /usr/share/libretro/autoconfig
+# Settings > Other systems > Buttons > the system (ra_btn_l2.<system> ... ra_btn_r3.<system>): L2, R2, L3 or R3 alone, a job of
+# RetroArch's instead of the game's button (fast-forward on and off, save or load a state, its menu, pause, a
+# screenshot, nothing), as Nintendo DS > Buttons is for the DS. RetroArch's hotkeys only work with F held, so bananad
+# sends the job's command down RetroArch's stdin pipe (/run/banana/ra-buttons: "<button> <command>" lines, its list
+# for this game), and the button is moved off the game: its RetroPad bind on joystick button 30-33, which no pad has
+# (a bind of "nul" falls back to the autoconfig profile's). No line: the template's (R2 fast-forwards in the 2D
+# systems' games), else the game's own. What RetroArch saves of the binds on exit is put back below, as for the hotkeys.
+RBF=/run/banana/ra-buttons
+RBCFG=/run/banana/retroarch-buttons.cfg
+RBKEEP=/data/retroarch/.banana-buttons.keep
+RBKEYS='^input_player1_((l2|r2|l3|r3|a|b|x|y)_btn|analog_dpad_mode) = '
+if [ -f $RBKEEP ]; then
+    sed -i -E "/$RBKEYS/d" $CFG && cat $RBKEEP >> $CFG && rm -f $RBKEEP && sync
+    echo "run-retroarch: the button lines of a run cut short put back" >&2
+fi
+rm -f $RBF $RBCFG
+RBA=
+case $BANANA_SYSTEM in
+"") ;;
+*)
+    n=30
+    for b in l2 r2 l3 r3; do
+        j=$(setting "ra_btn_$b.$BANANA_SYSTEM")
+        case $j in
+        ff) c=FAST_FORWARD ;; save) c=SAVE_STATE ;; load) c=LOAD_STATE ;; menu) c=MENU_TOGGLE ;;
+        pause) c=PAUSE_TOGGLE ;; screenshot) c=SCREENSHOT ;; none) c=- ;;
+        companion) c=- ;;	# (banana-ui's: the second screen's menu or companion; off the game, nothing to RetroArch)
+        *) c= ;;
+        esac
+        if [ -n "$c" ]; then
+            echo "$b $c" >> $RBF
+            echo "input_player1_${b}_btn = \"$n\"" >> $RBCFG
+        fi
+        n=$((n + 1))
+    done
+    # Other systems > Buttons > the system > Swap A/B and X/Y (ra_swap_ab.<system>): the RetroPad's A on the pad's B and
+    # so on (the profile's A 1, B 0, X 2, Y 3), in the game and in RetroArch's menu
+    [ "$(setting "ra_swap_ab.$BANANA_SYSTEM")" = on ] && printf 'input_player1_a_btn = "0"\ninput_player1_b_btn = "1"\ninput_player1_x_btn = "3"\ninput_player1_y_btn = "2"\n' >> $RBCFG
+    # the left stick as the d-pad (#142) on every system whose pad had no stick: all but N64. RetroArch's "Left Analog"
+    # (1), not the forced one: it only applies while the core's pad is digital, so a PlayStation game with the core's
+    # DualShock keeps its analog stick
+    [ "$BANANA_SYSTEM" != n64 ] && echo 'input_player1_analog_dpad_mode = "1"' >> $RBCFG
+    if [ -f $RBCFG ]; then
+        grep -E "$RBKEYS" $CFG > $RBKEEP.new; mv -f $RBKEEP.new $RBKEEP && sync
+        RBA="|$RBCFG"
+        echo "run-retroarch: buttons: $(tr '\n' ' ' 2>/dev/null < $RBF)$(grep -q '_a_btn' $RBCFG && echo 'A/B and X/Y swapped ')$(grep -q analog_dpad $RBCFG && echo 'left stick as d-pad')" >&2
+    fi
+    ;;
+esac
+# Settings > Other systems > Picture & sound > Screen border (ra_border, default off): the black area around the picture filled with a
+# border in the menu's look (tools/make-borders.py made them: /usr/share/banana/borders/<panel mode>/<theme>/<system>),
+# as a RetroArch overlay with a clear hole, and the picture put exactly in that hole as RetroArch's custom viewport
+# (borders.conf). The theme's own border when the image has one for it (dark, light, the example themes as the image
+# has them), else its base palette's. A system with no border for this panel (its picture fills it) runs as it does
+# without. What RetroArch saves of these keys on exit is put back below, as for the hotkeys (and at the next start
+# after a run cut short).
+BCFG=/run/banana/retroarch-border.cfg
+BKEEP=/data/retroarch/.banana-border.keep
+BKEYS='^(video_driver|video_context_driver|video_threaded|video_max_swapchain_images|crt_switch_resolution|auto_overrides_enable|system_directory|video_shader_enable|video_smooth|aspect_ratio_index|custom_viewport_(x|y|width|height)|video_viewport_bias_[xy]|video_scale_integer|input_overlay(_enable|_opacity|_hide_in_menu|_behind_menu|_auto_scale|_scale_landscape|_[xy]_offset_landscape|_aspect_adjust_landscape|_[xy]_separation_landscape|_show_inputs|_hide_when_gamepad_connected|_enable_autopreferred)?) = '
+if [ -f $BKEEP ]; then
+    sed -i -E "/$BKEYS/d" $CFG && cat $BKEEP >> $CFG && rm -f $BKEEP && sync
+    echo "run-retroarch: the screen border lines of a run cut short put back" >&2
+fi
+rm -f $BCFG
+BA=
+AZ_INT=0
+case "$CORE" in */mgba_integer_libretro.so) AZ_INT=1 ;; esac
+[ "$(setting azeez_native_integer)" = on ] && AZ_INT=1
+case "$AZEEZ_N64_MODE" in 240p|480p) AZ_INT=1 ;; esac
+if [ "$AZ_INT" = 0 ] && [ "$(setting ra_border)" = on ] && [ -n "$BANANA_SYSTEM" ]; then
+    BD=/usr/share/banana/borders
+    MODE=$(cat /sys/class/drm/card0-*/modes 2>/dev/null | head -n 1)
+    read BX BY BW BH <<EOF
+$(awk -v m="$MODE" -v s="$BANANA_SYSTEM" '$1 == m && $2 == s { print $3, $4, $5, $6; exit }' $BD/borders.conf 2>/dev/null)
+EOF
+    th=$(setting theme)
+    case $th in
+    user:*)
+        n=${th#user:}; j=/data/banana/themes/$n.json; [ -f "$j" ] || j=/usr/share/banana/themes/$n.json
+        # the image's border for an example theme only while the card's file is the image's (a copy changed on the
+        # card has colours the border doesn't know): else the base palette it starts from
+        if [ -d "$BD/$MODE/$n" ] && { [ "$j" = /usr/share/banana/themes/$n.json ] || cmp -s "$j" /usr/share/banana/themes/$n.json; }; then
+            th=$n
+        elif grep -q '"base" *: *"light"' "$j" 2>/dev/null; then th=light; else th=dark; fi ;;
+    light) ;;
+    *) th=dark ;;
+    esac
+    OV=$BD/$MODE/$th/$BANANA_SYSTEM.cfg
+    if [ -n "$BH" ] && [ -f "$OV" ]; then
+        {
+            # (RetroArch 1.22 places a custom viewport by video_viewport_bias_x/y as well as by custom_viewport_x/y:
+            # x = custom_viewport_x + (panel - width) * bias. The rectangle is centred, so 0 and 0.5 put it at BX,BY;
+            # BX,BY in x/y too drew it twice as far in, measured on the RG DS)
+            printf 'aspect_ratio_index = "23"\ncustom_viewport_x = "0"\ncustom_viewport_y = "0"\n'
+            printf 'video_viewport_bias_x = "0.500000"\nvideo_viewport_bias_y = "0.500000"\n'
+            printf 'custom_viewport_width = "%s"\ncustom_viewport_height = "%s"\nvideo_scale_integer = "false"\n' "$BW" "$BH"
+            printf 'input_overlay_enable = "true"\ninput_overlay = "%s"\ninput_overlay_opacity = "1.000000"\n' "$OV"
+            printf 'input_overlay_hide_in_menu = "true"\ninput_overlay_behind_menu = "false"\ninput_overlay_auto_scale = "false"\n'
+            printf 'input_overlay_scale_landscape = "1.000000"\ninput_overlay_aspect_adjust_landscape = "0.000000"\n'
+            printf 'input_overlay_x_offset_landscape = "0.000000"\ninput_overlay_y_offset_landscape = "0.000000"\n'
+            printf 'input_overlay_x_separation_landscape = "0.000000"\ninput_overlay_y_separation_landscape = "0.000000"\n'
+            printf 'input_overlay_show_inputs = "0"\ninput_overlay_hide_when_gamepad_connected = "false"\n'
+            printf 'input_overlay_enable_autopreferred = "false"\n'
+        } > $BCFG
+        grep -E "$BKEYS" $CFG > $BKEEP.new; mv $BKEEP.new $BKEEP && sync
+        BA="|$BCFG"
+        echo "run-retroarch: screen border $MODE/$th/$BANANA_SYSTEM, picture at $BX,$BY ${BW}x$BH" >&2
+    fi
+fi
+# The Game Boy Advance's saves in one folder for every GBA core, /data/saves/gba/<game>.srm (QA: "would like to be
+# able to use the same save file across both"): RetroArch otherwise keeps a folder per core (sort_savefiles_enable),
+# so a game started in mGBA didn't see its gpSP save. The cores write the same raw save (gpSP pads it to 128 KB with
+# 0xff, mGBA writes the cartridge's size: 512 bytes for a small EEPROM; RetroArch loads the part a core asks for), so
+# one file serves both. A game with no save there yet gets a copy of its newest one from a core's folder (one with
+# data in it: a core that only ever wrote a blank one doesn't win); the core folders' files stay as they were, as
+# backups. States stay per core (their formats differ). What RetroArch saves of the two keys on exit is put back below.
+# flat_gba_save <game name> <rom>: saves/<name>.srm when it can only be this GBA game's save. Every other system's saves
+# are there, so the Save Mover's packs (before it knew) and saves copied by hand put a GBA save there too, where no GBA
+# core looked: the game started without it. Not when another system's folder has a game of that name (a Game Boy
+# game's save is there as well, and the two can't be told apart by their size), on either card.
+# (BANANA_ROOT, BANANA_RUN: the tests' made-up card, as nds-saves and saves-flat)
+flat_gba_save() {
+    _d=${BANANA_ROOT:-/data}; _f=$_d/saves/$1.srm
+    [ -s "$_f" ] || return 0
+    _roots="$_d/roms
+$(cat "${BANANA_RUN:-/run/banana}/sd2/roms" 2>/dev/null)"
+    # (the game's own system folder, the part after its card's roms/)
+    _mine=$(printf '%s\n' "$_roots" | while read -r _r; do [ -n "$_r" ] || continue; case $2 in "$_r"/*/*) _m=${2#"$_r"/}; echo "${_m%%/*}" ;; esac; done | head -n 1)
+    printf '%s\n' "$_roots" | while read -r _r; do
+        [ -n "$_r" ] || continue
+        for _g in "$_r"/*/"$1".* "$_r"/*/*/"$1".*; do
+            [ -e "$_g" ] || continue
+            _s=${_g#"$_r"/}; [ "${_s%%/*}" = "$_mine" ] || { echo other; exit; }
+        done
+    done | grep -q other || echo "$_f"
+}
+GBASAVE=
+if [ "$BANANA_SYSTEM" = gba ]; then
+    GBASAVE=/data/saves/gba
+    mkdir -p $GBASAVE
+    n=${2##*/}; n=${n%.*}
+    if [ ! -f "$GBASAVE/$n.srm" ]; then
+        best=
+        for d in gpSP mGBA "VBA Next" "VBA-M" Meteor ""; do
+            f="/data/saves/$d/$n.srm"
+            [ -n "$d" ] || f=$(flat_gba_save "$n" "$2")     # (and the one in saves/ itself, when it is this game's)
+            [ -s "$f" ] || continue
+            # (blank: only 0xff or only 0x00 bytes; counted, not compared: the shell drops a NUL from $(...))
+            [ "$(tr -d '\377' < "$f" | head -c 1 | wc -c)" = 0 ] && continue
+            [ "$(tr -d '\000' < "$f" | head -c 1 | wc -c)" = 0 ] && continue
+            if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best=$f; fi
+        done
+        if [ -n "$best" ]; then
+            cp -p "$best" "$GBASAVE/$n.srm.new" && mv "$GBASAVE/$n.srm.new" "$GBASAVE/$n.srm" && sync
+            echo "run-retroarch: the GBA save from $best, now $GBASAVE/$n.srm (every GBA core)" >&2
+        fi
+    fi
+    SVD=$(sed -n '/^savefile_directory = "\(.*\)"/{s//\1/;h};${x;p}' $CFG)
+    SVS=$(sed -n '/^sort_savefiles_enable = "\(.*\)"/{s//\1/;h};${x;p}' $CFG)
+fi
+# AzeezOS native integer presentation. Core-provided geometry remains intact.
+if [ "$AZ_INT" = 1 ]; then
+    grep -E "$BKEYS" "$CFG" > "$BKEEP.new" || :
+    mv "$BKEEP.new" "$BKEEP" && sync
+    {
+        printf '%s\n' 'video_shader_enable = "false"' 'video_smooth = "false"' 'video_scale_integer = "true"' 'input_overlay_enable = "false"'
+        # 21 = square pixel aspect in RetroArch 1.22; preserve dynamic geometry.
+        printf '%s\n' 'aspect_ratio_index = "21"' 'video_viewport_bias_x = "0.500000"' 'video_viewport_bias_y = "0.500000"'
+    } > "$BCFG"
+    BA="|$BCFG"
+fi
+# AzeezOS: keep RetroArch threaded video enabled across launches and exits.
+az_threaded_cfg() {
+    [ -f "$1" ] || return 0
+    if [ "$(grep -Ec '^[[:space:]]*video_threaded[[:space:]]*=' "$1" || :)" = 1 ] &&
+       grep -qxF 'video_threaded = "true"' "$1"; then return 0; fi
+    sed -i -E '/^[[:space:]]*video_threaded[[:space:]]*=/d' "$1" &&
+        printf '%s\n' 'video_threaded = "true"' >> "$1"
+}
+az_threaded_cfg "$CFG" || exit 1
+# Preserve every unrelated core/game override setting.
+if [ -d /data/retroarch/config ]; then
+    find /data/retroarch/config -type f -name '*.cfg' | while IFS= read -r az_cfg; do
+        if grep -Eq '^[[:space:]]*video_threaded[[:space:]]*=' "$az_cfg"; then
+            az_threaded_cfg "$az_cfg" || exit 1
+        fi
+    done || exit 1
+fi
+# Azeez GPU session settings. Reuse the existing crash-safe config backup.
+# No changes to the user's global driver, CRT, or integer-scaling preferences.
+if [ "$BANANA_SYSTEM" = virtualboy ] && [ "${CORE##*/}" = mednafen_vb_libretro.so ]; then
+    if [ -z "$BA" ]; then
+        grep -E "$BKEYS" "$CFG" > "$BKEEP.new" || :
+        mv "$BKEEP.new" "$BKEEP" && sync
+    fi
+    cat > "$BCFG" <<'AZ_VB'
+video_shader_enable = "false"
+video_smooth = "false"
+video_scale_integer = "true"
+aspect_ratio_index = "21"
+video_viewport_bias_x = "0.500000"
+video_viewport_bias_y = "0.500000"
+input_overlay_enable = "false"
+AZ_VB
+    BA="|$BCFG"
+fi
+case "$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in
+saturn:*|psp:*|gba:1:*|*:*:1)
+    if [ -z "$BA" ]; then
+        grep -E "$BKEYS" "$CFG" > "$BKEEP.new" || :
+        mv "$BKEEP.new" "$BKEEP" && sync
+        : > "$BCFG"
+    fi
+    cat > "$BCFG" <<'AZ_GPU'
+video_driver = "gl"
+video_context_driver = "kms"
+video_threaded = "true"
+video_max_swapchain_images = "3"
+crt_switch_resolution = "0"
+auto_overrides_enable = "false"
+video_shader_enable = "false"
+video_smooth = "false"
+video_scale_integer = "false"
+aspect_ratio_index = "0"
+input_overlay_enable = "false"
+AZ_GPU
+    if [ "$BANANA_SYSTEM" = saturn ]; then
+        # Locate the required BIOS without altering user's configured files.
+        BIOSDIR=$(setting bios_folder)
+        [ -d "$BIOSDIR" ] || BIOSDIR=$(sed -n 's/^system_directory = "\(.*\)"/\1/p' "$CFG" | tail -n 1)
+        AZ_SATURN_BIOS=
+        SDROM=$(cat /run/banana/sd2/roms 2>/dev/null || :)
+        ROMDIR=$(dirname "$2")
+        for d in "$BIOSDIR" /data/bios /data/bios/saturn /data/bios/Saturn /data/retroarch/system /data/retroarch/system/saturn "$ROMDIR" "$ROMDIR/bios" "${ROMDIR%/*}/bios" "${SDROM%/roms}/bios" "${SDROM%/roms}/bios/saturn"; do
+            [ -n "$d" ] && [ -d "$d" ] || continue
+            for f in "$d"/*; do
+                [ -f "$f" ] || continue
+                n=$(basename "$f" | tr '[:upper:]' '[:lower:]')
+                case "$n" in saturn_bios.bin|sega_101.bin|mpr-17933.bin) ;; *) continue ;; esac
+                [ "$(wc -c < "$f")" -eq 524288 ] || continue
+                mkdir -p /run/banana/saturn-bios
+                rm -f /run/banana/saturn-bios/saturn_bios.bin /run/banana/saturn-bios/sega_101.bin /run/banana/saturn-bios/mpr-17933.bin
+                ln -s "$f" "/run/banana/saturn-bios/$n" || continue
+                AZ_SATURN_BIOS="$f"
+                printf 'system_directory = "/run/banana/saturn-bios"\n' >> "$BCFG"
+                break 2
+            done
+        done
+        if [ -z "$AZ_SATURN_BIOS" ]; then
+            echo "Azeez Saturn: no recognized 512 KiB BIOS found" >&2
+        fi
+    fi
+    BA="|$BCFG"
+    echo "Azeez GPU session: $BANANA_SYSTEM $CORE, GL/KMS" >&2
+    ;;
+esac
+# Native 240p/480p N64 sessions retain the upstream three-buffer pipeline.
+if [ "$BANANA_SYSTEM" = n64 ] && [ "${CORE##*/}" = mupen64plus_next_libretro.so ]; then
+    if [ -z "$BA" ]; then
+        grep -E "$BKEYS" "$CFG" > "$BKEEP.new" || :
+        mv "$BKEEP.new" "$BKEEP" && sync
+        : > "$BCFG"
+    fi
+    printf '%s\n' 'video_max_swapchain_images = "3"' 'video_threaded = "true"' 'crt_switch_resolution = "0"' >> "$BCFG"
+    BA="|$BCFG"
+fi
+# Shared system directory for every RetroArch core.
+AZ_BIOS=$(setting bios_folder)
+if [ -n "$AZ_BIOS" ]; then
+    if [ ! -d "$AZ_BIOS" ]; then
+        echo "Azeez BIOS folder unavailable: $AZ_BIOS; using /data/bios" >&2
+        AZ_BIOS=/data/bios
+    fi
+    if [ "$BANANA_SYSTEM" != saturn ] || [ -z "$AZ_SATURN_BIOS" ]; then
+        if [ -z "$BA" ]; then
+            grep -E "$BKEYS" "$CFG" > "$BKEEP.new" || :
+            mv "$BKEEP.new" "$BKEEP" && sync
+            : > "$BCFG"
+        fi
+        printf 'system_directory = "%s"\n' "$AZ_BIOS" >> "$BCFG"
+        BA="|$BCFG"
+    fi
+fi
+# anything RetroArch keeps that retroarch.cfg doesn't place (remaps, core options, playlists...) under the card's
+# retroarch folder, not ~/.config on the read-only root
+export HOME=/data/retroarch XDG_CONFIG_HOME=/data/retroarch
+AZ_GPU_LOG=
+case "$BANANA_SYSTEM:$AZ_GBA_GPU" in
+saturn:*|psp:*|gba:1)
+    mkdir -p /data/banana/launch-logs /run/banana
+    AZ_GPU_LOG=/data/banana/launch-logs/$BANANA_SYSTEM.log
+    rm -f /run/banana/retroarch.log
+    printf '%s\n' "core=$CORE" "system=$BANANA_SYSTEM" > "$AZ_GPU_LOG"
+    if [ "$BANANA_SYSTEM" = saturn ]; then
+        grep '^system_directory = ' "$CFG" >> "$AZ_GPU_LOG" || :
+        grep '^system_directory = ' "$BCFG" >> "$AZ_GPU_LOG" || :
+        printf 'bios=%s\n' "${AZ_SATURN_BIOS:-NOT FOUND}" >> "$AZ_GPU_LOG"
+        for bios in saturn_bios.bin sega_101.bin mpr-17933.bin; do
+            [ ! -f "/data/bios/$bios" ] || ls -l "/data/bios/$bios" >> "$AZ_GPU_LOG"
+        done
+    fi
+    ;;
+esac
+# Azeez sustained-throughput session
+AZ_FAST=/run/banana/retroarch-performance.cfg
+mkdir -p /run/banana
+cat > "$AZ_FAST" <<'AZ_FAST_CFG'
+video_threaded = "true"
+video_max_swapchain_images = "3"
+video_hard_sync = "false"
+video_frame_delay = "0"
+video_frame_delay_auto = "false"
+run_ahead_enabled = "false"
+preemptive_frames_enable = "false"
+rewind_enable = "false"
+crt_switch_resolution = "0"
+AZ_FAST_CFG
+if [ "$AZ_FIXED_INTEGER" = 1 ]; then
+    cat >> "$AZ_FAST" <<'AZ_FIXED'
+video_scale_integer = "true"
+aspect_ratio_index = "21"
+video_smooth = "false"
+video_shader_enable = "false"
+video_viewport_bias_x = "0.500000"
+video_viewport_bias_y = "0.500000"
+auto_overrides_enable = "false"
+input_overlay_enable = "false"
+AZ_FIXED
+fi
+az_fast_keys='^(video_threaded|video_max_swapchain_images|video_hard_sync|video_frame_delay|video_frame_delay_auto|run_ahead_enabled|preemptive_frames_enable|rewind_enable|crt_switch_resolution)[[:space:]]*='
+if [ -d /data/retroarch/config ]; then
+    find /data/retroarch/config -type f -name '*.cfg' | while IFS= read -r az_cfg; do
+        if grep -Eq "$az_fast_keys" "$az_cfg"; then
+            # Replace only explicitly present performance keys; retain every other override.
+            while IFS= read -r az_line; do
+                az_key=${az_line%% *}
+                if grep -Eq "^[[:space:]]*$az_key[[:space:]]*=" "$az_cfg"; then
+                    sed -i -E "/^[[:space:]]*$az_key[[:space:]]*=/d" "$az_cfg"
+                    printf '%s\n' "$az_line" >> "$az_cfg"
+                fi
+            done < "$AZ_FAST"
+        fi
+    done
+fi
+if [ "$BANANA_SYSTEM" = saturn ] && [ "${CORE##*/}" = yabasanshiro_libretro.so ]; then
+    # The pinned YabaSanshiro requires a real BIOS even in HLE mode.
+    # Keep other emulators' threaded-video settings untouched.
+    if [ -z "$AZ_SATURN_BIOS" ]; then
+        printf '%s\n' 'Saturn: real 512 KiB BIOS required; select BIOS folder in System settings.' >> "$AZ_GPU_LOG"
+        exit 1
+    fi
+    AZ_SATOPT=/data/retroarch/config/YabaSanshiro
+    mkdir -p "$AZ_SATOPT"
+    az_sat_opt() {
+        [ -f "$1" ] || touch "$1"
+        sed -i '/^[[:space:]]*yabasanshiro_force_hle_bios[[:space:]]*=/d' "$1"
+        printf '%s\n' 'yabasanshiro_force_hle_bios = "disabled"' >> "$1"
+    }
+    az_sat_opt "$AZ_SATOPT/YabaSanshiro.opt"
+    find "$AZ_SATOPT" -type f -name '*.opt' | while IFS= read -r az_opt; do az_sat_opt "$az_opt"; done
+    # Native Saturn raster avoids 2x/4x GPU fill cost; panel output remains 4:3.
+    # RBG compute offloads rotation layers to GLES 3.1; CPU fallback remains selectable.
+    AZ_SAT_COMPUTE=enabled
+    [ ! -f /data/banana/saturn-cpu-rbg.enable ] || AZ_SAT_COMPUTE=disabled
+    az_sat_perf_opt() {
+        [ -f "$1" ] || touch "$1"
+        AZ_SAT_RES=$(sed -n 's/^[[:space:]]*yabasanshiro_resolution_mode[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | tail -n 1)
+        case "$AZ_SAT_RES" in 480p|2x) AZ_SAT_RES=480p ;; *) AZ_SAT_RES=240p ;; esac
+        sed -i -E '/^[[:space:]]*yabasanshiro_(frameskip|sh2coretype|resolution_mode|rbg_resolution_mode|rbg_use_compute_shader)[[:space:]]*=/d' "$1"
+        printf '%s\n' 'yabasanshiro_frameskip = "disabled"' 'yabasanshiro_sh2coretype = "dynarec"' "yabasanshiro_resolution_mode = \"$AZ_SAT_RES\"" 'yabasanshiro_rbg_resolution_mode = "original"' "yabasanshiro_rbg_use_compute_shader = \"$AZ_SAT_COMPUTE\"" >> "$1"
+    }
+    az_sat_perf_opt "$AZ_SATOPT/YabaSanshiro.opt"
+    find "$AZ_SATOPT" -type f -name '*.opt' | while IFS= read -r az_opt; do az_sat_perf_opt "$az_opt"; done
+    printf '%s\n' "Saturn native raster / dynarec / no frameskip / RBG compute=$AZ_SAT_COMPUTE" >> "$AZ_GPU_LOG"
+    printf '%s\n' 'savestate_auto_load = "false"' 'video_shared_context = "false"' >> "$AZ_FAST"
+    if [ -f /data/banana/saturn-unthreaded-test.enable ]; then
+        sed -i 's/^video_threaded = "true"/video_threaded = "false"/' "$AZ_FAST"
+    fi
+    printf '%s\n' 'Saturn: GLES hardware context, clean boot, real BIOS' >> "$AZ_GPU_LOG"
+fi
+if [ "${CORE##*/}" = mupen64plus_next_libretro.so ]; then
+    AZ_OPT=/data/retroarch/config/Mupen64Plus-Next
+    mkdir -p "$AZ_OPT"
+    az_n64_thread() {
+        [ -f "$1" ] || touch "$1"
+        if ! grep -qxF 'mupen64plus-ThreadedRenderer = "True"' "$1"; then
+            sed -i '/^[[:space:]]*mupen64plus-ThreadedRenderer[[:space:]]*=/d' "$1"
+            printf '%s\n' 'mupen64plus-ThreadedRenderer = "True"' >> "$1"
+        fi
+    }
+    az_n64_thread "$AZ_OPT/Mupen64Plus-Next.opt"
+    find "$AZ_OPT" -type f -name '*.opt' | while IFS= read -r az_opt; do az_n64_thread "$az_opt"; done
+fi
+/usr/bin/banana-perf performance
+/usr/libexec/banana/azeez-perf-snapshot "$BANANA_SYSTEM" "$CORE"
+MON=$(sed -n '/^video_monitor_index = "\([0-9]\)"/{s//\1/;h};${x;p}' $CFG)
+# Only opt in with the existing GL driver. Never switch an active core's backend.
+AZ_DISPLAY_PRESET=
+AZ_DISPLAY_MODE=$(setting display_shader)
+case "$AZ_DISPLAY_MODE" in
+    lcd_grid|scanlines)
+        AZ_DISPLAY_DRIVER=$(sed -n 's/^[[:space:]]*video_driver = "\([^"]*\)".*/\1/p' "$CFG" "$RA" "${BCFG:-/dev/null}" "$AZ_FAST" 2>/dev/null | tail -n 1)
+        if [ "$AZ_DISPLAY_DRIVER" = gl ]; then
+            AZ_DISPLAY_PRESET=--set-shader=/usr/share/banana/display-styles/$AZ_DISPLAY_MODE.glslp
+            # Last session-only override, already restored by the launcher's config backup.
+            if [ -z "$BA" ]; then
+                grep -E "$BKEYS" "$CFG" > "$BKEEP.new" || :
+                mv "$BKEEP.new" "$BKEEP" && sync
+                : > "$BCFG"
+                BA="|$BCFG"
+            fi
+            printf '%s\n' 'video_shader_enable = "true"' >> "$AZ_FAST"
+        fi
+        ;;
+esac
+if [ -n "$BANANA_DRM_LEASE_FD" ]; then
+    # the game panel (banana-ui keeps the other panel): RetroArch draws on the panel it was lent (a DRM lease, its
+    # only connector, so monitor 1, through banana-leaseshim.so), takes banana-ui's tiles as commands on its stdin,
+    # and logs what its RetroAchievements client does for the panel to show. What RetroArch saves of these on exit is
+    # put back below.
+    L=/run/banana/retroarch-panel.cfg
+    printf 'video_monitor_index = "1"\nstdin_cmd_enable = "true"\n' > $L
+    [ $ONCE = 1 ] && echo 'savestate_auto_load = "true"' >> $L
+    [ -n "$GBASAVE" ] && printf 'savefile_directory = "%s"\nsort_savefiles_enable = "false"\n' $GBASAVE >> $L
+    rm -f /run/banana/retroarch.log
+    # Only the actual RetroArch process (not BananaFront) publishes a cheat identity.
+    case "$BANANA_SYSTEM" in
+    gba|gb|gbc)
+        if [ -n "$BANANA_RA_OUT" ] && [ -p "$BANANA_RA_OUT" ]; then
+            rh=$(sha256sum "$2" | cut -d' ' -f1)
+            ch=$(sha256sum "$CORE" | cut -d' ' -f1)
+            if [ "${#rh}" = 64 ] && [ "${#ch}" = 64 ]; then
+                (umask 077; printf '%s %s\n' "$rh" "$ch" > /run/banana/azeez-cheat-session.tmp) &&
+                    mv /run/banana/azeez-cheat-session.tmp /run/banana/azeez-cheat-session
+            fi
+        fi ;;
+    esac
+    # the Pokemon companion (Settings > Other systems): RetroArch's stdout, where it answers the panel's
+    # READ_CORE_MEMORY commands, into the pipe banana-ui reads (its log goes to the file above, not there)
+    if [ -n "$BANANA_RA_OUT" ] && [ -p "$BANANA_RA_OUT" ]; then exec 4>"$BANANA_RA_OUT"; else exec 4>&1; fi
+    [ -z "$AZ_GPU_LOG" ] || printf "%s\\n" "DRM leased launch" >> "$AZ_GPU_LOG"
+    LD_PRELOAD=/usr/lib/banana/banana-leaseshim.so retroarch --config $CFG --appendconfig "$L|$RA$RBA$BA|$AZ_FAST" ${AZ_DISPLAY_PRESET:+"$AZ_DISPLAY_PRESET"} --verbose \
+        --log-file /run/banana/retroarch.log -L "$CORE" "$2" < "${BANANA_RA_CMD:-/dev/null}" >&4 &
+    P=$!
+    exec 4>&-
+else
+    # the panel RetroArch doesn't use (video_monitor_index: 2 the top, 1 the bottom) stays dark while the game runs
+    AZ_GB_TOP=0
+    AZ_GB_SAVED_MON=$MON
+    case "${BANANA_SYSTEM:-}" in gb|gbc) AZ_GB_TOP=1; MON=2 ;; esac
+    . /usr/libexec/banana/one-panel
+    case ${MON:-2} in 2) one_panel_dark top ;; *) one_panel_dark bottom ;; esac
+    # commands on its stdin here too (bananad's AUDIO_REINIT when the headphone jack changes), through the pipe the
+    # game panel uses; held open here (fd 3) so RetroArch never reads an end
+    FIFO=/run/banana/retroarch.cmd
+    rm -f $FIFO; mkfifo -m 600 $FIFO && exec 3<>$FIFO
+    L=/run/banana/retroarch-stdin.cfg
+    printf 'stdin_cmd_enable = "true"\n' > $L
+    [ "$AZ_GB_TOP" = 0 ] || printf 'video_monitor_index = "2"\n' >> "$L"
+    [ $ONCE = 1 ] && echo 'savestate_auto_load = "true"' >> $L
+    [ -n "$GBASAVE" ] && printf 'savefile_directory = "%s"\nsort_savefiles_enable = "false"\n' $GBASAVE >> $L
+    if [ -n "$AZ_GPU_LOG" ]; then
+        retroarch --config $CFG --appendconfig "$L|$RA$RBA$BA|$AZ_FAST" ${AZ_DISPLAY_PRESET:+"$AZ_DISPLAY_PRESET"} --verbose --log-file /run/banana/retroarch.log -L "$CORE" "$2" < $FIFO >> "$AZ_GPU_LOG" 2>&1 &
+    else
+        retroarch --config $CFG --appendconfig "$L|$RA$RBA$BA|$AZ_FAST" ${AZ_DISPLAY_PRESET:+"$AZ_DISPLAY_PRESET"} -L "$CORE" "$2" < $FIFO &
+    fi
+    P=$!
+fi
+trap 'kill -TERM $P 2>/dev/null' TERM INT HUP
+wait $P; S=$?
+while kill -0 $P 2>/dev/null; do wait $P; S=$?; done	# a trap interrupted the wait: until RetroArch has quit
+if [ -n "$AZ_GPU_LOG" ]; then
+    [ ! -f /run/banana/retroarch.log ] || tail -c 262144 /run/banana/retroarch.log >> "$AZ_GPU_LOG"
+    printf 'exit=%s\n' "$S" >> "$AZ_GPU_LOG"
+fi
+/usr/libexec/banana/ra-secrets scrub; rm -f $RA
+# the lines put back after the game, all in one rewrite of retroarch.cfg (RetroArch has just rewritten it on its exit
+# anyway): each set_cfg was a read and a rewrite of the ~110 KB file, ~10 ms each, while the menu waited
+fix_d=; fix_l=
+fix() { fix_d="$fix_d/^$1 = /d;"; fix_l="$fix_l$1 = \"$2\"
+"; }
+[ -n "$SLOT" ] && [ "$SLOT" != -1 ] && grep -qx 'state_slot = "-1"' $CFG && fix state_slot "$SLOT"
+[ $ONCE = 1 ] && fix savestate_auto_load ${q:-false}
+if [ -n "$GBASAVE" ]; then
+    fix savefile_directory "${SVD:-/data/saves}"
+    fix sort_savefiles_enable "${SVS:-true}"
+fi
+if [ -n "$RBA" ]; then
+    # the button binds as they were before the game (RetroArch wrote the moved ones into retroarch.cfg on exit)
+    sed -i -E "/$RBKEYS/d" $CFG
+    cat $RBKEEP >> $CFG
+    rm -f $RBCFG $RBKEEP
+fi
+rm -f $RBF
+if [ -n "$BA" ]; then
+    # the screen border's keys as they were before the game (RetroArch wrote the border's into retroarch.cfg on exit)
+    sed -i -E "/$BKEYS/d" $CFG
+    cat $BKEEP >> $CFG
+    rm -f $BCFG $BKEEP
+fi
+if [ -n "$BANANA_DRM_LEASE_FD" ]; then
+    fix video_monitor_index ${MON:-2}
+    fix stdin_cmd_enable false
+else
+    exec 3>&-; rm -f $FIFO
+    if [ "$AZ_GB_TOP" = 1 ]; then
+        if [ -n "$AZ_GB_SAVED_MON" ]; then
+            fix video_monitor_index "$AZ_GB_SAVED_MON"
+        else
+            fix_d="$fix_d/^video_monitor_index = /d;"
+        fi
+    fi
+    fix stdin_cmd_enable false
+    one_panel_restore
+fi
+[ -n "$fix_d" ] && sed -i "$fix_d" $CFG && printf '%s' "$fix_l" >> $CFG
+az_threaded_cfg "$CFG" || echo "AzeezOS: could not persist threaded video" >&2
+sync    # (the slot, save folder and hotkeys are back on the card before the menu returns)
+exit $S

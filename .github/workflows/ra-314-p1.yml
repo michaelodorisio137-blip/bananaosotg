@@ -1,0 +1,74 @@
+name: Verify RG DS RetroArch additive Player 1 controls
+on:
+  push:
+    branches: [mikeos-ra-314-p1]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  arm64-vulkan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - name: Prepare build host
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev glslang-tools libvulkan-dev mesa-vulkan-drivers
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-vk-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-vk-
+            rgds-dl-v2-
+            otg-dl-
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.buildroot-ccache
+          key: rgds-ccache-vk-${{ github.sha }}
+          restore-keys: |
+            rgds-ccache-vk-
+            rgds-ccache-v2-
+      - name: Integrate existing AzeezOS baseline
+        run: bash tools/azeezos-2-integrate-build.sh
+      - name: Build dual-backend RetroArch with unchanged controller bindings
+        run: |
+          set -euo pipefail
+          python3 tools/azeezos-vulkan-integrate.py BananaLinux
+          cp tools/ra-p1/apply-ra-p1.py BananaLinux/buildroot/package/retroarch/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/retroarch/retroarch.mk")
+          s=p.read_text()
+          old='$(eval $(generic-package))'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,"define RETROARCH_MIKE_P1\n\tpython3 $(RETROARCH_PKGDIR)/apply-ra-p1.py $(@D)\nendef\nRETROARCH_POST_PATCH_HOOKS += RETROARCH_MIKE_P1\n"+old))
+          PY
+          make -C BananaLinux retroarch-rgds
+          src=$(find BananaLinux/output/rgds/build -maxdepth 1 -type d -name 'retroarch-*' -print -quit)
+          test -n "$src"
+          python3 tools/ra-p1/test-ra-p1.py "$src"
+          mkdir -p native-ra
+          install -m755 BananaLinux/output/rgds/target/usr/bin/retroarch native-ra/retroarch-vulkan-bin
+          readelf -h native-ra/retroarch-vulkan-bin | grep 'Machine:.*AArch64'
+          strings native-ra/retroarch-vulkan-bin > /tmp/ra-strings
+          grep -Fx MIKEOS_RA_EXTERNAL_P1 /tmp/ra-strings
+          grep -Fx vulkan /tmp/ra-strings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retroarch-314-component
+          path: native-ra/*
+          if-no-files-found: error
