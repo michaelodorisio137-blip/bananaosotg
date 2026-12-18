@@ -20,6 +20,8 @@
 #include "vi_geometry.hpp"
 #include "rsp_sp.hpp"
 #include "rsp_core.hpp"
+#include "dd_asic.hpp"
+#include "presentation_latch.hpp"
 #ifdef __linux__
 #include "joybus_linux.hpp"
 #endif
@@ -49,6 +51,13 @@ struct Machine{
     static constexpr u32 ramSize=8u<<20, viBase=0x04400000u;
     static constexpr u32 siBase=0x04800000u, pifRamBase=0x1fc007c0u;
     Bytes ram=Bytes(ramSize,0),cart;
+    fresh64::dd::Ipl ddIpl;
+    fresh64::dd::Asic ddDrive;
+    fresh64::dd::Stage bootStage=fresh64::dd::Stage::Off;
+    bool cartVisible=true,handoffRequested=false;
+    std::array<u32,8> ri{};
+    u32 cartEntry=0;
+    static constexpr u32 handoffAddress=0x05ff0000u,handoffMagic=0x4d363442u;
     Joybus joybus;
     GameStorage storage;
     CartridgePi pi;
@@ -196,15 +205,91 @@ struct Machine{
         // This bounded diagnostic deliberately does not pretend to emulate the
         // IPL/PIF boot chain or its register state.
     }
+    // Functional PIF IPL2 handoff: the original source's 4 KiB header and
+    // IPL3 are copied to SP DMEM and executed as guest instructions. The PIF
+    // ROM and CIC serial authentication itself are NOT emulated yet.
+    void enterIpl3(bool disk){
+        const Bytes& src=disk?ddIpl.bytes:cart;
+        if(src.size()<4096)throw std::runtime_error("Missing IPL3");
+        const uint8_t seed=disk?0xde:fresh64::dd::cartSeed(fresh64::dd::crc32(src.data()+64,4032));
+        std::fill(ram.begin(),ram.end(),0);r={};fpr={};cp0={};tlb={};hi=lo=0;
+        status=0x34000000u;cause=epc=errorEpc=fcsr=0;delaySlot=false;timerPending=false;
+        countOffset=0u-u32(guestSteps/2);cp0[16]=3;
+        siAddress=siLatchedAddress=miMask=siRemaining=0;siInterrupt=siDmaError=siToPif=false;
+        pi=CartridgePi{};sp=fresh64::Sp{};rsp=fresh64::RspCore{};
+        joybus.pif={};ri={};
+        // The functional memory controller has initialized all 8 MiB before
+        // entering IPL3. This takes IPL3's documented initialized-RI path;
+        // analog RDRAM device calibration is outside this HLE boundary.
+        ri[3]=0x14;put(ram,0x318,ramSize,4);
+        vi={};viInterrupt=false;viField=0;viNextStep=~u64(0);viRemainder=0;
+        dpcStart=dpcEnd=dpcFlags=colorBase=fill=0;dpInterrupt=false;colorWidth=cycleMode=0;rdpState={};scissor={};
+        setConsoleRegion(audioRegion);
+        std::copy_n(src.begin(),4096,sp.dmem.begin());
+        r[11]=s32(0xa4000040u);r[19]=disk?1u:0u;
+        r[20]=audioRegion==michael64::AiRegion::Pal?0u:audioRegion==michael64::AiRegion::Mpal?2u:1u;
+        r[21]=0;r[22]=seed;r[23]=0;r[29]=s32(0xa4001ff0u);
+        if(!disk && seed==0x91){
+            // CIC X105 IPL3 consumes the residual PIF transfer-loop state in
+            // the first eight IMEM words, unlike the X102 family. Express
+            // the documented instruction-level hardware state explicitly.
+            // No PIF ROM image is packaged; serial challenge remains HLE.
+            constexpr u32 pifResidue[]={
+                0x3c0dbfc0u,0x8da807fcu,0x25ad07c0u,0x31080080u,
+                0x5500fffcu,0x3c0dbfc0u,0x8da80024u,0x3c0bb000u
+            };
+            for(unsigned i=0;i<8;++i)sp.writeMem(4096+4*i,pifResidue[i],4);
+            r[31]=s32(0xa4001554u);
+        }
+        pc=0xa4000040u;next=pc+4;
+        bootStage=disk?fresh64::dd::Stage::DiskIpl3:fresh64::dd::Stage::CartridgeIpl3;
+    }
+    void startDd(Bytes c,Bytes ipl,Bytes disk){
+        cart=normalize(std::move(c));cartEntry=word(cart,8);
+        // Preflight the actual IPL3 family, not a per-title selection.
+        (void)fresh64::dd::cartSeed(fresh64::dd::crc32(cart.data()+64,4032));
+        ddIpl.load(std::move(ipl));fresh64::dd::Disk media;media.load(std::move(disk));
+        ddDrive.attach(std::move(media));cartVisible=false;handoffRequested=false;
+        configureCartridge({});enterIpl3(true);
+    }
+    bool launcherBytesMatch()const{
+        const auto& disk=ddDrive.media;
+        const size_t dst=disk.entry&0x1fffffffu,n=disk.bootBytes();
+        return disk.launcher&&dst<=ram.size()&&n<=ram.size()-dst&&
+            std::equal(disk.bootData(),disk.bootData()+n,ram.begin()+dst);
+    }
+    void trackBoot(){
+        using Stage=fresh64::dd::Stage;
+        if(bootStage==Stage::DiskIpl3&&pc==0x80260000u)bootStage=Stage::DiskIplApplication;
+        if(bootStage==Stage::DiskIplApplication&&pc==ddDrive.media.entry&&launcherBytesMatch())bootStage=Stage::Launcher;
+        if(bootStage==Stage::CartridgeIpl3&&pc==cartEntry)bootStage=Stage::CartridgeApplication;
+    }
+    void stageLauncherFixture(){
+        // Explicit test boundary: inject only the original NDD's payload to
+        // isolate the guest launcher/virtual slot switch from unfinished IPL.
+        const auto& disk=ddDrive.media;
+        if(!disk.launcher)throw std::runtime_error("Not a Michael64 launcher disk");
+        std::copy_n(disk.bootData(),disk.bootBytes(),ram.begin()+(disk.entry&0x1fffffffu));
+        pc=disk.entry;next=pc+4;delaySlot=false;bootStage=fresh64::dd::Stage::Launcher;
+    }
+    void completeHandoff(){
+        if(cartVisible||bootStage!=fresh64::dd::Stage::Launcher)throw std::runtime_error("Invalid boot handoff state");
+        handoffRequested=false;cartVisible=true;
+        storage.setTitle(cart);configureCartridge(cartridgeProfile(cart));
+        // Same physical DD device, disk and RTC survive this virtual reset.
+        enterIpl3(false);
+    }
     static constexpr u32 romBase=0x10000000u, flashBase=0x08000000u;
     bool readRom(u32 address,Byte* out,size_t n) const {
-        if(address<romBase || address>=0x1fc00000u)return false;
+        if(ddIpl.read(address,out,n))return true;
+        if(!cartVisible||address<romBase || address>=0x1fc00000u)return false;
         const auto pos=size_t(address-romBase);
         if(pos>cart.size() || n>cart.size()-pos)return false;
         std::copy_n(cart.data()+pos,n,out);
         return true;
     }
     bool dmaReadCart(u32 address,Byte* out,size_t n){
+        if(ddDrive.dmaRead(address,out,n))return true;
         if(profile.save==SaveHardware::Flash128KiB && address>=flashBase &&
            address-flashBase<fresh64::FlashRam::Size)
             return flash.dmaRead(address-flashBase,out,n);
@@ -289,7 +374,12 @@ struct Machine{
         if(n==4 && a==miBase+8)return pendingMi();
         // No disk drive fitted: the external PI bus echoes the low address
         // halfword on each 16-bit access (not a fabricated ASIC response).
-        if(n==4 && a>=0x05000000u && a<0x06000000u)return (a&0xffffu)*0x10001u;
+        if(n==4 && a>=0x05000000u && a<0x06000000u){
+            if(ddDrive.attached)return ddDrive.read(a);
+            return (a&0xffffu)*0x10001u;
+        }
+        if(n==4&&a>=0x04700000u&&a<0x04700020u)return ri[(a-0x04700000u)/4];
+        if(n==4&&a==miBase+4)return 0x02020102u;
         u32 flashWord=0;
         if(n==4 && profile.save==SaveHardware::Flash128KiB && a>=flashBase &&
            a-flashBase<fresh64::FlashRam::Size && flash.read32(a-flashBase,flashWord))return flashWord;
@@ -299,7 +389,7 @@ struct Machine{
             return value;
         }
         if(n==4 && a==miBase+0xc)return miMask;
-        throw std::runtime_error("Unmapped CPU read");
+        throw std::runtime_error("Unmapped CPU read physical="+std::to_string(a));
     }
     static unsigned coord(u32 v){return (v&0xfffu)>>2;}
     void runRdp(u32 end) {
@@ -462,7 +552,7 @@ struct Machine{
         siInterrupt=true;
     }
     u32 readCause() const {
-        return cause|((pendingMi()&miMask)?rcpIp:0)|(timerPending?0x8000u:0);
+        return cause|((pendingMi()&miMask)?rcpIp:0)|(ddDrive.irq()?0x800u:0)|(timerPending?0x8000u:0);
     }
     void interruptEntry(){
         epc=delaySlot?pc-4:pc;
@@ -601,6 +691,13 @@ struct Machine{
     void write(u32 a,u32 v,unsigned n){
         if(a&(n-1))throw std::runtime_error("Unaligned CPU write");
         a=phys(a,true);
+        if(n==4&&a==handoffAddress&&ddDrive.attached){
+            if(v!=handoffMagic||bootStage!=fresh64::dd::Stage::Launcher||cartVisible||!launcherBytesMatch())
+                throw std::runtime_error("Rejected Michael64 handoff request");
+            handoffRequested=true;return;
+        }
+        if(n==4&&ddDrive.attached&&a>=fresh64::dd::Asic::Base&&a<fresh64::dd::Asic::End){ddDrive.write(a,v);return;}
+        if(n==4&&a>=0x04700000u&&a<0x04700020u){ri[(a-0x04700000u)/4]=v;return;}
         if(a<ramSize && n<=ramSize-a){put(ram,a,v,n);return;}
         if(a>=fresh64::Sp::DmemBase && a<fresh64::Sp::DmemBase+8192){
             sp.writeMem(a-fresh64::Sp::DmemBase,v,n);return;
@@ -644,7 +741,7 @@ struct Machine{
             }
             return;
         }
-        throw std::runtime_error("Unmapped CPU write");
+        throw std::runtime_error("Unmapped CPU write physical="+std::to_string(a));
     }
     void tlbException(const TlbFault& f,u32 here,bool inDelay){
         cp0[8]=f.address;
@@ -660,11 +757,12 @@ struct Machine{
     }
     void step(){
         const u32 here=pc;const bool inDelay=delaySlot;
-        try{stepImpl();}catch(const TlbFault& f){tlbException(f,here,inDelay);}
+        try{trackBoot();stepImpl();if(handoffRequested)completeHandoff();trackBoot();}catch(const TlbFault& f){tlbException(f,here,inDelay);}
     }
     void stepImpl(){
         clockSi();
         ++guestSteps;
+        if(ddDrive.attached)ddDrive.tick();
         tickVi();
         if(!(guestSteps&1u) && countReg()==cp0[11])timerPending=true;
         // Only advance devices with work pending. AI uses batches so empty
@@ -1122,20 +1220,15 @@ static void testNativeField(){
 // Presentation reference for an already complete logical canvas, not a
 // substitute for rendering missing edge content or a target GPU path.
 static Bytes presentExact2x(const Bytes& rgb){
-    constexpr unsigned w=320,h=240,outW=640;
-    if(rgb.size()!=w*h*3)throw std::runtime_error("Expected a complete 320x240 canvas");
-    Bytes out(outW*h*2*3);
-    for(unsigned y=0;y<h;++y){
-        auto* row=out.data()+y*2*outW*3;
-        for(unsigned x=0;x<w;++x){
-            const auto* src=rgb.data()+3*(y*w+x);
-            std::copy_n(src,3,row+6*x);std::copy_n(src,3,row+6*x+3);
-        }
-        std::copy_n(row,outW*3,row+outW*3);
-    }
-    return out;
+    fresh64::presentation::Latch output;
+    if(!output.submit(rgb,320,240,true))throw std::runtime_error("Expected a complete 320x240 canvas");
+    return *output.current();
 }
-static int traceRom(const char* path,unsigned steps,const char* inputDirectory=nullptr){
+static Bytes fileBytes(const char* path){
+    std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error(std::string("Cannot open ")+path);
+    return Bytes((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+}
+static int traceRom(const char* path,unsigned steps,const char* inputDirectory=nullptr,const char* iplPath=nullptr,const char* diskPath=nullptr,bool fixtureHandoff=false){
     std::ifstream in(path,std::ios::binary);
     if(!in)throw std::runtime_error("Cannot open cartridge image");
     Bytes rom((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
@@ -1146,10 +1239,17 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
 #else
     if(inputDirectory)throw std::runtime_error("RG DS evdev input requires Linux");
 #endif
-    m.load(std::move(rom),true);
-    std::cerr<<"Direct-entry diagnostic, not IPL boot; PC=0x"<<std::hex<<m.pc<<std::dec<<'\n';
+    if(iplPath){
+        m.startDd(std::move(rom),fileBytes(iplPath),fileBytes(diskPath));
+        if(fixtureHandoff)m.stageLauncherFixture();
+        std::cerr<<(fixtureHandoff?"ISOLATED NDD launcher handoff fixture (IPL not executed)":"Guest 64DD IPL3 trace (functional PIF IPL2 handoff)")<<"; stage="<<fresh64::dd::stageName(m.bootStage)<<" PC=0x"<<std::hex<<m.pc<<std::dec<<'\n';
+    }else{
+        m.load(std::move(rom),true);
+        std::cerr<<"Direct-entry diagnostic, not IPL boot; PC=0x"<<std::hex<<m.pc<<std::dec<<'\n';
+    }
     struct Entry{u32 pc=0,opcode=0;bool delay=false,readable=false;};
     std::array<Entry,32> history{};
+    auto lastStage=m.bootStage;
     for(unsigned i=0;i<steps;++i){
         auto& e=history[i%history.size()];
         e={m.pc,0,m.delaySlot,false};
@@ -1159,9 +1259,11 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
             try {
                 const auto p=m.phys(m.pc);
                 if(p<=m.ram.size()-4){e.opcode=word(m.ram,p);e.readable=true;}
-                else if(p>=Machine::romBase && p-Machine::romBase<=m.cart.size()-4){e.opcode=word(m.cart,p-Machine::romBase);e.readable=true;}
+                else if(p>=fresh64::Sp::DmemBase&&p<fresh64::Sp::DmemBase+8192){e.opcode=m.sp.readMem(p-fresh64::Sp::DmemBase,4);e.readable=true;}
+                else{std::array<Byte,4> b{};if(m.readRom(p,b.data(),4)){e.opcode=(u32(b[0])<<24)|(u32(b[1])<<16)|(u32(b[2])<<8)|b[3];e.readable=true;}}
             }catch(const std::runtime_error&){}
             m.step();
+            if(m.bootStage!=lastStage){lastStage=m.bootStage;std::cerr<<"Boot stage at step "<<i+1<<": "<<fresh64::dd::stageName(lastStage)<<"; slot="<<(m.cartVisible?"inserted":"empty")<<" DD="<<(m.ddDrive.attached?"attached":"absent")<<'\n';}
         }catch(const std::exception& ex){
             std::cerr<<"Stopped at step "<<i<<": "<<ex.what()<<'\n';
             for(unsigned j=i>=31?i-31:0;j<=i;++j){
@@ -1177,13 +1279,13 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
                      <<" PI dram="<<m.pi.dram<<" cart="<<m.pi.bus
                      <<" SP pc="<<m.sp.readPc()<<" op="<<m.sp.readMem(4096+m.sp.readPc(),4)
                      <<" SP status="<<m.sp.readReg(4)<<" DP current="<<m.readDp(2)
-                     <<" DP end="<<m.readDp(1)<<std::dec<<'\n';
+                     <<" DP end="<<m.readDp(1)<<std::dec<<" stage="<<fresh64::dd::stageName(m.bootStage)<<'\n';
             return 2;
         }
     }
     std::cout<<"Diagnostic reached the requested step limit; no gameplay verified"
              <<"; PC=0x"<<std::hex<<m.pc<<" VI current="<<m.vi[4]<<" VI fields="<<m.viFields<<" status="<<m.status
-             <<" cause="<<m.readCause()<<std::dec<<'\n';
+             <<" cause="<<m.readCause()<<" DD status="<<m.ddDrive.status<<" DD cmd="<<m.ddDrive.command<<" DD LBA="<<m.ddDrive.lba<<" DD sector="<<m.ddDrive.index<<std::dec<<'\n';
     const auto count=std::min<unsigned>(steps,history.size());
     for(unsigned j=steps-count;j<steps;++j){
         const auto& row=history[j%history.size()];
@@ -1196,6 +1298,10 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
 }
 int main(int argc,char**argv){
     try{
+        if(argc==6&&(std::string(argv[1])=="--trace-dd"||std::string(argv[1])=="--test-dd-handoff")){
+            const auto limit=std::stoul(argv[5]);if(!limit||limit>100000000u)throw std::runtime_error("Invalid step limit");
+            return traceRom(argv[4],unsigned(limit),nullptr,argv[2],argv[3],std::string(argv[1])=="--test-dd-handoff");
+        }
         if((argc==4 && std::string(argv[1])=="--trace-rom") ||
            (argc==5 && std::string(argv[1])=="--trace-rgds")){
             const auto limit=std::stoul(argv[3]);

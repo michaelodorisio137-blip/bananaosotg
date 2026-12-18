@@ -71,3 +71,12 @@ jobs:
           set -euo pipefail
           c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all rsp_core_test.cpp -o rsp-core-ubsan
           ./rsp-core-ubsan
+      - name: Verify virtual disk media, sector DMA and presentation continuity
+        working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          python3 make_launcher_ndd.py launcher.ndd
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror dd_asic_test.cpp -o dd_asic_test
+          ./dd_asic_test launcher.ndd
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror presentation_latch_test.cpp -o presentation_latch_test
+          ./presentation_latch_test
