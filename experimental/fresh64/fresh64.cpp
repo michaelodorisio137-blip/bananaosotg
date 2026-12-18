@@ -170,15 +170,24 @@ struct Machine{
     std::array<fresh64::rdp::ExpandedSurface,3> expandedCache{};
     unsigned expandedCacheSlot=0;
     bool autoExpanded=true;
-    u64 expandedFrames=0,rdpFrameSerial=0,lastPresentedSerial=0,heldClearFrames=0;
+    u64 expandedFrames=0,rdpFrameSerial=0,lastPresentedSerial=0,heldClearFrames=0,heldBlackFrames=0;
     u32 lastPresentedBase=0;
     unsigned lastPresentedWidth=0,lastPresentedSize=0;
     static unsigned logicalSourceHeight(const fresh64::vi::Geometry& v,unsigned width){
         const bool high=v.interlaced;
+        if(v.yVideo.end>v.fieldHalflines)return 0;
         // VI active scanlines describe a timing window, not the full
         // framebuffer allocation. An exact-width target retains 240/480 lines.
-        return width==(high?640u:320u)?(high?480u:240u):
-            (high?v.activeFieldLines()*2:v.y.span(v.activeFieldLines()));
+        if(width==(high?640u:320u))return high?480u:240u;
+        // Wide progressive modes use VI's nominal 240-line raster scale,
+        // rather than the active 237-line NTSC timing aperture. For example
+        // 440x330 uses the same uniform 8/11 projection in both dimensions.
+        if(!high&&width>320){
+            const auto visibleWidth=v.x.span(v.xVideo.size());
+            if(visibleWidth+1<width||visibleWidth>width+1)return 0;
+            return ((v.fieldHalflines>550?288u:240u)*v.y.step+1023)/1024;
+        }
+        return high?v.activeFieldLines()*2:v.y.span(v.activeFieldLines());
     }
     void prepareExpanded(){
         renderer.expandedActive=false;
@@ -188,7 +197,7 @@ struct Machine{
         if(!v.visible()||img.width!=v.stride||img.format!=0||(renderer.zSet&&img.base==renderer.zBase)||v.bytesPerPixel()!=(img.size==2?2u:img.size==3?4u:0u))return;
         const bool high=v.interlaced;
         const unsigned height=logicalSourceHeight(v,img.width);
-        if(!height||img.width>(high?640u:320u)||height>(high?480u:240u))return;
+        if(!height||img.width>1024||height>1024||(high&&(img.width>640||height>480)))return;
         auto& e=renderer.expanded;
         if(e.matchesLayout(img,height,high)){renderer.expandedActive=true;return;}
         for(auto& cached:expandedCache)if(cached.matchesLayout(img,height,high)){
@@ -207,8 +216,9 @@ struct Machine{
         if(!autoExpanded||!v.visible())return;
         const unsigned size=v.bytesPerPixel()==2?2u:3u;
         const auto height=logicalSourceHeight(v,v.stride);
-        const fresh64::rdp::ExpandedSurface* selected=nullptr;
-        const auto consider=[&](const fresh64::rdp::ExpandedSurface& e){
+        if(!height)return;
+        fresh64::rdp::ExpandedSurface* selected=nullptr;
+        const auto consider=[&](fresh64::rdp::ExpandedSurface& e){
             // VI origin commonly starts one row into a framebuffer.
             // A complete snapshot must match the current mode AND format.
             const fresh64::rdp::Image i{0,size,v.stride,e.base};
@@ -222,14 +232,17 @@ struct Machine{
                (exact==(v.origin==selected->base)&&e.readySerial>selected->readySerial))selected=&e;
         };
         consider(renderer.expanded);
-        for(const auto& cached:expandedCache)consider(cached);
-        const auto* e=selected;
+        for(auto& cached:expandedCache)consider(cached);
+        auto* e=selected;
         if(!e||(e->readySerial==lastPresentedSerial&&e->base==lastPresentedBase&&
                 e->width==lastPresentedWidth&&e->sourceSize==lastPresentedSize))return;
         lastPresentedSerial=e->readySerial;lastPresentedBase=e->base;
         lastPresentedWidth=e->width;lastPresentedSize=e->sourceSize;
-        if(e->readyClearOnly){++heldClearFrames;return;}
-        if(lcdFrame.submit(e->readyRgb,e->width,e->height,true))++expandedFrames;
+        // User's LCD contract holds the previous nonblack scene through every
+        // fully black frame, including guest-authored fades. Diagnostic counters
+        // preserve the distinction; this is not evidence of game progress.
+        if(e->readyBlack){if(e->readyClearOnly)++heldClearFrames;else ++heldBlackFrames;return;}
+        if(lcdFrame.submit(e->readyRgb,e->width,e->height,true)){++expandedFrames;e->markPresented(e->readySerial);}
     }
 #ifdef FRESH64_GLES
     GlesRdp* gles=nullptr;
@@ -313,7 +326,7 @@ struct Machine{
         countOffset=0u-u32(guestSteps/2);cp0[16]=3;
         siAddress=siLatchedAddress=miMask=miMode=siRemaining=0;siInterrupt=siDmaError=siToPif=false;
         pi=CartridgePi{};sp=fresh64::Sp{};rsp=fresh64::RspCore{};
-        joybus.pif={};ri={};
+        joybus.pif={};joybus.clearChannels();ri={};
         // The functional memory controller has initialized all 8 MiB before
         // entering IPL3. This takes IPL3's documented initialized-RI path;
         // analog RDRAM device calibration is outside this HLE boundary.
@@ -632,17 +645,19 @@ struct Machine{
         if(siToPif){
             std::copy_n(rdram,Joybus::Size,joybus.pif.begin());
             if(joybus.pif.back()==2u&&cicX105){
+                joybus.clearChannels();
                 fresh64::cic::challenge(joybus.pif);
             }else if(joybus.pif.back()&1u){
-#ifdef __linux__
-                pollLinuxInput();
-#endif
-                joybus.exchange();
-#ifdef __linux__
-                if(linuxInput)fresh64::linux_input::forwardRumble(joybus,*linuxInput);
-#endif
+                joybus.setupChannels();
             }
         }else{
+#ifdef __linux__
+            pollLinuxInput();
+#endif
+            joybus.transfer();
+#ifdef __linux__
+            if(linuxInput)fresh64::linux_input::forwardRumble(joybus,*linuxInput);
+#endif
             std::copy(joybus.pif.begin(),joybus.pif.end(),rdram);
         }
         siInterrupt=true;
@@ -1220,9 +1235,27 @@ static void testJoybus(){
     demand(m.r[10]==0x1000 && m.r[11]==0,"SI completion or acknowledge failed");
     Joybus malformed;
     malformed.pif[0]=63;malformed.pif[1]=63;malformed.pif.back()=1;
-    bool blocked=false;
-    try{malformed.exchange();}catch(const std::runtime_error&){blocked=true;}
-    demand(blocked,"Joybus packet escaped PIF RAM");
+    malformed.exchange();
+    demand(malformed.pif[1]==0xbf && malformed.pif.back()==0,"Joybus malformed packet did not report an in-band error");
+    Joybus trailing;
+    trailing.ports[0].connected=true;
+    trailing.paks[0].type=Joybus::Accessory::ControllerPak;
+    trailing.pif[0]=0xff;trailing.pif[1]=3;trailing.pif[2]=33;trailing.pif[3]=2;
+    trailing.pif[4]=0;trailing.pif[5]=0x8b;trailing.pif[39]=0x21;trailing.pif[40]=0xfe;
+    trailing.pif.back()=1;trailing.exchange();
+    demand(trailing.pif[2]==33 && trailing.pif[38]==0 && trailing.pif[39]==0x21 && trailing.pif[40]==0xfe,
+           "Controller Pak completed request followed by end marker");
+    Joybus repeated;
+    repeated.ports[0]={true,0,0,0};
+    repeated.pif={1,4,1,0,0,0,0,0xfe};repeated.pif.back()=1;
+    repeated.setupChannels();repeated.transfer();
+    repeated.ports[0]={true,0x9000,-40,42};repeated.transfer();
+    demand(repeated.pif[3]==0x90 && repeated.pif[5]==216 && repeated.pif[6]==42,
+           "Repeat SI read did not refresh controller state");
+    repeated.ports[0].connected=false;repeated.transfer();
+    demand(repeated.pif[1]==0x84,"Repeat SI read did not report unplug");
+    repeated.ports[0].connected=true;repeated.transfer();
+    demand(repeated.pif[1]==4,"Repeat SI read did not report replug");
     std::cout<<"PASS: guest SI DMA and four controller ports, analog and C-buttons, disconnected device status\n";
 }
 static void testStartupCpu(){
@@ -1536,6 +1569,26 @@ static void testPresentationModeIdentity(){
     demand(!m.renderer.expandedActive,"Unsupported layout left stale shadow rendering enabled");
     std::cout<<"PASS: 240p/480i and RGBA16/32 mode identity; distinct FullSync targets\n";
 }
+static void testNoBlackLcdTransitions(){
+    Machine m;constexpr u32 base=0x500000;
+    m.vi={2,base,320,0,0,0,525,3093,0,640,480,0,512,1024};
+    m.renderer.color={0,2,320,base};
+    m.prepareExpanded();
+    auto fill=[&](fresh64::rdp::Color c,u64 serial,bool raw){
+        auto& e=m.renderer.expanded;
+        for(int y=0;y<240;++y)for(int x=0;x<320;++x)e.draw(x,y,c,false,false,0,false,0,true,raw);
+        e.seal(serial);m.presentExpanded();
+    };
+    fill({1,42,95,255},1,false);demand(m.lcdFrame.current()&&m.expandedFrames==1,"Initial nonblack frame");
+    auto image=*m.lcdFrame.current();
+    fill({0,0,0,255},2,false);
+    demand(m.heldBlackFrames==1&&m.expandedFrames==1&&*m.lcdFrame.current()==image,"Guest black frame leaked to LCD");
+    fill({0,0,0,255},3,true);
+    demand(m.heldClearFrames==1&&m.expandedFrames==1&&*m.lcdFrame.current()==image,"Raw black clear leaked to LCD");
+    fill({255,0,0,255},4,false);
+    demand(m.expandedFrames==2&&(*m.lcdFrame.current())[0]==255,"Nonblack scene did not resume");
+    std::cout<<"PASS: no fully black LCD frames during authored fades, raw clears and resumed draws\n";
+}
 static void testExpansionPak(){
     Machine m;m.load(fixture(),true);
     demand(m.ram.size()==8u*1024*1024&&m.read(0x80000318,4)==0x800000,"Expansion Pak boot size");
@@ -1644,7 +1697,7 @@ static Bytes fileBytes(const char* path){
     std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error(std::string("Cannot open ")+path);
     return Bytes((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
 }
-static int traceRom(const char* path,unsigned steps,const char* inputDirectory=nullptr,const char* iplPath=nullptr,const char* diskPath=nullptr,bool fixtureHandoff=false){
+static int traceRom(const char* path,unsigned steps,const char* inputDirectory=nullptr,const char* iplPath=nullptr,const char* diskPath=nullptr,bool fixtureHandoff=false,bool scriptedPad=false){
     std::ifstream in(path,std::ios::binary);
     if(!in)throw std::runtime_error("Cannot open cartridge image");
     Bytes rom((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
@@ -1663,6 +1716,12 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
         m.load(std::move(rom),true);
         std::cerr<<"Direct-entry diagnostic, not IPL boot; PC=0x"<<std::hex<<m.pc<<std::dec<<'\n';
     }
+    if(scriptedPad){
+        m.joybus.ports[0].connected=true;
+        m.joybus.paks[0].type=Joybus::Accessory::ControllerPak;
+        std::cerr<<"Diagnostic controller: port 1, Controller Pak, repeating Start/A test pulses after cartridge entry\n";
+    }
+    u64 entered=0;
     struct Entry{u32 pc=0,opcode=0;bool delay=false,readable=false;};
     std::array<Entry,32> history{};
     auto lastStage=m.bootStage;
@@ -1670,6 +1729,12 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
         auto& e=history[i%history.size()];
         e={m.pc,0,m.delaySlot,false};
         try{
+            if(scriptedPad && m.bootStage==fresh64::dd::Stage::CartridgeApplication){
+                if(!entered)entered=i;
+                const auto phase=(i-entered)%150000000u;
+                m.joybus.ports[0].buttons=phase>=80000000u&&phase<90000000u?0x1000u:
+                    phase>=110000000u&&phase<120000000u?0x8000u:0u;
+            }
             // Inspect only instruction-backed memory, including TLB-mapped
             // cartridge fetches; never perform a duplicate peripheral read.
             try {
@@ -1695,13 +1760,13 @@ static int traceRom(const char* path,unsigned steps,const char* inputDirectory=n
                      <<" PI dram="<<m.pi.dram<<" cart="<<m.pi.bus
                      <<" SP pc="<<m.sp.readPc()<<" op="<<m.sp.readMem(4096+m.sp.readPc(),4)
                      <<" SP status="<<m.sp.readReg(4)<<" DP current="<<m.readDp(2)
-                     <<" DP end="<<m.readDp(1)<<" RDP modes="<<m.renderer.modes<<" combine="<<m.renderer.combine<<" VI origin="<<m.vi[1]<<" width="<<m.vi[2]<<std::dec<<" mem="<<word(m.ram,0x318)<<" RSP steps="<<m.rsp.instructions<<" RDP triangles="<<m.renderer.triangles<<" rects="<<m.renderer.rectangles<<" loads="<<m.renderer.textureLoads<<" syncs="<<m.renderer.fullSyncs<<" heldClears="<<m.heldClearFrames<<" expanded="<<m.expandedFrames<<" stage="<<fresh64::dd::stageName(m.bootStage)<<'\n';
+                     <<" DP end="<<m.readDp(1)<<" RDP modes="<<m.renderer.modes<<" combine="<<m.renderer.combine<<" VI origin="<<m.vi[1]<<" width="<<m.vi[2]<<std::dec<<" mem="<<word(m.ram,0x318)<<" RSP steps="<<m.rsp.instructions<<" RDP triangles="<<m.renderer.triangles<<" rects="<<m.renderer.rectangles<<" loads="<<m.renderer.textureLoads<<" syncs="<<m.renderer.fullSyncs<<" heldClears="<<m.heldClearFrames<<" heldBlack="<<m.heldBlackFrames<<" expanded="<<m.expandedFrames<<" stage="<<fresh64::dd::stageName(m.bootStage)<<'\n';
             return 2;
         }
     }
     std::cout<<"Diagnostic reached the requested step limit; no gameplay verified"
              <<"; PC=0x"<<std::hex<<m.pc<<" VI current="<<m.vi[4]<<" VI fields="<<m.viFields<<" status="<<m.status
-             <<" cause="<<m.readCause()<<" DD status="<<m.ddDrive.status<<" DD cmd="<<m.ddDrive.command<<" DD LBA="<<m.ddDrive.lba<<" DD sector="<<m.ddDrive.index<<" RDP modes="<<m.renderer.modes<<" combine="<<m.renderer.combine<<" VI origin="<<m.vi[1]<<" width="<<m.vi[2]<<std::dec<<" mem="<<word(m.ram,0x318)<<" RSP steps="<<m.rsp.instructions<<" RDP triangles="<<m.renderer.triangles<<" rects="<<m.renderer.rectangles<<" loads="<<m.renderer.textureLoads<<" syncs="<<m.renderer.fullSyncs<<" heldClears="<<m.heldClearFrames<<" expanded="<<m.expandedFrames<<'\n';
+             <<" cause="<<m.readCause()<<" DD status="<<m.ddDrive.status<<" DD cmd="<<m.ddDrive.command<<" DD LBA="<<m.ddDrive.lba<<" DD sector="<<m.ddDrive.index<<" RDP modes="<<m.renderer.modes<<" combine="<<m.renderer.combine<<" VI origin="<<m.vi[1]<<" width="<<m.vi[2]<<std::dec<<" mem="<<word(m.ram,0x318)<<" RSP steps="<<m.rsp.instructions<<" RDP triangles="<<m.renderer.triangles<<" rects="<<m.renderer.rectangles<<" loads="<<m.renderer.textureLoads<<" syncs="<<m.renderer.fullSyncs<<" heldClears="<<m.heldClearFrames<<" heldBlack="<<m.heldBlackFrames<<" expanded="<<m.expandedFrames<<'\n';
     if(const auto* lcd=m.lcdFrame.current()){
         std::size_t colored=0;for(size_t k=0;k<lcd->size();k+=3)colored+=((*lcd)[k]||(*lcd)[k+1]||(*lcd)[k+2]);
         std::cout<<"Last complete 640x480 LCD candidate: "<<colored<<" nonblack pixels of 307200 (content/playability not verified)\n";
@@ -1732,9 +1797,9 @@ int main(int argc,char**argv){
                 return rgds::run(argv[2],argv[3],argv[4],argv[5],mode=="--rgds-fixture",argc==7?std::stoull(argv[6]):0);
         }
 #endif
-        if(argc==6&&(std::string(argv[1])=="--trace-dd"||std::string(argv[1])=="--test-dd-handoff")){
+        if(argc==6&&(std::string(argv[1])=="--trace-dd"||std::string(argv[1])=="--trace-dd-pad"||std::string(argv[1])=="--test-dd-handoff")){
             const auto limit=std::stoul(argv[5]);if(!limit||limit>1000000000u)throw std::runtime_error("Invalid step limit");
-            return traceRom(argv[4],unsigned(limit),nullptr,argv[2],argv[3],std::string(argv[1])=="--test-dd-handoff");
+            return traceRom(argv[4],unsigned(limit),nullptr,argv[2],argv[3],std::string(argv[1])=="--test-dd-handoff",std::string(argv[1])=="--trace-dd-pad");
         }
         if((argc==4 && std::string(argv[1])=="--trace-rom") ||
            (argc==5 && std::string(argv[1])=="--trace-rgds")){
@@ -1762,6 +1827,7 @@ int main(int argc,char**argv){
         testX105Challenge();
         testExpandedMachine();
         testPresentationModeIdentity();
+        testNoBlackLcdTransitions();
         testRspFrame(useGles);
         Bytes ref;
         for(unsigned order=0;order<3;++order){

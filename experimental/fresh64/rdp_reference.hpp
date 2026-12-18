@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace fresh64::rdp {
@@ -41,17 +42,27 @@ struct Tile {
 class ExpandedSurface {
 public:
     unsigned width=0,height=0;int offsetX=0,offsetY=0;
+    bool projected=false;double projectionScale=1,projectionX=0,projectionY=0;
+    double sourceX(double x)const{return (x-projectionX)/projectionScale;}
+    double sourceY(double y)const{return (y-projectionY)/projectionScale;}
+    double screenX(double x)const{return x*projectionScale+projectionX;}
+    double screenY(double y)const{return y*projectionScale+projectionY;}
     U32 base=0;unsigned sourceWidth=0,sourceHeight=0,sourceSize=2;
     Memory rgb,coverage,readyRgb;std::vector<U32> depth;
     std::size_t covered=0;
-    bool sealed=false,dirty=false,onlyClear=true,readyClearOnly=false;
+    bool sealed=false,dirty=false,onlyClear=true,readyClearOnly=false,readyBlack=false;
     unsigned fieldMask=0;
-    U64 serial=0,readySerial=0;
+    U64 serial=0,readySerial=0,presentedSerial=0;
+    void markPresented(U64 id){presentedSerial=id;}
     void seal(U64 id=1){
         if(dirty){
             sealed=true;dirty=false;serial=id;
             if(complete()){
-                readyRgb=rgb;readySerial=id;readyClearOnly=onlyClear;
+                readyRgb=rgb;readySerial=id;
+                // A partial raw black clear can leave valid, nonblack pixels from
+                // earlier display lists. Only reject a genuinely black snapshot.
+                readyBlack=std::all_of(rgb.begin(),rgb.end(),[](Byte x){return x==0;});
+                readyClearOnly=onlyClear&&readyBlack;
             }
         }
     }
@@ -63,10 +74,15 @@ public:
     void begin(U32 colorBase,unsigned guestWidth,unsigned guestHeight,bool high=false,unsigned pixelSize=2){
         if(!guestWidth||!guestHeight||(pixelSize!=2&&pixelSize!=3))throw std::runtime_error("Invalid expanded viewport");
         width=high?640:320;height=high?480:240;
-        if(guestWidth>width||guestHeight>height)throw std::runtime_error("Guest canvas exceeds logical output");
+        if(guestWidth>1024||guestHeight>1024||(high&&(guestWidth>width||guestHeight>height)))
+            throw std::runtime_error("Unsupported guest canvas");
         base=colorBase;sourceWidth=guestWidth;sourceHeight=guestHeight;sourceSize=pixelSize;
-        offsetX=int(width-guestWidth)/2;offsetY=int(height-guestHeight)/2;
-        rgb.assign(std::size_t(width)*height*3,0);readyRgb.clear();readySerial=0;readyClearOnly=false;
+        projected=guestWidth>width||guestHeight>height;
+        projectionScale=projected?std::min(double(width)/guestWidth,double(height)/guestHeight):1.0;
+        projectionX=(double(width)-guestWidth*projectionScale)/2;
+        projectionY=(double(height)-guestHeight*projectionScale)/2;
+        offsetX=int(projectionX);offsetY=int(projectionY);
+        rgb.assign(std::size_t(width)*height*3,0);readyRgb.clear();serial=readySerial=presentedSerial=0;readyClearOnly=readyBlack=false;
         coverage.assign(std::size_t(width)*height,0);depth.assign(coverage.size(),0xffffffffu);covered=0;sealed=false;dirty=false;fieldMask=0;onlyClear=true;
     }
     bool matches(const Image& i) const {return width&&base==i.base&&sourceWidth==i.width&&i.format==0&&sourceSize==i.size;}
@@ -76,13 +92,17 @@ public:
     Bounds bounds() const {return {-offsetX,-offsetY,int(width)-offsetX,int(height)-offsetY};}
     bool complete()const{return width&&covered==coverage.size();}
     void draw(int x,int y,Color color,bool zCompare,bool zUpdate,U32 z,bool blend,unsigned field=0,bool color16=false,bool rawFill=false){
-        x+=offsetX;y+=offsetY;
+        drawLogical(x+offsetX,y+offsetY,color,zCompare,zUpdate,z,blend,field,color16,rawFill);
+    }
+    void drawLogical(int x,int y,Color color,bool zCompare,bool zUpdate,U32 z,bool blend,unsigned field=0,bool color16=false,bool rawFill=false){
         if(x<0||y<0||x>=int(width)||y>=int(height))return;
         const unsigned mask=(field&2)?1u<<(field&1):3u;
         if(sealed){
-            // A complementary interlaced field may populate the other rows.
-            if(!complete()&&(field&2)&&!(fieldMask&mask))sealed=false;
-            else nextFrame();
+            // FullSync is a display-list completion, not a VI frame boundary.
+            // Accumulate genuine pixels across lists until the VI consumes the
+            // complete snapshot. A held bare clear is never marked presented.
+            if(complete()&&presentedSerial==serial)nextFrame();
+            else {sealed=false;onlyClear=true;}
         }
         fieldMask|=mask;
         const auto i=std::size_t(y)*width+unsigned(x);
@@ -229,7 +249,7 @@ public:
     Bounds drawingBounds()const{
         Bounds b=scissor;
         b.left=std::max(0,b.left);b.top=std::max(0,b.top);b.right=std::min(int(color.width),b.right);
-        if(expandedActive&&expanded.matches(color)){const auto e=expanded.bounds();
+        if(expandedActive&&expanded.matches(color)&&!expanded.projected){const auto e=expanded.bounds();
             b={std::min(b.left,e.left),std::min(b.top,e.top),std::max(b.right,e.right),std::max(b.bottom,e.bottom)};}
         return b;
     }
@@ -266,7 +286,7 @@ public:
         if(!rawFill&&(modes&1)&&c[3]<rgba(blend)[3])return;
         const bool zCompare=hasZ&&(modes&16),zUpdate=hasZ&&(modes&32);
         const bool blending=!rawFill&&cycle()<2&&(modes&0x4000);
-        if(expandedActive&&expanded.matches(color)&&(!(scissorField&2)||unsigned(y&1)==(scissorField&1)))expanded.draw(x,y,c,zCompare,zUpdate,z,blending,scissorField,color.size==2,rawFill);
+        if(expandedActive&&expanded.matches(color)&&!expanded.projected&&(!(scissorField&2)||unsigned(y&1)==(scissorField&1)))expanded.draw(x,y,c,zCompare,zUpdate,z,blending,scissorField,color.size==2,rawFill);
         if(!scissor.has(x,y)||x<0||y<0||x>=int(color.width)||(scissorField&2&&unsigned(y&1)!=(scissorField&1)))return;
         if(color.format!=0||(color.size!=2&&color.size!=3))throw std::runtime_error("Unsupported RDP color image format");
         const unsigned sz=color.size==2?2:4;
@@ -296,6 +316,12 @@ public:
         }
         if(!store(ram,at,sz,value))throw std::runtime_error("RDP color write outside RDRAM");
         if(rawFill){hidden.set(at,(value&1)?3:0);if(sz==4)hidden.set(at+2,(value&1)?3:0);}
+    }
+    bool projecting()const{return expandedActive&&expanded.matches(color)&&expanded.projected;}
+    void projectedPixel(int x,int y,Color c,bool hasZ,U32 z,bool rawFill,unsigned coverage=8){
+        if(!coverage||(!rawFill&&(modes&1)&&c[3]<rgba(blend)[3]))return;
+        expanded.drawLogical(x,y,c,hasZ&&(modes&16),hasZ&&(modes&32),z,
+                            !rawFill&&cycle()<2&&(modes&0x4000),0,color.size==2,rawFill);
     }
     enum class Filter { Guest, Point, Bilinear, ThreePoint };
     Filter filter=Filter::Guest;
@@ -350,11 +376,22 @@ public:
         double s=0,t=0,ds=0,dt=0;
         if(tex){s=sign(unsigned(p[1]>>48),16)/32.0;t=sign(unsigned(p[1]>>32),16)/32.0;
             ds=sign(unsigned(p[1]>>16),16)/1024.0;dt=sign(unsigned(p[1]),16)/1024.0;if(cycle()==2)ds/=4;}
-        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
-            Color c;
-            if(raw)c=color.size==2?rgba16(((std::int64_t(y)*color.width+x)&1)?fill&65535:fill>>16):rgba(fill);
-            else c=fragment(rgba(primitive),tex,(b>>24)&7,s+(op==0x25?y-top:x-left)*ds,t+(op==0x25?x-left:y-top)*dt);
-            pixel(ram,x,y,c,modes&4,primitiveDepth,raw);
+        const auto shadeAt=[&](double x,double y){
+            if(raw)return color.size==2?rgba16(((std::int64_t(std::floor(y))*color.width+std::int64_t(std::floor(x)))&1)?fill&65535:fill>>16):rgba(fill);
+            return fragment(rgba(primitive),tex,(b>>24)&7,s+(op==0x25?y-top:x-left)*ds,t+(op==0x25?x-left:y-top)*dt);
+        };
+        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)
+            pixel(ram,x,y,shadeAt(x,y),modes&4,primitiveDepth,raw);
+        if(projecting()){
+            const auto& e=expanded;
+            // Rerasterize primitive directly at output pixel centers. The
+            // source framebuffer is never resampled, stretched or cropped.
+            const int l=std::max(0,int(std::ceil(e.screenX(left+0.5)-0.5)));
+            const int r=std::min(int(e.width),int(std::ceil(e.screenX(right+0.5)-0.5)));
+            const int t0=std::max(0,int(std::ceil(e.screenY(top+0.5)-0.5)));
+            const int b0=std::min(int(e.height),int(std::ceil(e.screenY(bottom+0.5)-0.5)));
+            for(int y=t0;y<b0;++y)for(int x=l;x<r;++x)
+                projectedPixel(x,y,shadeAt(e.sourceX(x+0.5)-0.5,e.sourceY(y+0.5)-0.5),modes&4,primitiveDepth,raw);
         }
         ++rectangles;
     }
@@ -367,6 +404,17 @@ public:
         const bool sh=op&4,tx=op&2,zz=op&1;
         const U64* shade=p+4;const U64* textureCoeff=shade+(sh?8:0);const U64* zcoeff=textureCoeff+(tx?8:0);
         const auto bound=drawingBounds();const double originY=std::floor(yh);
+        const auto shadeAt=[&](double x,double y,double dx,double dy){
+            auto c=rgba(primitive);
+            if(sh){const auto v=vectorCoeff(shade,dx,dy);for(unsigned k=0;k<4;++k)c[k]=clamp8(v[k]);}
+            double s=0,t=0;
+            if(tx){const auto v=vectorCoeff(textureCoeff,dx,dy);s=v[0]/32.0;t=v[1]/32.0;
+                if((modes&(U64(1)<<51))&&std::abs(v[2])>0.00001){s=v[0]/v[2]*1024.0;t=v[1]/v[2]*1024.0;}}
+            U32 z=primitiveDepth;
+            if(zz){double d=fixed(U32(zcoeff[0]>>32))+fixed(U32(zcoeff[0]))*dx+fixed(U32(zcoeff[1]>>32))*dy;z=U32(std::clamp(d*8.0,0.0,262143.0));}
+            const auto output=cycle()==3?(color.size==2?rgba16(((std::int64_t(std::floor(y))*color.width+std::int64_t(std::floor(x)))&1)?fill&65535:fill>>16):rgba(fill)):fragment(c,tx,(a>>16)&7,s,t);
+            return std::make_pair(output,z);
+        };
         for(int y=std::max(bound.top,int(std::ceil(yh-0.5)));y<std::min(bound.bottom,int(std::ceil(yl-0.5)));++y){
             const double fy=y+0.5;
             const double major=xh+dh*(fy-originY),minor=fy<ym?xm+dm*(fy-originY):xl+dl*(fy-ym);
@@ -399,15 +447,37 @@ public:
                 }
                 if(!coverage)continue;
                 const double dx=x+0.5-major,dy=fy-originY;
-                auto c=rgba(primitive);
-                if(sh){const auto v=vectorCoeff(shade,dx,dy);for(unsigned k=0;k<4;++k)c[k]=clamp8(v[k]);}
-                double s=0,t=0;
-                if(tx){const auto v=vectorCoeff(textureCoeff,dx,dy);s=v[0]/32.0;t=v[1]/32.0;
-                    if((modes&(U64(1)<<51))&&std::abs(v[2])>0.00001){s=v[0]/v[2]*1024.0;t=v[1]/v[2]*1024.0;}}
-                U32 z=primitiveDepth;
-                if(zz){double d=fixed(U32(zcoeff[0]>>32))+fixed(U32(zcoeff[0]))*dx+fixed(U32(zcoeff[1]>>32))*dy;z=U32(std::clamp(d*8.0,0.0,262143.0));}
-                const auto colorOut=cycle()==3?(color.size==2?rgba16(((std::int64_t(y)*color.width+x)&1)?fill&65535:fill>>16):rgba(fill)):fragment(c,tx,(a>>16)&7,s,t);
-                pixel(ram,x,y,colorOut,zz||(modes&4),z,cycle()==3,coverage);
+                const auto frag=shadeAt(x,y,dx,dy);
+                pixel(ram,x,y,frag.first,zz||(modes&4),frag.second,cycle()==3,coverage);
+            }
+        }
+        if(projecting()){
+            const auto& e=expanded;
+            const int top=std::max(0,int(std::ceil(e.screenY(yh)-0.5)));
+            const int bottom=std::min(int(e.height),int(std::ceil(e.screenY(yl)-0.5)));
+            for(int y=top;y<bottom;++y){
+                const double fy=e.sourceY(y+0.5);
+                const double major=xh+dh*(fy-originY),minor=fy<ym?xm+dm*(fy-originY):xl+dl*(fy-ym);
+                const int left=std::max(0,int(std::floor(e.screenX(std::min(major,minor))))-1);
+                const int right=std::min(int(e.width),int(std::ceil(e.screenX(std::max(major,minor))))+1);
+                std::array<double,4> lower{},upper{};
+                for(unsigned row=0;row<4;++row){
+                    const double qy=e.sourceY(y+(row+0.5)/4.0);
+                    if(qy<yh||qy>=yl)continue;
+                    const double eh=xh+dh*(qy-originY),em=qy<ym?xm+dm*(qy-originY):xl+dl*(qy-ym);
+                    lower[row]=std::min(eh,em);upper[row]=std::max(eh,em);
+                }
+                for(int x=left;x<right;++x){
+                    unsigned cv=0;
+                    for(unsigned row=0;row<4;++row)for(unsigned j=0;j<2;++j){
+                        const double qx=e.sourceX(x+j*0.5+(row&1?0.375:0.125));
+                        cv+=qx>=lower[row]&&qx<upper[row];
+                    }
+                    if(!cv)continue;
+                    const double fx=e.sourceX(x+0.5);
+                    const auto frag=shadeAt(fx,fy,fx-major,fy-originY);
+                    projectedPixel(x,y,frag.first,zz||(modes&4),frag.second,cycle()==3,cv);
+                }
             }
         }
         ++triangles;

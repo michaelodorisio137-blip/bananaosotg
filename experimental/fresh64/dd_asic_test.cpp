@@ -10,6 +10,13 @@ int main(int argc,char** argv){
     Disk disk;disk.load(Bytes(std::istreambuf_iterator<char>(file),{}));
     assert(disk.launcher&&disk.entry==Disk::LauncherEntry&&disk.initialBlocks==1);
     assert(disk.blocks.size()==Disk::Blocks);
+    assert(disk.bytes[4]==0x10&&disk.bytes[5]==0x16);
+    // Type-only 0x06 was the actual failed IPL boot image. Detect this before
+    // running guest code; fixture still verifies the independently authored image.
+    auto invalid=disk.bytes;invalid[5]=0x06;invalid[8*Disk::FirstBlock+5]=0x06;
+    bool rejected=false;
+    try{Disk wrong;wrong.load(std::move(invalid));}catch(const std::runtime_error&){rejected=true;}
+    assert(rejected);
     assert(disk.bootBytes()==Disk::FirstBlock);
     const Bytes program={0x3c,0x08,0xa5,0xff,0x3c,0x09,0x4d,0x36,0x35,0x29,0x34,0x42,0xad,0x09,0,0};
     const auto block=disk.blocks.at(Disk::FirstUser);

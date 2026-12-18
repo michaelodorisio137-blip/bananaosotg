@@ -207,7 +207,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 std::ostringstream label;label<<std::fixed<<std::setprecision(1)<<"LCD "<<(shown-prevShown)/secs<<" FPS";fps=label.str();
                 std::cerr<<fps<<" VI "<<(m.viFields-prevFields)/secs<<" fields/s CPU "<<(m.guestSteps-prevSteps)/secs
                     <<" steps/s stage "<<fresh64::dd::stageName(m.bootStage)<<" held "<<m.heldClearFrames
-                    <<" GS "<<m.gsPresses<<'\n';
+                    <<" black "<<m.heldBlackFrames<<" GS "<<m.gsPresses<<'\n';
                 if(!shown)d.show(card(message,"Waiting for first complete frame",fps));
                 last=now;prevFields=m.viFields;prevShown=shown;prevSteps=m.guestSteps;
             }

@@ -1,5 +1,6 @@
 # Michael64 development toward MikeOS 3.0.15 — 2026-12-18
 
+Historical checkpoint: see [subsequent boot, display and Joybus verification](M315_BOOT_DISPLAY.md).
 This is a source checkpoint, not a completed OTA or retail compatibility certificate.
 The published 3.0.14.1 system remains the installation baseline. Original IPL/ROM data
 remain local and are not included in the commit.

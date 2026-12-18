@@ -62,7 +62,7 @@ int main(){
     p.expanded.seal(1);
     fresh64::presentation::Latch lcd;
     assert(lcd.submit(p.expanded.rgb,320,240,p.expanded.complete()&&p.expanded.sealed));
-    const auto old=*lcd.current();p.execute(ram,0x0c,tr);p.expanded.seal(2);
+    const auto old=*lcd.current();p.expanded.markPresented(1);p.execute(ram,0x0c,tr);p.expanded.seal(2);
     assert(!p.expanded.complete()&&!lcd.submit(p.expanded.rgb,320,240,p.expanded.complete()));
     assert(*lcd.current()==old&&p.expanded.readySerial==1&&!p.expanded.readyRgb.empty());
     // Center an originally narrower guest target without stretching, and
@@ -79,11 +79,63 @@ int main(){
     fields.seal(4);assert(fields.complete()&&fields.sealed);
     assert((at(fields,639,478)==Color{255,0,0,255})&&(at(fields,639,479)==Color{0,255,0,255}));
     assert(lcd.submit(fields.rgb,640,480,true)&&*lcd.current()==fields.rgb);
+    // Two display lists complete one progressive scene before VI presentation.
+    ExpandedSurface multipass;multipass.begin(color,320,240);
+    for(int y=0;y<120;++y)for(int x=0;x<320;++x)multipass.draw(x,y,{255,0,0,255},false,false,0,false);
+    multipass.seal(7);assert(!multipass.complete());
+    for(int y=120;y<240;++y)for(int x=0;x<320;++x)multipass.draw(x,y,{0,255,0,255},false,false,0,false);
+    multipass.seal(8);assert(multipass.complete()&&!multipass.readyClearOnly);
+    assert((at(multipass,0,0)==Color{255,0,0,255})&&(at(multipass,319,239)==Color{0,255,0,255}));
+    multipass.markPresented(8);multipass.draw(0,0,{0,0,255,255},false,false,0,false);
+    assert(!multipass.complete());
+    // Full black RDP clear followed by a tiny real draw must not discard other
+    // coverage before the VI can accept the complete scene.
+    ExpandedSurface clearThenDraw;clearThenDraw.begin(color,320,240);
+    for(int y=0;y<240;++y)for(int x=0;x<320;++x)clearThenDraw.draw(x,y,{0,0,0,255},false,false,0,false,0,true,true);
+    clearThenDraw.seal(9);assert(clearThenDraw.readyClearOnly);
+    clearThenDraw.draw(100,100,{255,0,0,255},false,false,0,false);
+    clearThenDraw.seal(10);assert(clearThenDraw.complete()&&!clearThenDraw.readyClearOnly);
     // Bare clears and black guest-authored primitives are distinguished.
     ExpandedSurface cleared;cleared.begin(color,320,240);
     for(int y=0;y<240;++y)for(int x=0;x<320;++x)cleared.draw(x,y,{0,0,0,255},false,false,0,false,0,true,true);
     cleared.seal(5);assert(cleared.complete()&&cleared.readyClearOnly);
     for(int y=0;y<240;++y)for(int x=0;x<320;++x)cleared.draw(x,y,{0,0,0,255},false,false,0,false,0,true,false);
     cleared.seal(6);assert(cleared.complete()&&!cleared.readyClearOnly);
+    // 440x330 progressive source (real wider-mode layout) is rerasterized
+    // uniformly into 320x240, never resized from the native framebuffer.
+    Pipeline wide;Memory wideRam(8u<<20,0x5a);
+    send(wide,wideRam,packet(0x3f,(2u<<19)|439,color));
+    send(wide,wideRam,packet(0x2d,(44*4<<12)|33*4,(396*4<<12)|297*4));
+    wide.expanded.begin(color,440,330);
+    assert(wide.expanded.projected&&wide.expanded.width==320&&wide.expanded.height==240);
+    assert(wide.expanded.screenX(110)==80&&wide.expanded.screenY(110)==80);
+    send(wide,wideRam,packet(0x2f,3<<20,0));send(wide,wideRam,packet(0x37,0,0x003f003f));
+    send(wide,wideRam,rect(0x36,0,0,439,329));
+    assert(wide.expanded.complete()&&(at(wide.expanded,319,239)==Color{0,0,255,255}));
+    assert(load(wideRam,color,2,v)&&v==0x5a5a);
+    assert(load(wideRam,color+2*(44*440+55),2,v)&&v==0x003f);
+    // Original cyan triangle spans left native scissor; read actual primitive
+    // at projected coordinate not a scaled crop of the native framebuffer.
+    send(wide,wideRam,packet(0x2f,0,0));send(wide,wideRam,packet(0x3c,0,(4<<6)|4));
+    U64 big[12]={};big[0]=packet(0x0c,132*4,(44*4<<16)|44*4);
+    big[1]=pair(fx(110),fx(-1));big[2]=pair(fx(-11),0);big[3]=pair(fx(110),fx(-1));
+    big[4]=(U64(255)<<32)|(U64(255)<<16)|255;
+    wide.execute(wideRam,0x0c,big);
+    assert((at(wide.expanded,10,40)==Color{0,255,255,255}));
+    assert(load(wideRam,color+2*(55*440+14),2,v)&&v==0x5a5a);
+    // Textured rect re-evaluates the texture coordinates on the projected
+    // lattice; a 110x110 source rectangle maps to an 80x80 square.
+    assert(store(wideRam,tex,2,0xf801));assert(store(wideRam,tex+2,2,0x07c1));
+    assert(store(wideRam,tex+4,2,0x003f));assert(store(wideRam,tex+6,2,0xffff));
+    send(wide,wideRam,packet(0x3d,(2u<<19)|1,tex));
+    send(wide,wideRam,packet(0x35,(2u<<19)|(1<<9),0));
+    send(wide,wideRam,packet(0x34,0,(4u<<12)|4));send(wide,wideRam,packet(0x32,0,(4u<<12)|4));
+    send(wide,wideRam,packet(0x2f,2<<20,0));
+    U64 scaledRect[2]={rect(0x24,220,110,329,219),pair(0,(1024u<<16)|256u)};
+    wide.execute(wideRam,0x24,scaledRect);
+    assert((at(wide.expanded,160,80)==Color{255,0,0,255}));
+    assert((at(wide.expanded,239,159)==Color{255,255,255,255}));
+    assert((at(wide.expanded,240,160)==Color{0,0,255,255}));
+    std::cout<<"PASS: independently projected 440x330 2D/3D primitives, native memory unchanged outside scissor\n";
     std::cout<<"PASS: actual 2D textured and 3D shaded primitives expose clipped pixels; original RDRAM scissor retained; 480-field pairing and latch\n";
 }

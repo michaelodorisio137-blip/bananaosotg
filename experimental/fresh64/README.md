@@ -118,6 +118,8 @@ The actual handheld still needs an end-to-end run. See
 
 ## Latest development checkpoint
 
-See [3.0.15 development checkpoint](M315_CHECKPOINT.md) for CPU, RSP, RDP,
-64DD, GS-button and audio changes plus the remaining gameplay/release gates.
+See [latest boot, display and Joybus checkpoint](M315_BOOT_DISPLAY.md) for
+authentic IPL-mediated handoffs, five connected-controller traces, and the
+remaining release blockers. [Prior CPU, RSP, RDP and audio checkpoint](M315_CHECKPOINT.md)
+records the previous development baseline.
 This branch remains a development test, not the RG DS OTA release channel.
