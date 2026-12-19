@@ -530,7 +530,7 @@ public:
     template<class DpRead,class DpWrite>
     void step(Sp& sp,DpRead&& dpRead,DpWrite&& dpWrite){
         if(sp.halted())return;
-        stepFetched(sp,sp.readMem(4096+sp.readPc(),4),dpRead,dpWrite);
+        stepFetched(sp,sp.instruction(),dpRead,dpWrite);
     }
     // Idle dispatch has already checked halt and examined this IMEM word
     // to stop before SP control transfers. No DMA can run between the two.

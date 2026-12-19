@@ -350,6 +350,9 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
         auto& c=*static_cast<Context*>(p);c.audio->sample(f,michael64::NativeAi::clockHz(c.machine->audioRegion),c.machine->ai.samplePeriodTicks());
     };
     m.linuxInput=&pads;
+    const char* machineMode=std::getenv("MICHAEL64_CPU");
+    m.setArmBlocks(machineMode&&std::strcmp(machineMode,"arm64-blocks")==0);
+    if(m.armBlocksEnabled())std::cerr<<"Experimental ARM64 CPU blocks enabled\n";
     bool storageAttached=false;
     try{
         if(fixture){m.startDd(fileBytes(rom),fileBytes(ipl),fileBytes(disk));m.stageLauncherFixture();}
@@ -430,6 +433,8 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                     const auto skipped=m.skipIdle(unsigned(budget));
                     if(skipped){i+=skipped-1;continue;}
                 }
+                const auto remaining=limit?std::min<uint64_t>(8192-i,limit-m.guestSteps):8192-i;
+                if(const auto native=m.runArmBlock(unsigned(remaining))){i+=native-1;continue;}
                 m.stepScheduled();
                 if(!storageAttached&&m.bootStage==fresh64::dd::Stage::CartridgeIpl3){
                     prevRsp=0; // The disk-to-cartridge handoff resets the RSP.
@@ -476,7 +481,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 std::cerr<<fps<<" VI "<<(m.viFields-prevFields)/secs<<" fields/s CPU "<<(m.guestSteps-prevSteps)/secs
                     <<" steps/s RSP "<<(uint32_t(m.rsp.instructions-prevRsp)/secs)
                     <<" inst/s GL batches "<<(batches-prevBatches)<<" stage "<<fresh64::dd::stageName(m.bootStage)<<" held "<<m.heldClearFrames
-                    <<" black "<<m.heldBlackFrames<<" GS "<<m.gsPresses<<" "<<timing<<'\n';
+                    <<" black "<<m.heldBlackFrames<<" GS "<<m.gsPresses<<" compiled-ops "<<m.recompiledOps()<<" "<<timing<<'\n';
                 if(!shown&&fixture)d.show(card(message,"Waiting for first complete frame",fps));
                 prevBatches=batches;prevRsp=m.rsp.instructions;
                 last=now;prevFields=m.viFields;prevShown=shown;prevSteps=m.guestSteps;

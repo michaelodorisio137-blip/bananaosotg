@@ -37,3 +37,24 @@ The two builds matched across all four fingerprints and all counters in each win
 The display smoke test reads back all 307,200 pixels with and without the HUD across 240p, 480-line and 240p transitions. The SDL dummy backend, offscreen Mesa with the accelerated SDL renderer and the full-resolution fallback passed. The integrated fixture, reference build and undefined-behavior sanitizer build produced the same image SHA-256, `62ad56bfecb6517a9c824ba0aaa792639743defa73c5ace2074d704c5db8e135`.
 
 An offscreen standalone Conker run reached 4.1 billion steps and 551 LCD presentations including the IPL. A demanding portion still ran at about 7–8 displayed FPS. Keep the release gate closed pending sustained gameplay speed, visual compatibility, physical controls and RG DS display and audio testing.
+
+## OTA 18 baseline and RSP experiment (Dec 19)
+
+The same Super Mario 64 controller trace through 2.1 billion guest steps on
+OTA 18's source accepted 499 frames. CPU and Mesa llvmpipe matched video,
+audio, RDRAM, and CPU fingerprints. On this x86-64 run, the CPU path took
+25.03 s; the software OpenGL path took 27.15 s. The latter issued 1,102
+compute batches, uploading 383,135,580 bytes and reading back 568,327,772.
+It spent 5.18 s in dispatch/upload/readback and 3.27 s applying those
+results. This identifies transfer/resolve work, not a measured Mali cost.
+
+A separate experiment bypasses generic memory dispatch for the aligned RSP
+IMEM fetch and coalesces the three-phase RSP clock while the CPU is in a
+verified idle loop. It never executes MTC0/BREAK early or caches guest IMEM.
+The paired CPU run went from 24.39 s to 23.62 s (3.2% less wall time), with
+the same exact output fingerprints and event counters. This is a single
+host comparison, not an RG DS speed result. No change was made to game
+timing, frame skipping, viewport expansion or recent 64DD features. The
+current half-speed target is 46.875 million nominal emulated CPU cycles per
+second. The existing pause-menu GL and Resolve measurements can identify
+the board-side cost on the same scene.

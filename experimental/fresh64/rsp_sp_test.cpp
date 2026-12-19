@@ -16,6 +16,10 @@ int main(){
             sp.readMem(5,1)==0x34,"SP banks or byte order");
     sp.writePc(0x1fff);
     require(sp.readPc()==0xffc,"PC wrap/alignment");
+    sp.writeMem(0x1ffc,0x1234abcd,4);
+    require(sp.instruction()==0x1234abcdu,"IMEM fetch at aligned bank end");
+    sp.writeMem(0x1fff,0xef,1);
+    require(sp.instruction()==0x1234abefu,"IMEM writes must be immediately visible");
     require(sp.readReg(7)==0 && sp.readReg(7)==1,"semaphore set on read");
     sp.writeReg(7,42);
     require(sp.readReg(7)==0,"semaphore clear on write");

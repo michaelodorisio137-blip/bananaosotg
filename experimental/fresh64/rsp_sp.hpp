@@ -30,6 +30,18 @@ public:
     }
     uint32_t readPc() const{return pc_;}
     void writePc(uint32_t v){pc_=v&0xffcu;}
+    // PC is masked on every write, so this is an aligned, in-bank IMEM
+    // fetch. Read current bytes every time; CPU stores and DMA remain visible.
+    uint32_t instruction()const{
+#ifdef FRESH64_REFERENCE_SP
+        return readMem(BankSize+pc_,4);
+#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        uint32_t v;std::memcpy(&v,imem.data()+pc_,4);return __builtin_bswap32(v);
+#else
+        const auto* p=imem.data()+pc_;
+        return (uint32_t(p[0])<<24)|(uint32_t(p[1])<<16)|(uint32_t(p[2])<<8)|p[3];
+#endif
+    }
     uint32_t readMem(unsigned offset,unsigned width) const{
         checkMem(offset,width);
         const auto& bank=(offset&BankSize)?imem:dmem;
