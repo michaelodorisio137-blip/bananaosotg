@@ -123,3 +123,12 @@ both color formats, synchronous and threaded retirement, and the reset on a
 previously presented sealed frame. It requires a real accepted GPU batch,
 not a fallback. The scanout kernel also generates four exact 2x output
 texels from one source sample rather than four shader invocations.
+
+For qualification only, `MICHAEL64_CART_MIN_FRAGMENTS` can lower the
+size gate (4096–2000000; default 250000). This permits exercising the new
+path with real game lists without prematurely enabling it for small draws.
+With a threshold of 4096, the local Mesa Super Mario 64 trace to 600 million
+guest cycles accepted 82 dual-plane batches with zero precision fallback.
+All 54 cartridge frame hashes, PCM, RAM, CPU state and guest timing matched
+the OTA 22 comparison. The plane transfers were 201523200 bytes, so this
+trace is a correctness result rather than evidence of a bandwidth win.

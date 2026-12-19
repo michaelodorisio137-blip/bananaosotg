@@ -28,6 +28,7 @@ private:
     Metrics totals,published;
     std::unique_ptr<NativeOwner> nativeOwner;
     bool cartridgeEnabled=false,softwareAllowed=false;
+    unsigned cartridgeMinFragments=250000;
     U64 cartridgeBatches=0,cartridgeFallbacks=0,cartridgeTransfers=0;
 #ifdef FRESH64_RESIDENT_PROBE
     unsigned pendingResidentProbes=0,verifiedResidentBatches=0;
@@ -506,6 +507,10 @@ public:
         softwareAllowed=mode=="gles";
         const auto* cart=std::getenv("MICHAEL64_CART_RESIDENT");
         cartridgeEnabled=cart&&std::strcmp(cart,"1")==0;
+        if(const auto* min=std::getenv("MICHAEL64_CART_MIN_FRAGMENTS")){
+            char* end=nullptr;const auto n=std::strtoul(min,&end,10);
+            if(end!=min&&!*end&&n>=4096&&n<=2000000)cartridgeMinFragments=unsigned(n);
+        }
         try{device.start(rdpComputeShader,mode=="gles");enabled=true;failure.clear();}
         catch(const std::exception& e){
             failure=e.what();
@@ -662,7 +667,7 @@ public:
         // including untouched rows outside the current scissor. Keep normal
         // queue hazards unchanged for all other layouts.
         if(cartridgeEnabled&&r.expandedActive&&r.expanded.width==320&&r.color.width==320&&
-           (r.color.size==2||r.color.size==3)&&fragments>=250000){
+           (r.color.size==2||r.color.size==3)&&fragments>=cartridgeMinFragments){
             const auto end=U64(r.color.base)+320u*240u*(r.color.size==2?2:4);
             if(end<=ram.size())color.end=std::max(color.end,U32(end));
             if(r.zSet&&!std::none_of(draws.begin(),draws.end(),[](const Draw& d){return d.usesDepth();})&&
@@ -729,7 +734,7 @@ private:
         const bool disjoint=!depth||U64(r.color.base)+n*bpp<=r.zBase||U64(r.zBase)+2*n<=r.color.base;
         // Only use the bounded dual plane resolve on progressive layouts.
         // Interlaced fields and projected surfaces retain the legacy path.
-        if(!cartridgeEnabled||fragments<250000||!r.expandedActive||!e.matches(r.color)||
+        if(!cartridgeEnabled||fragments<cartridgeMinFragments||!r.expandedActive||!e.matches(r.color)||
            e.width!=320||e.height!=240||e.projected||
            std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.field!=0;})||
            r.color.width!=320||(r.color.size!=2&&r.color.size!=3)||

@@ -161,6 +161,34 @@ static void testLiveRdpGuard(){
            "Reused block failed to honor a new graphics range");
     std::cout<<"PASS: ARM64 memory operations retain native execution around live GPU ranges and exit precisely on aliases\n";
 }
+static void testWideMemory(){
+    using namespace fresh64::arm64;
+    Machine m;
+    m.setArmBlocks(true);
+    if(!m.armBlocksEnabled())return;
+    Cache cache;
+    constexpr u32 at=0x7000,pc=0x80007000;
+    // LWU, LD, SD (terminal), with a register instruction to meet minOps.
+    const std::array<u32,4> ops{0x24840001u,0x9c220000u,0xdc230000u,0xfce30000u};
+    for(unsigned i=0;i<ops.size();++i)put(m.ram,at+i*4,ops[i],4);
+    put(m.ram,0x8300,0xfedcba98,4);put(m.ram,0x8304,0x76543210,4);
+    m.r[1]=0xffffffff80008300ull;m.r[7]=0xffffffffa0008400ull;
+    const auto run=[&](unsigned start,unsigned bytes){
+        return cache.run(pc,m.ram.data()+at,4,m.r.data(),m.ram.data(),true,4,true,start,bytes);
+    };
+    for(unsigned i=0;i<7;++i)demand(!run(0x8000,8),"Wide-memory warmup");
+    demand(run(0x8000,8)==4&&m.r[2]==0xfedcba98ull&&m.r[3]==0xfedcba9876543210ull&&
+           word(m.ram,0x8400)==0xfedcba98&&word(m.ram,0x8404)==0x76543210,
+           "ARM64 LWU/LD/SD big-endian or zero extension mismatch");
+    m.r[3]=99;
+    demand(run(0x8307,1)==2&&m.r[3]==99,"Graphics guard missed second half of load");
+    put(m.ram,0x8400,0,4);put(m.ram,0x8404,0,4);
+    demand(run(0x8407,1)==3&&word(m.ram,0x8400)==0&&word(m.ram,0x8404)==0,
+           "Graphics guard allowed partial doubleword store");
+    m.r[1]=0x80008304;
+    demand(run(0x8000,8)==2,"Misaligned doubleword load did not bail before guest instruction");
+    std::cout<<"PASS: wide native RAM loads/stores, alignment and both halves of graphics hazards\n";
+}
 static void testLinkedLoadGuard(){
     using namespace fresh64::arm64;
     Machine m;
@@ -262,6 +290,6 @@ int main(int argc,char** argv){
     put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
     demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
     if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
-    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();testLinkedLoadGuard();}
+    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();testWideMemory();testLinkedLoadGuard();}
     if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
 }

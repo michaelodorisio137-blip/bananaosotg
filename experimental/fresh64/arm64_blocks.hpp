@@ -65,10 +65,10 @@ public:
             w(0x54000000u|(3u<<5)|cond); // skip the not-taken return
             result(index+1+0x100u);result(index+1+0x300u);ended=true;return true;
         }
-        const bool read=kind==0x20||kind==0x21||kind==0x23||kind==0x24||kind==0x25;
-        const bool write=kind==0x28||kind==0x29||kind==0x2b;
+        const bool read=kind==0x20||kind==0x21||kind==0x23||kind==0x24||kind==0x25||kind==0x27||kind==0x37;
+        const bool write=kind==0x28||kind==0x29||kind==0x2b||kind==0x3f;
         if(ram&&(read||write)){
-            const unsigned size=(kind==0x23||kind==0x2b)?4:(kind==0x21||kind==0x25||kind==0x29)?2:1;
+            const unsigned size=(kind==0x37||kind==0x3f)?8:(kind==0x23||kind==0x2b||kind==0x27)?4:(kind==0x21||kind==0x25||kind==0x29)?2:1;
             const auto rsReg=fetch(rs,a);
             imm16(14,imm,true);
             w(0x0b000000u|(14<<16)|(rsReg<<5)|11); // W11 = wrapped guest address
@@ -95,11 +95,11 @@ public:
             }
             w(0x8b000000u|(11<<16)|(1<<5)|12); // X12 = RAM base + W11
             if(read){
-                const W base=size==4?0xb9400000u:size==2?0x79400000u:0x39400000u;
+                const W base=size==8?0xf9400000u:size==4?0xb9400000u:size==2?0x79400000u:0x39400000u;
                 if(rt){
                     w(base|(12<<5)|out);
-                    if(size>=2)w((size==4?0x5ac00800u:0x5ac00400u)|(out<<5)|out);
-                    if(size==4)sxtw();
+                    if(size>=2)w((size==8?0xdac00c00u:size==4?0x5ac00800u:0x5ac00400u)|(out<<5)|out);
+                    if(kind==0x23)sxtw();
                     if(kind==0x20||kind==0x21)w(0x93400000u|((size*8-1)<<10)|(out<<5)|out);
                     store(rt);
                 }
@@ -107,8 +107,8 @@ public:
             }
             const auto rtReg=fetch(rt,b);
             unsigned value=rtReg;
-            if(size>=2){value=13;w((size==4?0x5ac00800u:0x5ac00400u)|(rtReg<<5)|value);}
-            const W base=size==4?0xb9000000u:size==2?0x79000000u:0x39000000u;
+            if(size>=2){value=13;w((size==8?0xdac00c00u:size==4?0x5ac00800u:0x5ac00400u)|(rtReg<<5)|value);}
+            const W base=size==8?0xf9000000u:size==4?0xb9000000u:size==2?0x79000000u:0x39000000u;
             w(base|(12<<5)|value);
             // Do not fetch any further instructions after an emulated store:
             // the store may have changed guest code (including its successor).
