@@ -161,6 +161,46 @@ static void testLiveRdpGuard(){
            "Reused block failed to honor a new graphics range");
     std::cout<<"PASS: ARM64 memory operations retain native execution around live GPU ranges and exit precisely on aliases\n";
 }
+static void testLinkedLoadGuard(){
+    using namespace fresh64::arm64;
+    Machine m;
+    m.setArmBlocks(true);
+    if(!m.armBlocksEnabled())return;
+    Cache cache;
+    constexpr u32 at=0x9000,pc=0x80009000;
+    // Increment an address, read a word, and branch back. The delay slot
+    // tracks completed iterations. A renderer hazard on the third read
+    // must exit before the load with 2*4+1 retired steps, not just 1.
+    const std::array<u32,4> ops{0x24210004u,0x8c220000u,0x1000fffdu,0x24630001u};
+    for(unsigned i=0;i<ops.size();++i)put(m.ram,at+i*4,ops[i],4);
+    put(m.ram,0xa004,0x11,4);put(m.ram,0xa008,0x22,4);put(m.ram,0xa00c,0x33,4);
+    m.r[1]=0x8000a000;
+    const auto run=[&](unsigned start,unsigned bytes,unsigned max){
+        return cache.run(pc,m.ram.data()+at,4,m.r.data(),m.ram.data(),true,max,true,start,bytes);
+    };
+    for(unsigned i=0;i<7;++i)demand(!run(0xa00c,4,32),"Cold linked load ran too early");
+    demand(run(0xa00c,4,32)==0x10109u&&m.r[1]==0x8000a00c&&m.r[2]==0x22&&m.r[3]==2,
+           "Guarded linked load did not recover exact resume position and cycle count");
+    m.r[1]=0x8000a000;m.r[2]=0;m.r[3]=0;
+    const auto result=run(0xb000,4,11);
+    demand((result&255u)==8&&(result&0x700u)==0x700u&&m.r[1]==0x8000a008&&m.r[2]==0x22&&m.r[3]==2,
+           "Guarded load loop exceeded its cycle window or missed a delay slot");
+    Machine ref;
+    for(auto* cpu:{&m,&ref}){
+        cpu->bootStage=fresh64::dd::Stage::CartridgeApplication;
+        cpu->r={};cpu->r[1]=0x807ffff4;cpu->pc=pc;cpu->next=pc+4;
+        cpu->guestSteps=128;cpu->quietThrough=160;cpu->rspClockPhase=0;
+        for(unsigned i=0;i<ops.size();++i)put(cpu->ram,at+i*4,ops[i],4);
+        put(cpu->ram,0x7ffff8,0x51,4);put(cpu->ram,0x7ffffc,0x62,4);
+    }
+    unsigned ran=0;
+    for(unsigned i=0;i<33&&!ran;++i)ran=m.runArmBlock(32);
+    for(unsigned i=0;i<9;++i)ref.step();
+    demand(ran==9&&m.pc==pc+4&&m.pc==ref.pc&&m.next==ref.next&&m.guestSteps==ref.guestSteps&&
+           m.rspClockPhase==ref.rspClockPhase&&m.r==ref.r,
+           "Linked bailout must restore the exact Machine PC, results and timing after multiple loops");
+    std::cout<<"PASS: ARM64 links safe load loops and accounts for all retired work on graphics guards\n";
+}
 int main(int argc,char** argv){
     using namespace fresh64::arm64;
     constexpr u32 at=0x3000, start=0x80003000;
@@ -218,6 +258,6 @@ int main(int argc,char** argv){
     put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
     demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
     if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
-    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();}
+    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();testLinkedLoadGuard();}
     if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
 }

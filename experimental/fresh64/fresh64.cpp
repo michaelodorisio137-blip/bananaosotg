@@ -217,7 +217,9 @@ struct Machine{
         const auto n=result&255u;
         if(n){
             guestSteps+=n;rspClockPhase=(rspClockPhase+2*n)%3;pc+=4*n;next=pc+4;
-            if(result&0x100u){
+            if(result&0x10000u){
+                pc=originalPc+4*((result>>8)&31u);next=pc+4;
+            }else if(result&0x100u){
                 const bool fused=result&0x400u;
                 const auto index=fused?(result>>11):n-1;
                 const auto afterBranch=originalPc+4*(index+1);

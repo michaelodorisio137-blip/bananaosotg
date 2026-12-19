@@ -27,7 +27,7 @@ class Emit {
     unsigned previous=0;
     std::vector<std::pair<unsigned,unsigned>> bailouts;
     bool ended=false;
-    bool protectedRam=false;
+    bool protectedRam=false,linkedLoop=false;
     void w(W x){code.push_back(x);}
     unsigned fetch(unsigned guest,unsigned scratch){
         if(!guest)return zr;
@@ -202,9 +202,12 @@ public:
         const auto target=kind==2?(((branchPc+4)&0xf0000000u)|((op&0x03ffffffu)<<2)):
             branchPc+4+unsigned(imm*4);
         const unsigned flags=(index<<11)|0x500u;
-        if(target==pc&&bailouts.empty()){
-            // W17 was initialized before the loop body. No guard may
-            // bail mid-loop; only straight-line register work links back.
+        if(target==pc){
+            // W17 accumulates whole prior iterations. A guarded load can
+            // still exit midway through the current iteration, returning
+            // exactly the retired prefix plus that accumulated count.
+            // Stores already end the block before it can link backward.
+            linkedLoop=true;
             w(0x11000231u|(count<<10)); // ADD W17,W17,#count
             w(0x51000042u|(count<<10)); // SUB W2,W2,#count
             const auto notTaken=code.size();
@@ -231,7 +234,15 @@ public:
         for(const auto& f:bailouts){
             const W offset=W(code.size())-f.first;
             code[f.first]|=offset<<5;
-            result(f.second);
+            if(linkedLoop){
+                // Separate actual retired count from the precise PC
+                // offset in the last iteration. The earlier iterations
+                // looped back, not forward to consecutive addresses.
+                w(0x52800000u|(((f.second<<8)|f.second)<<5));
+                w(0x72a00020u); // MOVK W0,#1,LSL #16: linked bailout flag
+                w(0x0b110000u); // ADD W0,W0,W17
+                w(0xd65f03c0u);
+            }else result(f.second);
         }
     }
 };
