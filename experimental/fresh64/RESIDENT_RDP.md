@@ -215,3 +215,52 @@ GPU draws from actual direct VI frames. `cartridgeBackupBytes` is device-local
 copy traffic, not host readback. CPU fallback and native guest synchronization
 still cost bandwidth; some workloads may transfer more in deferred mode, so
 all new paths remain opt-in pending measurement on RG DS.
+
+## Lazy native RDRAM ownership and persistent expanded targets
+
+An additional guarded experiment is enabled with
+`MICHAEL64_CART_RESIDENT=1 MICHAEL64_CART_DEFERRED=1 MICHAEL64_CART_NATIVE=1`.
+The native compositor now returns only its precision status for accepted
+progressive 320-wide lists. Up to three native packed color/Z planes retain
+per-pixel CPU/GPU authority; explicit CPU, DMA, TMEM or diagnostic reads
+synchronize relevant ranges, and host writes invalidate only their affected
+fields. Adjacent reads share bounded, authority-preserving read-ahead.
+Shared Z images transfer via a device-local masked copy rather than a
+host round-trip, with ownership moved to the destination and hidden color
+coverage left intact. Native whole-width raw fills, including Z clears,
+are executed in place when a compatible resident allocation exists.
+Separate native and shadow transaction backups preserve precision fallback.
+
+Five expanded working slots are independently pinned by the current and
+cached VI surfaces; switching progressive targets no longer requires
+materializing the working RGB, depth or coverage. Full-width partial raw
+rows and paired scissor edge saves/restores run on the GPU, retaining
+coverage/depth rules and the immutable VI snapshot. Native-only eligible
+320-wide offscreen batches can also stay resident. The shared display
+option remains `MICHAEL64_CART_DIRECT=1`.
+
+The lazy native mode currently retires draws synchronously on the guest
+thread, so CPU/DMA coherence does not race the worker's RDRAM snapshot.
+The original threaded renderer remains available without
+`MICHAEL64_CART_NATIVE`. Non-320-wide, projected, interlaced, unsupported
+shader/texture paths and true guest memory dependencies still use safe
+fallbacks; this is not a full-speed hardware qualification.
+
+The regression suite verifies exact partial CPU writes/hidden coverage,
+read-ahead, two native color targets sharing Z, GPU raw Z fills, independent
+native/shadow rollback buffers, GPU edge restoration and cached working
+and ready surfaces. `cartridgeNativeGuestBytes` counts actual native
+range readback, `cartridgeNativeMetadata` counts native precision status,
+and `cartridgeNativeDepthCopies`, `cartridgeNativeGpuFills`,
+`cartridgeGpuRowFills` and `cartridgeGpuEdgeRestores` count the new GPU
+operations. `cartridgePlaneBytes` excludes device-local copies, shader
+packet traffic and diagnostic display reads, so it must not be interpreted
+as wall-clock FPS.
+
+For feedback-heavy games, `MICHAEL64_CART_NATIVE=auto` adds a conservative
+pressure guard. After 64 accepted batches, it falls back to the prior
+compact native tiles (and re-enables the worker) if native guest reads
+average over 256 KiB or 128 range maps per batch. This retains the expanded
+GPU improvements and avoids repeatedly forcing high-frequency CPU/TMEM
+feedback through lazy ownership. These are development thresholds, not
+RG DS measured tuning. Use `1` to force the lazy native path during testing.

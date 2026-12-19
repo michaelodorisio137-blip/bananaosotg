@@ -332,7 +332,7 @@ struct Machine{
         return high?v.activeFieldLines()*2:v.y.span(v.activeFieldLines());
     }
     void prepareExpanded(){
-        renderer.expandedActive=false;
+        const bool wasActive=renderer.expandedActive;renderer.expandedActive=false;
         // The empty-drive menu scans out the native guest framebuffer.
         // Do not also draw (and seal) a second, never displayed surface.
         // Leave legacy traces and all actual games on their existing path.
@@ -345,12 +345,14 @@ struct Machine{
         if(!height||img.width>1024||height>1024||(high&&(img.width>640||height>480)))return;
         auto& e=renderer.expanded;
         if(e.matchesLayout(img,height,high)){renderer.expandedActive=true;return;}
-        // Retire only the mutable working allocation before switching
-        // layouts. Sealed GPU snapshots are independently reference-counted
-        // and may be presented from a cached surface without readback.
-        if(e.workingRead){
-            retireRdp();e.ensureWorking();
-        }
+        // Each cached expanded target now pins its own working GPU plane.
+        // Retire pending commands before moving the surface, but do not
+        // materialize any pixels merely because VI changed target.
+#ifdef FRESH64_COMPUTE
+        if(e.workingRead&&compute&&compute->pending()){renderer.expandedActive=wasActive;retireRdp();renderer.expandedActive=false;}
+#else
+        (void)wasActive;
+#endif
         for(auto& cached:expandedCache)if(cached.matchesLayout(img,height,high)){
             std::swap(e,cached);renderer.expandedActive=true;return;
         }
@@ -494,6 +496,9 @@ struct Machine{
     // ROM and CIC serial authentication itself are NOT emulated yet.
     void enterIpl3(bool disk){
         retireRdp();
+#ifdef FRESH64_COMPUTE
+        if(compute)compute->finishCartridge(renderer,ram);
+#endif
         const Bytes& src=disk?ddIpl.bytes:cart;
         if(src.size()<4096)throw std::runtime_error("Missing IPL3");
         const uint8_t seed=disk?0xde:fresh64::dd::cartSeed(fresh64::dd::crc32(src.data()+64,4032));
@@ -855,7 +860,13 @@ struct Machine{
             const bool queued=!native&&command==0x29&&compute&&compute->queueFrame(renderer,ram,rdpFrameSerial+1);
             if(compute&&!consumed&&!queued&&!native)consumed=compute->submit(renderer,ram,command,rdpPacket.data());
 #endif
-            if(!consumed)renderer.execute(ram,command,rdpPacket.data());
+            if(!consumed){
+#ifdef FRESH64_COMPUTE
+                if(compute&&((command>=8&&command<16)||command==0x24||command==0x25||command==0x36))
+                    compute->softwareDraw(renderer,ram,command,rdpPacket.data());
+#endif
+                renderer.execute(ram,command,rdpPacket.data());
+            }
             if(command==0x29){
                 ++rdpFrameSerial;
 #ifdef FRESH64_COMPUTE
@@ -1375,7 +1386,7 @@ struct Machine{
             if(sp.readReg(6))syncRdp(sp.readReg(1),8,sp.dmaWritesRdram());
             if(pi.active()){
                 if(compute->pending())retireRdp();
-                else pi.beforeTransfer([this](u32 addr,unsigned size,bool writes){syncRdp(addr,size,writes);});
+                pi.beforeTransfer([this](u32 addr,unsigned size,bool writes){syncRdp(addr,size,writes);});
             }
         }
 #endif
@@ -2436,7 +2447,7 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
     }
     m.retireRdp();
 #ifdef FRESH64_COMPUTE
-    if(m.compute)gpu.report();
+    if(m.compute){gpu.finishCartridge(m.renderer,m.ram);gpu.report();}
 #endif
     if(m.armBlocksEnabled())std::cerr<<"ARM64 compiled guest ops "<<m.recompiledOps()<<" linked "<<m.linkedArmOps()<<'\n';
     nonzero=audio.nonzero;

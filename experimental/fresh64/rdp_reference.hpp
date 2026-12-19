@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -58,10 +59,14 @@ public:
     // The sealed snapshot and mutable working surface have independent lifetimes.
     std::function<void(ExpandedSurface&)> workingRead,readyCapture,readyRead;
     std::function<void()> readyDisplay;
-    std::function<void(ExpandedSurface&,Color)> workingClear;
+    std::function<void(ExpandedSurface&,Color,unsigned,unsigned)> workingClear;
+    using EdgeRestore=std::function<void(ExpandedSurface&)>;
+    std::function<EdgeRestore(unsigned)> captureEdges;
+    std::shared_ptr<unsigned> workingToken;
+    U64 readyWorkingRevision=0;
     std::size_t nonblack=0;
     void ensureWorking(){
-        if(workingRead){auto read=workingRead;read(*this);workingRead={};readyCapture={};workingClear={};}
+        if(workingRead){auto read=workingRead;read(*this);workingRead={};readyCapture={};workingClear={};captureEdges={};workingToken.reset();}
     }
     void ensureReady(){
         if(readyRead){auto read=readyRead;read(*this);readyRead={};}
@@ -75,7 +80,7 @@ public:
             if(complete()){
                 if(readyCapture){readyCapture(*this);readyBlack=nonblack==0;}
                 else{
-                    readyRead={};readyDisplay={};readyRgb=rgb;
+                    readyRead={};readyDisplay={};readyWorkingRevision=0;readyRgb=rgb;
                     readyBlack=std::all_of(rgb.begin(),rgb.end(),[](Byte x){return x==0;});
                 }
                 readySerial=id;
@@ -102,7 +107,7 @@ public:
         projectionX=(double(width)-guestWidth*projectionScale)/2;
         projectionY=(double(height)-guestHeight*projectionScale)/2;
         offsetX=int(projectionX);offsetY=int(projectionY);
-        workingRead={};readyCapture={};workingClear={};readyRead={};readyDisplay={};nonblack=0;
+        workingRead={};readyCapture={};workingClear={};captureEdges={};workingToken.reset();readyWorkingRevision=0;readyRead={};readyDisplay={};nonblack=0;
         rgb.assign(std::size_t(width)*height*3,0);readyRgb.clear();serial=readySerial=presentedSerial=0;readyClearOnly=readyBlack=false;
         coverage.assign(std::size_t(width)*height,0);depth.assign(coverage.size(),0xffffffffu);covered=0;sealed=false;dirty=false;fieldMask=0;onlyClear=true;
     }
@@ -345,6 +350,8 @@ public:
     ExpandedSurface expanded;
     bool expandedActive=true; // direct renderer fixtures opt in; Machine selects per draw
     HiddenRdram hidden;
+    // One exact row-fill command may be handled by a native GPU owner.
+    std::function<bool(U32,unsigned,unsigned,U32)> nativeClearRows;
     std::uint64_t triangles=0,rectangles=0,textureLoads=0,fullSyncs=0;
     unsigned cycle()const{return unsigned((modes>>52)&3);}
     Bounds drawingBounds()const{
@@ -537,14 +544,17 @@ public:
         const auto n=std::size_t(y1-y0)*color.width*2;
         if(base>ram.size()||n>ram.size()-base||!hidden.clearAligned(base,n,fill&1))return false;
         const auto hi=Byte(fill>>8),lo=Byte(fill);
-        auto* dst=ram.data()+base;
-        for(std::size_t i=0;i<n;i+=2){dst[i]=hi;dst[i+1]=lo;}
+        auto native=std::move(nativeClearRows);nativeClearRows={};
+        if(!native||!native(color.base,unsigned(first),unsigned(n/2),fill&65535u)){
+            auto* dst=ram.data()+base;
+            for(std::size_t i=0;i<n;i+=2){dst[i]=hi;dst[i+1]=lo;}
+        }
         if(shadow){
             // Use the normal first write for seal, VI consumption, depth
             // lifetime, field tracking and black-clear classification.
             const auto c=rgba16(fill);
-            if(!y0&&unsigned(y1)==expanded.height&&expanded.workingClear){
-                expanded.workingClear(expanded,c);return true;
+            if(expanded.workingClear){
+                expanded.workingClear(expanded,c,unsigned(y0),unsigned(y1));return true;
             }
             expanded.drawLogical(0,y0,c,false,false,0,false,0,true,true);
             const auto pixels=n/2;
@@ -763,11 +773,12 @@ private:
         unsigned rows=0,phase=0;
         U32 base=0;
         Memory saved;
+        ExpandedSurface::EdgeRestore gpuRestore;
     } mask;
     void trackEdges(unsigned op,U32 a,U32 b){
         auto& e=expanded;
         if(op==0x2d){
-            mask.phase=0;
+            mask.phase=0;mask.gpuRestore={};
             if(!expandedActive||!e.matches(color)||e.projected||e.width!=320||e.height!=240||
                e.sourceWidth!=320||e.sourceHeight!=240||color.size!=2||scissorField||
                !e.complete()||!e.dirty||e.onlyClear||e.sealed)return;
@@ -781,18 +792,24 @@ private:
            !e.dirty||e.sealed||e.width!=320||e.height!=240){mask.phase=0;return;}
         const auto bytes=mask.rows*320*3;
         if(op==0x29&&mask.phase==3){
-            e.ensureWorking();
-            std::copy_n(mask.saved.begin(),bytes,e.rgb.begin());
-            std::copy_n(mask.saved.begin()+bytes,bytes,e.rgb.end()-bytes);
+            if(mask.gpuRestore){mask.gpuRestore(e);mask.gpuRestore={};}
+            else{
+                e.ensureWorking();
+                std::copy_n(mask.saved.begin(),bytes,e.rgb.begin());
+                std::copy_n(mask.saved.begin()+bytes,bytes,e.rgb.end()-bytes);
+            }
             mask.phase=0;return;
         }
         if(op==0x27||op==0x2f||op==0x37)return;
         if(op==0x36&&cycle()==3&&!(modes&0x30)&&!fill&&mask.phase<=2){
             const unsigned start=mask.phase==1?0:240-mask.rows;
             if(b==4*start&&(a&0xffffff)==((319u*4<<12)|4*(start+mask.rows-1))){
-                e.ensureWorking();
-                if(mask.phase==1)mask.saved.resize(bytes*2);
-                std::copy_n(e.rgb.begin()+start*320*3,bytes,mask.saved.begin()+(mask.phase-1)*bytes);
+                if(mask.phase==1&&e.captureEdges)mask.gpuRestore=e.captureEdges(mask.rows);
+                if(!mask.gpuRestore){
+                    e.ensureWorking();
+                    if(mask.phase==1)mask.saved.resize(bytes*2);
+                    std::copy_n(e.rgb.begin()+start*320*3,bytes,mask.saved.begin()+(mask.phase-1)*bytes);
+                }
                 ++mask.phase;return;
             }
         }

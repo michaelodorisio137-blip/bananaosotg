@@ -48,6 +48,18 @@ int main(){
           ram[c+5]==2&&ram[c+15]==7&&ram[c+19]==9&&
           ram[c+10]==0x12&&ram[c+11]==0x34&&hidden.get(c+10)==3&&!sparse.gpuReadable(),
           "Grouped range read missed dirty words or overwrote a newer CPU word");
+    // Adjacent DMA reads amortize a single fence and preserve CPU edits.
+    ResidentMemory ahead({c,z,2,32,true,32,8},1024);
+    requests.clear();ahead.rendered(0,32);ahead.rendered(0,32,true);
+    ahead.beforeRead(ram,hidden,c+2,2,fetch);
+    ahead.beforeRead(ram,hidden,c+4,2,fetch);
+    check(requests==std::vector<std::pair<unsigned,unsigned>>{{0,8}},"Read-ahead repeated the GPU map");
+    ResidentMemory shared({0x300,z,2,32,true},1024);
+    shared.takeDepthFrom(ahead);requests.clear();
+    ahead.beforeRead(ram,hidden,z,2,fetch);
+    check(requests.empty(),"Old depth owner still synchronized stale Z");
+    shared.beforeRead(ram,hidden,z,2,fetch);
+    check(requests==std::vector<std::pair<unsigned,unsigned>>{{0,1}},"Shared depth ownership was not transferred");
     bool aliases=false;try{ResidentMemory broken({c,c+2,2,32,true},1024);}
     catch(const std::runtime_error&){aliases=true;}
     check(aliases,"Overlapping color and depth accepted");

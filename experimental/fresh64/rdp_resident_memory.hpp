@@ -11,6 +11,7 @@ public:
         U32 colorBase=0,zBase=0;
         unsigned pixelBytes=2,pixels=0;
         bool depth=false;
+        unsigned readBridge=32,readAhead=0;
     };
     struct Stats {U64 pixelsRead=0,transfers=0;};
 private:
@@ -34,12 +35,20 @@ private:
     template<class Fetch>
     void readPlane(Plane& p,bool depth,Memory& ram,HiddenRdram& hidden,U32 addr,unsigned bytes,Fetch&& fetch){
         intersect(p,addr,bytes,[&](unsigned left,unsigned right){
+            // A DMA or sequence of CPU loads often revisits neighboring
+            // words. Amortize the map/fence, not the guest-visible timing.
+            // Never overwrite CPU-newer pixels in the extended range.
+            if(layout.readAhead){
+                if(std::none_of(p.state.begin()+left,p.state.begin()+right,[](Byte v){return v==1;}))return;
+                const auto step=layout.readAhead;
+                left=(left/step)*step;right=std::min(unsigned(p.state.size()),((right+step-1)/step)*step);
+            }
             for(unsigned i=left;i<right;){
                 if(p.state[i]!=1){++i;continue;}
                 // Each map is a GPU/CPU synchronization. Bridge short
                 // clean runs inside the caller's range, but never write a
                 // clean or newer CPU word back from the mapped bytes.
-                constexpr unsigned bridge=32;
+                const unsigned bridge=layout.readBridge;
                 unsigned end=i+1;
                 for(unsigned j=end;j<right&&j-end<bridge;++j)
                     if(p.state[j]==1)end=j+1;
@@ -113,6 +122,27 @@ public:
                 std::fill(p->state.begin()+left,p->state.begin()+right,2);
             });
         }
+    }
+    void overwriteGpu(unsigned first,unsigned count,bool depth=false){
+        auto& p=depth?z:color;
+        if(first>p.state.size()||count>p.state.size()-first)throw std::runtime_error("Invalid complete GPU overwrite");
+        std::fill_n(p.state.begin()+first,count,1);
+    }
+    void takeDepthFrom(ResidentMemory& source){
+        if(!layout.depth||!source.layout.depth||layout.zBase!=source.layout.zBase||layout.pixels!=source.layout.pixels)
+            throw std::runtime_error("Incompatible resident depth handoff");
+        z.state.swap(source.z.state);
+        std::fill(source.z.state.begin(),source.z.state.end(),2);
+    }
+    unsigned cpuMask(unsigned i)const{
+        return (color.state[i]==2?1u:0u)|(layout.depth&&z.state[i]==2?2u:0u);
+    }
+    bool allCpuDirty(bool depth=false)const{
+        const auto& p=depth?z:color;
+        return !p.state.empty()&&std::all_of(p.state.begin(),p.state.end(),[](Byte v){return v==2;});
+    }
+    void acknowledgeCpu(){
+        for(auto* p:{&color,&z})for(auto& v:p->state)if(v==2)v=0;
     }
     Stats stats()const{return total;}
 };

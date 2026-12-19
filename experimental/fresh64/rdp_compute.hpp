@@ -27,7 +27,9 @@ private:
     using Millis=std::chrono::duration<double,std::milli>;
     Metrics totals,published;
     std::unique_ptr<NativeOwner> nativeOwner;
-    bool cartridgeEnabled=false,softwareAllowed=false,cartridgePersistent=true,cartridgeDeferred=false;
+    bool cartridgeEnabled=false,softwareAllowed=false,cartridgePersistent=true,cartridgeDeferred=false,cartridgeNative=false;
+    bool nativeAdaptive=false;
+    U64 nativeWindowBatches=0,nativeWindowBytes=0,nativeWindowMaps=0,nativeAdaptiveRetreats=0;
     unsigned cartridgeMinFragments=250000;
     U64 cartridgeBatches=0,cartridgeFallbacks=0;
 #ifdef FRESH64_RESIDENT_PROBE
@@ -512,6 +514,10 @@ public:
             cartridgePersistent=std::strcmp(persistent,"0")!=0;
         if(const auto* defer=std::getenv("MICHAEL64_CART_DEFERRED"))
             cartridgeDeferred=cartridgePersistent&&std::strcmp(defer,"1")==0;
+        if(const auto* native=std::getenv("MICHAEL64_CART_NATIVE")){
+            nativeAdaptive=std::strcmp(native,"auto")==0;
+            cartridgeNative=cartridgeEnabled&&cartridgeDeferred&&(nativeAdaptive||std::strcmp(native,"1")==0);
+        }
         if(const auto* min=std::getenv("MICHAEL64_CART_MIN_FRAGMENTS")){
             char* end=nullptr;const auto n=std::strtoul(min,&end,10);
             if(end!=min&&!*end&&n>=4096&&n<=2000000)cartridgeMinFragments=unsigned(n);
@@ -555,16 +561,86 @@ public:
 #ifdef FRESH64_RESIDENT_PROBE
     std::vector<Byte> verifyCartridgeOutput(){return cartridgeResolve->verifyOutput();}
 #endif
-    bool hasNativeOwner()const{return nativeOwner!=nullptr;}
+    bool hasNativeOwner()const{return nativeOwner!=nullptr||(cartridgeNative&&cartridgeResolve&&cartridgeResolve->ownsNative());}
+    void finishCartridge(Pipeline& r,Memory& ram){
+        if(cartridgeNative&&cartridgeResolve){
+            cartridgeResolve->finishNative(r,ram);
+            nativeWindowBatches=cartridgeBatches;
+            nativeWindowBytes=cartridgeResolve->metrics.nativeGuestBytes;
+            nativeWindowMaps=cartridgeResolve->metrics.nativeGuestReads;
+        }
+    }
+    void checkNativePressure(Pipeline& r,Memory& ram){
+        if(!nativeAdaptive||!cartridgeNative||!cartridgeResolve||cartridgeBatches-nativeWindowBatches<64)return;
+        const auto n=cartridgeBatches-nativeWindowBatches;
+        const auto& m=cartridgeResolve->metrics;
+        const bool feedbackHeavy=m.nativeGuestBytes-nativeWindowBytes>n*256u*1024u||
+                                 m.nativeGuestReads-nativeWindowMaps>n*128u;
+        nativeWindowBatches=cartridgeBatches;nativeWindowBytes=m.nativeGuestBytes;nativeWindowMaps=m.nativeGuestReads;
+        if(!feedbackHeavy)return;
+        // A frequently sampled framebuffer is cheaper to synchronize
+        // eagerly by compact tiles. Never leave a GPU-authoritative word
+        // behind when returning to the threaded reference-coherent path.
+        cartridgeResolve->finishNative(r,ram);cartridgeNative=false;++nativeAdaptiveRetreats;
+        std::cerr<<"Cartridge native ownership: feedback-heavy workload, returning to compact tiles\n";
+        enableWorker();
+    }
+    // Software RDP blending/depth and arbitrary raw fills must observe all
+    // intersecting GPU words before overwriting them. Exact uniform fills
+    // replace native coverage and can invalidate without mapping.
+    void softwareDraw(Pipeline& r,Memory& ram,unsigned op,const U64* cmd){
+        r.nativeClearRows={};
+        if(!cartridgeNative||!cartridgeResolve||!cartridgeResolve->ownsNative())return;
+        const auto a=U32(*cmd>>32),b=U32(*cmd);
+        // Exact full-width raw rows always replace native words and
+        // hidden bits; skip old-data downloads even for clipped edge fills.
+        const int y0=std::max(r.scissor.top,int((b&4095u)+3)/4);
+        const int y1=std::min(r.scissor.bottom,int((a&4095u)+3)/4+1);
+        const bool clear=op==0x36&&r.cycle()==3&&r.color.size==2&&r.color.format==0&&r.color.width==320&&
+            !r.scissorField&&!(r.modes&0x34)&&(r.fill>>16)==(r.fill&65535)&&
+            r.scissor.left==0&&r.scissor.right>=320&&!(b>>12&4095u)&&
+            ((a>>12)&4095u)==319u*4&&y0>=0&&y1>y0;
+        if(clear){
+            cartridgeResolve->accessNative(r,ram,r.color.base+unsigned(y0)*640,unsigned(y1-y0)*640,true,true);
+            r.nativeClearRows=[weak=std::weak_ptr<CartridgeResolve>(cartridgeResolve)](U32 base,unsigned first,unsigned count,U32 value){
+                auto gpu=weak.lock();return gpu&&gpu->clearNativeRows(base,first,count,value);
+            };
+            return;
+        }
+        const auto count=unsigned(std::max(0,r.scissor.bottom))*r.color.width;
+        if(r.color.size>=1&&r.color.size<=3)syncSoftwareRange(r,ram,r.color.base,count<<(r.color.size-1));
+        if(r.zSet&&((op<16&&(op&1))||(r.modes&4))&&(r.modes&0x30)){
+            cartridgeResolve->accessNative(r,ram,r.zBase,count*2);
+            if(r.modes&32)cartridgeResolve->accessNative(r,ram,r.zBase,count*2,true);
+        }
+    }
+    void syncPendingSoftware(Pipeline& r,Memory& ram){
+        if(!cartridgeNative||!cartridgeResolve)return;
+        syncSoftwareRange(r,ram,color.begin,color.end-color.begin);
+        if(z.end>z.begin&&std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.usesDepth();})){
+            cartridgeResolve->accessNative(r,ram,z.begin,z.end-z.begin);
+            if(std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.usesDepth()&&(d.modes&32);}))
+                cartridgeResolve->accessNative(r,ram,z.begin,z.end-z.begin,true);
+        }
+    }
+    void syncSoftwareRange(Pipeline& r,Memory& ram,U32 at,unsigned bytes){
+        if(!cartridgeNative||!cartridgeResolve||!bytes)return;
+        cartridgeResolve->accessNative(r,ram,at,bytes);
+        cartridgeResolve->accessNative(r,ram,at,bytes,true);
+    }
     std::pair<U32,U32> cpuProtected()const{
         auto result=nativeOwner?nativeOwner->cpuProtected():std::pair<U32,U32>{~U32(0),0};
+        if(cartridgeNative&&cartridgeResolve){
+            const auto b=cartridgeResolve->nativeBounds();
+            result.first=std::min(result.first,b.first);result.second=std::max(result.second,b.second);
+        }
         for(const auto& range:{color,z})if(range.begin<range.end){
             result.first=std::min(result.first,range.begin);
             result.second=std::max(result.second,range.end);
         }
         return result;
     }
-    bool nativeTouches(U32 at,unsigned bytes)const{return nativeOwner&&nativeOwner->touches(at,bytes);}
+    bool nativeTouches(U32 at,unsigned bytes)const{return (nativeOwner&&nativeOwner->touches(at,bytes))||(cartridgeNative&&cartridgeResolve&&cartridgeResolve->nativeTouches(at,bytes));}
     void retireNative(Pipeline& r,Memory& ram){
         if(nativeOwner)nativeOwner->finish(r,ram);
     }
@@ -572,6 +648,7 @@ public:
         if(nativeOwner){nativeOwner->finish(r,ram);nativeOwner->report();nativeOwner.reset();}
     }
     void accessNative(Pipeline& r,Memory& ram,U32 a,unsigned n,bool writing=false){
+        if(cartridgeNative&&cartridgeResolve)cartridgeResolve->accessNative(r,ram,a,n,writing);
         if(!nativeOwner)return;
         if(writing)nativeOwner->write(r,ram,a,n);
         else nativeOwner->read(r,ram,a,n);
@@ -615,7 +692,7 @@ public:
         worker->thread.join();
     }
     void enableWorker(){
-        if(worker||!enabled)return;
+        if(worker||!enabled||cartridgeNative)return;
         const auto off=[](const char* key){const auto* v=std::getenv(key);return v&&std::strcmp(v,"0")==0;};
         reuse=!off("MICHAEL64_REUSE");
         if(off("MICHAEL64_THREADED"))return;
@@ -687,6 +764,19 @@ public:
                  <<" cartridgeWorkingReads="<<(cartridgeResolve?cartridgeResolve->metrics.workingReads:0)
                  <<" cartridgeSnapshots="<<(cartridgeResolve?cartridgeResolve->metrics.snapshots:0)
                  <<" cartridgeReadyReads="<<(cartridgeResolve?cartridgeResolve->metrics.readyReads:0)
+                 <<" cartridgeNativeAdaptiveRetreats="<<nativeAdaptiveRetreats
+                 <<" cartridgeNativeGuestBytes="<<(cartridgeResolve?cartridgeResolve->metrics.nativeGuestBytes:0)
+                 <<" cartridgeNativeGuestReads="<<(cartridgeResolve?cartridgeResolve->metrics.nativeGuestReads:0)
+                 <<" cartridgeNativeMetadata="<<(cartridgeResolve?cartridgeResolve->metrics.nativeMetadata:0)
+                 <<" cartridgeNativeSeeds="<<(cartridgeResolve?cartridgeResolve->metrics.nativeSeeds:0)
+                 <<" cartridgeNativeReuses="<<(cartridgeResolve?cartridgeResolve->metrics.nativeReuses:0)
+                 <<" cartridgeNativeRetirements="<<(cartridgeResolve?cartridgeResolve->metrics.nativeRetirements:0)
+                 <<" cartridgeNativeCpuPatches="<<(cartridgeResolve?cartridgeResolve->metrics.nativeCpuPatches:0)
+                 <<" cartridgeNativeGpuFills="<<(cartridgeResolve?cartridgeResolve->metrics.nativeGpuFills:0)
+                 <<" cartridgeNativeDepthCopies="<<(cartridgeResolve?cartridgeResolve->metrics.nativeDepthCopies:0)
+                 <<" cartridgeNativeUniformFills="<<(cartridgeResolve?cartridgeResolve->metrics.nativeUniformFills:0)
+                 <<" cartridgeGpuRowFills="<<(cartridgeResolve?cartridgeResolve->metrics.gpuRowFills:0)
+                 <<" cartridgeGpuEdgeRestores="<<(cartridgeResolve?cartridgeResolve->metrics.gpuEdgeRestores:0)
                  <<" cartridgeGpuClears="<<(cartridgeResolve?cartridgeResolve->metrics.gpuClears:0)
                  <<" cartridgeCoalescedReads="<<(cartridgeResolve?cartridgeResolve->metrics.coalescedReads:0)
                  <<" cartridgeDirectFrames="<<(cartridgeResolve?cartridgeResolve->metrics.directFrames:0)
@@ -697,7 +787,7 @@ public:
     // FullSync advances the guest immediately. Defer only the host's
     // independent work. All access to these RDRAM ranges still fences it.
     bool queueFrame(Pipeline& r,Memory& ram,U64 serial){
-        if(!worker||queued||!pending()||fragments<4096||r.mask.phase||
+        if(cartridgeNative||!worker||queued||!pending()||fragments<4096||r.mask.phase||
            color.end>ram.size()||z.end>ram.size()||color.end<color.begin||z.end<z.begin)return false;
         auto& w=*worker;
         if(w.scratch.size()!=ram.size()){
@@ -774,16 +864,20 @@ private:
             if(range.end>range.begin)std::memcpy(dst.data()+range.begin,src.data()+range.begin,range.end-range.begin);
     }
     bool renderCartridge(Pipeline& r,Memory& ram){
+        checkNativePressure(r,ram);
         constexpr unsigned n=320*240;
         auto& e=r.expanded;
         const auto bpp=r.color.size==2?2u:4u;
-        const bool depth=r.zSet&&std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.usesDepth();});
+        const bool usesDepth=r.zSet&&std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.usesDepth();});
+        const bool depth=usesDepth||(cartridgeNative&&r.zSet&&
+            (U64(r.color.base)+n*bpp<=r.zBase||U64(r.zBase)+2*n<=r.color.base)&&U64(r.zBase)+2*n<=ram.size());
         const auto fits=[&](U32 at,unsigned bytes){return U64(at)+bytes<=ram.size();};
         const bool disjoint=!depth||U64(r.color.base)+n*bpp<=r.zBase||U64(r.zBase)+2*n<=r.color.base;
         // Only use the bounded dual plane resolve on progressive layouts.
         // Interlaced fields and projected surfaces retain the legacy path.
-        if(!cartridgeEnabled||fragments<cartridgeMinFragments||!r.expandedActive||!e.matches(r.color)||
-           e.width!=320||e.height!=240||e.projected||
+        const bool shadowActive=r.expandedActive&&e.matches(r.color);
+        if(!cartridgeEnabled||(cartridgeNative&&nativeOwner)||fragments<cartridgeMinFragments||(!shadowActive&&!cartridgeNative)||
+           (shadowActive&&(e.width!=320||e.height!=240||e.projected))||
            std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.field!=0;})||
            r.color.width!=320||(r.color.size!=2&&r.color.size!=3)||
            !fits(r.color.base,n*bpp)||(depth&&!fits(r.zBase,2*n))||!disjoint||
@@ -794,18 +888,24 @@ private:
             if(!cartridgeResolve)cartridgeResolve=std::make_shared<CartridgeResolve>(cartridgePersistent);
             auto& gpu=*cartridgeResolve;
             std::vector<U32> initial(2*n);
-            for(unsigned i=0;i<n;++i){
+            if(!cartridgeNative)for(unsigned i=0;i<n;++i){
                 U32 c=0,zv=65535;
                 if(!load(ram,r.color.base+i*bpp,bpp,c)||(depth&&!load(ram,r.zBase+i*2,2,zv)))return false;
                 initial[2*i]=c;
                 initial[2*i+1]=zv|((bpp==2?r.hidden.get(r.color.base+i*bpp):0u)<<16);
             }
-            device.withCurrent([&]{gpu.seed(r.color.size,r.color.base,depth?r.zBase:~U32(0),initial,softwareAllowed);});
+            if(cartridgeNative)gpu.beginNative(r,ram,r.color.size,r.color.base,depth?r.zBase:~U32(0),softwareAllowed);
+            else device.withCurrent([&]{gpu.seed(r.color.size,r.color.base,depth?r.zBase:~U32(0),initial,softwareAllowed);});
             // Shade and resolve the native plane first. The correction queue
             // covers all shading rows, not just native scissor survivors.
             linkResidentDraw(gpu,r);
-            if(!gpu.ready()){++cartridgeFallbacks;return false;}
-            const auto native=gpu.changedTiles();
+            if(!gpu.ready()){if(cartridgeNative)gpu.abortNative();++cartridgeFallbacks;return false;}
+            const auto native=cartridgeNative?std::vector<U32>{}:gpu.changedTiles();
+            if(!shadowActive){
+                gpu.commitNative();
+                for(const auto& d:draws){if(d.op<16)++triangles;else ++rectangles;}
+                ++cartridgeBatches;++dispatches;pixels+=fragments;return true;
+            }
             const bool reset=e.sealed&&e.complete()&&e.presentedSerial==e.serial;
             if(!e.workingRead)for(unsigned i=0;i<n;++i){
                 initial[2*i]=encode32({e.rgb[3*i],e.rgb[3*i+1],e.rgb[3*i+2],reset?0:e.coverage[i]});
@@ -816,8 +916,10 @@ private:
             linkResidentDraw(gpu,r,true);
             if(!gpu.ready()||(cartridgeDeferred&&!gpu.commitDeferred(e,reset))){
                 if(cartridgeDeferred)gpu.abortDeferred();
+                if(cartridgeNative)gpu.abortNative();
                 ++cartridgeFallbacks;return false;
             }
+            if(cartridgeNative)gpu.commitNative();
             const auto shadow=cartridgeDeferred?std::vector<U32>{}:gpu.changedTiles();
             const auto changed=gpu.shadowChanges();
             const bool entered=changed&2u;
@@ -857,6 +959,7 @@ private:
             return true;
         }catch(const std::exception& error){
             if(cartridgeDeferred&&cartridgeResolve)cartridgeResolve->abortDeferred();
+            if(cartridgeNative&&cartridgeResolve)cartridgeResolve->abortNative();
             ++cartridgeFallbacks;cartridgeEnabled=false;
             std::cerr<<"Cartridge resolve disabled: "<<error.what()<<'\n';
             return false;
@@ -865,12 +968,13 @@ private:
     void render(Pipeline& r,Memory& ram){
         // Both callers have already synchronized any native owner on the
         // guest thread. Never touch that owner's GL surfaces on the worker.
-        if(!forced&&fragments<4096){replay(r,ram);return;}
+        if(!forced&&fragments<4096){syncPendingSoftware(r,ram);replay(r,ram);return;}
         packet[0]=unsigned(packet.size());packet.insert(packet.end(),blocks.begin(),blocks.end());
         const auto start=Clock::now();
         if(renderCartridge(r,ram)){
             totals.dispatchMs+=Millis(Clock::now()-start).count();return;
         }
+        syncPendingSoftware(r,ram);
         const bool cacheable=reuse&&fragments>=4096&&packet.size()+resultWords<=1024*1024;
         Shaded* hit=nullptr;
         if(cacheable){
@@ -918,7 +1022,12 @@ public:
             }
             flush(r,ram);
         }
-        if(!enabled)return false;
+        if(!enabled){
+            if(cartridgeNative&&cartridgeResolve&&(op==0x30||op==0x33||op==0x34)){
+                const auto [at,size]=textureRange(r.texture,op,*cmd);cartridgeResolve->accessNative(r,ram,at,size);
+            }
+            return false;
+        }
         if(worker&&op==0x2d&&pending()&&fragments>=4096&&r.color.width==320&&r.color.size==2&&
            r.expandedActive&&r.expanded.matches(r.color)&&!r.expanded.projected&&
            !r.scissorField&&!r.mask.phase&&changesTarget(r,op,*cmd)){
@@ -933,6 +1042,10 @@ public:
             const bool tmem=op==0x30||op==0x33||op==0x34;
             if(pending()&&(op==0x29||op==0x36||changesTarget(r,op,*cmd)||
                (tmem&&textureHazard(r.texture,op,*cmd))))flush(r,ram);
+            if(cartridgeNative&&cartridgeResolve&&tmem){
+                const auto [at,size]=textureRange(r.texture,op,*cmd);
+                cartridgeResolve->accessNative(r,ram,at,size);
+            }
             if(nativeOwner){
                 if(tmem&&nativeOwner->owns()){
                     const auto [at,size]=textureRange(r.texture,op,*cmd);

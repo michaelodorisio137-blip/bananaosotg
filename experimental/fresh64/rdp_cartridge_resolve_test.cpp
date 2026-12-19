@@ -4,6 +4,7 @@ using namespace fresh64::rdp;
 static void require(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 static void test(unsigned format,bool threaded,bool persistent=true){
     unsetenv("MICHAEL64_CART_DEFERRED");
+    unsetenv("MICHAEL64_CART_NATIVE");
     setenv("MICHAEL64_CART_RESIDENT","1",1);
     setenv("MICHAEL64_CART_PERSISTENT",persistent?"1":"0",1);
     ComputeRdp gl;require(gl.start("gles"),"Need GLES");
@@ -156,8 +157,104 @@ static void deferredTest(unsigned format,bool threaded){
         require(cpu.hidden.get(i)==gpu.hidden.get(i),"Deferred hidden coverage mismatch");
     gl.report();
 }
+static void nativeOwnershipTest(unsigned fmt){
+    setenv("MICHAEL64_CART_NATIVE","1",1);
+    setenv("MICHAEL64_CART_RESIDENT","1",1);
+    setenv("MICHAEL64_CART_DEFERRED","1",1);
+    setenv("MICHAEL64_CART_PERSISTENT","1",1);
+    setenv("MICHAEL64_CART_MIN_FRAGMENTS","4096",1);
+    ComputeRdp gl;require(gl.start("gles"),"Need native GLES");
+    Pipeline cpu,gpu;Memory a(2<<20,0xff),b=a;
+    constexpr U32 c0=0x1000,c1=0x50000,z=0xc0000;
+    cpu.color={0,fmt,320,c0};cpu.zBase=z;cpu.zSet=true;cpu.scissor={0,0,320,240};
+    cpu.expanded.begin(c0,320,240,false,fmt);
+    for(int y=0;y<240;++y)for(int x=0;x<320;++x)
+        cpu.expanded.drawLogical(x,y,{0,0,255,255},false,false,0,false,0,fmt==2,true);
+    gpu=cpu;
+    const U64 rect[]={U64(0x244fc3bc)<<32,0};
+    auto draw=[&](U32 color,unsigned depth){
+        for(auto* p:{&cpu,&gpu}){
+            p->primitive=color;p->primitiveDepth=depth;p->modes=0x34;p->combineSet=true;p->combine=(U64(3)<<6)|3;
+        }
+        cpu.execute(a,0x24,rect);require(gl.submit(gpu,b,0x24,rect),"Native draw");
+        gl.flush(gpu,b);
+    };
+    draw(0xf80000ff,18000);
+    require(a!=b&&gl.cartridgeMetrics().nativeGuestBytes==0&&gl.nativeTouches(c0,1),"Native draw eagerly mapped");
+    gl.accessNative(gpu,b,c0,1);
+    require(a[c0]==b[c0]&&gl.cartridgeMetrics().nativeGuestReads==1,"Exact native read failed");
+    // An unaligned CPU byte write must preserve the other byte and hidden bits.
+    gl.accessNative(gpu,b,c0+3,1,true);a[c0+3]=b[c0+3]=0x73;
+    const auto before=gl.cartridgeMetrics();
+    draw(0x00f800ff,16000);
+    require(gl.cartridgeMetrics().nativeReuses>before.nativeReuses&&gl.cartridgeMetrics().nativeCpuPatches>before.nativeCpuPatches,
+            "CPU byte edit was not patched");
+    // Alternate color targets sharing Z. Only the packed depth field copies
+    // device-to-device. The old color remains resident and untouched.
+    for(auto* p:{&cpu,&gpu}){p->expanded.ensureWorking();p->color.base=c1;p->expanded.begin(c1,320,240,false,fmt);}
+    const auto beforeSwitch=gl.cartridgeMetrics();
+    draw(0x0040f8ff,15000);
+    require(gl.cartridgeMetrics().nativeDepthCopies==beforeSwitch.nativeDepthCopies+1&&
+            gl.cartridgeMetrics().nativeGuestBytes==beforeSwitch.nativeGuestBytes,"Shared depth mapped through host");
+    // Raw Z clear target uses the same address as the resident depth plane.
+    for(auto* p:{&cpu,&gpu}){p->expandedActive=false;p->color={0,2,320,z};p->modes=U64(3)<<52;p->fill=0xfffcfffcu;}
+    const U64 clear[]={U64(0x364fc3bc)<<32};
+    cpu.execute(a,0x36,clear);gl.softwareDraw(gpu,b,0x36,clear);gpu.execute(b,0x36,clear);
+    require(gl.cartridgeMetrics().nativeGpuFills==1,"Native Z raw clear was not GPU resident");
+    for(auto* p:{&cpu,&gpu}){p->color={0,fmt,320,c0};p->expandedActive=false;}
+    draw(0x808080ff,14000);
+    require(gl.cartridgeMetrics().nativeDepthCopies>=beforeSwitch.nativeDepthCopies+2,"Native Z did not return to first color");
+    gl.finishCartridge(gpu,b);
+    require(a==b,"Lazy native color/Z and CPU patches differ");
+    if(fmt==2)for(unsigned at=c0;at<z+320*240*2;at+=2)
+        require(cpu.hidden.get(at)==gpu.hidden.get(at),"Lazy native hidden bits differ");
+    std::cout<<"PASS: native GPU ownership, exact guest reads, CPU patches, shared Z copies and raw GPU clear\n";
+}
+static void edgeTest(){
+    unsetenv("MICHAEL64_CART_NATIVE");
+    setenv("MICHAEL64_CART_RESIDENT","1",1);setenv("MICHAEL64_CART_DEFERRED","1",1);
+    setenv("MICHAEL64_CART_MIN_FRAGMENTS","4096",1);
+    ComputeRdp gl;require(gl.start("gles"),"Need edge GLES");
+    Pipeline cpu,gpu;Memory a(2<<20,0xff),b=a;
+    cpu.color={0,2,320,0x1000};cpu.scissor={0,4,320,236};cpu.expanded.begin(cpu.color.base,320,240);
+    for(int y=0;y<240;++y)for(int x=0;x<320;++x)
+        cpu.expanded.drawLogical(x,y,{0,0,255,255},false,false,0,false,0,true,true);
+    gpu=cpu;
+    const U64 rect[]={U64(0x244fc3bc)<<32,0};
+    for(auto* p:{&cpu,&gpu}){p->primitive=0xf80000ff;p->modes=0;p->combineSet=true;p->combine=(U64(3)<<6)|3;}
+    cpu.execute(a,0x24,rect);require(gl.submit(gpu,b,0x24,rect),"Edge draw");gl.flush(gpu,b);
+    const U64 change[]={U64(0x2d000000)<<32|((320u*4<<12)|240u*4)};
+    const U64 top[]={U64(0x364fc00c)<<32};
+    const U64 bottom[]={U64(0x364fc3bc)<<32|4u*236};
+    const U64 sync[]={U64(0x29000000)<<32};
+    cpu.execute(a,0x2d,change);gpu.execute(b,0x2d,change);
+    for(auto* p:{&cpu,&gpu}){p->modes=U64(3)<<52;p->fill=0;}
+    for(auto cmd:{top,bottom}){cpu.execute(a,0x36,cmd);gpu.execute(b,0x36,cmd);}
+    cpu.execute(a,0x29,sync);gpu.execute(b,0x29,sync);
+    cpu.expanded.seal(1);gpu.expanded.seal(1);
+    require(gpu.expanded.workingRead&&gl.cartridgeMetrics().gpuRowFills==2&&gl.cartridgeMetrics().gpuEdgeRestores==1&&
+            gl.cartridgeMetrics().workingReads==0,"Edge pair mapped expanded color");
+    gpu.expanded.ensureReady();require(cpu.expanded.readyRgb==gpu.expanded.readyRgb&&a==b,"GPU paired edge fill restore differs");
+    std::cout<<"PASS: GPU row fills and paired scissor edge restore without working readback\n";
+}
 int main(){
     test(2,false);test(3,true);test(2,false,false);
     deferredTest(2,false);deferredTest(3,true);
+    nativeOwnershipTest(2);nativeOwnershipTest(3);edgeTest();
+    // Both transactions can be live simultaneously; shadow rollback must
+    // never overwrite the independent native backup.
+    ResidentTarget transaction;transaction.start(320,240,2,2,true);
+    transaction.clear(0xf800,3000,2);transaction.backup(false,1);
+    transaction.clear(0x003e,4000,1);
+    transaction.selectPlane(3,4);transaction.clear(0x12345601,77);transaction.backup();
+    transaction.clear(0x98765401,99);transaction.backup(true);
+    require(transaction.readGuest(0,1)==std::vector<U32>{0x12345601,77},"Shadow rollback lost its backup");
+    transaction.captureReady(0);
+    transaction.selectPlane(0,2);transaction.backup(true,1);
+    // A native memory dependency may select RGBA5551 just before VI.
+    // Ready snapshots always use packed RGB regardless of active plane.
+    transaction.renderReady(0);const auto ready=transaction.verifyTexture();
+    require(ready[0]==0x12&&ready[1]==0x34&&ready[2]==0x56,"Ready snapshot decoded using native format");
+    require(transaction.readGuest(0,1)==std::vector<U32>{0xf800,3000u|(2u<<16)},"Native rollback lost its backup");
     std::cout<<"PASS: one shader output resolves native and expanded cartridge planes without per-fragment readback\n";
 }

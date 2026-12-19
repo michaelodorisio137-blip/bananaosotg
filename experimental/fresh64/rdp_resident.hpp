@@ -99,7 +99,7 @@ void main(){
         if(i>=w*h)return;
         uint x=i%w*scale,y=i/w*scale;
         uint raw=op==13u?delta[i]:pixel[i].x;
-        uvec3 rgb=fmt==2u?expandRgb5(raw):decode(raw).xyz;
+        uvec3 rgb=op==2u&&fmt==2u?expandRgb5(raw):decode(raw).xyz;
         vec4 color=vec4(vec3(rgb)/255.0,1.0);
         imageStore(scanout,ivec2(x,y),color);
         if(scale==2u){
@@ -149,6 +149,42 @@ void main(){
     }
     if(op==11u){
         if(i<n)pixel[i]=(pixel[i]&~uvec2(p[4],p[6]))|uvec2(p[5],p[7]);
+        return;
+    }
+    if(op==19u){
+        uint pos=p[4]+i;
+        pixel[pos]=(pixel[pos]&~uvec2(p[6],p[8]))|uvec2(p[7],p[9]);
+        return;
+    }
+    if(op==18u){
+        if(i<n)pixel[i].y=(pixel[i].y&0xffff0000u)|(delta[i*2u+1u]&65535u);
+        return;
+    }
+    if(op==16u||op==17u){
+        // Whole 320-pixel rows: raw color/coverage or immutable RGB-only
+        // edge restoration. Z remains untouched by these operations.
+        uint pos=op==16u?p[4]+i:(i<p[4]?i:n-2u*p[4]+i);
+        uvec2 before=pixel[pos],state=before;
+        state.x=op==16u?p[6]:((delta[pos]&0xffffff00u)|(before.x&255u));
+        pixel[pos]=state;
+        uint lane=gl_LocalInvocationID.x;
+        if(lane==0u){tileCoverage=0u;tileNonblack=0u;}
+        barrier();
+        uint dc=(state.x&255u)-(before.x&255u);
+        uint dn=uint((state.x>>8u)!=0u)-uint((before.x>>8u)!=0u);
+        if(dc!=0u)atomicAdd(tileCoverage,dc);
+        if(dn!=0u)atomicAdd(tileNonblack,dn);
+        barrier();
+        if(lane==0u){
+            if(tileCoverage!=0u)atomicAdd(pixel[n+1u].x,tileCoverage);
+            if(tileNonblack!=0u)atomicAdd(pixel[n+1u].y,tileNonblack);
+        }
+        return;
+    }
+    if(op==15u){
+        if(i>=p[4])return;
+        uint at=5u+5u*i,pos=p[at];
+        pixel[pos]=(pixel[pos]&~uvec2(p[at+1u],p[at+3u]))|uvec2(p[at+2u],p[at+4u]);
         return;
     }
     if(op==12u){if(i<n)delta[i]=pixel[i].x;return;}
@@ -450,7 +486,31 @@ public:
         std::vector<U32> s(4);device.readResident(2*count,s);
         return {s[0],s[1],s[2],s[3]};
     }
-    void backup(bool restore=false){device.backupResident(2*count,restore);}
+    void backup(bool restore=false,unsigned slot=0){device.backupResident(2*count,restore,slot);}
+    void fillNativeRows(unsigned first,unsigned amount,U32 mask0,U32 value0,U32 mask1,U32 value1){
+        if(format>=4||!amount||amount%32||first>count||amount>count-first)throw std::runtime_error("Invalid native row fill");
+        header(19);packet.insert(packet.end(),{first,amount,mask0,value0,mask1,value1});dispatch(amount);
+    }
+    void copyNativeDepth(unsigned source){
+        if(format>=4)throw std::runtime_error("Cannot share native Z with shadow");
+        device.bindResidentSource(source);header(18);dispatch(count);
+    }
+    std::array<U32,4> fillShadowRows(unsigned first,unsigned amount,U32 raw){
+        if(format<4||!amount||amount%32||first>count||amount>count-first)throw std::runtime_error("Invalid shadow row fill");
+        device.resetResidentStatus(count*2,4);header(16);packet.insert(packet.end(),{first,amount,raw});dispatch(amount);
+        return deferredStatus();
+    }
+    std::array<U32,4> restoreShadowEdges(unsigned slot,unsigned edgePixels){
+        if(format<4||!edgePixels||edgePixels%32||edgePixels>count/2)throw std::runtime_error("Invalid shadow edges");
+        device.bindReady(slot,count);device.resetResidentStatus(count*2,4);header(17);packet.push_back(edgePixels);dispatch(2*edgePixels);
+        return deferredStatus();
+    }
+    void patchFields(const std::vector<U32>& records){
+        if(records.empty())return;
+        if(records.size()%5||records.size()/5>count)throw std::runtime_error("Invalid native patch");
+        header(15);packet.push_back(unsigned(records.size()/5));
+        packet.insert(packet.end(),records.begin(),records.end());dispatch(unsigned(records.size()/5));
+    }
     void captureReady(unsigned slot){device.bindReady(slot,count);header(12);dispatch(count);}
     std::vector<U32> readReady(unsigned slot){std::vector<U32> r(count);device.readReady(slot,r);return r;}
     void renderReady(unsigned slot){device.bindReady(slot,count);header(13);packet.push_back(scale);dispatch(count,true);++presentations;}

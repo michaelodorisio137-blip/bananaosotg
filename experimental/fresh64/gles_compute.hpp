@@ -24,12 +24,12 @@ class ComputeDevice {
     // Cartridge plane cache. Each slot retains its SSBO across draws;
     // changing planes never copies the shaded fragment buffer.
     struct Plane {U buffer=0;Size capacity=0;};
-    Plane residentPlanes[6]{};
+    Plane residentPlanes[8]{};
     unsigned residentPlane=0;
     Plane shadePlanes[5]{};
     unsigned shadePlane=0;
-    U residentDelta=0,backupBuffer=0;
-    Size backupCapacity=0;
+    U residentDelta=0;
+    Plane backupPlanes[2]{};
     Plane readyPlanes[8]{};
     Size residentDeltaCapacity=0;
     uint64_t precisionBytes=0;
@@ -319,7 +319,7 @@ public:
         return true;
     }
     void selectResidentPlane(unsigned plane){
-        if(plane>=6||!residentTexture)throw std::runtime_error("Resident plane index");
+        if(plane>=8||!residentTexture)throw std::runtime_error("Resident plane index");
         if(plane==residentPlane)return;
         Binding save(*this);if(!save.nested)activate();
         residentPlanes[residentPlane]={buffers[1],capacity[1]};
@@ -337,8 +337,10 @@ public:
         check("Reset resident metadata");
     }
     // Device-local transaction backup. No host mapping or transfer.
-    void backupResident(unsigned words,bool restore=false){
+    void backupResident(unsigned words,bool restore=false,unsigned slot=0){
         Binding save(*this);if(!save.nested)activate();
+        if(slot>=2)throw std::runtime_error("Invalid transaction slot");
+        auto& backupBuffer=backupPlanes[slot].buffer;auto& backupCapacity=backupPlanes[slot].capacity;
         const Size bytes=Size(words)*4;
         if(bytes>capacity[1])throw std::runtime_error("Resident backup outside surface");
         if(!backupBuffer)glGenBuffers(1,&backupBuffer);
@@ -351,6 +353,11 @@ public:
         glBindBuffer(0x8f37,restore?buffers[1]:backupBuffer);
         glCopyBufferSubData(0x8f36,0x8f37,0,0,bytes);
         glMemoryBarrier(0x2200);check("Resident transaction copy");
+    }
+    void bindResidentSource(unsigned slot){
+        Binding save(*this);if(!save.nested)activate();
+        if(slot>=8||slot==residentPlane||!residentPlanes[slot].buffer)throw std::runtime_error("Invalid resident source");
+        glBindBufferBase(storage,3,residentPlanes[slot].buffer);check("Bind resident source");
     }
     void bindReady(unsigned slot,unsigned words){
         Binding save(*this);if(!save.nested)activate();

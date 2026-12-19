@@ -97,7 +97,7 @@ int main(int argc,char** argv){
         m.retireRdp();m.presentExpanded();
         demand(m.cartridgeLcdFrames==2,"Second GPU snapshot not presented");
         m.vi[1]=0x1000;m.presentExpanded();
-        demand(m.cartridgeLcdFrames==3&&gpu.cartridgeMetrics().readyReads==0,"Cached GPU snapshot mapped or evicted");
+        demand(m.cartridgeLcdFrames==3&&gpu.cartridgeMetrics().readyReads==0&&gpu.cartridgeMetrics().workingReads==0,"Cached GPU working plane or snapshot mapped/evicted");
         display.showCartridgeResident(gpu,hud,&expected);
         std::cout<<"PASS: shared cartridge scanout and HUD match software, including resume; no expanded readback\n";
         std::cout<<"PASS: real GPU shader to compositor to SDL EGL window without intermediate readback\n";
@@ -112,16 +112,18 @@ int main(int argc,char** argv){
         setenv("MICHAEL64_CART_DIRECT","1",1);
         setenv("MICHAEL64_CART_MIN_FRAGMENTS","4096",1);
         const auto setup=[](auto& gpu){demand(gpu.enableCartridgeDisplay(),"Require shared cartridge context");};
+        u64 directFrames=0;
         const auto scan=[&](Machine& m,auto& gpu){
             if(!m.lastFrameCartridgeGpu||!m.lastFrameOnGpu){
                 display.showGame(m.lcdFrame,&hud);return *m.lcdFrame.current();
             }
-            const auto raw=gpu.verifyCartridgeOutput();Bytes rgb(640*480*3);
+            ++directFrames;const auto raw=gpu.verifyCartridgeOutput();Bytes rgb(640*480*3);
             for(unsigned i=0;i<640*480;++i)std::copy_n(raw.data()+4*i,3,rgb.data()+3*i);
             display.showCartridgeResident(gpu,hud);
             return rgb;
         };
-        return checkDdPad(argv[2],argv[3],argv[4],std::stoull(argv[5]),setup,scan);
+        const auto result=checkDdPad(argv[2],argv[3],argv[4],std::stoull(argv[5]),setup,scan);
+        std::cout<<"Direct cartridge frames="<<directFrames<<'\n';return result;
     }
     if(argc<2||argc>4){std::cerr<<"Usage: bench_resident_replay IPL [cart [cart-frames-before-probe]]\n";return 1;}
     const unsigned skip=argc==4?std::stoul(argv[3]):30;
