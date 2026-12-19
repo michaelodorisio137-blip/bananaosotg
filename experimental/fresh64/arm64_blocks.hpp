@@ -13,13 +13,13 @@
 namespace fresh64::arm64 {
 using W=std::uint32_t;
 using D=std::uint64_t;
-constexpr unsigned minOps=4,maxOps=24;
+constexpr unsigned minOps=4,maxOps=24,maxWindow=240;
 inline W guestWord(const std::uint8_t* p){
     return (W(p[0])<<24)|(W(p[1])<<16)|(W(p[2])<<8)|p[3];
 }
 
 // Only register operations that cannot trap. Each block uses caller-save
-// registers and has one argument: the guest's 32 64-bit general registers.
+// registers. Arguments: guest registers, RDRAM base and safe cycle budget.
 class Emit {
     static constexpr unsigned a=8,b=9,out=10,zr=31;
     std::vector<W>& code;
@@ -142,6 +142,52 @@ public:
         if(sign32)sxtw();
         store(rt);return true;
     }
+    // Fuse a register-only delay slot into the branch. Link a known
+    // self-loop back to its already emitted body, within the host budget.
+    bool hotBranch(W op,W delay,unsigned index,unsigned pc){
+        const unsigned kind=op>>26;
+        if(kind!=2&&(kind<4||kind>7))return false;
+        const auto before=code.size();
+        if(kind==2)w(0x5280002fu); // W15 = taken
+        else{
+            const auto x=fetch((op>>21)&31,a),y=kind<=5?fetch((op>>16)&31,b):zr;
+            w(0xeb00001fu|(y<<16)|(x<<5));
+            const unsigned cond=kind==4?0:kind==5?1:kind==6?13:12;
+            w(0x1a9f07efu|((cond^1u)<<12)); // CSET W15, condition
+        }
+        // Register-only instructions leave condition register W15 intact.
+        if(!instruction(delay,index+1,false,false)){
+            code.resize(before);return false;
+        }
+        const auto count=index+2;
+        const auto branchPc=pc+4*index;
+        const auto imm=int(op&0xffffu)-((op&0x8000u)?65536:0);
+        const auto target=kind==2?(((branchPc+4)&0xf0000000u)|((op&0x03ffffffu)<<2)):
+            branchPc+4+unsigned(imm*4);
+        const unsigned flags=(index<<11)|0x500u;
+        if(target==pc&&bailouts.empty()){
+            // W17 was initialized before the loop body. No guard may
+            // bail mid-loop; only straight-line register work links back.
+            w(0x11000231u|(count<<10)); // ADD W17,W17,#count
+            w(0x51000042u|(count<<10)); // SUB W2,W2,#count
+            const auto notTaken=code.size();
+            w(0x3400000fu); // CBZ W15, not-taken exit
+            w(0x7100005fu|(count<<10)); // CMP W2,#count
+            const auto back=code.size();
+            w(0x54000002u|((W(1-back)&0x7ffffu)<<5)); // B.HS to loop body (word 1)
+            w(0x52800000u|((flags|0x200u)<<5));
+            w(0x0b110000u); // ADD W0,W0,W17
+            w(0xd65f03c0u);
+            code[notTaken]|=W(code.size()-notTaken)<<5;
+            w(0x52800000u|(flags<<5));
+            w(0x0b110000u);
+            w(0xd65f03c0u);
+        }else{
+            w(0x3500000fu|(3u<<5)); // CBNZ W15, taken exit
+            result(flags|count);result(flags|count|0x200u);
+        }
+        ended=true;return true;
+    }
     bool terminal()const{return ended;}
     void finish(unsigned n){
         if(!ended)result(n);
@@ -154,10 +200,17 @@ public:
 };
 
 inline unsigned translate(const std::uint8_t* bytes,unsigned limit,std::vector<W>& code,
-                          bool ram=false,bool branches=false){
+                          bool ram=false,bool branches=false,bool chain=false,unsigned pc=0){
     Emit emit(code);
     unsigned n=0;
-    while(n<std::min(limit,maxOps)&&emit.instruction(guestWord(bytes+4*n),n,ram,branches)){
+    const auto available=std::min(limit,maxOps);
+    if(chain)code.push_back(0x52800011u); // MOV W17,#0, before any linked loop
+    while(n<available){
+        const auto op=guestWord(bytes+4*n);
+        if(branches&&chain&&n+1<available&&emit.hotBranch(op,guestWord(bytes+4*(n+1)),n,pc)){
+            n+=2;break;
+        }
+        if(!emit.instruction(op,n,ram,branches))break;
         ++n;
         if(emit.terminal())break;
     }
@@ -168,11 +221,11 @@ inline unsigned translate(const std::uint8_t* bytes,unsigned limit,std::vector<W
 
 class Cache {
 #if defined(__linux__) && defined(__aarch64__)
-    using Native=unsigned(*)(D*,std::uint8_t*);
+    using Native=unsigned(*)(D*,std::uint8_t*,unsigned);
     struct Entry {
         void* mem=nullptr;
         unsigned pc=0,count=0,hits=0;
-        bool allowRam=false;
+        bool allowRam=false,chain=false;
         std::array<std::uint8_t,maxOps*4> guest{};
     };
     std::array<Entry,256> entries{};
@@ -185,7 +238,7 @@ class Cache {
     }
 #endif
 public:
-    D blocks=0,ops=0;
+    D blocks=0,ops=0,linkedOps=0;
     Cache()=default;
     Cache(const Cache&)=delete;
     Cache& operator=(const Cache&)=delete;
@@ -195,23 +248,23 @@ public:
 #endif
     }
     unsigned run(unsigned pc,const std::uint8_t* guest,unsigned available,D* regs,
-                 std::uint8_t* ram,bool allowRam){
+                 std::uint8_t* ram,bool allowRam,unsigned window,bool chain){
 #if defined(__linux__) && defined(__aarch64__)
         if(disabled||available<minOps)return 0;
-        auto& e=entries[((pc>>2)^(pc>>12)^(pc>>19)^(allowRam?0u:128u))&(entries.size()-1)];
-        if(e.pc!=pc||e.allowRam!=allowRam){retire(e);e.pc=pc;e.allowRam=allowRam;}
+        auto& e=entries[((pc>>2)^(pc>>12)^(pc>>19)^(allowRam?0u:128u)^(chain?0u:64u))&(entries.size()-1)];
+        if(e.pc!=pc||e.allowRam!=allowRam||e.chain!=chain){retire(e);e.pc=pc;e.allowRam=allowRam;e.chain=chain;}
         if(e.mem){
             // Notice replaced code even when the new scheduler window is
             // shorter than the old block. Never inspect beyond that window.
             if(std::memcmp(e.guest.data(),guest,std::min(e.count,available)*4)==0){
                 if(e.count>available)return 0;
-                const auto n=reinterpret_cast<Native>(e.mem)(regs,ram);
-                ++blocks;ops+=n&255u;return n;
+                const auto n=reinterpret_cast<Native>(e.mem)(regs,ram,window);
+                ++blocks;ops+=n&255u;if((n&255u)>e.count)linkedOps+=n&255u;return n;
             }
-            retire(e);e.pc=pc;e.allowRam=allowRam; // instructions changed, including DMA/CPU writes
+            retire(e);e.pc=pc;e.allowRam=allowRam;e.chain=chain; // instructions changed, including DMA/CPU writes
         }
         if((++e.hits&31u)!=8u)return 0;
-        const auto n=translate(guest,available,temp,allowRam,true);
+        const auto n=translate(guest,available,temp,allowRam,true,chain,pc);
         if(!n)return 0;
         if(!page){
             const long p=sysconf(_SC_PAGESIZE);
@@ -227,10 +280,10 @@ public:
         __builtin___clear_cache(static_cast<char*>(mem),static_cast<char*>(mem)+bytes);
         std::copy_n(guest,n*4,e.guest.begin());
         e.mem=mem;e.count=n;
-        const auto ran=reinterpret_cast<Native>(e.mem)(regs,ram);
-        ++blocks;ops+=ran&255u;return ran;
+        const auto ran=reinterpret_cast<Native>(e.mem)(regs,ram,window);
+        ++blocks;ops+=ran&255u;if((ran&255u)>e.count)linkedOps+=ran&255u;return ran;
 #else
-        (void)pc;(void)guest;(void)available;(void)regs;(void)ram;(void)allowRam;return 0;
+        (void)pc;(void)guest;(void)available;(void)regs;(void)ram;(void)allowRam;(void)window;(void)chain;return 0;
 #endif
     }
 };

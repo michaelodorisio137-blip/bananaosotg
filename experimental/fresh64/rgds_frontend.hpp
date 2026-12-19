@@ -369,6 +369,8 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
     m.linuxInput=&pads;
     const char* machineMode=std::getenv("MICHAEL64_CPU");
     m.setArmBlocks(machineMode&&std::strcmp(machineMode,"arm64-blocks")==0);
+    const char* noChain=std::getenv("MICHAEL64_DISABLE_CHAIN");
+    m.setArmChain(!(noChain&&std::strcmp(noChain,"1")==0));
     if(m.armBlocksEnabled())std::cerr<<"Experimental ARM64 CPU blocks enabled\n";
     bool storageAttached=false;
     try{

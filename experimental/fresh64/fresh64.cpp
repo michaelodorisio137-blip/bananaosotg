@@ -87,6 +87,7 @@ struct Machine{
     mutable michael64::NativeAi ai;
     michael64::AiRegion audioRegion=michael64::AiRegion::Ntsc;
     mutable uint64_t aiLastStep=0,aiPhase=0;
+    u64 aiNextBatch=~u64(0);
     uint64_t guestSteps=0;
     unsigned rspClockPhase=0;
     void (*audioSink)(michael64::AiPcmFrame,void*)=nullptr;
@@ -136,13 +137,27 @@ struct Machine{
     u64 quietThrough=0;
 #if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
     fresh64::arm64::Cache blocks;
-    bool armBlocks=false;
+    bool armBlocks=false,armChain=true;
 #endif
     void setArmBlocks(bool on){
 #if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
         armBlocks=on;
 #else
         (void)on;
+#endif
+    }
+    void setArmChain(bool on){
+#if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
+        armChain=on;
+#else
+        (void)on;
+#endif
+    }
+    u64 linkedArmOps()const{
+#if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
+        return blocks.linkedOps;
+#else
+        return 0;
 #endif
     }
     bool armBlocksEnabled()const{
@@ -159,11 +174,20 @@ struct Machine{
         return 0;
 #endif
     }
+    bool canScheduleQuietCpu()const{
+        using Stage=fresh64::dd::Stage;
+        if(bootStage==Stage::CartridgeApplication)return true;
+        // The original IPL is already executing and has polled the empty
+        // drive. No disk or cartridge launch boundary is reachable until
+        // the frontend requests a reset. Nothing in the IPL is replaced.
+        return bootStage==Stage::DiskIplApplication&&nativeDiskBoot&&
+            ddDrive.attached&&ddDrive.emptyObserved&&!ddDrive.inserted;
+    }
     unsigned runArmBlock(unsigned budget){
 #if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
         if(!armBlocks||budget<fresh64::arm64::minOps||guestSteps>=quietThrough||
            quietThrough-guestSteps<fresh64::arm64::minOps||delaySlot||next!=pc+4||
-           bootStage!=fresh64::dd::Stage::CartridgeApplication||(pc&0xdf800003u)!=0x80000000u)return 0;
+           !canScheduleQuietCpu()||(pc&0xdf800003u)!=0x80000000u)return 0;
         // Existing scheduler guards all pending device/interrupt work.
         // Native blocks cannot affect it; stop before any MMIO/CPU event.
         const auto at=pc&(ramSize-1);
@@ -178,17 +202,23 @@ struct Machine{
         if(compute&&compute->touches(at,count*4))return 0;
         if(compute&&compute->pending())allowRam=false;
 #endif
-        const auto result=blocks.run(pc,ram.data()+at,count,r.data(),ram.data(),allowRam);
+        const auto window=unsigned(std::min<u64>({fresh64::arm64::maxWindow,budget,quietThrough-guestSteps}));
+        const auto originalPc=pc;
+        const auto result=blocks.run(pc,ram.data()+at,count,r.data(),ram.data(),allowRam,window,armChain);
         const auto n=result&255u;
         if(n){
             guestSteps+=n;rspClockPhase=(rspClockPhase+2*n)%3;pc+=4*n;next=pc+4;
             if(result&0x100u){
-                delaySlot=true;
-                if(result&0x200u){
-                    const auto ins=word(ram,at+4*(n-1));
-                    next=(ins>>26)==2?((pc&0xf0000000u)|((ins&0x03ffffffu)<<2)):
-                         pc+u32(s16(ins)*4);
-                }
+                const bool fused=result&0x400u;
+                const auto index=fused?(result>>11):n-1;
+                const auto afterBranch=originalPc+4*(index+1);
+                const auto ins=word(ram,at+4*index);
+                const auto target=(result&0x200u)?
+                    ((ins>>26)==2?((afterBranch&0xf0000000u)|((ins&0x03ffffffu)<<2)):
+                    afterBranch+u32(s16(ins)*4)):afterBranch+4;
+                delaySlot=!fused;
+                if(fused){pc=target;next=pc+4;}
+                else next=target;
             }
         }
         return n;
@@ -399,7 +429,7 @@ struct Machine{
     void setConsoleRegion(michael64::AiRegion region){
         audioRegion=region;
         ai=michael64::NativeAi(region);
-        aiLastStep=guestSteps;aiPhase=0;
+        aiLastStep=guestSteps;aiPhase=0;aiNextBatch=~u64(0);
     }
     void load(Bytes c,bool directTrace=false){
         cart=normalize(std::move(c));
@@ -558,15 +588,41 @@ struct Machine{
             return flash.dmaWrite(address-flashBase,in,n);
         return sram.write(address,in,n);
     }
+    void scheduleAudio(){
+#ifndef FRESH64_REFERENCE_AI_POLL
+        const auto ticks=ai.ticksUntilWord();
+        if(!ticks){aiNextBatch=~u64(0);return;}
+        // The reference services AI on 64-cycle boundaries (or explicit
+        // MMIO). Skip only those scheduled polls that cannot fetch a word.
+        const u64 hz=michael64::NativeAi::clockHz(audioRegion);
+        const u64 offset=(ticks*93750000u-aiPhase+hz-1)/hz;
+        aiNextBatch=(aiLastStep+offset+63u)&~u64(63);
+#endif
+    }
+    u64 quietDeviceEnd()const{
+#ifdef FRESH64_REFERENCE_AI_POLL
+        return guestSteps|u64(63);
+#else
+        u64 end=aiNextBatch-1;
+#ifdef __linux__
+        if(linuxInput)end=std::min(end,guestSteps|u64(0x3fff));
+#endif
+        return end;
+#endif
+    }
     void syncAudio() {
-        // Time adapter for the bring-up interpreter: one CPU step per call,
-        // not a claim of calibrated instruction or memory timing.
         if(aiLastStep==guestSteps)return;
-        uint64_t ticks=(guestSteps-aiLastStep)*michael64::NativeAi::clockHz(audioRegion)+aiPhase;
-        aiLastStep=guestSteps;
-        aiPhase=ticks%93750000u;
-        ai.advance(ticks/93750000u,[this](u32 addr){syncRdp(addr,4);return addr<=ram.size()-4?word(ram,addr):0u;},
-            [this](michael64::AiPcmFrame frame){if(audioSink)audioSink(frame,audioContext);});
+        const u64 elapsed=guestSteps-aiLastStep;
+        const u64 hz=michael64::NativeAi::clockHz(audioRegion);
+        // Long periods with no queued audio can defer service for hours.
+        // Convert in two pieces only when a single multiplication may wrap.
+        const u64 whole=elapsed>(~u64(0)>>26)?elapsed/93750000u:0;
+        const u64 ticks=(elapsed-whole*93750000u)*hz+aiPhase;
+        aiLastStep=guestSteps;aiPhase=ticks%93750000u;
+        ai.advance(whole*hz+ticks/93750000u,[this](u32 addr){
+            syncRdp(addr,4);return addr<=ram.size()-4?word(ram,addr):0u;
+        },[this](michael64::AiPcmFrame frame){if(audioSink)audioSink(frame,audioContext);});
+        scheduleAudio();
     }
     u32 pendingMi() const {return (siInterrupt?miSi:0)|(pi.irq()?miPi:0)|
         (ai.irqPending()?michael64::NativeAi::miBit:0)|(sp.interrupt()?1u:0)|(viInterrupt?8u:0)|(dpInterrupt?32u:0);}
@@ -1084,7 +1140,7 @@ struct Machine{
             pi.write(a-CartridgePi::Base,v);return;
         }
         if(n==4 && a>=michael64::NativeAi::base && a<michael64::NativeAi::base+32){
-            syncAudio();ai.write(a-michael64::NativeAi::base,v);return;
+            syncAudio();ai.write(a-michael64::NativeAi::base,v);scheduleAudio();return;
         }
         if(n==4 && profile.save==SaveHardware::Flash128KiB && a>=flashBase &&
            a-flashBase<fresh64::FlashRam::Size && flash.write32(a-flashBase,v))return;
@@ -1168,7 +1224,9 @@ struct Machine{
         const u32 counts=cp0[11]-countReg();
         u64 span=std::min<u64>(budget,viNextStep-guestSteps-1);
         if(counts)span=std::min(span,u64(counts)*2-(guestSteps&1)-1);
-        span=std::min(span,63-(guestSteps&63u));
+        const auto safe=quietDeviceEnd();
+        if(safe<guestSteps)return 0;
+        span=std::min(span,safe-guestSteps);
         // During an RSP task, run the scalar/vector core at the same phase.
         // Stop *before* any MTC0 (DMA, status, DPC) or BREAK can change RAM
         // or raise an interrupt. Normal dispatch then handles that exact tick.
@@ -1261,7 +1319,11 @@ struct Machine{
             if(!sp.halted())rsp.step(sp,[this](unsigned i){return readDp(i);},
                                          [this](unsigned i,u32 v){writeDp(i,v);});
         }
+        #ifdef FRESH64_REFERENCE_AI_POLL
         if((guestSteps&63u)==0)syncAudio();
+#else
+        if(guestSteps>=aiNextBatch)syncAudio();
+#endif
 #ifdef __linux__
         // Hotplug, rumble refresh and GS presses still work between SI polls.
         if(linuxInput && (guestSteps&0x3fffu)==0)pollLinuxInput();
@@ -1280,7 +1342,7 @@ struct Machine{
 #ifdef FRESH64_REFERENCE_SCHEDULER
         step();
 #else
-        if(bootStage!=fresh64::dd::Stage::CartridgeApplication){step();return;}
+        if(!canScheduleQuietCpu()){step();return;}
         const u32 here=pc;const bool inDelay=delaySlot;
         try{
             if(guestSteps<quietThrough){
@@ -1293,7 +1355,7 @@ struct Machine{
                     // AI and input polling share a 64-tick boundary. Count
                     // increments on even ticks, including across 32-bit wrap.
                     const u32 counts=cp0[11]-countReg();
-                    quietThrough=std::min(guestSteps|u64(63),viNextStep-1);
+                    quietThrough=std::min(quietDeviceEnd(),viNextStep-1);
                     if(counts)quietThrough=std::min(quietThrough,guestSteps+u64(counts)*2-(guestSteps&1)-1);
                 }
             }
@@ -1864,10 +1926,13 @@ static void testPageTranslations(){
     }
     std::cout<<"PASS: ASIDs, dirty permissions, global superpages and indexed/random remapping\n";
 }
-static void testScheduledCpu(){
+static void testScheduledCpu(bool emptyDd=false){
     Machine ref,fast;
     for(auto* m:{&ref,&fast}){
-        m->bootStage=fresh64::dd::Stage::CartridgeApplication;
+        m->bootStage=emptyDd?fresh64::dd::Stage::DiskIplApplication:fresh64::dd::Stage::CartridgeApplication;
+        m->nativeDiskBoot=emptyDd;
+        m->ddDrive.attached=emptyDd;
+        m->ddDrive.emptyObserved=emptyDd;
         m->pc=0x80000400;m->next=m->pc+4;
         m->status=0x8001;m->cp0[11]=500;m->r[1]=0xa4800000;
         m->r[2]=Machine::pifRamBase;m->r[3]=97;m->r[4]=0xa4040000;m->r[5]=1;
@@ -1888,7 +1953,47 @@ static void testScheduledCpu(){
             "Scheduled CPU differs from single-step dispatch");
     }
     demand(fast.timerPending&&fast.rsp.instructions==4&&fast.siInterrupt,"Scheduled events missing");
-    std::cout<<"PASS: instruction-by-instruction scheduler equivalence during DMA, SP, VI and Compare\n";
+    std::cout<<"PASS: "<<(emptyDd?"empty-drive 64DD":"cartridge")
+             <<" scheduler equivalence during DMA, SP, VI and Compare\n";
+}
+static void testAudioBatchDeadline(){
+    using Region=michael64::AiRegion;
+    constexpr auto base=michael64::NativeAi::base|0xa0000000u;
+    for(auto region:{Region::Ntsc,Region::Pal,Region::Mpal}){
+        Machine fast,reference;
+        using Events=std::vector<std::array<u64,3>>;
+        Events fastPcm,referencePcm;
+        struct Context{Machine* machine;Events* events;};
+        Context fc{&fast,&fastPcm},rc{&reference,&referencePcm};
+        for(auto* c:{&fc,&rc}){
+            auto& m=*c->machine;m.setConsoleRegion(region);m.audioContext=c;
+            m.audioSink=[](michael64::AiPcmFrame f,void* ctx){
+                auto& c=*static_cast<Context*>(ctx);
+                c.events->push_back({c.machine->guestSteps,u32(uint16_t(f.left)),u32(uint16_t(f.right))});
+            };
+            for(unsigned i=0;i<64;i+=4)put(m.ram,0x1000+i,0x12345678+i,4);
+            m.write(base+16,1535,4);m.write(base+20,15,4);m.write(base,0x1000,4);
+            m.write(base+4,64,4);m.write(base+8,1,4);
+        }
+        for(u64 tick=1;tick<=120000;++tick){
+            reference.guestSteps=tick;
+            if((tick&63)==0)reference.syncAudio();
+            fast.clockDevices();
+            if(tick==17281||tick==40103||tick==40937||tick==51011||tick==85537){
+                for(auto* m:{&fast,&reference}){
+                    if(tick==17281)m->write(base+16,4095,4);
+                    if(tick==40103)m->write(base+8,0,4);
+                    if(tick==40937)m->write(base+8,1,4);
+                    if(tick==51011){m->write(base+12,0,4);m->write(base+16,2047,4);}
+                    if(tick==85537){m->write(base,0x1000,4);m->write(base+4,16,4);}
+                }
+            }
+            if(tick%1199==7)demand(fast.read(base+4,4)==reference.read(base+4,4),"Audio length changed on MMIO");
+            demand(fast.ai.irqPending()==reference.ai.irqPending(),"Audio IRQ moved between polls");
+        }
+        demand(!fastPcm.empty()&&fastPcm==referencePcm,"Audio word or emission tick changed");
+    }
+    std::cout<<"PASS: event batching preserves every native PCM tick and AI IRQ across NTSC, PAL and MPAL\n";
 }
 static void testIdle(){
     const auto init=[](Machine& m){
@@ -2173,6 +2278,8 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
     m.startDd(fileBytes(rom),fileBytes(ipl),fileBytes(disk));
     const char* machineMode=std::getenv("MICHAEL64_CPU");
     m.setArmBlocks(machineMode&&std::strcmp(machineMode,"arm64-blocks")==0);
+    const char* noChain=std::getenv("MICHAEL64_DISABLE_CHAIN");
+    m.setArmChain(!(noChain&&std::strcmp(noChain,"1")==0));
     m.joybus.ports[0].connected=true;
     m.joybus.paks[0].type=Joybus::Accessory::ControllerPak;
     u64 entry=0,pre=0,first=0,frames=0,changes=0,nonzero=0,reads=0,pressed=0,lastChange=0;
@@ -2217,7 +2324,7 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
 #ifdef FRESH64_COMPUTE
     if(m.compute)gpu.report();
 #endif
-    if(m.armBlocksEnabled())std::cerr<<"ARM64 compiled guest ops "<<m.recompiledOps()<<'\n';
+    if(m.armBlocksEnabled())std::cerr<<"ARM64 compiled guest ops "<<m.recompiledOps()<<" linked "<<m.linkedArmOps()<<'\n';
     nonzero=audio.nonzero;
     memory.bytes(m.ram);
     for(auto x:m.r)cpu.add(x);
@@ -2389,7 +2496,7 @@ int main(int argc,char**argv){
         testExpansionPak();
         testDocumentedExceptions();
         testX105Challenge();
-        testPageTranslations();testScheduledCpu();testIdle();
+        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testAudioBatchDeadline();testIdle();
         testExpandedMachine();
         testPresentationModeIdentity();
         testNoBlackLcdTransitions();

@@ -43,3 +43,46 @@ clock reads; compare against the non-profile build for absolute speed.
 Test the same scene and frame settings on the physical RG DS before
 claiming a speed gain. The viewport, 64DD boot, and default interpreter
 selection are intentionally unchanged.
+
+
+## Original 64DD intro (development)
+
+Quiet CPU scheduling and ARM64 blocks can now run in the original 64DD
+application after it has observed an empty drive. This is the same executable,
+frames, disk state, and Start gate, not an accelerated or cut-down animation.
+Cold firmware bootstrap and mounted-media handoff stay on the existing
+single-step path; nothing skips those transitions. Michael64's standalone
+64DD Library also gets the ARM64 default. No other emulator is affected.
+
+## Device-event batching (development)
+
+The audio interface still fetches PCM on exactly the same 64-cycle boundaries
+or explicit MMIO reads. For every queued word, the scheduler calculates the
+first boundary that can fetch it instead of checking all earlier boundaries.
+Idle CPU dispatch and reusable ARM64 blocks may now extend to that point,
+the next VI or Compare event, or the next controller poll. SP register
+writes, interrupts and DMA still retain their existing boundaries.
+`FRESH64_REFERENCE_AI_POLL` retains the old periodic polling path for A/B.
+
+A local Super Mario 64 run through 2.1 billion guest cycles produced the
+same 499 accepted frames, 480,373 nonzero stereo pairs, input counters and
+video/audio/RDRAM/register fingerprints. On one host CPU comparison,
+wall time was 24.286 s before and 20.838 s after (14.2% less). The dedicated
+NTSC/PAL/MPAL test preserved exact PCM emission cycles and AI interrupts
+across rate changes, MMIO reads, and enable/disable. These are development
+measurements, not a physical RG DS speed result.
+
+## Native loop links
+
+Nontrapping integer delay slots can now be emitted with ordinary branches.
+The branch comparison still occurs before its delay slot. A hot back-edge
+to the current all-register block links back inside native code, using
+the scheduler's guest-cycle budget. Other branch targets, MMIO, branch
+delay slots with side effects, and mixed register/memory loops continue
+through the normal dispatcher. Executable cache contents are checked
+against current guest bytes before a block can start.
+
+Set `MICHAEL64_DISABLE_CHAIN=1` for a control run with the earlier JIT.
+Synthetic checks test taken and untaken paths, short event budgets,
+guest clock progression, and a rewritten delay slot. Coverage and
+throughput on the physical RG DS must be measured separately.

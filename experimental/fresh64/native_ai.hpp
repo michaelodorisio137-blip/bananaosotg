@@ -53,6 +53,9 @@ public:
     }
     bool serialPcmValid() const { return bit_ >= 3 && period() >= 66u * (bit_ + 1u); }
     bool irqPending() const { return irq_; }
+    // A zero deadline means no DMA word can be fetched until a guest write.
+    std::uint64_t ticksUntilWord()const{return enabled_&&count_?period()-phase_:0;}
+
 
     // The AI aperture is mirrored every 32 bytes. Only AI_LEN and AI_STATUS
     // are documented as readable; unimplemented/reserved reads return zero.

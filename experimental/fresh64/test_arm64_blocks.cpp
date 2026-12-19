@@ -5,6 +5,61 @@
 static u64 randomWord(u64& seed){
     seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;return seed;
 }
+static void testNativeLoop(){
+    Machine fast,ref;
+    fast.setArmBlocks(true);
+    if(!fast.armBlocksEnabled())return;
+    constexpr u32 start=0x80006000, at=0x6000;
+    for(auto* m:{&fast,&ref}){
+        m->bootStage=fresh64::dd::Stage::CartridgeApplication;
+        m->pc=start;m->next=start+4;m->r[2]=7;m->guestSteps=128;
+        m->quietThrough=200;m->rspClockPhase=0;
+        // Branch reads r1 BEFORE the delay slot; its target is the block.
+        const std::array<u32,5> loop={0x24210001u,0x24630002u,0x00000000u,0x1422fffcu,0x24840001u};
+        for(unsigned i=0;i<loop.size();++i)put(m->ram,at+i*4,loop[i],4);
+    }
+    unsigned ran=0;
+    for(unsigned i=0;i<33&&!ran;++i)ran=fast.runArmBlock(22);
+    for(unsigned i=0;i<20;++i)ref.step();
+    demand(ran==20&&fast.pc==start&&fast.r==ref.r&&!fast.delaySlot&&
+        fast.guestSteps==ref.guestSteps&&fast.rspClockPhase==ref.rspClockPhase&&fast.linkedArmOps()==20,
+        "Native back-edge did not honor its short cycle budget");
+    ran=fast.runArmBlock(20);
+    for(unsigned i=0;i<15;++i)ref.step();
+    demand(ran==15&&fast.pc==start+20&&fast.pc==ref.pc&&fast.next==ref.next&&fast.r==ref.r&&
+        fast.guestSteps==ref.guestSteps&&fast.rspClockPhase==ref.rspClockPhase&&fast.r[4]==7&&!fast.delaySlot,
+        "Native loop exit did not execute its delay slot exactly once");
+    // Change the delay slot; the validated guest bytes must invalidate the
+    // cached emitter output before use (game writes or DMA may do this).
+    put(fast.ram,at+16,0x24840002u,4);fast.pc=start;fast.next=start+4;
+    fast.r[1]=0;fast.r[4]=0;
+    ran=0;for(unsigned i=0;i<33&&!ran;++i)ran=fast.runArmBlock(6);
+    demand(ran==5&&fast.r[4]==2&&fast.pc==start,"Linked block ignored rewritten code");
+    std::cout<<"PASS: native loop links, exits and preserves cycle/delay-slot timing\n";
+}
+static void test64DdIntro(){
+    using Stage=fresh64::dd::Stage;
+    Machine m;
+    m.setArmBlocks(true);
+    m.bootStage=Stage::DiskIplApplication;
+    m.nativeDiskBoot=true;m.ddDrive.attached=true;m.cartVisible=false;
+    demand(!m.canScheduleQuietCpu(),"Should wait for original empty-drive poll");
+    m.ddDrive.emptyObserved=true;
+    demand(m.canScheduleQuietCpu(),"Can schedule original empty-drive application");
+    m.ddDrive.inserted=true;
+    demand(!m.canScheduleQuietCpu(),"Do not batch across a mounted-media boot");
+    m.ddDrive.inserted=false;
+    if(!m.armBlocksEnabled())return;
+    constexpr auto start=0x80261000u;
+    for(unsigned i=0;i<8;++i)put(m.ram,0x261000+i*4,0x24210001u,4);
+    m.pc=start;m.next=start+4;m.guestSteps=100;m.quietThrough=108;
+    unsigned ran=0;
+    for(unsigned i=0;i<33&&!ran;++i)ran=m.runArmBlock(8);
+    demand(ran==8&&m.recompiledOps()==8&&m.r[1]==8&&m.bootStage==Stage::DiskIplApplication&&
+        m.pc==start+32&&!m.diskVideoReady&&!m.cartVisible,
+        "Original IPL application did not execute compiled CPU steps or changed stage");
+    std::cout<<"PASS: empty-drive IPL app uses ARM64 CPU blocks with Start gate unchanged\n";
+}
 static void testNativeMemoryAndBranch(){
     Machine m;
     m.setArmBlocks(true);
@@ -105,6 +160,6 @@ int main(int argc,char** argv){
     put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
     demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
     if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
-    if(!vectors)testNativeMemoryAndBranch();
+    if(!vectors){test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();}
     if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
 }

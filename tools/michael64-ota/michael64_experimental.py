@@ -80,6 +80,10 @@ def env_for_device():
     env["SDL_VIDEODRIVER"] = "kmsdrm"
     env["SDL_KMSDRM_FIRST"] = env.get("BANANA_TOP") or "DSI-2"
     env["SDL_AUDIODRIVER"] = "alsa"
+    # Only Michael64 uses this environment, including its standalone 64DD
+    # library. Defaults do not change any other emulator or saved setting.
+    env.setdefault("MICHAEL64_CPU", "arm64-blocks")
+    env.setdefault("MICHAEL64_PROFILE", "1")
     return env
 
 def child(args, log, env):
@@ -122,11 +126,6 @@ def find_ipl(data, temp):
 
 def experimental(rom, choice, data, package, log, env):
     exe = package / "michael64"
-    # OTA 19 enables the validated prototype only inside experimental
-    # Michael64 cartridge sessions. Existing frontend choices stay intact.
-    env = dict(env)
-    env.setdefault("MICHAEL64_CPU", "arm64-blocks")
-    env.setdefault("MICHAEL64_PROFILE", "1")
     settings = data / "banana/michael64-experimental"
     saves = data / "saves/michael64-experimental"
     settings.mkdir(parents=True, exist_ok=True)
