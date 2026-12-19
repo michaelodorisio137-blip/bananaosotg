@@ -5,6 +5,29 @@
 static u64 randomWord(u64& seed){
     seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;return seed;
 }
+static void test64DdIntro(){
+    using Stage=fresh64::dd::Stage;
+    Machine m;
+    m.setArmBlocks(true);
+    m.bootStage=Stage::DiskIplApplication;
+    m.nativeDiskBoot=true;m.ddDrive.attached=true;m.cartVisible=false;
+    demand(!m.canScheduleQuietCpu(),"Should wait for original empty-drive poll");
+    m.ddDrive.emptyObserved=true;
+    demand(m.canScheduleQuietCpu(),"Can schedule original empty-drive application");
+    m.ddDrive.inserted=true;
+    demand(!m.canScheduleQuietCpu(),"Do not batch across a mounted-media boot");
+    m.ddDrive.inserted=false;
+    if(!m.armBlocksEnabled())return;
+    constexpr auto start=0x80261000u;
+    for(unsigned i=0;i<8;++i)put(m.ram,0x261000+i*4,0x24210001u,4);
+    m.pc=start;m.next=start+4;m.guestSteps=100;m.quietThrough=108;
+    unsigned ran=0;
+    for(unsigned i=0;i<33&&!ran;++i)ran=m.runArmBlock(8);
+    demand(ran==8&&m.recompiledOps()==8&&m.r[1]==8&&m.bootStage==Stage::DiskIplApplication&&
+        m.pc==start+32&&!m.diskVideoReady&&!m.cartVisible,
+        "Original IPL application did not execute compiled CPU steps or changed stage");
+    std::cout<<"PASS: empty-drive IPL app uses ARM64 CPU blocks with Start gate unchanged\n";
+}
 static void testNativeMemoryAndBranch(){
     Machine m;
     m.setArmBlocks(true);
@@ -105,6 +128,6 @@ int main(int argc,char** argv){
     put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
     demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
     if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
-    if(!vectors)testNativeMemoryAndBranch();
+    if(!vectors){test64DdIntro();testNativeMemoryAndBranch();}
     if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
 }

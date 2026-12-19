@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory() as tmp:
         calls=[]
         def child(args, log, env):
             calls.append(args)
+            assert env["MICHAEL64_CPU"]=="arm64-blocks"
             assert args[1]==expected
             assert args[2].read_bytes()==b"original fixture"
             assert args[3].stat().st_size==m.IPL_SIZE
@@ -28,7 +29,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert args[4]==pkg/"Michael64_Launcher.ndd"
                 assert args[5]==data/"saves/michael64-experimental"
             return 0
-        with patch.object(m,"child",side_effect=child):
+        with patch.dict(m.os.environ,{},clear=True), patch.object(m,"child",side_effect=child):
             assert m.launch_selected(rom,mode,data,pkg)==0
         assert len(calls)==1
     external=root/"custom ROMs"
@@ -40,20 +41,21 @@ with tempfile.TemporaryDirectory() as tmp:
     (nested/"alias.ndd").symlink_to(disk)
     assert m.find_disks(data,external,())==[second.resolve(),disk.resolve()]
     def browser(args, log, env):
+        assert env["MICHAEL64_CPU"]=="arm64-blocks"
         assert args[0:2]==[pkg/"michael64","--rgds-disks"]
         assert args[2].stat().st_size==m.IPL_SIZE
         assert args[3]==data/"saves/michael64-experimental"
         assert args[4:]==[second.resolve(),disk.resolve()]
         return 0
-    with patch.object(m,"child",side_effect=browser):
+    with patch.dict(m.os.environ,{},clear=True), patch.object(m,"child",side_effect=browser):
         assert m.launch_disk_library(data,pkg,roms=external,extra_roots=())==0
     disk.unlink()
-    with patch.object(m,"child",side_effect=lambda args,*_: int(not (args[1]=="--rgds-disks" and len(args)==4))):
+    with patch.dict(m.os.environ,{},clear=True), patch.object(m,"child",side_effect=lambda args,*_: int(not (args[1]=="--rgds-disks" and len(args)==4))):
         assert m.launch_disk_library(data,pkg,extra_roots=())==0
     (bios/"64DD_IPL_US_region-free.zip").unlink()
     calls=[]
     def missing(args,log,env):calls.append(args[1]);return 0
-    with patch.object(m,"child",side_effect=missing):
+    with patch.dict(m.os.environ,{},clear=True), patch.object(m,"child",side_effect=missing):
         assert m.launch_selected(rom,"experimental_dd",data,pkg)==2
     assert calls==["--rgds-notice"]
     (pkg/"michael64").unlink()

@@ -159,11 +159,20 @@ struct Machine{
         return 0;
 #endif
     }
+    bool canScheduleQuietCpu()const{
+        using Stage=fresh64::dd::Stage;
+        if(bootStage==Stage::CartridgeApplication)return true;
+        // The original IPL is already executing and has polled the empty
+        // drive. No disk or cartridge launch boundary is reachable until
+        // the frontend requests a reset. Nothing in the IPL is replaced.
+        return bootStage==Stage::DiskIplApplication&&nativeDiskBoot&&
+            ddDrive.attached&&ddDrive.emptyObserved&&!ddDrive.inserted;
+    }
     unsigned runArmBlock(unsigned budget){
 #if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
         if(!armBlocks||budget<fresh64::arm64::minOps||guestSteps>=quietThrough||
            quietThrough-guestSteps<fresh64::arm64::minOps||delaySlot||next!=pc+4||
-           bootStage!=fresh64::dd::Stage::CartridgeApplication||(pc&0xdf800003u)!=0x80000000u)return 0;
+           !canScheduleQuietCpu()||(pc&0xdf800003u)!=0x80000000u)return 0;
         // Existing scheduler guards all pending device/interrupt work.
         // Native blocks cannot affect it; stop before any MMIO/CPU event.
         const auto at=pc&(ramSize-1);
@@ -1280,7 +1289,7 @@ struct Machine{
 #ifdef FRESH64_REFERENCE_SCHEDULER
         step();
 #else
-        if(bootStage!=fresh64::dd::Stage::CartridgeApplication){step();return;}
+        if(!canScheduleQuietCpu()){step();return;}
         const u32 here=pc;const bool inDelay=delaySlot;
         try{
             if(guestSteps<quietThrough){
@@ -1864,10 +1873,13 @@ static void testPageTranslations(){
     }
     std::cout<<"PASS: ASIDs, dirty permissions, global superpages and indexed/random remapping\n";
 }
-static void testScheduledCpu(){
+static void testScheduledCpu(bool emptyDd=false){
     Machine ref,fast;
     for(auto* m:{&ref,&fast}){
-        m->bootStage=fresh64::dd::Stage::CartridgeApplication;
+        m->bootStage=emptyDd?fresh64::dd::Stage::DiskIplApplication:fresh64::dd::Stage::CartridgeApplication;
+        m->nativeDiskBoot=emptyDd;
+        m->ddDrive.attached=emptyDd;
+        m->ddDrive.emptyObserved=emptyDd;
         m->pc=0x80000400;m->next=m->pc+4;
         m->status=0x8001;m->cp0[11]=500;m->r[1]=0xa4800000;
         m->r[2]=Machine::pifRamBase;m->r[3]=97;m->r[4]=0xa4040000;m->r[5]=1;
@@ -1888,7 +1900,8 @@ static void testScheduledCpu(){
             "Scheduled CPU differs from single-step dispatch");
     }
     demand(fast.timerPending&&fast.rsp.instructions==4&&fast.siInterrupt,"Scheduled events missing");
-    std::cout<<"PASS: instruction-by-instruction scheduler equivalence during DMA, SP, VI and Compare\n";
+    std::cout<<"PASS: "<<(emptyDd?"empty-drive 64DD":"cartridge")
+             <<" scheduler equivalence during DMA, SP, VI and Compare\n";
 }
 static void testIdle(){
     const auto init=[](Machine& m){
@@ -2389,7 +2402,7 @@ int main(int argc,char**argv){
         testExpansionPak();
         testDocumentedExceptions();
         testX105Challenge();
-        testPageTranslations();testScheduledCpu();testIdle();
+        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testIdle();
         testExpandedMachine();
         testPresentationModeIdentity();
         testNoBlackLcdTransitions();

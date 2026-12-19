@@ -43,3 +43,13 @@ clock reads; compare against the non-profile build for absolute speed.
 Test the same scene and frame settings on the physical RG DS before
 claiming a speed gain. The viewport, 64DD boot, and default interpreter
 selection are intentionally unchanged.
+
+
+## Original 64DD intro (development)
+
+Quiet CPU scheduling and ARM64 blocks can now run in the original 64DD
+application after it has observed an empty drive. This is the same executable,
+frames, disk state, and Start gate, not an accelerated or cut-down animation.
+Cold firmware bootstrap and mounted-media handoff stay on the existing
+single-step path; nothing skips those transitions. Michael64's standalone
+64DD Library also gets the ARM64 default. No other emulator is affected.

@@ -80,6 +80,10 @@ def env_for_device():
     env["SDL_VIDEODRIVER"] = "kmsdrm"
     env["SDL_KMSDRM_FIRST"] = env.get("BANANA_TOP") or "DSI-2"
     env["SDL_AUDIODRIVER"] = "alsa"
+    # Only Michael64 uses this environment, including its standalone 64DD
+    # library. Defaults do not change any other emulator or saved setting.
+    env.setdefault("MICHAEL64_CPU", "arm64-blocks")
+    env.setdefault("MICHAEL64_PROFILE", "1")
     return env
 
 def child(args, log, env):
