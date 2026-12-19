@@ -11,6 +11,14 @@
 #include "audio_resampler.hpp"
 namespace rgds {
 using Clock=std::chrono::steady_clock;
+using Millis=std::chrono::duration<double,std::milli>;
+struct PhaseScope {
+    double* total;
+    Clock::time_point start;
+    explicit PhaseScope(double* target):total(target),start(target?Clock::now():Clock::time_point{}){}
+    ~PhaseScope(){if(total)*total+=Millis(Clock::now()-start).count();}
+};
+struct LoopTiming { double guest=0,display=0,audioQueue=0,audioWait=0,pacing=0; };
 using fresh64::linux_input::LinuxPads;
 namespace pad=fresh64::linux_input;
 struct Window;struct Renderer;struct Texture;
@@ -188,6 +196,7 @@ static int choose(){
 }
 class Audio{
     Sdl& s;uint32_t dev=0;std::vector<int16_t> samples;
+    double* queueMs=nullptr;
     michael64::AudioResampler resampler;
     bool started=false;
 public:
@@ -199,6 +208,7 @@ public:
         else std::cerr<<"Audio unavailable: "<<s.GetError()<<'\n';
     }
     ~Audio(){if(dev)s.CloseAudioDevice(dev);}
+    void setQueueTiming(double* target){queueMs=target;}
     void pause(bool on){if(dev&&started)s.PauseAudioDevice(dev,on?1:0);}
     void sample(michael64::AiPcmFrame frame,uint32_t sourceClock,uint32_t period){
         if(!dev||!period||sourceClock/period<1000||sourceClock/period>200000)return;
@@ -206,6 +216,7 @@ public:
             samples.push_back(f.left);samples.push_back(f.right);
         });
         if(samples.size()>=2048){
+            const PhaseScope measure(queueMs);
             if(s.QueueAudio(dev,samples.data(),unsigned(samples.size()*2))!=0)
                 throw std::runtime_error(std::string("Audio queue: ")+s.GetError());
             samples.clear();
@@ -233,7 +244,7 @@ struct PauseMenu {
         if(pressed&(pad::A|pad::Start))return exitSelected?Quit:Resume;
         return Wait;
     }
-    Bytes draw(const std::string& fps,const std::string& driver,const std::string& status,const std::string& timing="")const{
+    Bytes draw(const std::string& fps,const std::string& driver,const std::string& status,const std::string& timing="",const std::string& detail="")const{
         Bytes b(640*480*3);
         fillRect(b,0,0,640,480,12,24,38);
         text(b,32,32,"MICHAEL64",3);text(b,494,38,"PAUSED",2,98,222,207);
@@ -247,17 +258,18 @@ struct PauseMenu {
             if(i==int(exitSelected))fillRect(b,24,y,592,58,26,100,134);
             text(b,48,y+21,i?"Quit to library":"Resume game");
         }
+        text(b,32,350,detail.substr(0,36),2,98,222,207);
         text(b,32,370,"Use the game's save before quitting.",2,171,200,214);
         text(b,32,436,"D-pad: move   A: choose   B: resume");
         return b;
     }
 };
 static bool pauseGame(Display& d,Audio& audio,LinuxPads& pads,const std::string& fps,
-                      const std::string& driver,const std::string& status,const std::string& timing){
+                      const std::string& driver,const std::string& status,const std::string& timing,const std::string& detail){
     audio.pause(true);
     for(unsigned i=0;i<4;++i)pads.set_rumble(i,false);
     PauseMenu menu(pads.snapshot()[0].buttons);
-    auto draw=[&]{d.show(menu.draw(fps,driver,status,timing));};
+    auto draw=[&]{d.show(menu.draw(fps,driver,status,timing,detail));};
     draw();
     while(!interrupted&&!d.quit()){
         pads.poll();
@@ -343,6 +355,11 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
     if(gpu.start(std::getenv("MICHAEL64_RENDERER")?nullptr:"hardware"))m.compute=&gpu;
     auto prevMetrics=gpu.metrics();
 #endif
+    LoopTiming profileMs;
+    const char* profileEnv=std::getenv("MICHAEL64_PROFILE");
+    const bool profile=profileEnv&&std::strcmp(profileEnv,"1")==0;
+    audio.setQueueTiming(profile?&profileMs.audioQueue:nullptr);
+    m.profileRspBursts=profile;
     const auto message=fixture?"Isolated NDD handoff test":"Authentic 64DD IPL test";
     if(fixture)d.show(card(message,"Waiting for first complete frame"));
     struct Context{Machine* machine;Audio* audio;} context{&m,&audio};
@@ -366,7 +383,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
         [[maybe_unused]] uint64_t prevBatches=0;
         uint64_t prevRsp=0;
         auto nextInput=start;
-        std::string fps="LCD 0.0 FPS",timing;Bytes overlay(640*20*3);
+        std::string fps="LCD 0.0 FPS",timing,profileDetail;Bytes overlay(640*20*3);
         const auto updateHud=[&]{
             fillRect(overlay,0,0,176,20,12,24,38);text(overlay,4,3,fps,1);
         };
@@ -416,7 +433,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 status=gpu.active()?"OpenGL ES batches "+std::to_string(gpu.batches()):"CPU: "+gpu.reason();
 #endif
                 std::cerr<<"Pause menu opened at step "<<m.guestSteps<<" "<<driver<<" "<<status<<'\n';
-                if(!pauseGame(d,audio,pads,fps,driver,status,timing)){
+                if(!pauseGame(d,audio,pads,fps,driver,status,timing,profileDetail)){
                     std::cerr<<"Quit to library at step "<<m.guestSteps<<'\n';break;
                 }
                 std::cerr<<"Resumed at step "<<m.guestSteps<<'\n';
@@ -427,6 +444,8 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 start+=duration;last+=duration;
                 continue;
             }
+            {
+            const PhaseScope measure(profile?&profileMs.guest:nullptr);
             for(unsigned i=0;i<8192&&(!limit||m.guestSteps<limit);++i){
                 if(m.delaySlot&&m.next+4==m.pc){
                     const auto budget=limit?std::min<uint64_t>(8192-i,limit-m.guestSteps):8192-i;
@@ -443,6 +462,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 }
                 auto gen=m.lcdFrame.generation();
                 if(gen!=shown){
+                    const PhaseScope draw(profile?&profileMs.display:nullptr);
                     if(!picking&&!m.showingDiskIpl())pickerDisplay.reset();
                     shown=gen;
                     d.showGame(m.lcdFrame,m.showingDiskIpl()?nullptr:&overlay);
@@ -455,14 +475,18 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                     }
                 }
             }
+            } // guest-loop scope
             const auto now=Clock::now();const double secs=std::chrono::duration<double>(now-last).count();
             if(secs>=1){
                 uint64_t batches=0;
                 const char* backend="CPU";
+                double glMs=0,resolveMs=0;
 #ifdef FRESH64_COMPUTE
                 batches=gpu.batches();
                 backend=gpu.label(prevBatches);
                 const auto metrics=gpu.metrics();
+                glMs=metrics.dispatchMs-prevMetrics.dispatchMs;
+                resolveMs=metrics.resolveMs-prevMetrics.resolveMs;
                 timing.clear();
                 if(gpu.active()&&batches>prevBatches&&shown>prevShown){
                     std::ostringstream times;
@@ -483,13 +507,37 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                     <<" inst/s GL batches "<<(batches-prevBatches)<<" stage "<<fresh64::dd::stageName(m.bootStage)<<" held "<<m.heldClearFrames
                     <<" black "<<m.heldBlackFrames<<" GS "<<m.gsPresses<<" compiled-ops "<<m.recompiledOps()<<" "<<timing<<'\n';
                 if(!shown&&fixture)d.show(card(message,"Waiting for first complete frame",fps));
+                if(profile){
+                    // These scopes are nested in the guest-loop wall time.
+                    const double guest=std::max(0.0,profileMs.guest-glMs-resolveMs-profileMs.display-profileMs.audioQueue-m.rspBurstMs);
+                    const double other=std::max(0.0,1000*secs-profileMs.guest-profileMs.audioWait-profileMs.pacing);
+                    const auto frames=shown-prevShown;
+                    const auto emuPct=(m.guestSteps-prevSteps)/secs/937500.0;
+                    std::ostringstream brief;
+                    brief<<std::fixed<<std::setprecision(0)<<"EMU "<<emuPct<<"%";
+                    if(frames)brief<<" GUEST "<<guest/frames<<" LCD "<<profileMs.display/frames
+                                   <<" WAIT "<<(profileMs.audioWait+profileMs.pacing)/frames;
+                    profileDetail=brief.str();
+                    std::cerr<<"[profile ms/interval] frames="<<frames<<" wall="<<1000*secs
+                             <<" guest_other="<<guest<<" rsp_idle_batches="<<m.rspBurstMs<<" gl="<<glMs<<" resolve="<<resolveMs
+                             <<" display="<<profileMs.display<<" audio_queue="<<profileMs.audioQueue
+                             <<" audio_wait="<<profileMs.audioWait<<" pace="<<profileMs.pacing
+                             <<" other="<<other<<" emu_pct="<<emuPct<<'\n';
+                    profileMs={};m.rspBurstMs=0;
+                }
                 prevBatches=batches;prevRsp=m.rsp.instructions;
                 last=now;prevFields=m.viFields;prevShown=shown;prevSteps=m.guestSteps;
             }
             // At most nominal guest CPU speed; no frameskip.
             const auto target=start+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(m.guestSteps)/93750000.0));
-            if(target>now)std::this_thread::sleep_until(target);
-            audio.pace();
+            if(target>now){
+                const PhaseScope pace(profile?&profileMs.pacing:nullptr);
+                std::this_thread::sleep_until(target);
+            }
+            {
+                const PhaseScope wait(profile?&profileMs.audioWait:nullptr);
+                audio.pace();
+            }
         }
         m.retireRdp();
 #ifdef FRESH64_COMPUTE

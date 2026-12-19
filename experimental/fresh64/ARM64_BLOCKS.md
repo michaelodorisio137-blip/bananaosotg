@@ -23,3 +23,23 @@ Unicorn. The ARM64 CI job builds and runs the actual cache and scheduler
 path under QEMU. That is correctness evidence, not a handheld speed
 measurement. Measure the compiled-instruction share during real games
 before expanding opcode coverage or changing the default.
+
+## Second development pass (pre-OTA 19, unreleased)
+
+The recompiler also handles ordinary BEQ/BNE/BLEZ/BGTZ and J, exiting
+before the delay slot. It can execute byte/halfword/word loads and stores
+to direct cached/uncached RDRAM if runtime address and alignment checks
+pass. A store ends the block so code after a possible self-modification
+is not reused. MMIO, other virtual addresses, faults, pending GPU work,
+and LL/SC reservations use the ordinary guest memory path.
+
+Use `MICHAEL64_PROFILE=1` in addition to the optional dynarec selection.
+The log shows actual nominal emulation percentage, display/swap, audio
+queue and wait, pacing, OpenGL and resolve, and RSP work batched while
+the CPU is idle. Remaining guest work includes the CPU, individually
+clocked RSP work, software rasterization, and device service. The RSP
+batch measurement is a subset, not a complete RSP total. Profiling adds
+clock reads; compare against the non-profile build for absolute speed.
+Test the same scene and frame settings on the physical RG DS before
+claiming a speed gain. The viewport, 64DD boot, and default interpreter
+selection are intentionally unchanged.

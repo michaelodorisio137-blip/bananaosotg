@@ -24,6 +24,7 @@
 #include "rsp_core.hpp"
 #include "arm64_blocks.hpp"
 #include <cstdlib>
+#include <chrono>
 #include "dd_asic.hpp"
 #include "presentation_latch.hpp"
 #include "rdp_reference.hpp"
@@ -169,14 +170,27 @@ struct Machine{
         const auto count=static_cast<unsigned>(std::min<u64>({fresh64::arm64::maxOps,budget,
             quietThrough-guestSteps,(4096-(at&4095u))/4}));
         if(count<fresh64::arm64::minOps)return 0;
+        bool allowRam=!llBit; // existing reservation is handled by ordinary stores
 #ifdef FRESH64_COMPUTE
         // Wait for the original instruction-by-instruction path if any
         // candidate bytes alias a pending graphics write. Do not retire
         // graphics early just because translation scanned past the PC.
         if(compute&&compute->touches(at,count*4))return 0;
+        if(compute&&compute->pending())allowRam=false;
 #endif
-        const auto n=blocks.run(pc,ram.data()+at,count,r.data());
-        if(n){guestSteps+=n;rspClockPhase=(rspClockPhase+2*n)%3;pc+=4*n;next=pc+4;}
+        const auto result=blocks.run(pc,ram.data()+at,count,r.data(),ram.data(),allowRam);
+        const auto n=result&255u;
+        if(n){
+            guestSteps+=n;rspClockPhase=(rspClockPhase+2*n)%3;pc+=4*n;next=pc+4;
+            if(result&0x100u){
+                delaySlot=true;
+                if(result&0x200u){
+                    const auto ins=word(ram,at+4*(n-1));
+                    next=(ins>>26)==2?((pc&0xf0000000u)|((ins&0x03ffffffu)<<2)):
+                         pc+u32(s16(ins)*4);
+                }
+            }
+        }
         return n;
 #else
         (void)budget;return 0;
@@ -1129,6 +1143,8 @@ struct Machine{
     // and recheck both instructions each time (including TLB mappings).
     // Every event boundary still goes through step() in the original order.
     u64 idleSteps=0;
+    bool profileRspBursts=false;
+    double rspBurstMs=0;
     unsigned skipIdle(unsigned budget){
 #ifdef FRESH64_REFERENCE_IDLE
         (void)budget;return 0;
@@ -1161,6 +1177,8 @@ struct Machine{
             delta=unsigned(span)&~1u;
             rspClockPhase=(rspClockPhase+2*delta)%3;
         }else{
+            using Clock=std::chrono::steady_clock;
+            const auto profileStart=profileRspBursts?Clock::now():Clock::time_point{};
             const auto runRsp=[this]{
                 const u32 op=sp.instruction();
                 if((op>>21)==0x204u||(op&0xfc00003fu)==13)return false;
@@ -1186,6 +1204,8 @@ struct Machine{
                 }
             }
             rspClockPhase=phase;
+            if(profileRspBursts)
+                rspBurstMs+=std::chrono::duration<double,std::milli>(Clock::now()-profileStart).count();
         }
         if(delta&1){pc=next;next+=4;delaySlot=false;}
         guestSteps+=delta;idleSteps+=delta;

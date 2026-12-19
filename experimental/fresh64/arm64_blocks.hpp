@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include <utility>
 #if defined(__linux__) && defined(__aarch64__)
 #include <sys/mman.h>
 #include <unistd.h>
@@ -23,6 +24,8 @@ class Emit {
     static constexpr unsigned a=8,b=9,out=10,zr=31;
     std::vector<W>& code;
     unsigned previous=0;
+    std::vector<std::pair<unsigned,unsigned>> bailouts;
+    bool ended=false;
     void w(W x){code.push_back(x);}
     unsigned fetch(unsigned guest,unsigned scratch){
         if(!guest)return zr;
@@ -42,9 +45,55 @@ class Emit {
     void sxtw(){w(0x93407c00u|(out<<5)|out);}
 public:
     explicit Emit(std::vector<W>& result):code(result){code.clear();}
-    bool instruction(W op){
+    void result(unsigned v){w(0x52800000u|(v<<5));w(0xd65f03c0u);}
+    bool instruction(W op,unsigned index,bool ram,bool branches){
         const unsigned kind=op>>26,rs=(op>>21)&31,rt=(op>>16)&31,
             rd=(op>>11)&31,sa=(op>>6)&31,fn=op&63,imm=op&65535;
+        // End at ordinary branches; their delay slot stays in the interpreter.
+        if(branches&&(kind==2||(kind>=4&&kind<=7))){
+            if(kind==2){result(index+1+0x300u);ended=true;return true;}
+            const auto x=fetch(rs,a),y=kind<=5?fetch(rt,b):zr;
+            w(0xeb00001fu|(y<<16)|(x<<5)); // CMP Xrs,Xrt
+            const unsigned cond=kind==4?0:kind==5?1:kind==6?13:12;
+            w(0x54000000u|(3u<<5)|cond); // skip the not-taken return
+            result(index+1+0x100u);result(index+1+0x300u);ended=true;return true;
+        }
+        const bool read=kind==0x20||kind==0x21||kind==0x23||kind==0x24||kind==0x25;
+        const bool write=kind==0x28||kind==0x29||kind==0x2b;
+        if(ram&&(read||write)){
+            const unsigned size=(kind==0x23||kind==0x2b)?4:(kind==0x21||kind==0x25||kind==0x29)?2:1;
+            const auto rsReg=fetch(rs,a);
+            imm16(14,imm,true);
+            w(0x0b000000u|(14<<16)|(rsReg<<5)|11); // W11 = wrapped guest address
+            w(0x52a00000u|(0xdf80u<<5)|12); // mask cached/uncached 8 MiB aliases
+            if(size>1)w(0x72800000u|((size-1)<<5)|12);
+            w(0x0a000000u|(12<<16)|(11<<5)|12);
+            w(0x52a00000u|(0x8000u<<5)|13);
+            w(0x6b00001fu|(13<<16)|(12<<5)); // CMP W12,W13
+            bailouts.emplace_back(unsigned(code.size()),index);
+            w(0x54000001u); // B.NE patched to return before this instruction
+            w(0x53005800u|(11<<5)|11); // UBFX W11,W11,#0,#23
+            w(0x8b000000u|(11<<16)|(1<<5)|12); // X12 = RAM base + W11
+            if(read){
+                const W base=size==4?0xb9400000u:size==2?0x79400000u:0x39400000u;
+                if(rt){
+                    w(base|(12<<5)|out);
+                    if(size>=2)w((size==4?0x5ac00800u:0x5ac00400u)|(out<<5)|out);
+                    if(size==4)sxtw();
+                    if(kind==0x20||kind==0x21)w(0x93400000u|((size*8-1)<<10)|(out<<5)|out);
+                    store(rt);
+                }
+                return true;
+            }
+            const auto rtReg=fetch(rt,b);
+            unsigned value=rtReg;
+            if(size>=2){value=13;w((size==4?0x5ac00800u:0x5ac00400u)|(rtReg<<5)|value);}
+            const W base=size==4?0xb9000000u:size==2?0x79000000u:0x39000000u;
+            w(base|(12<<5)|value);
+            // Do not fetch any further instructions after an emulated store:
+            // the store may have changed guest code (including its successor).
+            result(index+1);ended=true;return true;
+        }
         W alu=0;
         bool sign32=false;
         if(kind==0){
@@ -93,24 +142,37 @@ public:
         if(sign32)sxtw();
         store(rt);return true;
     }
-    void finish(){w(0xd65f03c0u);}
+    bool terminal()const{return ended;}
+    void finish(unsigned n){
+        if(!ended)result(n);
+        for(const auto& f:bailouts){
+            const W offset=W(code.size())-f.first;
+            code[f.first]|=offset<<5;
+            result(f.second);
+        }
+    }
 };
 
-inline unsigned translate(const std::uint8_t* bytes,unsigned limit,std::vector<W>& code){
+inline unsigned translate(const std::uint8_t* bytes,unsigned limit,std::vector<W>& code,
+                          bool ram=false,bool branches=false){
     Emit emit(code);
     unsigned n=0;
-    while(n<std::min(limit,maxOps)&&emit.instruction(guestWord(bytes+4*n)))++n;
+    while(n<std::min(limit,maxOps)&&emit.instruction(guestWord(bytes+4*n),n,ram,branches)){
+        ++n;
+        if(emit.terminal())break;
+    }
     if(n<minOps){code.clear();return 0;}
-    emit.finish();
+    emit.finish(n);
     return n;
 }
 
 class Cache {
 #if defined(__linux__) && defined(__aarch64__)
-    using Native=void(*)(D*);
+    using Native=unsigned(*)(D*,std::uint8_t*);
     struct Entry {
         void* mem=nullptr;
         unsigned pc=0,count=0,hits=0;
+        bool allowRam=false;
         std::array<std::uint8_t,maxOps*4> guest{};
     };
     std::array<Entry,256> entries{};
@@ -132,23 +194,24 @@ public:
         for(auto& e:entries)retire(e);
 #endif
     }
-    unsigned run(unsigned pc,const std::uint8_t* guest,unsigned available,D* regs){
+    unsigned run(unsigned pc,const std::uint8_t* guest,unsigned available,D* regs,
+                 std::uint8_t* ram,bool allowRam){
 #if defined(__linux__) && defined(__aarch64__)
         if(disabled||available<minOps)return 0;
-        auto& e=entries[((pc>>2)^(pc>>12)^(pc>>19))&(entries.size()-1)];
-        if(e.pc!=pc){retire(e);e.pc=pc;}
+        auto& e=entries[((pc>>2)^(pc>>12)^(pc>>19)^(allowRam?0u:128u))&(entries.size()-1)];
+        if(e.pc!=pc||e.allowRam!=allowRam){retire(e);e.pc=pc;e.allowRam=allowRam;}
         if(e.mem){
             // Notice replaced code even when the new scheduler window is
             // shorter than the old block. Never inspect beyond that window.
             if(std::memcmp(e.guest.data(),guest,std::min(e.count,available)*4)==0){
                 if(e.count>available)return 0;
-                reinterpret_cast<Native>(e.mem)(regs);
-                ++blocks;ops+=e.count;return e.count;
+                const auto n=reinterpret_cast<Native>(e.mem)(regs,ram);
+                ++blocks;ops+=n&255u;return n;
             }
-            retire(e);e.pc=pc; // instructions changed, including DMA/CPU writes
+            retire(e);e.pc=pc;e.allowRam=allowRam; // instructions changed, including DMA/CPU writes
         }
         if((++e.hits&31u)!=8u)return 0;
-        const auto n=translate(guest,available,temp);
+        const auto n=translate(guest,available,temp,allowRam,true);
         if(!n)return 0;
         if(!page){
             const long p=sysconf(_SC_PAGESIZE);
@@ -164,10 +227,10 @@ public:
         __builtin___clear_cache(static_cast<char*>(mem),static_cast<char*>(mem)+bytes);
         std::copy_n(guest,n*4,e.guest.begin());
         e.mem=mem;e.count=n;
-        reinterpret_cast<Native>(e.mem)(regs);
-        ++blocks;ops+=n;return n;
+        const auto ran=reinterpret_cast<Native>(e.mem)(regs,ram);
+        ++blocks;ops+=ran&255u;return ran;
 #else
-        (void)pc;(void)guest;(void)available;(void)regs;return 0;
+        (void)pc;(void)guest;(void)available;(void)regs;(void)ram;(void)allowRam;return 0;
 #endif
     }
 };
