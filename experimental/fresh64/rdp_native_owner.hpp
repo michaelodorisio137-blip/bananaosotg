@@ -142,12 +142,16 @@ public:
         if(!selected||!selected->authority||spans.empty())return;
         auto& target=selected->target;
         const auto prior=target.precisionReadbackBytes();
-        target.shadeDirect(packet,groups,words,needColorTies);
-        std::vector<U32> ties;
-        if(needColorTies&&!target.readColorTies(ties))return;
-        target.patchColorTies(correct(ties));
-        target.composeShaded(spans);
-        if(target.verifyLinkedStatus())return; // Never publish an uncorrected draw.
+        bool complete=false;
+        target.withCurrent([&]{
+            target.shadeDirect(packet,groups,words,needColorTies);
+            std::vector<U32> ties;
+            if(needColorTies&&!target.readColorTies(ties))return;
+            target.patchColorTies(correct(ties));
+            target.composeShaded(spans);
+            complete=target.verifyLinkedStatus()==0;
+        });
+        if(!complete)return; // Never publish an uncorrected draw.
         metadata+=target.precisionReadbackBytes()-prior;
         for(const auto& span:spans){
             const auto at=span.y*width+span.left,count=span.right-span.left;
@@ -171,10 +175,11 @@ public:
     std::vector<Byte> verifyOutput(){return displayed->target.verifyTexture();}
 #endif
     void report()const{
-        U64 sync=hostBytes;
+        U64 sync=hostBytes,reused=0;
+        for(const auto& s:slots)if(s)reused+=s->target.reusedViFrames();
         for(const auto& s:slots)if(s&&s->authority)sync+=s->authority->stats().pixelsRead*8;
         std::cerr<<"native_resident_batches="<<acceptedFrames<<" direct_vi_frames="<<directFrames
-                 <<" guest_sync_bytes="<<sync<<" precision_metadata_bytes="<<metadata<<" seed_clears="<<seedClears<<" seed_uploads="<<seedUploads<<'\n';
+                 <<" reused_vi_frames="<<reused<<" guest_sync_bytes="<<sync<<" precision_metadata_bytes="<<metadata<<" seed_clears="<<seedClears<<" seed_uploads="<<seedUploads<<'\n';
     }
 };
 }

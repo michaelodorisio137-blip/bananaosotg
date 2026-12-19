@@ -26,6 +26,28 @@ int main(int argc,char** argv){
         surface.renderScanout();display.showResidentProbe(surface,true);
         if(surface.guestReadbackBytes()||surface.precisionReadbackBytes()||surface.verifyLinkedStatus())
             throw std::runtime_error("SDL scanout mapped guest pixels or required a repair");
+        fresh64::rdp::ResidentTarget native;native.start(320,240,2,1,true,true,true);
+        fresh64::vi::Geometry vi;
+        vi.origin=0x1000;vi.stride=320;vi.pixel=fresh64::vi::Pixel::Rgba5551;
+        vi.xVideo={0,640};vi.yVideo={0,480};vi.x={512,0};vi.y={1024,0};
+        native.clear(0xf800,65535);
+        demand(native.renderNativeVi(vi,vi.origin),"First native scanout");
+        const unsigned first=native.passes();
+        const auto red=native.verifyTexture();
+        demand(red[0]==255&&red[1]==0&&red[2]==0,"First native field color");
+        display.showResidentProbe(native,false);
+        demand(native.renderNativeVi(vi,vi.origin)&&native.passes()==first&&native.reusedViFrames()==1,
+               "Repeated VI with unchanged pixels must not dispatch again");
+        display.showResidentProbe(native,false); // Blit again without a new producer fence.
+        native.clear(0x003e,65535);
+        demand(native.renderNativeVi(vi,vi.origin)&&native.passes()==first+2,"Draw invalidates the existing native field");
+        const auto blue=native.verifyTexture();
+        demand(blue[0]==0&&blue[2]==255,"Updated native field color");
+        display.showResidentProbe(native,false);
+        vi.xVideo.end=638;
+        demand(native.renderNativeVi(vi,vi.origin)&&native.passes()==first+3,"VI register change invalidates the field");
+        demand(native.verifyTexture()[2]==0,"Centered native field keeps the new left blanking");
+        display.showResidentProbe(native,false);
         std::cout<<"PASS: real GPU shader to compositor to SDL EGL window without intermediate readback\n";
         return 0;
     }

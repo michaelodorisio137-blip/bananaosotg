@@ -38,6 +38,16 @@ int main(){
     bool blocked=false;try{owner.rendered(6,1);}catch(const std::runtime_error&){blocked=true;}
     check(blocked,"Stale CPU word was permitted to blend on GPU");owner.uploaded(6,1);
     check(owner.gpuReadable()&&owner.stats().transfers==4,"Unexpected native range transfer count");
+    ResidentMemory sparse({c,z,2,32,true},1024);
+    requests.clear();
+    sparse.rendered(2,1);sparse.rendered(7,1);sparse.rendered(9,1);
+    sparse.beforeWrite(ram,hidden,c+10,2,fetch,true); // Word 5 is newer in RAM.
+    ram[c+10]=0x12;ram[c+11]=0x34;hidden.set(c+10,3);
+    sparse.beforeRead(ram,hidden,c+4,16,fetch);
+    check(requests==std::vector<std::pair<unsigned,unsigned>>{{2,8}}&&
+          ram[c+5]==2&&ram[c+15]==7&&ram[c+19]==9&&
+          ram[c+10]==0x12&&ram[c+11]==0x34&&hidden.get(c+10)==3&&!sparse.gpuReadable(),
+          "Grouped range read missed dirty words or overwrote a newer CPU word");
     bool aliases=false;try{ResidentMemory broken({c,c+2,2,32,true},1024);}
     catch(const std::runtime_error&){aliases=true;}
     check(aliases,"Overlapping color and depth accepted");

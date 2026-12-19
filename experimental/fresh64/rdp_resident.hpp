@@ -122,21 +122,16 @@ void main(){
         return;
     }
     uint n=w*h;
-    if(i>=n){
-        if(i==n&&(op==0u||op==3u))pixel[n]=uvec2(0);
-        return;
-    }
-    if(op==0u){pixel[i]=uvec2(p[4],p[5]);return;}
-    if(op==3u){pixel[i]=uvec2(p[4u+2u*i],p[5u+2u*i]);return;}
-    uvec2 state=pixel[i];
-    // Each destination has one owner. Submission order is preserved even
-    // where translucent or depth-tested triangles overlap.
     if(op==5u){
-        uint x=i%w,y=i/w,tiles=(w+31u)>>5u;
-        uint bins=tiles*h,bin=y*tiles+(x>>5u),references=5u+bins;
+        uint tiles=(w+31u)>>5u,bins=tiles*h,references=5u+bins;
         uint base=references+p[4u+bins];
+        uint bin=p[p[base]+gl_WorkGroupID.x];
+        uint y=bin/tiles,x=(bin%tiles)*32u+gl_LocalInvocationID.x;
+        if(x>=w)return;
+        i=y*w+x;
+        uvec2 state=pixel[i];
         for(uint index=p[4u+bin];index<p[5u+bin];++index){
-            uint at=base+8u*p[references+index],lr=p[at],left=lr&65535u,right=lr>>16u;
+            uint at=base+1u+8u*p[references+index],lr=p[at],left=lr&65535u,right=lr>>16u;
             if(x<left||x>=right)continue;
             uint localX=x-left,slot=p[at+1u]+2u*localX;
             uint aux=shaded[slot+1u],cv=aux>>24u,z=aux&0xfffffu,args=p[at+3u];
@@ -151,6 +146,13 @@ void main(){
         pixel[i]=state;
         return;
     }
+    if(i>=n){
+        if(i==n&&(op==0u||op==3u))pixel[n]=uvec2(0);
+        return;
+    }
+    if(op==0u){pixel[i]=uvec2(p[4],p[5]);return;}
+    if(op==3u){pixel[i]=uvec2(p[4u+2u*i],p[5u+2u*i]);return;}
+    uvec2 state=pixel[i];
     if(op==4u){
         uint x=i%w,y=i/w,base=5u+h;
         for(uint span=p[4u+y];span<p[5u+y];++span){
@@ -179,11 +181,13 @@ void main(){
 class ResidentTarget {
     ComputeDevice device;
     unsigned width=0,height=0,format=0,scale=0,count=0,outputWidth=0,outputHeight=0;
-    std::vector<U32> packet,cursor;
+    std::vector<U32> packet,cursor,lastNativeVi;
     U64 guestRead=0;
-    unsigned packets=0,presentations=0,shadedWords=0;
+    unsigned packets=0,presentations=0,shadedWords=0,viReused=0;
     static constexpr unsigned stateWords(unsigned pixels){return 2*(pixels+1); }
     void dispatch(unsigned pixels,bool present=false){
+        // Any non-VI dispatch may replace pixels or the scanout texture.
+        if(packet[0]!=7u)lastNativeVi.clear();
         device.dispatchResident(packet,(pixels+31)/32,stateWords(count),present);
         ++packets;
     }
@@ -271,6 +275,8 @@ public:
         device.shadeToResident(shader.c_str(),shaderPacket,groups,words,trackTies);
         shadedWords=words;
     }
+    template<class Action>
+    void withCurrent(Action&& action){device.withCurrent(std::forward<Action>(action));}
     bool readColorTies(std::vector<U32>& ties){return device.readShadeTies(ties);}
     void patchColorTies(const std::vector<std::pair<U32,U32>>& corrected){
         if(corrected.empty())return;
@@ -298,20 +304,24 @@ public:
         }
         for(unsigned i=0;i<bins;++i)packet[5+i]+=packet[4+i];
         const unsigned references=5+bins,metadata=references+packet[4+bins];
-        if(metadata+8*spans.size()>(1u<<24))throw std::runtime_error("Linked tile bins too large");
-        packet.resize(metadata+8*spans.size());
+        const unsigned active=metadata+1+8*unsigned(spans.size());
+        if(active+bins>(1u<<24))throw std::runtime_error("Linked tile bins too large");
+        packet.resize(active);
+        packet[metadata]=active;
+        for(unsigned b=0;b<bins;++b)if(packet[4+b]!=packet[5+b])packet.push_back(b);
+        const unsigned activeBins=unsigned(packet.size())-active;
         cursor.assign(packet.begin()+4,packet.begin()+4+bins);
         for(unsigned id=0;id<spans.size();++id){
             const auto& s=spans[id];
             for(unsigned t=s.left>>5;t<=(s.right-1)>>5;++t)packet[references+cursor[s.y*tiles+t]++]=id;
-            const auto at=metadata+8*id;
+            const auto at=metadata+1+8*id;
             packet[at]=s.left|(s.right<<16);packet[at+1]=s.shadeOffset;
             packet[at+2]=s.modes;packet[at+3]=s.inputs;
             const U64 start=U64(s.depthOrigin),step=U64(s.depthStep);
             packet[at+4]=U32(start);packet[at+5]=U32(start>>32);
             packet[at+6]=U32(step);packet[at+7]=U32(step>>32);
         }
-        dispatch(count);
+        dispatch(activeBins*32);
     }
     // Only a correctness/qualification probe may sample this small status
     // slot. Never present a batch that can have unresolved precision flags.
@@ -334,7 +344,13 @@ public:
         packet.insert(packet.end(),{ww,hh,(640-ww)/2,(480-2*hh)/2,(w-ww)/2,(h-hh)/2,
                                     (field.origin-physicalBase)/bpp,0,
                                     field.x.step,field.x.offset,field.y.step,field.y.offset});
-        dispatch(640u*480u,true);++presentations;return true;
+        // The VI can scan the same surface twice without another RDP
+        // draw. Reuse only if both the pixels and VI register inputs match.
+        if(packet!=lastNativeVi){
+            dispatch(640u*480u,true);
+            lastNativeVi=packet;
+        }else ++viReused;
+        ++presentations;return true;
     }
     std::vector<U32> readGuest(unsigned first,unsigned pixels){
         if(first>count||pixels>count-first)throw std::runtime_error("Guest read outside resident target");
@@ -346,6 +362,7 @@ public:
     U64 precisionReadbackBytes()const{return device.shadePrecisionBytes();}
     unsigned passes()const{return packets;}
     unsigned frames()const{return presentations;}
+    unsigned reusedViFrames()const{return viReused;}
     void blitToDisplay(bool flip=true){device.blitResidentToCurrent(outputWidth,outputHeight,flip);}
     std::vector<Byte> verifyTexture(){return device.verifyResidentTexture();}
 };

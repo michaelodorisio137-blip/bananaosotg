@@ -36,11 +36,17 @@ private:
         intersect(p,addr,bytes,[&](unsigned left,unsigned right){
             for(unsigned i=left;i<right;){
                 if(p.state[i]!=1){++i;continue;}
+                // Each map is a GPU/CPU synchronization. Bridge short
+                // clean runs inside the caller's range, but never write a
+                // clean or newer CPU word back from the mapped bytes.
+                constexpr unsigned bridge=32;
                 unsigned end=i+1;
-                while(end<right&&p.state[end]==1)++end;
+                for(unsigned j=end;j<right&&j-end<bridge;++j)
+                    if(p.state[j]==1)end=j+1;
                 const auto data=fetch(i,end-i);
                 if(data.size()!=2u*(end-i))throw std::runtime_error("Truncated GPU framebuffer range");
                 for(unsigned j=i;j<end;++j){
+                    if(p.state[j]!=1)continue;
                     const U32 packed=data[2u*(j-i)+1];
                     const U32 word=depth?packed&65535u:data[2u*(j-i)];
                     const auto dst=std::size_t(p.base)+std::size_t(j)*p.stride;
