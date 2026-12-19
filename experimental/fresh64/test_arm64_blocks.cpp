@@ -43,12 +43,14 @@ static void test64DdIntro(){
     m.setArmBlocks(true);
     m.bootStage=Stage::DiskIplApplication;
     m.nativeDiskBoot=true;m.ddDrive.attached=true;m.cartVisible=false;
-    demand(!m.canScheduleQuietCpu(),"Should wait for original empty-drive poll");
+    demand(m.canScheduleQuietCpu()&&!m.canLaunchFromDdMenu(),
+           "CPU may batch before the original poll, but Start must still wait");
     m.ddDrive.emptyObserved=true;
     demand(m.canScheduleQuietCpu(),"Can schedule original empty-drive application");
     m.ddDrive.inserted=true;
     demand(!m.canScheduleQuietCpu(),"Do not batch across a mounted-media boot");
     m.ddDrive.inserted=false;
+    m.ddDrive.emptyObserved=false; // Exercise native compilation before the first drive poll.
     if(!m.armBlocksEnabled())return;
     constexpr auto start=0x80261000u;
     for(unsigned i=0;i<8;++i)put(m.ram,0x261000+i*4,0x24210001u,4);
