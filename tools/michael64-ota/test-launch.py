@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def child(args, log, env):
             calls.append(args)
             assert args[1]==expected
+            assert env["MICHAEL64_CPU"]=="arm64-blocks" and env["MICHAEL64_PROFILE"]=="1"
             assert args[2].read_bytes()==b"original fixture"
             assert args[3].stat().st_size==m.IPL_SIZE
             if expected=="--rgds-dd-menu":
@@ -28,7 +29,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert args[4]==pkg/"Michael64_Launcher.ndd"
                 assert args[5]==data/"saves/michael64-experimental"
             return 0
-        with patch.object(m,"child",side_effect=child):
+        with patch.dict(m.os.environ,{},clear=True), patch.object(m,"child",side_effect=child):
             assert m.launch_selected(rom,mode,data,pkg)==0
         assert len(calls)==1
     external=root/"custom ROMs"

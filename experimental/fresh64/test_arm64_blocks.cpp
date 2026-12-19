@@ -1,0 +1,110 @@
+#define main michael64_main_for_test
+#include "fresh64.cpp"
+#undef main
+
+static u64 randomWord(u64& seed){
+    seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;return seed;
+}
+static void testNativeMemoryAndBranch(){
+    Machine m;
+    m.setArmBlocks(true);
+    if(!m.armBlocksEnabled())return;
+    using Stage=fresh64::dd::Stage;
+    m.bootStage=Stage::CartridgeApplication;
+    constexpr u32 pc=0x80005000,at=0x5000;
+    const auto prepare=[&](std::initializer_list<u32> code){
+        unsigned i=0;
+        for(auto op:code){put(m.ram,at+i*4,op,4);++i;}
+        m.r={};m.pc=pc;m.next=pc+4;m.delaySlot=false;
+        m.guestSteps=128;m.quietThrough=128+i;m.rspClockPhase=1;m.llBit=false;
+        return i;
+    };
+    const auto dispatch=[&](unsigned count){
+        unsigned ran=0;
+        for(unsigned i=0;i<40&&!ran;++i)ran=m.runArmBlock(count);
+        return ran;
+    };
+    const auto count=prepare({0x3c018000,0x34216000,0x8c220000,0x94230002,0x8024ffff,0x10420002});
+    put(m.ram,0x6000,0xfedcba98,4);
+    put(m.ram,0x5fff,0x80,1);
+    demand(dispatch(count)==count&&m.r[2]==0xfffffffffedcba98ull&&m.r[3]==0xba98&&
+        m.r[4]==0xffffffffffffff80ull&&m.delaySlot&&m.pc==pc+24&&m.next==pc+32,
+        "ARM64 aligned big-endian loads and taken branch");
+    const auto notTaken=prepare({0x3c01a000,0x34216000,0x8c220000,0x00421825,0x14430002});
+    demand(dispatch(notTaken)==notTaken&&m.delaySlot&&m.pc==pc+20&&m.next==pc+24,
+        "ARM64 uncached alias and not-taken branch must retain delay slot");
+    const auto sw=prepare({0x3c018000,0x34216000,0x3c021234,0x34425678,0xac220000,0x2403aaaa});
+    demand(dispatch(sw)==5&&word(m.ram,0x6000)==0x12345678u&&m.pc==pc+20&&m.r[3]==0,
+        "ARM64 big-endian store must be terminal");
+    const auto mmio=prepare({0x3c01a440,0x34210000,0x24020009,0x8c230000,0,0});
+    demand(dispatch(mmio)==3&&m.pc==pc+12&&m.r[3]==0,
+        "ARM64 must exit before MMIO");
+    const auto unaligned=prepare({0x3c018000,0x34216001,0x24020009,0xac220000,0,0});
+    demand(dispatch(unaligned)==3&&word(m.ram,0x6000)==0x12345678u,
+        "ARM64 must exit before unaligned write");
+    prepare({0x3c018000,0x34216000,0x24020009,0xac220000});
+    m.llBit=true;m.llAddress=0x6000;
+    demand(!dispatch(4)&&word(m.ram,0x6000)==0x12345678u&&m.llBit,
+        "ARM64 must leave outstanding LL/SC reservation to interpreter");
+    std::cout<<"PASS: direct big-endian loads and stores, branch delay slots, and precise fallbacks\n";
+}
+int main(int argc,char** argv){
+    using namespace fresh64::arm64;
+    constexpr u32 at=0x3000, start=0x80003000;
+    const bool vectors=argc==2&&std::strcmp(argv[1],"--vectors")==0;
+    Machine m;
+    std::vector<W> code;
+    u64 seed=0xb90287a342fb3191ull;
+    constexpr unsigned immOp[]={0x09,0x19,0x0c,0x0d,0x0e,0x0f};
+    constexpr unsigned regOp[]={0,2,3,0x21,0x23,0x24,0x25,0x26,0x27,0x2d,0x2f};
+    unsigned nativeRuns=0;
+    m.bootStage=fresh64::dd::Stage::CartridgeApplication;
+    m.setArmBlocks(true);
+    for(unsigned trial=0;trial<2048;++trial){
+        const unsigned n=4+unsigned(randomWord(seed)%21);
+        std::array<u64,32> initial{};
+        for(unsigned i=1;i<32;++i)initial[i]=randomWord(seed);
+        for(unsigned i=0;i<n;++i){
+            const auto f=randomWord(seed);
+            const auto src=unsigned(f>>11)&31,other=unsigned(f>>21)&31,d=unsigned(f>>34)&31;
+            const unsigned imm=unsigned(f>>42)&65535,fn=regOp[(f>>55)%std::size(regOp)];
+            const W ins=f&1?(immOp[(f>>2)%std::size(immOp)]<<26)|(src<<21)|(other<<16)|imm:
+                (src<<21)|(other<<16)|(d<<11)|((unsigned(f>>48)&31)<<6)|fn;
+            put(m.ram,at+4*i,ins,4);
+        }
+        put(m.ram,at+n*4,0x1000ffffu,4); // do not translate the next branch
+        demand(translate(m.ram.data()+at,n+1,code)==n&&code.back()==0xd65f03c0u,"Unexpected block boundary");
+        m.r=initial;m.pc=start;m.next=start+4;m.delaySlot=false;
+        for(unsigned i=0;i<n;++i)m.executeCpu();
+        const auto expected=m.r;
+        if(vectors){
+            // Machine's interpreter provides the expected result. The emitted
+            // A64 words are then executed by an independent ARM64 emulator.
+            const u32 words=unsigned(code.size());
+            std::cout.write(reinterpret_cast<const char*>(&words),4);
+            std::cout.write(reinterpret_cast<const char*>(code.data()),words*4);
+            std::cout.write(reinterpret_cast<const char*>(initial.data()),256);
+            std::cout.write(reinterpret_cast<const char*>(expected.data()),256);
+        }
+        if(m.armBlocksEnabled()){
+            unsigned ran=0;
+            m.r=initial;m.pc=start;m.next=start+4;m.delaySlot=false;
+            m.guestSteps=64;m.rspClockPhase=1;m.quietThrough=64+n-1;
+            demand(!m.runArmBlock(3),"Compiled beyond the dispatch budget");
+            m.quietThrough=64+n;
+            for(unsigned tries=0;tries<33&&!ran;++tries)ran=m.runArmBlock(n);
+            if(!(ran==n&&m.r==expected&&m.pc==start+4*n&&m.next==start+4*n+4&&
+                m.guestSteps==64+n&&m.rspClockPhase==(1+2*n)%3)){
+                std::cerr<<"trial "<<trial<<" expected ops "<<n<<" ran "<<ran<<" regs "<<(m.r==expected)
+                         <<" guest steps "<<m.guestSteps<<" RSP phase "<<m.rspClockPhase<<'\n';
+                demand(false,"Native block disagrees with interpreter or scheduler");
+            }
+            ++nativeRuns;
+        }
+    }
+    put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
+    demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
+    if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
+    if(!vectors)testNativeMemoryAndBranch();
+    if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
+}

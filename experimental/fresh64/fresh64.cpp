@@ -22,6 +22,9 @@
 #include "vi_geometry.hpp"
 #include "rsp_sp.hpp"
 #include "rsp_core.hpp"
+#include "arm64_blocks.hpp"
+#include <cstdlib>
+#include <chrono>
 #include "dd_asic.hpp"
 #include "presentation_latch.hpp"
 #include "rdp_reference.hpp"
@@ -131,6 +134,68 @@ struct Machine{
     struct Translation {u32 tag=0,page=0;};
     mutable std::array<Translation,128> translations{};
     u64 quietThrough=0;
+#if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
+    fresh64::arm64::Cache blocks;
+    bool armBlocks=false;
+#endif
+    void setArmBlocks(bool on){
+#if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
+        armBlocks=on;
+#else
+        (void)on;
+#endif
+    }
+    bool armBlocksEnabled()const{
+#if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
+        return armBlocks;
+#else
+        return false;
+#endif
+    }
+    u64 recompiledOps()const{
+#if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
+        return blocks.ops;
+#else
+        return 0;
+#endif
+    }
+    unsigned runArmBlock(unsigned budget){
+#if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
+        if(!armBlocks||budget<fresh64::arm64::minOps||guestSteps>=quietThrough||
+           quietThrough-guestSteps<fresh64::arm64::minOps||delaySlot||next!=pc+4||
+           bootStage!=fresh64::dd::Stage::CartridgeApplication||(pc&0xdf800003u)!=0x80000000u)return 0;
+        // Existing scheduler guards all pending device/interrupt work.
+        // Native blocks cannot affect it; stop before any MMIO/CPU event.
+        const auto at=pc&(ramSize-1);
+        const auto count=static_cast<unsigned>(std::min<u64>({fresh64::arm64::maxOps,budget,
+            quietThrough-guestSteps,(4096-(at&4095u))/4}));
+        if(count<fresh64::arm64::minOps)return 0;
+        bool allowRam=!llBit; // existing reservation is handled by ordinary stores
+#ifdef FRESH64_COMPUTE
+        // Wait for the original instruction-by-instruction path if any
+        // candidate bytes alias a pending graphics write. Do not retire
+        // graphics early just because translation scanned past the PC.
+        if(compute&&compute->touches(at,count*4))return 0;
+        if(compute&&compute->pending())allowRam=false;
+#endif
+        const auto result=blocks.run(pc,ram.data()+at,count,r.data(),ram.data(),allowRam);
+        const auto n=result&255u;
+        if(n){
+            guestSteps+=n;rspClockPhase=(rspClockPhase+2*n)%3;pc+=4*n;next=pc+4;
+            if(result&0x100u){
+                delaySlot=true;
+                if(result&0x200u){
+                    const auto ins=word(ram,at+4*(n-1));
+                    next=(ins>>26)==2?((pc&0xf0000000u)|((ins&0x03ffffffu)<<2)):
+                         pc+u32(s16(ins)*4);
+                }
+            }
+        }
+        return n;
+#else
+        (void)budget;return 0;
+#endif
+    }
     u64 hi=0,lo=0;
     bool llBit=false; u32 llAddress=0; std::array<Byte,16> llBytes{};
     std::array<u64,32> fpr{};
@@ -1078,6 +1143,8 @@ struct Machine{
     // and recheck both instructions each time (including TLB mappings).
     // Every event boundary still goes through step() in the original order.
     u64 idleSteps=0;
+    bool profileRspBursts=false;
+    double rspBurstMs=0;
     unsigned skipIdle(unsigned budget){
 #ifdef FRESH64_REFERENCE_IDLE
         (void)budget;return 0;
@@ -1106,20 +1173,39 @@ struct Machine{
         // Stop *before* any MTC0 (DMA, status, DPC) or BREAK can change RAM
         // or raise an interrupt. Normal dispatch then handles that exact tick.
         unsigned delta=0;
-        while(delta<span&&!sp.halted()){
-            if(rspClockPhase>=1){
-                const u32 op=sp.readMem(4096+sp.readPc(),4);
-                if((op>>21)==0x204u||(op&0xfc00003fu)==13)break;
+        if(sp.halted()){
+            delta=unsigned(span)&~1u;
+            rspClockPhase=(rspClockPhase+2*delta)%3;
+        }else{
+            using Clock=std::chrono::steady_clock;
+            const auto profileStart=profileRspBursts?Clock::now():Clock::time_point{};
+            const auto runRsp=[this]{
+                const u32 op=sp.instruction();
+                if((op>>21)==0x204u||(op&0xfc00003fu)==13)return false;
                 rsp.stepFetched(sp,op,[this](unsigned i){return readDp(i);},
                             [this](unsigned i,u32 v){writeDp(i,v);});
-                --rspClockPhase;
-            }else rspClockPhase=2;
-            ++delta;
-        }
-        if(sp.halted()){
-            const unsigned pairs=(unsigned(span)-delta)&~1u;
-            rspClockPhase=(rspClockPhase+2*pairs)%3;
-            delta+=pairs;
+                return true;
+            };
+            // At most two SP instructions per three elapsed CPU ticks.
+            // Inside the span, DMA is idle and MTC0/BREAK never execute, so
+            // there is no instruction here that can change the halt state.
+            // Coalesce a no-work phase and the two instruction phases.
+            unsigned phase=rspClockPhase;
+            while(delta<span){
+                if(phase==0){
+                    ++delta;phase=2;
+                    if(delta==span)break;
+                }
+                if(!runRsp())break;
+                ++delta;--phase;
+                if(phase&&delta<span){
+                    if(!runRsp())break;
+                    ++delta;--phase;
+                }
+            }
+            rspClockPhase=phase;
+            if(profileRspBursts)
+                rspBurstMs+=std::chrono::duration<double,std::milli>(Clock::now()-profileStart).count();
         }
         if(delta&1){pc=next;next+=4;delaySlot=false;}
         guestSteps+=delta;idleSteps+=delta;
@@ -2085,6 +2171,8 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
     if(gpu.start())m.compute=&gpu;
 #endif
     m.startDd(fileBytes(rom),fileBytes(ipl),fileBytes(disk));
+    const char* machineMode=std::getenv("MICHAEL64_CPU");
+    m.setArmBlocks(machineMode&&std::strcmp(machineMode,"arm64-blocks")==0);
     m.joybus.ports[0].connected=true;
     m.joybus.paks[0].type=Joybus::Accessory::ControllerPak;
     u64 entry=0,pre=0,first=0,frames=0,changes=0,nonzero=0,reads=0,pressed=0,lastChange=0;
@@ -2098,6 +2186,7 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
         if(entry)end=std::min(end,start+setTestPad(m,start-entry));
         while(m.guestSteps<end){
             if(m.delaySlot&&m.next+4==m.pc&&m.skipIdle(unsigned(end-m.guestSteps)))continue;
+            if(m.runArmBlock(unsigned(end-m.guestSteps)))continue;
             m.stepScheduled();
             if(m.bootStage!=stage){
                 stage=m.bootStage;
@@ -2128,6 +2217,7 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
 #ifdef FRESH64_COMPUTE
     if(m.compute)gpu.report();
 #endif
+    if(m.armBlocksEnabled())std::cerr<<"ARM64 compiled guest ops "<<m.recompiledOps()<<'\n';
     nonzero=audio.nonzero;
     memory.bytes(m.ram);
     for(auto x:m.r)cpu.add(x);
