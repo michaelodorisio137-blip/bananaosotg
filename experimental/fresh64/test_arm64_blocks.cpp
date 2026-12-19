@@ -179,11 +179,15 @@ static void testLinkedLoadGuard(){
         return cache.run(pc,m.ram.data()+at,4,m.r.data(),m.ram.data(),true,max,true,start,bytes);
     };
     for(unsigned i=0;i<7;++i)demand(!run(0xa00c,4,32),"Cold linked load ran too early");
-    demand(run(0xa00c,4,32)==0x10109u&&m.r[1]==0x8000a00c&&m.r[2]==0x22&&m.r[3]==2,
+    const auto blocked=run(0xa00c,4,32);
+    if(blocked!=0x10109u||m.r[1]!=0xffffffff8000a00cull||m.r[2]!=0x22||m.r[3]!=2)
+        std::cerr<<std::hex<<"Guard result="<<blocked<<" address="<<m.r[1]<<" sample="<<m.r[2]
+                 <<" iterations="<<m.r[3]<<std::dec<<'\n';
+    demand(blocked==0x10109u&&m.r[1]==0xffffffff8000a00cull&&m.r[2]==0x22&&m.r[3]==2,
            "Guarded linked load did not recover exact resume position and cycle count");
     m.r[1]=0x8000a000;m.r[2]=0;m.r[3]=0;
     const auto result=run(0xb000,4,11);
-    demand((result&255u)==8&&(result&0x700u)==0x700u&&m.r[1]==0x8000a008&&m.r[2]==0x22&&m.r[3]==2,
+    demand((result&255u)==8&&(result&0x700u)==0x700u&&m.r[1]==0xffffffff8000a008ull&&m.r[2]==0x22&&m.r[3]==2,
            "Guarded load loop exceeded its cycle window or missed a delay slot");
     Machine ref;
     for(auto* cpu:{&m,&ref}){
