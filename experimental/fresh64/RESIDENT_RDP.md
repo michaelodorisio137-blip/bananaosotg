@@ -46,7 +46,7 @@ EGL_PLATFORM=surfaceless /tmp/resident-replay /path/to/your/64dd-ipl.n64 /path/t
 ## Linked shade → compose → SDL
 
 The original GLES fragment shader writes a shared shader-storage buffer in a
-uniform two-word layout. The resident compositor consumes that GPU buffer
+uniform two-word layout. The resident compositor bins spans into 32-pixel tiles and consumes that GPU buffer
 directly, in draw order, without mapping or bulk CPU resolve of fragments.
 Native dyadic shade and depth interpolation use checked fixed-point rows
 where needed. Texture/color boundary cases use a bounded queue of fragment

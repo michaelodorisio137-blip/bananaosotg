@@ -99,17 +99,19 @@ void main(){
     // Each destination has one owner. Submission order is preserved even
     // where translucent or depth-tested triangles overlap.
     if(op==5u){
-        uint x=i%w,y=i/w,base=5u+h;
-        for(uint span=p[4u+y];span<p[5u+y];++span){
-            uint at=base+8u*span,lr=p[at],left=lr&65535u,right=lr>>16u;
+        uint x=i%w,y=i/w,tiles=(w+31u)>>5u;
+        uint bins=tiles*h,bin=y*tiles+(x>>5u),references=5u+bins;
+        uint base=references+p[4u+bins];
+        for(uint index=p[4u+bin];index<p[5u+bin];++index){
+            uint at=base+8u*p[references+index],lr=p[at],left=lr&65535u,right=lr>>16u;
             if(x<left||x>=right)continue;
-            uint index=x-left,slot=p[at+1u]+2u*index;
+            uint localX=x-left,slot=p[at+1u]+2u*localX;
             uint aux=shaded[slot+1u],cv=aux>>24u,z=aux&0xfffffu,args=p[at+3u];
             if(cv==0u)continue;
             if((aux&0x100000u)!=0u){atomicOr(pixel[n].x,1u);continue;}
             if((args&4u)!=0u&&(aux&0x200000u)!=0u){
                 if((args&8u)==0u){atomicOr(pixel[n].x,2u);continue;}
-                z=exactDepth(index,at+4u);
+                z=exactDepth(localX,at+4u);
             }
             composite(state,decode(shaded[slot]),z,cv,p[at+2u],args,fmt);
         }
@@ -247,18 +249,27 @@ public:
     void composeShaded(const std::vector<ShadedSpan>& spans){
         if(!shadedWords||spans.size()>1000000)throw std::runtime_error("Invalid linked shade list");
         if(spans.empty())return;
-        header(5);packet.resize(5+height+8*spans.size());
+        // CPU builds only references to overlapping 32-pixel bins. The
+        // GPU doesn't scan every primitive on a whole row for each pixel,
+        // and a span touching several bins keeps one copy of its metadata.
+        const unsigned tiles=(width+31)/32,bins=tiles*height;
+        header(5);packet.resize(5+bins);
         for(const auto& span:spans){
             if(span.y>=height||span.left>=span.right||span.right>width||
                (span.inputs&3u)==3u||(span.shadeOffset&1)||span.shadeOffset>=shadedWords||
                2u*(span.right-span.left)>shadedWords-span.shadeOffset)
                 throw std::runtime_error("Invalid linked shade span");
-            ++packet[5+span.y];
+            for(unsigned t=span.left>>5;t<=(span.right-1)>>5;++t)++packet[5+span.y*tiles+t];
         }
-        for(unsigned i=0;i<height;++i)packet[5+i]+=packet[4+i];
-        cursor.assign(packet.begin()+4,packet.begin()+4+height);
-        for(const auto& s:spans){
-            const auto at=5+height+8*cursor[s.y]++;
+        for(unsigned i=0;i<bins;++i)packet[5+i]+=packet[4+i];
+        const unsigned references=5+bins,metadata=references+packet[4+bins];
+        if(metadata+8*spans.size()>(1u<<24))throw std::runtime_error("Linked tile bins too large");
+        packet.resize(metadata+8*spans.size());
+        cursor.assign(packet.begin()+4,packet.begin()+4+bins);
+        for(unsigned id=0;id<spans.size();++id){
+            const auto& s=spans[id];
+            for(unsigned t=s.left>>5;t<=(s.right-1)>>5;++t)packet[references+cursor[s.y*tiles+t]++]=id;
+            const auto at=metadata+8*id;
             packet[at]=s.left|(s.right<<16);packet[at+1]=s.shadeOffset;
             packet[at+2]=s.modes;packet[at+3]=s.inputs;
             const U64 start=U64(s.depthOrigin),step=U64(s.depthStep);
