@@ -406,6 +406,18 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
             const bool menuPressed=pads.takeMenu();
             if(picking){
                 const bool ready=m.canLaunchFromDdMenu()&&shown;
+                if(ready&&!prevReady){
+                    const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(hostTime-start).count();
+                    std::cerr<<"64DD Insert Disk ready: host_ms="<<ms
+                             <<" nominal_ms="<<m.guestSteps/93750u<<" fields="<<shown
+                             <<" native_ops="<<m.recompiledOps()<<" rsp_ops="<<m.rsp.instructions;
+#ifdef FRESH64_COMPUTE
+                    const auto gpuBoot=gpu.metrics();
+                    std::cerr<<" gl_batches="<<gpu.batches()<<" gl_ms="<<gpuBoot.dispatchMs
+                             <<" resolve_ms="<<gpuBoot.resolveMs;
+#endif
+                    std::cerr<<'\n';
+                }
                 const bool repaint=picker.input(snapshots[0].buttons,menuPressed,pickerAvailable);
                 if(insertDisk.take(snapshots[0].buttons,ready)){
                     if(picker.diskTab()){

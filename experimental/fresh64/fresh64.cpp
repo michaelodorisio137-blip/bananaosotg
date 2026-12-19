@@ -177,17 +177,18 @@ struct Machine{
     bool canScheduleQuietCpu()const{
         using Stage=fresh64::dd::Stage;
         if(bootStage==Stage::CartridgeApplication)return true;
-        // The original IPL is already executing and has polled the empty
-        // drive. No disk or cartridge launch boundary is reachable until
-        // the frontend requests a reset. Nothing in the IPL is replaced.
+        // With no media present, the front end is the only path to a new
+        // boot stage. Start using quiet windows as soon as the IPL app
+        // starts, even before its first empty-drive poll. Pending drive
+        // commands, DMA and interrupts still bound every window.
         return bootStage==Stage::DiskIplApplication&&nativeDiskBoot&&
-            ddDrive.attached&&ddDrive.emptyObserved&&!ddDrive.inserted;
+            ddDrive.attached&&!ddDrive.inserted;
     }
     unsigned runArmBlock(unsigned budget){
 #if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
         if(!armBlocks||budget<fresh64::arm64::minOps||guestSteps>=quietThrough||
            quietThrough-guestSteps<fresh64::arm64::minOps||delaySlot||next!=pc+4||
-           !canScheduleQuietCpu()||(pc&0xdf800003u)!=0x80000000u)return 0;
+           (pc&0xdf800003u)!=0x80000000u)return 0;
         // Existing scheduler guards all pending device/interrupt work.
         // Native blocks cannot affect it; stop before any MMIO/CPU event.
         const auto at=pc&(ramSize-1);
@@ -315,7 +316,10 @@ struct Machine{
     }
     void prepareExpanded(){
         renderer.expandedActive=false;
-        if(!autoExpanded)return;
+        // The empty-drive menu scans out the native guest framebuffer.
+        // Do not also draw (and seal) a second, never displayed surface.
+        // Leave legacy traces and all actual games on their existing path.
+        if(!autoExpanded||(showingDiskIpl()&&!ddDrive.inserted))return;
         const auto v=nativeVideo();
         const auto& img=renderer.color;
         if(!v.visible()||img.width!=v.stride||img.format!=0||(renderer.zSet&&img.base==renderer.zBase)||v.bytesPerPixel()!=(img.size==2?2u:img.size==3?4u:0u))return;
@@ -907,6 +911,13 @@ struct Machine{
     u32 readCause() const {
         return cause|((pendingMi()&miMask)?rcpIp:0)|(ddDrive.irq()?0x800u:0)|(timerPending?0x8000u:0);
     }
+    bool interruptDue() const {
+        const u32 enabled=status&0xff00u;
+        if(!enabled||(status&7u)!=1u)return false;
+        return (cause&enabled)||((enabled&0x8000u)&&timerPending)||
+            ((enabled&0x800u)&&ddDrive.irq())||
+            ((enabled&rcpIp)&&miMask&&(pendingMi()&miMask));
+    }
     void interruptEntry(){
         llBit=false;
         epc=delaySlot?pc-4:pc;
@@ -1211,7 +1222,7 @@ struct Machine{
         using Stage=fresh64::dd::Stage;
         if(bootStage!=Stage::CartridgeApplication&&bootStage!=Stage::DiskIplApplication&&
            bootStage!=Stage::Off)return 0;
-        if((status&7)==1&&(readCause()&status&0xff00u))return 0;
+        if(interruptDue())return 0;
         u32 a;
         try{a=phys(next);}catch(const TlbFault&){return 0;}
         syncRdp(a,8);
@@ -1328,7 +1339,7 @@ struct Machine{
         // Hotplug, rumble refresh and GS presses still work between SI polls.
         if(linuxInput && (guestSteps&0x3fffu)==0)pollLinuxInput();
 #endif
-        if((status&7)==1 && (readCause()&status&0xff00u)){
+        if(interruptDue()){
             interruptEntry();
             return false;
         }
@@ -1342,7 +1353,7 @@ struct Machine{
 #ifdef FRESH64_REFERENCE_SCHEDULER
         step();
 #else
-        if(!canScheduleQuietCpu()){step();return;}
+        if(guestSteps>=quietThrough&&!canScheduleQuietCpu()){step();return;}
         const u32 here=pc;const bool inDelay=delaySlot;
         try{
             if(guestSteps<quietThrough){
@@ -1502,7 +1513,17 @@ struct Machine{
         case 0xd:r[b]=r[a]|imm;break;
         case 0xe:r[b]=r[a]^imm;break;
         case 0xf:r[b]=s32(imm<<16);break;
-        case 0x10:quietThrough=0;cop0(ins,a,b,d);break;
+        case 0x10:{
+            // The IPL frequently reads CP0 Status and toggles interrupts
+            // around queue operations. Reads cannot move a device deadline.
+            // A Status write can keep an existing window only while it
+            // leaves no enabled interrupt pending for the very next cycle.
+            const bool keep=guestSteps<quietThrough&&showingDiskIpl()&&!ddDrive.inserted;
+            if(!keep||(a!=0&&(a!=4||d!=12)))quietThrough=0;
+            cop0(ins,a,b,d);
+            if(keep&&a==4&&d==12&&interruptDue())quietThrough=0;
+            break;}
+
         case 0x11:cop1(ins,a,b,d,here);break;
         case 0x12:throw GuestException(11,2);
         case 0x13:throw GuestException(11,3);
@@ -1926,13 +1947,31 @@ static void testPageTranslations(){
     }
     std::cout<<"PASS: ASIDs, dirty permissions, global superpages and indexed/random remapping\n";
 }
+static void testDdBootInterruptWindow(){
+    Machine ref,fast;
+    for(auto* m:{&ref,&fast}){
+        m->nativeDiskBoot=true;m->ddDrive.attached=true;
+        m->bootStage=fresh64::dd::Stage::DiskIplApplication;
+        m->pc=0x80000400;m->next=m->pc+4;
+        m->status=0;m->cause=0x100;m->r[1]=0x101;m->cp0[11]=100;
+        // MFC0 Status keeps the scheduled window. MTC0 Status then unmasks
+        // a pending software interrupt, which must be taken before ADDIU.
+        put(m->ram,0x400,0x40026000,4);
+        put(m->ram,0x404,0x40816000,4);
+        put(m->ram,0x408,0x24030001,4);
+    }
+    for(unsigned i=0;i<3;++i){ref.step();fast.stepScheduled();}
+    demand(fast.epc==0x80000408u&&ref.epc==fast.epc&&ref.pc==fast.pc&&
+           ref.r==fast.r&&fast.r[3]==0&&ref.readCause()==fast.readCause(),
+           "64DD IPL quiet window skipped an unmasked interrupt");
+}
 static void testScheduledCpu(bool emptyDd=false){
     Machine ref,fast;
     for(auto* m:{&ref,&fast}){
         m->bootStage=emptyDd?fresh64::dd::Stage::DiskIplApplication:fresh64::dd::Stage::CartridgeApplication;
         m->nativeDiskBoot=emptyDd;
         m->ddDrive.attached=emptyDd;
-        m->ddDrive.emptyObserved=emptyDd;
+        m->ddDrive.emptyObserved=false; // Also exercise the pre-poll boot scheduler.
         m->pc=0x80000400;m->next=m->pc+4;
         m->status=0x8001;m->cp0[11]=500;m->r[1]=0xa4800000;
         m->r[2]=Machine::pifRamBase;m->r[3]=97;m->r[4]=0xa4040000;m->r[5]=1;
@@ -2496,7 +2535,7 @@ int main(int argc,char**argv){
         testExpansionPak();
         testDocumentedExceptions();
         testX105Challenge();
-        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testAudioBatchDeadline();testIdle();
+        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testDdBootInterruptWindow();testAudioBatchDeadline();testIdle();
         testExpandedMachine();
         testPresentationModeIdentity();
         testNoBlackLcdTransitions();
