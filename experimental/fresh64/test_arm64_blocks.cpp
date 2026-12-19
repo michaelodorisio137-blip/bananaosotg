@@ -50,9 +50,12 @@ int main(int argc,char** argv){
             demand(!m.runArmBlock(3),"Compiled beyond the dispatch budget");
             m.quietThrough=64+n;
             for(unsigned tries=0;tries<33&&!ran;++tries)ran=m.runArmBlock(n);
-            demand(ran==n&&m.r==expected&&m.pc==start+4*n&&m.next==start+4*n+4&&
-                m.guestSteps==64+n&&m.rspClockPhase==(1+2*n)%3,
-                "Native block disagrees with interpreter or scheduler");
+            if(!(ran==n&&m.r==expected&&m.pc==start+4*n&&m.next==start+4*n+4&&
+                m.guestSteps==64+n&&m.rspClockPhase==(1+2*n)%3)){
+                std::cerr<<"trial "<<trial<<" expected ops "<<n<<" ran "<<ran<<" regs "<<(m.r==expected)
+                         <<" guest steps "<<m.guestSteps<<" RSP phase "<<m.rspClockPhase<<'\n';
+                demand(false,"Native block disagrees with interpreter or scheduler");
+            }
             ++nativeRuns;
         }
     }

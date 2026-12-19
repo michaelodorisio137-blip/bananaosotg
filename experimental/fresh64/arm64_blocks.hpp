@@ -138,8 +138,10 @@ public:
         auto& e=entries[((pc>>2)^(pc>>12)^(pc>>19))&(entries.size()-1)];
         if(e.pc!=pc){retire(e);e.pc=pc;}
         if(e.mem){
-            if(e.count>available)return 0;
-            if(std::memcmp(e.guest.data(),guest,e.count*4)==0){
+            // Notice replaced code even when the new scheduler window is
+            // shorter than the old block. Never inspect beyond that window.
+            if(std::memcmp(e.guest.data(),guest,std::min(e.count,available)*4)==0){
+                if(e.count>available)return 0;
                 reinterpret_cast<Native>(e.mem)(regs);
                 ++blocks;ops+=e.count;return e.count;
             }
