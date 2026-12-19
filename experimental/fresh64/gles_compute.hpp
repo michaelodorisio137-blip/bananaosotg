@@ -19,6 +19,10 @@ class ComputeDevice {
     using Size=std::ptrdiff_t;
     Handle egl=nullptr,gl=nullptr,display=nullptr,context=nullptr,surface=nullptr;
     U program=0,buffers[2]{},residentTexture=0,residentFbo=0;
+    U linkedShadeProgram=0,linkedShadeBuffer=0,shadeTieBuffer=0;
+    Size linkedShadeCapacity=0;
+    uint64_t precisionBytes=0;
+    static constexpr U maxShadeTies=32768;
     unsigned residentW=0,residentH=0;
     Handle shareWith=nullptr,scanoutReady=nullptr,scanoutConsumed=nullptr;
     Size capacity[2]{};
@@ -177,31 +181,41 @@ public:
         const auto kind=classify(driver);
         if(!softwareOk&&kind==Renderer::Software)throw std::runtime_error("Software OpenGL device");
         boardGpu=kind==Renderer::Board;
+        program=makeProgram(shader);
+        glUseProgram(program);glGenBuffers(2,buffers);
+        check("Compute setup");
+    }
+private:
+    U makeProgram(const char* shader){
         const U compute=glCreateShader(0x91b9);
         glShaderSource(compute,1,&shader,nullptr);glCompileShader(compute);
         int ok=0;char log[2048]{};
         glGetShaderiv(compute,0x8b81,&ok);
         if(!ok){glGetShaderInfoLog(compute,sizeof log,nullptr,log);throw std::runtime_error(std::string("Compute compile: ")+log);}
-        program=glCreateProgram();glAttachShader(program,compute);glDeleteShader(compute);
-        glLinkProgram(program);glGetProgramiv(program,0x8b82,&ok);
-        if(!ok){glGetProgramInfoLog(program,sizeof log,nullptr,log);throw std::runtime_error(std::string("Compute link: ")+log);}
-        glUseProgram(program);glGenBuffers(2,buffers);
-        check("Compute setup");
+        const U compiled=glCreateProgram();glAttachShader(compiled,compute);glDeleteShader(compute);
+        glLinkProgram(compiled);glGetProgramiv(compiled,0x8b82,&ok);
+        if(!ok){glGetProgramInfoLog(compiled,sizeof log,nullptr,log);throw std::runtime_error(std::string("Compute link: ")+log);}
+        return compiled;
     }
-private:
-    void dispatchBound(const std::vector<uint32_t>& packet,unsigned groups,Size bytes,unsigned barriers){
+    void dispatchBound(const std::vector<uint32_t>& packet,unsigned groups,Size bytes,unsigned barriers,
+                       U output=0,Size* outputCapacity=nullptr){
         if(!groups||groups>65535||packet.size()>(1u<<24))throw std::runtime_error("Compute batch bounds");
         const Size input=Size(packet.size()*4);
         for(U i=0;i<2;++i){
-            glBindBuffer(storage,buffers[i]);
+            const U buffer=i&&output?output:buffers[i];
+            auto& allocated=i&&outputCapacity?*outputCapacity:capacity[i];
+            glBindBuffer(storage,buffer);
             const Size required=i?bytes:input;
-            if(capacity[i]<required){
+            const bool needsBinding=allocated<required||(i&&linkedShadeProgram);
+            if(allocated<required){
                 Size grow=4096;
                 while(grow<required)grow*=2;
                 glBufferData(storage,grow,nullptr,i?0x88e9:0x88e8);
-                glBindBufferBase(storage,i,buffers[i]);
-                capacity[i]=grow;
+                allocated=grow;
             }
+            // The linked shade and compose passes intentionally reuse slot
+            // 1 with distinct output buffers.
+            if(needsBinding)glBindBufferBase(storage,i,buffer);
             if(!i)glBufferSubData(storage,0,input,packet.data());
         }
         check("Buffer allocation");
@@ -237,6 +251,47 @@ public:
     template<class Action>
     void withCurrent(Action&& action){
         Binding save(*this);activate();action();
+    }
+    void shadeToResident(const char* shader,const std::vector<uint32_t>& packet,unsigned groups,unsigned words,bool trackTies){
+        if(!residentTexture)throw std::runtime_error("Resident shade target missing");
+        Binding save(*this);activate();
+        if(!linkedShadeProgram){
+            linkedShadeProgram=makeProgram(shader);glGenBuffers(1,&linkedShadeBuffer);
+            glGenBuffers(1,&shadeTieBuffer);glBindBuffer(storage,shadeTieBuffer);
+            glBufferData(storage,Size(maxShadeTies+2)*4,nullptr,0x88e9);
+        }
+        const U control[]={0,trackTies?maxShadeTies:0u};
+        glBindBuffer(storage,shadeTieBuffer);glBufferSubData(storage,0,sizeof control,control);
+        glBindBufferBase(storage,3,shadeTieBuffer);
+        glUseProgram(linkedShadeProgram);
+        try{
+            dispatchBound(packet,groups,Size(words)*4,0x2200,linkedShadeBuffer,&linkedShadeCapacity);
+        }catch(...){glUseProgram(program);throw;}
+        glUseProgram(program);
+        // Ready for the compositor to consume the actual shaded SSBO. No
+        // map, memcpy, or CPU-side intermediate color/depth array.
+        glBindBufferBase(storage,2,linkedShadeBuffer);
+        check("Link shade output to compositor");
+    }
+    uint64_t shadePrecisionBytes()const{return precisionBytes;}
+    bool readShadeTies(std::vector<uint32_t>& ties){
+        if(!shadeTieBuffer)throw std::runtime_error("No shade corrections buffer");
+        Binding save(*this);activate();glBindBuffer(storage,shadeTieBuffer);
+        U count=0;
+        auto p=glMapBufferRange(storage,0,4,1);
+        if(!p)throw std::runtime_error("Shade corrections count unavailable");
+        std::memcpy(&count,p,4);precisionBytes+=4;
+        if(!glUnmapBuffer(storage))throw std::runtime_error("Lost shade corrections count");
+        if(count>maxShadeTies)return false; // Never apply a truncated repair list.
+        ties.resize(count);
+        if(count){
+            p=glMapBufferRange(storage,8,Size(count)*4,1);
+            if(!p)throw std::runtime_error("Shade corrections unavailable");
+            std::memcpy(ties.data(),p,Size(count)*4);precisionBytes+=Size(count)*4;
+            if(!glUnmapBuffer(storage))throw std::runtime_error("Lost shade corrections");
+        }
+        check("Read sparse shader corrections");
+        return true;
     }
     void dispatchResident(const std::vector<uint32_t>& packet,unsigned groups,unsigned words,bool present=false){
         if(!residentTexture)throw std::runtime_error("Resident output missing");

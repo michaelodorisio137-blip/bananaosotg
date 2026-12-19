@@ -273,6 +273,107 @@ private:
         }
         return count;
     }
+#ifdef FRESH64_RESIDENT_PROBE
+    void linkResidentProbe(ResidentReplayProbe& probe,Pipeline& r){
+        if(packet.empty()||packet[0]>=packet.size())return;
+        auto linkedPacket=packet;
+        linkedPacket.resize(packet[0]);
+        std::vector<U32> exactByRow(linkedPacket.size());
+        std::vector<ResidentTarget::ShadedSpan> spans;
+        struct LinkedRow {U32 offset;unsigned row;const Draw* draw;};
+        std::vector<LinkedRow> links;
+        unsigned words=0;
+        bool needColorTies=false;
+        for(const auto& d:draws){
+            for(unsigned j=d.start;j<d.end;++j){
+                const auto& line=rows[j];
+                const auto addr=line.edges-4;
+                if(words+2u*line.count>(1u<<22))return;
+                linkedPacket[addr+1]=(linkedPacket[addr+1]&0xffc00000u)|words;
+                if(!line.projected&&d.op<16&&(d.op&4)){
+                    const double dx=line.x+0.5-line.anchor;
+                    Pipeline::Plane plane;plane.decode(d.command.data()+4);
+                    std::array<U32,16> coefficients{};
+                    bool exact=true;
+                    for(unsigned k=0;k<4;++k){
+                        const double a=plane.origin[k],b=plane.ddx[k],c=plane.dde[k];
+                        const double bound=std::ldexp(std::abs(a)+std::abs(b)*(std::abs(dx)+line.count)+
+                                                      std::abs(c*line.dy),34);
+                        const double start=std::ldexp(a+b*dx+c*line.dy,34),step=std::ldexp(b,34);
+                        if(!(bound<0x1p52)||start!=std::trunc(start)||step!=std::trunc(step)){
+                            exact=false;break;
+                        }
+                        const U64 x=U64(std::int64_t(start)),y=U64(std::int64_t(step));
+                        coefficients[4*k]=U32(x);coefficients[4*k+1]=U32(x>>32);
+                        coefficients[4*k+2]=U32(y);coefficients[4*k+3]=U32(y>>32);
+                    }
+                    if(exact){
+                        exactByRow[addr]=unsigned(linkedPacket.size());
+                        linkedPacket.insert(linkedPacket.end(),coefficients.begin(),coefficients.end());
+                    }
+                }
+                const unsigned rowOffset=words;
+                links.push_back({rowOffset,j,&d});
+                words+=2u*line.count;
+                if(line.projected||line.y<d.scissor.top||line.y>=d.scissor.bottom||
+                   line.y<0||line.y>=240||(d.field&2&&unsigned(line.y&1)!=(d.field&1)))continue;
+                const int left=std::max({0,line.x,d.scissor.left});
+                const int right=std::min({int(r.color.width),line.x+int(line.count),d.scissor.right});
+                if(right<=left)continue;
+                const auto flags=linkedPacket[linkedPacket[addr]&0x7fffffffu];
+                needColorTies=needColorTies||(flags&3u)||((flags&4u)&&!exactByRow[addr]);
+                const unsigned cycle=unsigned(d.modes>>52)&3u;
+                ResidentTarget::ShadedSpan span{unsigned(line.y),unsigned(left),unsigned(right),
+                    rowOffset+2u*unsigned(left-line.x),U32(d.modes),
+                    cycle|(d.usesDepth()&&r.zSet?4u:0u)|((d.blend&255u)<<8)};
+                if((span.inputs&4u)&&d.op<16&&(d.op&1)){
+                    const auto* z=d.command.data()+commandWords(d.op)-2;
+                    const double dx=left+0.5-line.anchor;
+                    const double a=fixed(U32(z[0]>>32)),b=fixed(U32(z[0])),c=fixed(U32(z[1]>>32));
+                    // Native triangle centers and slopes are dyadic. If all
+                    // terms fit the exact Double integer range after scaling,
+                    // GPU signed Q31 evaluation matches reference rounding.
+                    const double bound=std::ldexp(std::abs(a)+std::abs(b)*(std::abs(dx)+right-left)+
+                                                std::abs(c*line.dy),34);
+                    const double base=std::ldexp(a+b*dx+c*line.dy,34),step=std::ldexp(b,34);
+                    if(bound<0x1p52&&base==std::trunc(base)&&step==std::trunc(step)){
+                        span.inputs|=8u;span.depthOrigin=std::int64_t(base);span.depthStep=std::int64_t(step);
+                    }
+                }
+                spans.push_back(span);
+            }
+        }
+        linkedPacket[0]=unsigned(linkedPacket.size());
+        for(auto block:blocks){
+            linkedPacket.push_back(block);
+            linkedPacket.push_back(exactByRow[block&0xffffffu]);
+        }
+        probe.tryLink(linkedPacket,unsigned(blocks.size()),words,spans,needColorTies,[&](std::vector<U32>& ties){
+            std::vector<std::pair<U32,U32>> patches;
+            if(ties.empty())return patches;
+            std::sort(ties.begin(),ties.end());
+            const Draw saved(r,0,0,0,0);const auto tiles=r.tiles;
+            const auto mem=r.tmem;const auto lut=r.tlut;
+            auto row=links.begin();const Draw* current=nullptr;unsigned snapshotOffset=0;
+            for(auto slot:ties){
+                if((slot&1u)||slot>=words||row==links.end())throw std::runtime_error("GPU correction slot outside shaded list");
+                while(row+1!=links.end()&&(row+1)->offset<=slot)++row;
+                const auto& line=rows[row->row];
+                if(line.projected)continue; // Not consumed by the native target.
+                const auto& d=*row->draw;
+                if(current!=&d){
+                    d.restore(r);current=&d;
+                    if(d.tmem&&d.tmem!=snapshotOffset){restoreTexture(r,d.tmem);snapshotOffset=d.tmem;}
+                }
+                const int x=line.x+int((slot-row->offset)/2);
+                const double dx=x+0.5-(d.op>=0x24?0.5:0)-line.anchor;
+                patches.emplace_back(slot,encode32(preciseColor(r,d,dx,line.dy)));
+            }
+            saved.restore(r);r.tiles=tiles;r.tmem=mem;r.tlut=lut;
+            return patches;
+        });
+    }
+#endif
     void resolve(Pipeline& r,Memory& ram){
         const Draw saved(r,0,0,0,0);const auto tiles=r.tiles;
         const auto mem=r.tmem;const auto lut=r.tlut;
@@ -287,6 +388,7 @@ private:
             if(cr<=ram.size()&&(!r.zSet||(zr<=ram.size()&&(cr<=zl||zr<=cl)))&&
                std::all_of(rows.begin(),rows.end(),[](const auto& row){return row.projected||row.y<240;}))
                 device.withCurrent([&]{probe=std::make_unique<ResidentReplayProbe>(r,ram,240);});
+            if(probe)linkResidentProbe(*probe,r);
         }
 #endif
         for(const auto& d:draws){

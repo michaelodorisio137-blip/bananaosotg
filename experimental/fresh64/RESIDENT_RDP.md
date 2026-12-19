@@ -42,3 +42,23 @@ EGL_PLATFORM=surfaceless SDL_VIDEODRIVER=offscreen SDL_RENDER_DRIVER=opengles2 /
 EGL_PLATFORM=surfaceless /tmp/resident-replay /path/to/your/64dd-ipl.n64
 EGL_PLATFORM=surfaceless /tmp/resident-replay /path/to/your/64dd-ipl.n64 /path/to/your/mario.z64 30
 ```
+
+## Linked shade → compose → SDL
+
+The original GLES fragment shader writes a shared shader-storage buffer in a
+uniform two-word layout. The resident compositor consumes that GPU buffer
+directly, in draw order, without mapping or bulk CPU resolve of fragments.
+Native dyadic shade and depth interpolation use checked fixed-point rows
+where needed. Texture/color boundary cases use a bounded queue of fragment
+indices for exact reference correction, not a download of the shading
+buffer. An overflow or unresolved precision flag falls back rather than
+presenting incorrect pixels. Scene-wide snapshots and verdict reads in the
+correctness probe are diagnostics, not part of the intended GPU pipeline.
+
+All six sampled live empty-drive frames resolved with no color repairs;
+all six sampled Mario title-sequence batches matched using 207 sparse
+corrections per batch (832 bytes of precision metadata). The offscreen SDL window also exercises actual
+GPU shading and composition without any intermediate CPU transfer. The
+running game still uses the shipped path: native color/depth/coverage
+ownership across RDP/VI and guest accesses, expanded geometry and final
+RG DS frontend selection must be integrated before release.

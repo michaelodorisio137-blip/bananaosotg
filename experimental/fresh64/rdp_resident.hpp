@@ -3,6 +3,7 @@
 // this path is not selected by the handheld frontend yet.
 #include "gles_compute.hpp"
 #include "rdp_reference.hpp"
+#include "rdp_shader.hpp"
 
 namespace fresh64::rdp {
 inline constexpr char residentShader[]=R"GLSL(#version 310 es
@@ -11,6 +12,7 @@ precision highp float;
 layout(local_size_x=32) in;
 layout(std430,binding=0) readonly buffer Packet {uint p[];};
 layout(std430,binding=1) buffer Surface {uvec2 pixel[];};
+layout(std430,binding=2) buffer Shaded {uint shaded[];};
 layout(binding=0,rgba8) writeonly uniform highp image2D scanout;
 
 uvec3 expandRgb5(uint packedColor){
@@ -57,6 +59,17 @@ void composite(inout uvec2 state,uvec4 c,uint z,uint cv,uint modes,uint args,uin
         state.y=(state.y&65535u)|((coverage&3u)<<16u);
     }else state.x=encode(c);
 }
+uint exactDepth(uint i,uint at){
+    uint hi,lo;
+    umulExtended(p[at+2u],i,hi,lo);
+    hi+=p[at+3u]*i;
+    uint carry;
+    lo=uaddCarry(lo,p[at],carry);hi+=p[at+1u]+carry;
+    // Signed Q31: a negative value clamps before truncation.
+    if((hi&0x80000000u)!=0u)return 0u;
+    if(hi>=131072u)return 262143u;
+    return (hi<<1u)|(lo>>31u);
+}
 void main(){
     uint i=gl_GlobalInvocationID.x,op=p[0],w=p[1],h=p[2],fmt=p[3];
     if(op==2u){
@@ -68,13 +81,41 @@ void main(){
         imageStore(scanout,ivec2(x,y),vec4(vec3(rgb)/255.0,1.0));
         return;
     }
+    if(op==6u){
+        if(i<p[4]){
+            uint slot=p[5u+2u*i];
+            shaded[slot]=p[6u+2u*i];shaded[slot+1u]&=~0x100000u;
+        }
+        return;
+    }
     uint n=w*h;
-    if(i>=n)return;
+    if(i>=n){
+        if(i==n&&(op==0u||op==3u))pixel[n]=uvec2(0);
+        return;
+    }
     if(op==0u){pixel[i]=uvec2(p[4],p[5]);return;}
     if(op==3u){pixel[i]=uvec2(p[4u+2u*i],p[5u+2u*i]);return;}
     uvec2 state=pixel[i];
     // Each destination has one owner. Submission order is preserved even
     // where translucent or depth-tested triangles overlap.
+    if(op==5u){
+        uint x=i%w,y=i/w,base=5u+h;
+        for(uint span=p[4u+y];span<p[5u+y];++span){
+            uint at=base+8u*span,lr=p[at],left=lr&65535u,right=lr>>16u;
+            if(x<left||x>=right)continue;
+            uint index=x-left,slot=p[at+1u]+2u*index;
+            uint aux=shaded[slot+1u],cv=aux>>24u,z=aux&0xfffffu,args=p[at+3u];
+            if(cv==0u)continue;
+            if((aux&0x100000u)!=0u){atomicOr(pixel[n].x,1u);continue;}
+            if((args&4u)!=0u&&(aux&0x200000u)!=0u){
+                if((args&8u)==0u){atomicOr(pixel[n].x,2u);continue;}
+                z=exactDepth(index,at+4u);
+            }
+            composite(state,decode(shaded[slot]),z,cv,p[at+2u],args,fmt);
+        }
+        pixel[i]=state;
+        return;
+    }
     if(op==4u){
         uint x=i%w,y=i/w,base=5u+h;
         for(uint span=p[4u+y];span<p[5u+y];++span){
@@ -105,9 +146,10 @@ class ResidentTarget {
     unsigned width=0,height=0,format=0,scale=0,count=0;
     std::vector<U32> packet,cursor;
     U64 guestRead=0;
-    unsigned packets=0,presentations=0;
+    unsigned packets=0,presentations=0,shadedWords=0;
+    static constexpr unsigned stateWords(unsigned pixels){return 2*(pixels+1); }
     void dispatch(unsigned pixels,bool present=false){
-        device.dispatchResident(packet,(pixels+31)/32,2*count,present);
+        device.dispatchResident(packet,(pixels+31)/32,stateWords(count),present);
         ++packets;
     }
     void header(U32 op){packet={op,width,height,format};}
@@ -116,6 +158,13 @@ public:
     // Native flat-shaded spans transfer one packet per row, not per pixel.
     // Each edge packs a half-open interval in eighths relative to left.
     struct FlatSpan { unsigned y,left,right; U32 color,depth,modes,inputs;std::array<U32,4> edges; };
+    // inputs bit 3 marks a checked signed Q31 depth row. Words use the
+    // linked shade output's uniform two-word layout.
+    struct ShadedSpan {
+        unsigned y,left,right;
+        U32 shadeOffset,modes,inputs;
+        std::int64_t depthOrigin=0,depthStep=0;
+    };
     // inputs: low two bits cycle; bit 2 says depth enabled with a Z image;
     // bits 8..15 are the alpha-compare threshold. Already shaded RGBA.
     void start(unsigned w,unsigned h,unsigned fmt,unsigned integerScale,bool softwareOk=false,bool shareCurrent=false){
@@ -129,13 +178,13 @@ public:
     void clear(U32 rawColor,U32 depth,U32 hidden=0){
         if(!count||depth>65535||hidden>3||(format==2&&rawColor>65535))
             throw std::runtime_error("Invalid resident clear");
-        header(0);packet.push_back(rawColor);packet.push_back(depth|(hidden<<16));dispatch(count);
+        header(0);packet.push_back(rawColor);packet.push_back(depth|(hidden<<16));dispatch(count+1);
     }
     // Snapshot import is only for switching from the legacy owner. Once
     // resident, subsequent batches don't re-upload color or depth.
     void importState(const std::vector<U32>& words){
         if(!count||words.size()!=2u*count)throw std::runtime_error("Invalid resident import");
-        header(3);packet.insert(packet.end(),words.begin(),words.end());dispatch(count);
+        header(3);packet.insert(packet.end(),words.begin(),words.end());dispatch(count+1);
     }
     void apply(const std::vector<Fragment>& draws){
         if(!count||draws.size()>1000000)throw std::runtime_error("Invalid resident fragment list");
@@ -176,6 +225,53 @@ public:
         }
         dispatch(count);
     }
+    void shadeDirect(const std::vector<U32>& shaderPacket,unsigned groups,unsigned words,bool trackTies=true){
+        if(!count||!words||(words&1)||words>(1u<<22))throw std::runtime_error("Invalid linked shade size");
+        static const std::string shader=[]{
+            std::string source=rdpComputeShader;
+            source.insert(source.find('\n')+1,"#define RESIDENT_SHADE 1\n");return source;
+        }();
+        device.shadeToResident(shader.c_str(),shaderPacket,groups,words,trackTies);
+        shadedWords=words;
+    }
+    bool readColorTies(std::vector<U32>& ties){return device.readShadeTies(ties);}
+    void patchColorTies(const std::vector<std::pair<U32,U32>>& corrected){
+        if(corrected.empty())return;
+        header(6);packet.push_back(U32(corrected.size()));
+        for(const auto& [slot,rgba]:corrected){
+            if((slot&1)||slot>=shadedWords)throw std::runtime_error("Invalid linked correction");
+            packet.push_back(slot);packet.push_back(rgba);
+        }
+        dispatch(unsigned(corrected.size()));
+    }
+    void composeShaded(const std::vector<ShadedSpan>& spans){
+        if(!shadedWords||spans.size()>1000000)throw std::runtime_error("Invalid linked shade list");
+        if(spans.empty())return;
+        header(5);packet.resize(5+height+8*spans.size());
+        for(const auto& span:spans){
+            if(span.y>=height||span.left>=span.right||span.right>width||
+               (span.inputs&3u)==3u||(span.shadeOffset&1)||span.shadeOffset>=shadedWords||
+               2u*(span.right-span.left)>shadedWords-span.shadeOffset)
+                throw std::runtime_error("Invalid linked shade span");
+            ++packet[5+span.y];
+        }
+        for(unsigned i=0;i<height;++i)packet[5+i]+=packet[4+i];
+        cursor.assign(packet.begin()+4,packet.begin()+4+height);
+        for(const auto& s:spans){
+            const auto at=5+height+8*cursor[s.y]++;
+            packet[at]=s.left|(s.right<<16);packet[at+1]=s.shadeOffset;
+            packet[at+2]=s.modes;packet[at+3]=s.inputs;
+            const U64 start=U64(s.depthOrigin),step=U64(s.depthStep);
+            packet[at+4]=U32(start);packet[at+5]=U32(start>>32);
+            packet[at+6]=U32(step);packet[at+7]=U32(step>>32);
+        }
+        dispatch(count);
+    }
+    // Only a correctness/qualification probe may sample this small status
+    // slot. Never present a batch that can have unresolved precision flags.
+    U32 verifyLinkedStatus(){
+        std::vector<U32> status(2);device.readResident(2*count,status);return status[0];
+    }
     void renderScanout(){
         if(!count)throw std::runtime_error("Resident target missing");
         header(2);packet.push_back(scale);dispatch(count*scale*scale,true);++presentations;
@@ -187,6 +283,7 @@ public:
         guestRead+=result.size()*sizeof(U32);return result;
     }
     U64 guestReadbackBytes()const{return guestRead;}
+    U64 precisionReadbackBytes()const{return device.shadePrecisionBytes();}
     unsigned passes()const{return packets;}
     unsigned frames()const{return presentations;}
     void blitToDisplay(bool flip=true){device.blitResidentToCurrent(width*scale,height*scale,flip);}

@@ -15,10 +15,18 @@ int main(int argc,char** argv){
         display.show(rgds::card("GPU framebuffer verification",""));
         fresh64::rdp::ResidentTarget surface;surface.start(320,240,2,2,true,true);
         surface.clear(31u<<1,65535);
-        surface.apply({{0,0xff0000ffu,0,8,0,0}});
+        // An actual shade packet, not pre-shaded pixels. Render one red
+        // draw over the blue resident target, then present from the GPU.
+        std::vector<u32> packet(49);
+        packet[1]=1024u|16384u;packet[2]=0xff0000ffu; // constant rectangle, no depth
+        packet.insert(packet.end(),{1,0,0,0});
+        packet[0]=unsigned(packet.size());packet.insert(packet.end(),{49,0});
+        surface.shadeDirect(packet,1,2,false);
+        surface.composeShaded({{0,0,1,0,0,0}});
         surface.renderScanout();display.showResidentProbe(surface,true);
-        if(surface.guestReadbackBytes())throw std::runtime_error("SDL scanout mapped guest pixels");
-        std::cout<<"PASS: original SDL EGL window presents resident GLES output without guest readback\n";
+        if(surface.guestReadbackBytes()||surface.precisionReadbackBytes()||surface.verifyLinkedStatus())
+            throw std::runtime_error("SDL scanout mapped guest pixels or required a repair");
+        std::cout<<"PASS: real GPU shader to compositor to SDL EGL window without intermediate readback\n";
         return 0;
     }
     if(argc<2||argc>4){std::cerr<<"Usage: bench_resident_replay IPL [cart [cart-frames-before-probe]]\n";return 1;}

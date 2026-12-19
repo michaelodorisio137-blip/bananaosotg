@@ -1,7 +1,7 @@
 name: Verify Michael64 GPU-owned compositor
 on:
   push:
-    branches: [michael64-gpu-owned]
+    branches: [michael64-gpu-owned, michael64-gpu-linked]
 permissions:
   contents: read
 jobs:

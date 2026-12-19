@@ -9,6 +9,14 @@ layout(local_size_x=32) in;
 layout(std430,binding=0) readonly buffer Packet {uint p[];};
 layout(std430,binding=1) writeonly buffer Fragments {uint outPixel[];};
 const uint coverageTag=0x00d17ebau<<4u;
+#ifdef RESIDENT_SHADE
+layout(std430,binding=3) buffer Ties {uint ties[];};
+void flagShadeTie(uint dst){
+    if(ties[1]==0u)return;
+    uint index=atomicAdd(ties[0],1u);
+    if(index<ties[1])ties[2u+index]=dst;
+}
+#endif
 
 uint base,flags;
 // ES highp may round either way across a truncation or texel boundary.
@@ -130,14 +138,33 @@ ivec4 combine(ivec4 shade,ivec4 tex,ivec4 nextTex,ivec4 prim){
     }
     return acc;
 }
+#ifdef RESIDENT_SHADE
+int exactShade(uint at,uint x){
+    uint hi,lo,carry;
+    umulExtended(p[at+2u],x,hi,lo);
+    hi+=p[at+3u]*x;
+    lo=uaddCarry(lo,p[at],carry);hi+=p[at+1u]+carry;
+    // Signed Q34; clamp before discarding the fractional bits.
+    return (hi&0x80000000u)!=0u?0:int(min(255u,hi>>2u));
+}
+#endif
 void main(){
+#ifdef RESIDENT_SHADE
+    uint work=p[0]+2u*gl_WorkGroupID.x;
+    uint block=p[work],exact=p[work+1u];
+#else
     uint block=p[p[0]+gl_WorkGroupID.x];
+#endif
     uint row=block&0xffffffu,j=((block>>24u)<<5u)+gl_LocalInvocationID.x;
     uint span=p[row+1u];
     if(j>(span>>22u))return;
     base=p[row]&0x7fffffffu;flags=p[base];
     bool noZ=(flags&16384u)!=0u;
+#ifdef RESIDENT_SHADE
+    uint dst=(span&0x3fffffu)+2u*j;
+#else
     uint dst=(span&0x3fffffu)+(noZ?j:2u*j);
+#endif
     bool rect=(flags&1024u)!=0u;
     uint cv=8u;
     if(!rect){
@@ -149,7 +176,11 @@ void main(){
         }
         if(cv==0u){
             outPixel[dst]=coverageTag;
+#ifdef RESIDENT_SHADE
+            outPixel[dst+1u]=0u;
+#else
             if(!noZ)outPixel[dst+1u]=0u;
+#endif
             return;
         }
     }
@@ -161,12 +192,20 @@ void main(){
     float dy=uintBitsToFloat(p[row+3u]);
     ivec4 prim=color(p[base+1u]),shade=prim;
     if((flags&4u)!=0u){
+#ifdef RESIDENT_SHADE
+        if(exact!=0u){
+            shade=ivec4(exactShade(exact,j),exactShade(exact+4u,j),
+                        exactShade(exact+8u,j),exactShade(exact+12u,j));
+        }else
+#endif
+        {
         vec4 a=vecAt(base+8u),b=vecAt(base+12u),c=vecAt(base+16u);
         vec4 value=a+b*dx+c*dy;
         // Constant 16.16 values inside the byte range are exact in highp.
         vec4 error=(abs(a)+abs(b)*distanceX+abs(c*dy))*0.00000055;
         checkChannels(value,mix(vec4(0),error,notEqual(abs(b)+abs(c),vec4(0))));
         shade=ivec4(clamp(value,0.0,255.0));
+        }
     }
     ivec4 tex=ivec4(255),nextTex=tex;
     if((flags&3u)!=0u){
@@ -190,8 +229,15 @@ void main(){
     }
     uvec4 c=uvec4(combine(shade,tex,nextTex,prim));
     uint rgba=(c.r<<24u)|(c.g<<16u)|(c.b<<8u)|c.a;
+#ifdef RESIDENT_SHADE
+    if((uncertain&1048576u)!=0u&&(p[row]>>31u)==0u)flagShadeTie(dst);
+#endif
     if(noZ){
+#ifdef RESIDENT_SHADE
+        outPixel[dst]=rgba;outPixel[dst+1u]=(cv<<24u)|uncertain;
+#else
         outPixel[dst]=(uncertain!=0u||(rgba&0xfffffff0u)==coverageTag)?(coverageTag|cv):rgba;
+#endif
         return;
     }
     uint z=p[base+6u];

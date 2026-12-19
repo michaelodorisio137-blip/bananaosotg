@@ -10,6 +10,9 @@ class ResidentReplayProbe {
     U32 base,zBase;
     bool hasDepth;
     std::vector<ResidentTarget::Fragment> fragment;
+    std::vector<U32> initial;
+    bool linked=false;
+    std::size_t correctedColors=0;
     std::vector<U32> snapshot(const Pipeline& pipeline,const Memory& ram)const{
         std::vector<U32> words(2*n);
         for(unsigned i=0;i<n;++i){
@@ -28,7 +31,27 @@ public:
         display.start(residentShader,true);
         display.createResidentOutput(width,height);
         display.withCurrent([&]{target.start(width,height,format,1,true,true);});
-        target.importState(snapshot(r,ram));
+        initial=snapshot(r,ram);target.importState(initial);
+    }
+    template<class Correct>
+    void tryLink(const std::vector<U32>& packet,unsigned groups,unsigned words,
+                 const std::vector<ResidentTarget::ShadedSpan>& spans,bool needColorTies,Correct&& correct){
+        if(spans.empty())return;
+        target.shadeDirect(packet,groups,words,needColorTies);
+        std::vector<U32> ties;
+        if(needColorTies&&!target.readColorTies(ties)){
+            std::cerr<<"Linked GPU color precision queue exceeded capacity\n";return;
+        }
+        auto patches=correct(ties);
+        correctedColors=patches.size();
+        target.patchColorTies(patches);
+        target.composeShaded(spans);
+        const auto status=target.verifyLinkedStatus(); // diagnostic word, not a fragment copy
+        linked=status==0;
+        if(!linked){
+            std::cerr<<"Linked GPU precision fallback: "<<status<<'\n';
+            target.importState(initial);
+        }
     }
     void add(const Pipeline& r,int x,int y,Color rgba8,bool zTest,U32 z,unsigned cv){
         if(x<0||y<0||x>=int(width)||y>=int(height)||!r.scissor.has(x,y)||
@@ -38,7 +61,7 @@ public:
     }
     void verify(const Pipeline& r,const Memory& ram){
         if(fragment.empty())throw std::runtime_error("No native pixels captured");
-        target.apply(fragment);
+        if(!linked)target.apply(fragment);
         target.renderScanout();
         const auto rgb=display.verifyResidentBlit([&]{target.blitToDisplay(false);});
         if(target.guestReadbackBytes()!=0)throw std::runtime_error("GPU-only presentation read guest framebuffer");
@@ -49,8 +72,9 @@ public:
                 throw std::runtime_error("Resident scanout differs from real RDP output");
         }
         if(target.readGuest(0,n)!=expect)throw std::runtime_error("Resident color, depth or coverage differs from RDP");
-        std::cerr<<"PASS: resident resolve of "<<fragment.size()<<" real fragments, "<<width<<"x"<<height
-                 <<", target 0x"<<std::hex<<base<<std::dec<<", zero guest readback for display\n";
+        std::cerr<<"PASS: "<<(linked?"linked GPU shade and resident resolve of ":"resident resolve of ")<<fragment.size()<<" real fragments, "<<width<<"x"<<height
+                 <<", target 0x"<<std::hex<<base<<std::dec<<", "<<correctedColors<<" sparse color corrections ("<<target.precisionReadbackBytes()
+                 <<" metadata bytes), zero framebuffer readback for display\n";
     }
 };
 }
