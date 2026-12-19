@@ -33,7 +33,7 @@ an actual compute dispatch.
 - The RDP shares its scanline setup between CPU and compute, including native scissor bounds, the expanded surface, projected sample centers and eight staggered coverage samples. Each group works on up to 32 adjacent samples.
 - A batch stores primitive state and reuses texture memory and palette snapshots across draws until the next load. Two reusable shader storage buffers grow with demand. One dispatch and one output mapping serve a batch.
 - The shader calculates coverage, shade, perspective coordinates, depth, TMEM and palette lookups, point, three-point and bilinear filters, and the existing one-cycle or two-cycle combiner. It marks possible rounding boundaries, including the diagonal that selects the third texture tap. The CPU re-evaluates sensitive values in double precision.
-- The CPU commits fragments in command order. The existing depth test, blender, hidden coverage bits, guest writes and independent expanded framebuffer remain authoritative. FullSync, target and scissor changes, overlapping texture or guest reads and writes, DMA and VI transitions drain pending work as needed. A failed transfer replays the uncommitted draws before continuing in software.
+- The CPU commits fragments in command order. The existing depth test, blender, hidden coverage bits, guest writes and independent expanded framebuffer remain authoritative. FullSync, actual attachment changes, the terminal edge-mask scissor transition, overlapping texture or guest reads and writes, DMA and VI transitions drain pending work as needed. Changing ordinary scissor state does not require a readback: every queued draw retains its own clip, and the pending memory range includes all earlier draws. A failed transfer replays the uncommitted draws before continuing in software.
 - Clear operations and unsupported compute cases use the CPU renderer. All existing limitations of the reference RDP remain, including approximate depth storage and some blend equations. Readback and CPU resolve still cost time. No fully GPU-resident framebuffer or sustained RG DS speed has been established.
 
 ## Reproduce the tests
@@ -86,3 +86,32 @@ shaded triangle and checked the 640×480 result. Driver fallback reproduced
 the short Rogue Squadron CPU fingerprints with a forced ES 3.0 limit and with
 auto mode on llvmpipe. The cartridge checks establish regression agreement
 within those windows. Gameplay completion and physical controls are unverified.
+
+
+## Framebuffer batch continuity (post-OTA 20)
+
+Reasserting the same color or depth attachment is not a reason to map the
+GPU output back to the CPU. Ordinary scissor changes likewise keep the
+pass open; the original clip and field mode go with each draw. Guest
+reads, actual attachment changes, and the terminal edge-mask capture
+retain their previous ordering. This is not a GPU-resident color/depth
+buffer; the final readback and ordered CPU resolve still happen.
+
+The strict Mesa ES compute regression sends twelve draws with repeated
+attachments and changing clip through one dispatch and readback, against
+the reference color, depth, hidden coverage and viewport. It also checks
+that widened clips remain guest-memory hazards and that real attachment
+changes and the edge-mask transition still flush.
+
+In the first 2.1-billion-step Super Mario 64 replay, host GLES dispatches
+fell from 1,102 to 1,077. All 499 frame fingerprints, audio, guest RAM and
+CPU state matched OTA 20. These are host results, not handheld FPS.
+
+In the same-length GoldenEye 007 replay, dispatches fell from 5,654 to
+2,596 (54% fewer synchronization points). Output bytes did not decrease;
+the same 433,681,644 result bytes crossed in larger batches. All 602
+frame fingerprints, audio, guest RAM and CPU state matched OTA 20.
+
+The same-length Shadows of the Empire replay remained at 2,081 batches,
+with unchanged transfer volume. All 795 frames, audio, guest RAM and CPU
+fingerprints matched. The batching improvement is workload-dependent.

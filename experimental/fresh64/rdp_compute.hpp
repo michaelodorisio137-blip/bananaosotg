@@ -21,17 +21,21 @@ private:
         U32 prim,env,lod,depth,blend;
         Pipeline::Filter filter;
         bool combineSet;
+        Bounds scissor;
+        unsigned field;
         unsigned op,tile,tmem,start,end;
         Tile tiles[2];
         std::array<U64,22> command{};
         Draw(const Pipeline& r,unsigned code,unsigned t,unsigned snapshot,unsigned first):
             modes(r.modes),combine(r.combine),prim(r.primitive),env(r.environment),lod(r.primitiveLod),
             depth(r.primitiveDepth),blend(r.blend),filter(r.filter),combineSet(r.combineSet),
+            scissor(r.scissor),field(r.scissorField),
             op(code),tile(t),tmem(snapshot),start(first),end(first),tiles{r.tiles[t],r.tiles[(t+1)&7]}{}
         bool usesDepth()const{return ((op<16&&(op&1))||(modes&4))&&(modes&48);}
         void restore(Pipeline& r)const{
             r.modes=modes;r.combine=combine;r.primitive=prim;r.environment=env;r.primitiveLod=lod;
             r.primitiveDepth=depth;r.blend=blend;r.filter=filter;r.combineSet=combineSet;
+            r.scissor=scissor;r.scissorField=field;
             r.tiles[tile]=tiles[0];r.tiles[(tile+1)&7]=tiles[1];
         }
     };
@@ -259,6 +263,19 @@ private:
         }
         saved.restore(r);r.tiles=tiles;if(restored){r.tmem=mem;r.tlut=lut;}
     }
+    // Keep a batch across redundant attachment reassertions and ordinary
+    // scissor changes. Each draw captures its own clip; the terminal edge-mask
+    // transition still needs completed pixels before Pipeline::execute.
+    static bool changesTarget(const Pipeline& r,unsigned op,U64 cmd){
+        const U32 a=U32(cmd>>32),b=U32(cmd);
+        if(op==0x3e)return !r.zSet||r.zBase!=(b&0xffffffu);
+        if(op==0x3f)return r.color.base!=(b&0xffffffu)||r.color.width!=(a&1023u)+1||
+            r.color.size!=((a>>19)&3u)||r.color.format!=((a>>21)&7u);
+        if(op==0x2d)return r.scissor.left==0&&r.scissor.right==320&&r.scissor.top>0&&
+            r.scissor.top<=16&&r.scissor.bottom==240-r.scissor.top&&!(a&0xffffffu)&&
+            b==((320u*4<<12)|240u*4);
+        return false;
+    }
     bool textureHazard(const Image& t,unsigned op,U64 cmd)const{
         const U32 a=U32(cmd>>32),b=U32(cmd);
         const unsigned sl=(a>>12)&4095,tl=a&4095,sh=(b>>12)&4095,th=b&4095;
@@ -337,7 +354,7 @@ public:
         if(!enabled)return false;
         const bool tri=op>=8&&op<16;
         if(!tri&&op!=0x24&&op!=0x25){
-            if(pending()&&(op==0x29||op==0x36||op==0x3e||op==0x3f||op==0x2d||
+            if(pending()&&(op==0x29||op==0x36||changesTarget(r,op,*cmd)||
                ((op==0x30||op==0x33||op==0x34)&&textureHazard(r.texture,op,*cmd))))flush(r,ram);
             return false;
         }
@@ -358,11 +375,15 @@ public:
         if(blocks.size()+worst>65535||packet.size()>(4u<<20)||draws.size()>=4096)flush(r,ram);
         if(!enabled)return false;
         if(!pending()){
-            const unsigned size=r.color.width*unsigned(std::max(0,r.scissor.bottom));
-            color={r.color.base,r.color.base+(size<<(r.color.size-1))};
-            if(r.zSet)z={r.zBase,r.zBase+2*size};
+            color={r.color.base,r.color.base};
+            if(r.zSet)z={r.zBase,r.zBase};
             surface=&r.expanded;
         }
+        // Registers may widen the clip without ending the batch. Preserve
+        // hazards for both the old and new ranges until all draws retire.
+        const unsigned size=r.color.width*unsigned(std::max(0,r.scissor.bottom));
+        color.end=std::max(color.end,r.color.base+(size<<(r.color.size-1)));
+        if(r.zSet)z.end=std::max(z.end,r.zBase+2*size);
         const auto first=unsigned(rows.size());
         draws.emplace_back(r,op,tile,inputs?snapshotTexture(r):0,first);
         auto& d=draws.back();std::copy_n(cmd,commandWords(op),d.command.begin());

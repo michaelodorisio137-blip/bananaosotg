@@ -6,7 +6,7 @@ static U64 pair32(U32 hi,U32 lo){return (U64(hi)<<32)|lo;}
 static void compare(const Pipeline& cpu,const Pipeline& gpu,const Memory& a,const Memory& b){
     require(a==b,"Color or Z differs");
     const auto& l=cpu.expanded;const auto& r=gpu.expanded;
-    require(l.rgb==r.rgb&&l.coverage==r.coverage&&l.depth==r.depth&&l.covered==r.covered,"Expanded surface differs");
+    require(l.rgb==r.rgb&&l.coverage==r.coverage&&l.depth==r.depth&&l.covered==r.covered&&l.fieldMask==r.fieldMask,"Expanded surface differs");
     for(unsigned i=cpu.color.base;i<cpu.color.base+cpu.color.width*128*2;i+=2)
         require(cpu.hidden.get(i)==gpu.hidden.get(i),"Hidden coverage differs");
 }
@@ -150,6 +150,49 @@ int main(){
         }
         retire();
     }
+    // Ordinary clip changes and repeated target commands must share a
+    // readback. Real attachment changes and edge-mask capture remain ordered.
+    for(auto* r:{&cpu,&gpu}){
+        r->modes=0;r->combineSet=false;r->color={0,2,320,0x1000};
+        r->scissor={0,0,320,128};r->scissorField=0;
+        r->expanded.begin(r->color.base,320,240);
+    }
+    const auto state=[&](unsigned op,U64 cmd){
+        cpu.execute(a,op,&cmd);
+        require(!gl.submit(gpu,b,op,&cmd),"State was consumed");
+        gpu.execute(b,op,&cmd);
+    };
+    flat[0]=pair32(0x08000040,0);
+    flat[1]=flat[3]=pair32(128u<<16,0);
+    flat[2]=0;
+    const auto glBefore=gl.batches();
+    for(unsigned k=0;k<12;++k){
+        for(auto* r:{&cpu,&gpu})r->primitive=0x406080ffu+k*0x08040000u;
+        draw(8,flat);
+        state(0x3f,pair32(0x3f10013f,0x1000));
+        state(0x3e,pair32(0x3e000000,0x80000));
+        state(0x2d,pair32(0x2d000000,(((k&1)?1280u:320u)<<12)|((128u+k)*4)|((k%3?0u:2u+(k&1))<<24)));
+        require(gl.pending()&&gl.batches()==glBefore,"Redundant target state forced a readback");
+    }
+    require(gl.touches(0x1000+137*320*2,4)&&gl.touches(0x80000+137*320*2,4),
+            "Widened scissor must extend pending memory hazards");
+    retire();
+    require(gl.batches()==glBefore+1,"Mixed scissor draws did not share a single readback");
+    const U64 rs=pair32(0x2d000004,(1280u<<12)|956u);
+    state(0x2d,rs);
+    draw(8,flat);
+    state(0x2d,pair32(0x2d000000,(1280u<<12)|960u));
+    require(!gl.pending()&&gl.batches()==glBefore+2,"Edge-mask scissor transition did not retire");
+    compare(cpu,gpu,a,b);
+    draw(8,flat);
+    state(0x3e,pair32(0x3e000000,0x90000));
+    require(!gl.pending()&&gl.batches()==glBefore+3,"Real depth target change failed to retire");
+    compare(cpu,gpu,a,b);
+    draw(8,flat);
+    state(0x3f,pair32(0x3f10013f,0x30000));
+    require(!gl.pending()&&gl.batches()==glBefore+4,"Real color target change failed to retire");
+    compare(cpu,gpu,a,b);
+    std::cout<<"PASS: 12 draws with redundant target state share one GPU readback\n";
     const auto totals=gl.metrics();
     require(totals.upload>0&&totals.readback>0&&totals.dispatchMs>=0&&totals.resolveMs>=0,"Batch accounting");
     gl.report();
