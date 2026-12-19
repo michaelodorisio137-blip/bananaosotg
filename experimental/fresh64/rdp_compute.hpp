@@ -507,7 +507,7 @@ public:
         return enabled;
     }
     bool enableNativeOwner(bool softwareOk){
-        if(!enabled||worker||nativeOwner)return false;
+        if(!enabled||nativeOwner)return false;
         try{
             auto owner=std::make_unique<NativeOwner>();
             owner->start(softwareOk);nativeOwner=std::move(owner);return true;
@@ -568,7 +568,7 @@ public:
         worker->thread.join();
     }
     void enableWorker(){
-        if(worker||!enabled||nativeOwner)return;
+        if(worker||!enabled)return;
         const auto off=[](const char* key){const auto* v=std::getenv(key);return v&&std::strcmp(v,"0")==0;};
         reuse=!off("MICHAEL64_REUSE");
         if(off("MICHAEL64_THREADED"))return;
@@ -627,13 +627,16 @@ public:
     }
     // FullSync advances the guest immediately. Defer only the host's
     // independent work. All access to these RDRAM ranges still fences it.
-    bool queueFrame(Pipeline& r,const Memory& ram,U64 serial){
+    bool queueFrame(Pipeline& r,Memory& ram,U64 serial){
         if(!worker||queued||!pending()||fragments<4096||r.mask.phase||
            color.end>ram.size()||z.end>ram.size()||color.end<color.begin||z.end<z.begin)return false;
         auto& w=*worker;
         if(w.scratch.size()!=ram.size()){
             try{w.scratch.resize(ram.size());}catch(const std::bad_alloc&){return false;}
         }
+        // The worker only sees its own RDRAM snapshot. Retire desktop-
+        // context-owned native surfaces on the guest thread before copying.
+        retireNative(r,ram);
         // No Z hazard or copy for a batch whose draws cannot touch depth.
         if(std::none_of(draws.begin(),draws.end(),[](const Draw& d){return d.usesDepth();}))z={};
         hasFrame=r.expanded.width!=0;
@@ -677,6 +680,7 @@ public:
                 r.modes=w.pipeline.modes;r.fill=w.pipeline.fill;r.rectangles=w.pipeline.rectangles;
             }
         }else{
+            retireNative(r,ram);
             render(r,ram);
             applyTail(r,ram);
         }
@@ -691,9 +695,8 @@ private:
             if(range.end>range.begin)std::memcpy(dst.data()+range.begin,src.data()+range.begin,range.end-range.begin);
     }
     void render(Pipeline& r,Memory& ram){
-        // Legacy draws may read destination color/depth or blend state.
-        // Before entering this path the guest buffers must be coherent.
-        retireNative(r,ram);
+        // Both callers have already synchronized any native owner on the
+        // guest thread. Never touch that owner's GL surfaces on the worker.
         if(!forced&&fragments<4096){replay(r,ram);return;}
         packet[0]=unsigned(packet.size());packet.insert(packet.end(),blocks.begin(),blocks.end());
         const auto start=Clock::now();

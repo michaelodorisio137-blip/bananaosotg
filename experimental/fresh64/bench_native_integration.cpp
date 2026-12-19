@@ -16,7 +16,7 @@ int main(int argc,char** argv){
     Machine m;fresh64::rdp::ComputeRdp gpu;
     demand(gpu.start("gles"),"Need EGL in integration test");
     if(native)demand(gpu.enableNativeOwner(true),"Need a shared SDL EGL context");
-    else gpu.enableWorker();
+    gpu.enableWorker();
     m.compute=&gpu;m.startDdMenu({},fileBytes(argv[1]));m.setArmBlocks(true);
     m.joybus.ports[0].connected=true;
     OutputDigest video,audio,ram,cpu;

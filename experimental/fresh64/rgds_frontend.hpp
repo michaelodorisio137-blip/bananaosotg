@@ -384,8 +384,8 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
         const char* backend=std::getenv("MICHAEL64_RENDERER");
         nativeSandbox=!fixture&&resident&&std::strcmp(resident,"1")==0&&d.residentSupported()&&
             gpu.enableNativeOwner(backend&&std::strcmp(backend,"gles")==0);
-        if(!nativeSandbox)gpu.enableWorker();
-        else std::cerr<<"Native 64DD resident test enabled\n";
+        gpu.enableWorker();
+        if(nativeSandbox)std::cerr<<"Native 64DD resident test enabled\n";
         m.compute=&gpu;
     }
     auto prevMetrics=gpu.metrics();

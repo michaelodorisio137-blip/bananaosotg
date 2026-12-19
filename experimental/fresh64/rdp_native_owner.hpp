@@ -40,6 +40,14 @@ class NativeOwner {
     struct Uniform {U32 addr=0;unsigned value=0;bool valid=false;};
     std::array<Uniform,5> uniforms;
     unsigned uniformVictim=0;
+    // Fast rejection on the CPU and RSP memory hot paths. Between retire
+    // calls the bounds are conservative, so stale slots cannot hide a hit.
+    struct Bounds {
+        U32 first=~U32(0);U64 last=0;
+        void include(U32 at){first=std::min(first,at);last=std::max(last,U64(at)+bytes);}
+        bool intersects(U32 at,unsigned n)const{return n&&at<last&&first<U64(at)+n;}
+    };
+    Bounds mapped,clears;
     U64 acceptedFrames=0,directFrames=0,hostBytes=0,metadata=0,seedClears=0,seedUploads=0;
     void invalidateUniform(U32 at,unsigned n){
         for(auto& u:uniforms)if(u.valid&&at<U64(u.addr)+bytes&&u.addr<U64(at)+n)u.valid=false;
@@ -60,7 +68,7 @@ public:
     }
     bool drew()const{return selected&&selected->accepted;}
     bool touches(U32 at,unsigned size)const{
-        if(!size)return false;
+        if(!mapped.intersects(at,size))return false;
         const auto hit=[&](U32 base){return at<U64(base)+bytes&&base<U64(at)+size;};
         for(const auto& s:slots)if(s&&s->accepted&&(hit(s->base)||(s->depth&&hit(s->zBase))))return true;
         return false;
@@ -80,10 +88,12 @@ public:
         return true;
     }
     void read(Pipeline& r,Memory& ram,U32 at,unsigned n){
+        if(!mapped.intersects(at,n))return;
         for(auto& s:slots)if(s)s->read(r,ram,at,n);
     }
     void write(Pipeline& r,Memory& ram,U32 at,unsigned n,bool replacesHidden=false){
-        invalidateUniform(at,n);
+        if(clears.intersects(at,n))invalidateUniform(at,n);
+        if(!mapped.intersects(at,n))return;
         for(auto& s:slots)if(s)s->write(r,ram,at,n,replacesHidden);
     }
     void noteClear(Pipeline& r,Memory& ram,U32 at,U32 fill){
@@ -91,11 +101,11 @@ public:
         if((fill>>16)!=(fill&65535u))return;
         auto* slot=&uniforms[uniformVictim++%uniforms.size()];
         for(auto& u:uniforms)if(!u.valid){slot=&u;break;}
-        *slot={at,fill&65535u,true};
+        *slot={at,fill&65535u,true};clears.include(at);
     }
     void finish(Pipeline& r,Memory& ram){
         for(auto& s:slots)if(s)hostBytes+=s->finish(r,ram);
-        selected=displayed=nullptr;uniforms={};
+        selected=displayed=nullptr;uniforms={};mapped={};clears={};
     }
     void seed(Pipeline& r,Memory& ram){
         selected=nullptr;
@@ -161,6 +171,8 @@ public:
         }
         invalidateUniform(selected->base,bytes);
         if(selected->depth)invalidateUniform(selected->zBase,bytes);
+        mapped.include(selected->base);
+        if(selected->depth)mapped.include(selected->zBase);
         selected->accepted=true;++acceptedFrames;
     }
     bool present(const fresh64::vi::Geometry& v){
