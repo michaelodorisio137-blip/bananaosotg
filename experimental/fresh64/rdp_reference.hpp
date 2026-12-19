@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -53,20 +54,39 @@ public:
     bool sealed=false,dirty=false,onlyClear=true,readyClearOnly=false,readyBlack=false;
     unsigned fieldMask=0;
     U64 serial=0,readySerial=0,presentedSerial=0;
+    // A deferred owner supplies CPU data only at a software dependency or VI.
+    // The sealed snapshot and mutable working surface have independent lifetimes.
+    std::function<void(ExpandedSurface&)> workingRead,readyCapture,readyRead;
+    std::function<void()> readyDisplay;
+    std::function<void(ExpandedSurface&,Color)> workingClear;
+    std::size_t nonblack=0;
+    void ensureWorking(){
+        if(workingRead){auto read=workingRead;read(*this);workingRead={};readyCapture={};workingClear={};}
+    }
+    void ensureReady(){
+        if(readyRead){auto read=readyRead;read(*this);readyRead={};}
+        readyDisplay={};
+    }
+    bool hasReady()const{return readyRead||readyRgb.size()==std::size_t(width)*height*3;}
     void markPresented(U64 id){presentedSerial=id;}
     void seal(U64 id=1){
         if(dirty){
             sealed=true;dirty=false;serial=id;
             if(complete()){
-                readyRgb=rgb;readySerial=id;
+                if(readyCapture){readyCapture(*this);readyBlack=nonblack==0;}
+                else{
+                    readyRead={};readyDisplay={};readyRgb=rgb;
+                    readyBlack=std::all_of(rgb.begin(),rgb.end(),[](Byte x){return x==0;});
+                }
+                readySerial=id;
                 // A partial raw black clear can leave valid, nonblack pixels from
                 // earlier display lists. Only reject a genuinely black snapshot.
-                readyBlack=std::all_of(rgb.begin(),rgb.end(),[](Byte x){return x==0;});
                 readyClearOnly=onlyClear&&readyBlack;
             }
         }
     }
     void nextFrame(){
+        ensureWorking();
         std::fill(coverage.begin(),coverage.end(),0);
         std::fill(depth.begin(),depth.end(),0xffffffffu);
         covered=0;sealed=false;dirty=false;fieldMask=0;onlyClear=true;
@@ -82,6 +102,7 @@ public:
         projectionX=(double(width)-guestWidth*projectionScale)/2;
         projectionY=(double(height)-guestHeight*projectionScale)/2;
         offsetX=int(projectionX);offsetY=int(projectionY);
+        workingRead={};readyCapture={};workingClear={};readyRead={};readyDisplay={};nonblack=0;
         rgb.assign(std::size_t(width)*height*3,0);readyRgb.clear();serial=readySerial=presentedSerial=0;readyClearOnly=readyBlack=false;
         coverage.assign(std::size_t(width)*height,0);depth.assign(coverage.size(),0xffffffffu);covered=0;sealed=false;dirty=false;fieldMask=0;onlyClear=true;
     }
@@ -96,6 +117,7 @@ public:
     }
     void drawLogical(int x,int y,Color color,bool zCompare,bool zUpdate,U32 z,bool blend,unsigned field=0,bool color16=false,bool rawFill=false){
         if(x<0||y<0||x>=int(width)||y>=int(height))return;
+        ensureWorking();
         const unsigned mask=(field&2)?1u<<(field&1):3u;
         if(sealed){
             // FullSync is a display-list completion, not a VI frame boundary.
@@ -521,6 +543,9 @@ public:
             // Use the normal first write for seal, VI consumption, depth
             // lifetime, field tracking and black-clear classification.
             const auto c=rgba16(fill);
+            if(!y0&&unsigned(y1)==expanded.height&&expanded.workingClear){
+                expanded.workingClear(expanded,c);return true;
+            }
             expanded.drawLogical(0,y0,c,false,false,0,false,0,true,true);
             const auto pixels=n/2;
             if(!expanded.complete()){
@@ -756,6 +781,7 @@ private:
            !e.dirty||e.sealed||e.width!=320||e.height!=240){mask.phase=0;return;}
         const auto bytes=mask.rows*320*3;
         if(op==0x29&&mask.phase==3){
+            e.ensureWorking();
             std::copy_n(mask.saved.begin(),bytes,e.rgb.begin());
             std::copy_n(mask.saved.begin()+bytes,bytes,e.rgb.end()-bytes);
             mask.phase=0;return;
@@ -764,6 +790,7 @@ private:
         if(op==0x36&&cycle()==3&&!(modes&0x30)&&!fill&&mask.phase<=2){
             const unsigned start=mask.phase==1?0:240-mask.rows;
             if(b==4*start&&(a&0xffffff)==((319u*4<<12)|4*(start+mask.rows-1))){
+                e.ensureWorking();
                 if(mask.phase==1)mask.saved.resize(bytes*2);
                 std::copy_n(e.rgb.begin()+start*320*3,bytes,mask.saved.begin()+(mask.phase-1)*bytes);
                 ++mask.phase;return;

@@ -171,3 +171,47 @@ synchronous execution, and the full-plane comparison route. Reported
 data/metadata; it excludes shader packets and precision correction data.
 These host Mesa checks do not establish RG DS hardware speed or zero-copy
 LCD presentation.
+
+## Deferred expanded ownership and direct cartridge scanout
+
+Set `MICHAEL64_CART_RESIDENT=1 MICHAEL64_CART_DEFERRED=1` to exercise the
+new deferred expanded plane (persistent mode only). Accepted shadow draws
+read back a 16-byte lifecycle/precision status instead of a changed-tile
+stream. The GPU retains RGB, coverage and full depth until a real software
+dependency or layout change. A device-local transaction backup prevents a
+rejected precision batch from committing partial shadow writes. Whole
+progressive raw fills can also update the GPU-owned surface in place.
+Native guest color/Z/hidden bits still use the exact synchronous coherence
+path; this is not a fully GPU-owned RDRAM implementation.
+
+FullSync saves an immutable packed 320x240 snapshot. Up to eight lazily
+allocated snapshot slots are reference-counted across the active surface
+and VI cache, independent of the mutable working state. A headless VI can
+map only this packed RGB snapshot; a mandatory working read can supply the
+same RGB without a second transfer when no draw intervened. With
+`MICHAEL64_CART_DIRECT=1` and an SDL GLES context that can be shared, VI
+instead emits a 640x480 integer-doubled GPU texture and hands it to SDL via
+EGL/GL synchronization. The FPS HUD remains separate; pause/resume can
+redraw the last published texture. CPU-rendered and interlaced frames
+continue using the original latch. The 64DD Start gate remains unchanged.
+
+Use the existing cartridge-resolve test for deferred metadata, immutable
+snapshots, consumed-frame reset, full raw fill and CPU dependencies. The
+`bench_resident_replay --display` test checks real shared-context blits,
+HUD, cached VI selection and pause/resume against software pixels.
+For a private cartridge/64DD regression through the real SDL display:
+
+```bash
+SDL_VIDEODRIVER=offscreen SDL_RENDER_DRIVER=opengles2 \
+  EGL_PLATFORM=surfaceless ./replay --cart-display IPL NDD CART STEPS
+```
+
+That diagnostic deliberately reads display pixels for exact comparisons;
+do not use its timing as a handheld performance measurement.
+`cartridgeMetadataReads`, `cartridgeWorkingReads`,
+`cartridgeSnapshots`, `cartridgeReadyReads`, `cartridgeCoalescedReads`,
+`cartridgeGpuClears`, and `cartridgeDirectFrames` distinguish accepted
+GPU draws from actual direct VI frames. `cartridgeBackupBytes` is device-local
+copy traffic, not host readback. CPU fallback and native guest synchronization
+still cost bandwidth; some workloads may transfer more in deferred mode, so
+all new paths remain opt-in pending measurement on RG DS.

@@ -15,7 +15,7 @@ layout(std430,binding=0) readonly buffer Packet {uint p[];};
 layout(std430,binding=1) buffer Surface {uvec2 pixel[];};
 layout(std430,binding=2) buffer Shaded {uint shaded[];};
 layout(std430,binding=3) buffer Delta {uint delta[];};
-shared uint tileChanged,tileError,tileLife,tileSlot;
+shared uint tileChanged,tileError,tileLife,tileSlot,tileCoverage,tileNonblack;
 layout(binding=0,rgba8) writeonly uniform highp image2D scanout;
 
 uvec3 expandRgb5(uint packedColor){
@@ -94,11 +94,11 @@ uint exactDepth(uint i,uint at){
 }
 void main(){
     uint i=gl_GlobalInvocationID.x,op=p[0],w=p[1],h=p[2],fmt=p[3];
-    if(op==2u){
+    if(op==2u||op==13u){
         uint scale=p[4];
         if(i>=w*h)return;
         uint x=i%w*scale,y=i/w*scale;
-        uint raw=pixel[i].x;
+        uint raw=op==13u?delta[i]:pixel[i].x;
         uvec3 rgb=fmt==2u?expandRgb5(raw):decode(raw).xyz;
         vec4 color=vec4(vec3(rgb)/255.0,1.0);
         imageStore(scanout,ivec2(x,y),color);
@@ -151,7 +151,8 @@ void main(){
         if(i<n)pixel[i]=(pixel[i]&~uvec2(p[4],p[6]))|uvec2(p[5],p[7]);
         return;
     }
-    if(op==5u||op==9u){
+    if(op==12u){if(i<n)delta[i]=pixel[i].x;return;}
+    if(op==5u||op==9u||op==14u){
         uint tiles=(w+31u)>>5u,bins=tiles*h,references=5u+bins;
         uint base=references+p[4u+bins];
         uint bin=p[p[base]+gl_WorkGroupID.x];
@@ -196,6 +197,23 @@ void main(){
             if(tileChanged!=0u){
                 delta[tileSlot+1u+lane*2u]=state.x;
                 delta[tileSlot+2u+lane*2u]=state.y;
+            }
+        }else if(op==14u){
+            uint lane=gl_LocalInvocationID.x;
+            if(lane==0u){tileError=0u;tileLife=0u;tileCoverage=0u;tileNonblack=0u;}
+            barrier();
+            uint dc=(state.x&255u)-(before.x&255u);
+            uint dn=uint((state.x>>8u)!=0u)-uint((before.x>>8u)!=0u);
+            if(dc!=0u)atomicAdd(tileCoverage,dc);
+            if(dn!=0u)atomicAdd(tileNonblack,dn);
+            if(error!=0u)atomicOr(tileError,error);
+            if(life!=0u)atomicOr(tileLife,life);
+            barrier();
+            if(lane==0u){
+                if(tileError!=0u)atomicOr(pixel[n].x,tileError);
+                if(tileLife!=0u)atomicOr(pixel[n].y,tileLife);
+                if(tileCoverage!=0u)atomicAdd(pixel[n+1u].x,tileCoverage);
+                if(tileNonblack!=0u)atomicAdd(pixel[n+1u].y,tileNonblack);
             }
         }else{
             if(error!=0u)atomicOr(pixel[n].x,error);
@@ -242,7 +260,7 @@ class ResidentTarget {
     std::vector<U32> packet,cursor,lastNativeVi;
     U64 guestRead=0;
     unsigned packets=0,presentations=0,shadedWords=0,viReused=0;
-    static constexpr unsigned stateWords(unsigned pixels){return 2*(pixels+1); }
+    static constexpr unsigned stateWords(unsigned pixels){return 2*(pixels+2); }
     void dispatch(unsigned pixels,bool present=false){
         // Any non-VI dispatch may replace pixels or the scanout texture.
         if(packet[0]!=7u)lastNativeVi.clear();
@@ -384,15 +402,15 @@ public:
     bool readDelta(std::vector<U32>& records,std::vector<U32>& status){
         return device.readResidentDelta(count/32,records,status);
     }
-    void composeShaded(const std::vector<ShadedSpan>& spans,bool delta=false){
+    void composeShaded(const std::vector<ShadedSpan>& spans,bool delta=false,bool deferred=false){
         if(!shadedWords||spans.size()>1000000)throw std::runtime_error("Invalid linked shade list");
         if(spans.empty())return;
         // CPU builds only references to overlapping 32-pixel bins. The
         // GPU doesn't scan every primitive on a whole row for each pixel,
         // and a span touching several bins keeps one copy of its metadata.
         const unsigned tiles=(width+31)/32,bins=tiles*height;
-        if(delta&&width%32)throw std::runtime_error("Delta requires whole tiles");
-        header(delta?9:5);packet.resize(5+bins);
+        if((delta||deferred)&&width%32)throw std::runtime_error("Delta requires whole tiles");
+        header(deferred?14:delta?9:5);packet.resize(5+bins);
         for(const auto& span:spans){
             if(span.y>=height||span.left>=span.right||span.right>width||
                (span.inputs&3u)==3u||(span.shadeOffset&1)||span.shadeOffset>=shadedWords||
@@ -419,7 +437,8 @@ public:
             packet[at+4]=U32(start);packet[at+5]=U32(start>>32);
             packet[at+6]=U32(step);packet[at+7]=U32(step>>32);
         }
-        if(delta)device.prepareResidentDelta(bins);
+        if(deferred)device.resetResidentStatus(count*2,4);
+        else if(delta)device.prepareResidentDelta(bins);
         dispatch(activeBins*32);
     }
     // Only a correctness/qualification probe may sample this small status
@@ -427,6 +446,14 @@ public:
     U32 verifyLinkedStatus(){
         return linkedStatus()[0];
     }
+    std::array<U32,4> deferredStatus(){
+        std::vector<U32> s(4);device.readResident(2*count,s);
+        return {s[0],s[1],s[2],s[3]};
+    }
+    void backup(bool restore=false){device.backupResident(2*count,restore);}
+    void captureReady(unsigned slot){device.bindReady(slot,count);header(12);dispatch(count);}
+    std::vector<U32> readReady(unsigned slot){std::vector<U32> r(count);device.readReady(slot,r);return r;}
+    void renderReady(unsigned slot){device.bindReady(slot,count);header(13);packet.push_back(scale);dispatch(count,true);++presentations;}
     void renderScanout(){
         if(!count)throw std::runtime_error("Resident target missing");
         header(2);packet.push_back(scale);dispatch(count,true);++presentations;

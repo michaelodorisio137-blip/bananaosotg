@@ -27,7 +27,7 @@ private:
     using Millis=std::chrono::duration<double,std::milli>;
     Metrics totals,published;
     std::unique_ptr<NativeOwner> nativeOwner;
-    bool cartridgeEnabled=false,softwareAllowed=false,cartridgePersistent=true;
+    bool cartridgeEnabled=false,softwareAllowed=false,cartridgePersistent=true,cartridgeDeferred=false;
     unsigned cartridgeMinFragments=250000;
     U64 cartridgeBatches=0,cartridgeFallbacks=0;
 #ifdef FRESH64_RESIDENT_PROBE
@@ -53,7 +53,7 @@ private:
     bool hasFrame=false;
     bool reuse=false;
     ComputeDevice device;
-    std::unique_ptr<CartridgeResolve> cartridgeResolve;
+    std::shared_ptr<CartridgeResolve> cartridgeResolve;
     bool enabled=false,forced=false;
     std::string failure="Software selected";
     struct Draw {
@@ -412,6 +412,7 @@ private:
             if(probe){
                 linkResidentDraw(*probe,r);
                 if(r.expandedActive&&r.expanded.matches(r.color)&&!r.expanded.projected){
+                    r.expanded.ensureWorking();
                     device.withCurrent([&]{shadowProbe=std::make_unique<ExpandedReplayProbe>(r.expanded);});
                     linkResidentDraw(*shadowProbe,r,true);
                 }
@@ -509,6 +510,8 @@ public:
         cartridgeEnabled=cart&&std::strcmp(cart,"1")==0;
         if(const auto* persistent=std::getenv("MICHAEL64_CART_PERSISTENT"))
             cartridgePersistent=std::strcmp(persistent,"0")!=0;
+        if(const auto* defer=std::getenv("MICHAEL64_CART_DEFERRED"))
+            cartridgeDeferred=cartridgePersistent&&std::strcmp(defer,"1")==0;
         if(const auto* min=std::getenv("MICHAEL64_CART_MIN_FRAGMENTS")){
             char* end=nullptr;const auto n=std::strtoul(min,&end,10);
             if(end!=min&&!*end&&n>=4096&&n<=2000000)cartridgeMinFragments=unsigned(n);
@@ -529,6 +532,29 @@ public:
             std::cerr<<"Native resident renderer not available: "<<e.what()<<'\n';return false;
         }
     }
+    bool enableCartridgeDisplay(){
+        if(!enabled||!cartridgeEnabled||!cartridgeDeferred||cartridgeResolve)return false;
+        const auto* direct=std::getenv("MICHAEL64_CART_DIRECT");
+        if(!direct||std::strcmp(direct,"1")!=0)return false;
+        try{
+            auto owner=std::make_shared<CartridgeResolve>(true);
+            owner->startDisplay(softwareAllowed);cartridgeResolve=std::move(owner);return true;
+        }catch(const std::exception& e){
+            std::cerr<<"Shared cartridge display not available: "<<e.what()<<'\n';return false;
+        }
+    }
+    bool presentCartridge(ExpandedSurface& e){
+        if(!e.readyDisplay)return false;
+        try{e.readyDisplay();return true;}
+        catch(const std::exception& error){
+            std::cerr<<"Direct cartridge presentation failed: "<<error.what()<<'\n';
+            e.readyDisplay={};return false;
+        }
+    }
+    void blitCartridge(){cartridgeResolve->blit();}
+#ifdef FRESH64_RESIDENT_PROBE
+    std::vector<Byte> verifyCartridgeOutput(){return cartridgeResolve->verifyOutput();}
+#endif
     bool hasNativeOwner()const{return nativeOwner!=nullptr;}
     std::pair<U32,U32> cpuProtected()const{
         auto result=nativeOwner?nativeOwner->cpuProtected():std::pair<U32,U32>{~U32(0),0};
@@ -623,7 +649,7 @@ public:
     // The VI may be scanning a different completed buffer while we are
     // rendering the next one. Support the same one-line alias as the latch.
     bool needsFrame(U32 origin)const{
-        return !queued||(hasFrame&&(origin==frameBase||origin==frameAlias));
+        return cartridgeDeferred||!queued||(hasFrame&&(origin==frameBase||origin==frameAlias));
     }
     U64 cartridgeGpuBatches()const{return cartridgeBatches;}
     CartridgeResolve::Metrics cartridgeMetrics()const{return cartridgeResolve?cartridgeResolve->metrics:CartridgeResolve::Metrics{};}
@@ -657,6 +683,14 @@ public:
                  <<" cartridgeResetSeeds="<<(cartridgeResolve?cartridgeResolve->metrics.resets:0)
                  <<" cartridgeShadeHits="<<(cartridgeResolve?cartridgeResolve->metrics.shadeReuse:0)
                  <<" cartridgeDenseReads="<<(cartridgeResolve?cartridgeResolve->metrics.denseReads:0)
+                 <<" cartridgeMetadataReads="<<(cartridgeResolve?cartridgeResolve->metrics.metadataReads:0)
+                 <<" cartridgeWorkingReads="<<(cartridgeResolve?cartridgeResolve->metrics.workingReads:0)
+                 <<" cartridgeSnapshots="<<(cartridgeResolve?cartridgeResolve->metrics.snapshots:0)
+                 <<" cartridgeReadyReads="<<(cartridgeResolve?cartridgeResolve->metrics.readyReads:0)
+                 <<" cartridgeGpuClears="<<(cartridgeResolve?cartridgeResolve->metrics.gpuClears:0)
+                 <<" cartridgeCoalescedReads="<<(cartridgeResolve?cartridgeResolve->metrics.coalescedReads:0)
+                 <<" cartridgeDirectFrames="<<(cartridgeResolve?cartridgeResolve->metrics.directFrames:0)
+                 <<" cartridgeBackupBytes="<<(cartridgeResolve?cartridgeResolve->metrics.backupBytes:0)
                  <<" cartridgeFieldFills="<<(cartridgeResolve?cartridgeResolve->metrics.fieldFills:0)
                  <<" threaded="<<totals.background<<" waitMs="<<totals.waitMs<<" overlappedMs="<<totals.overlapMs<<'\n';
     }
@@ -757,7 +791,7 @@ private:
             return false;
         // Both results must be validated before any CPU state is changed.
         try{
-            if(!cartridgeResolve)cartridgeResolve=std::make_unique<CartridgeResolve>(cartridgePersistent);
+            if(!cartridgeResolve)cartridgeResolve=std::make_shared<CartridgeResolve>(cartridgePersistent);
             auto& gpu=*cartridgeResolve;
             std::vector<U32> initial(2*n);
             for(unsigned i=0;i<n;++i){
@@ -773,17 +807,21 @@ private:
             if(!gpu.ready()){++cartridgeFallbacks;return false;}
             const auto native=gpu.changedTiles();
             const bool reset=e.sealed&&e.complete()&&e.presentedSerial==e.serial;
-            for(unsigned i=0;i<n;++i){
+            if(!e.workingRead)for(unsigned i=0;i<n;++i){
                 initial[2*i]=encode32({e.rgb[3*i],e.rgb[3*i+1],e.rgb[3*i+2],reset?0:e.coverage[i]});
                 initial[2*i+1]=reset?0xffffffffu:e.depth[i];
             }
-            gpu.secondPlane(r.color.size+2,e.base,initial);
+            if(cartridgeDeferred)gpu.beginDeferred(e,r.color.size+2,reset,initial);
+            else gpu.secondPlane(r.color.size+2,e.base,initial);
             linkResidentDraw(gpu,r,true);
-            if(!gpu.ready()){++cartridgeFallbacks;return false;}
-            const auto shadow=gpu.changedTiles();
+            if(!gpu.ready()||(cartridgeDeferred&&!gpu.commitDeferred(e,reset))){
+                if(cartridgeDeferred)gpu.abortDeferred();
+                ++cartridgeFallbacks;return false;
+            }
+            const auto shadow=cartridgeDeferred?std::vector<U32>{}:gpu.changedTiles();
             const auto changed=gpu.shadowChanges();
             const bool entered=changed&2u;
-            if(entered){
+            if(entered&&!cartridgeDeferred){
                 if(e.sealed){
                     if(reset)e.nextFrame();
                     else {e.sealed=false;e.onlyClear=true;}
@@ -813,11 +851,12 @@ private:
                     e.depth[i]=shadow[at+2+2*lane];
                 }
             }
-            if(changed&1u){e.dirty=true;e.onlyClear=false;}
+            if(!cartridgeDeferred&&(changed&1u)){e.dirty=true;e.onlyClear=false;}
             for(const auto& d:draws){if(d.op<16)++triangles;else ++rectangles;}
             ++cartridgeBatches;++dispatches;pixels+=fragments;
             return true;
         }catch(const std::exception& error){
+            if(cartridgeDeferred&&cartridgeResolve)cartridgeResolve->abortDeferred();
             ++cartridgeFallbacks;cartridgeEnabled=false;
             std::cerr<<"Cartridge resolve disabled: "<<error.what()<<'\n';
             return false;

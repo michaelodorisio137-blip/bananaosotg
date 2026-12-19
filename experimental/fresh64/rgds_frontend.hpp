@@ -145,6 +145,21 @@ public:
     }
 #ifdef FRESH64_COMPUTE
     bool residentSupported()const{return s.RenderFlush&&s.GL_SwapWindow;}
+    bool cartridgeSupported()const{return residentSupported()&&hud;}
+    void showCartridgeResident(fresh64::rdp::ComputeRdp& gpu,const Bytes& strip,const Bytes* expected=nullptr){
+        check(cartridgeSupported()&&strip.size()==640*20*3&&s.RenderFlush(renderer)==0,"Flush SDL before cartridge VI");
+        gpu.blitCartridge();
+        const Rect dst{4,4,176,20};
+        check(s.UpdateTexture(hud,nullptr,strip.data(),640*3)==0,"HUD upload");
+        check(s.RenderCopy(renderer,hud,nullptr,&dst)==0,"HUD presentation");
+        check(s.RenderFlush(renderer)==0,"Flush cartridge HUD");
+        if(expected){
+            Bytes actual(expected->size());
+            check(s.RenderReadPixels(renderer,nullptr,rgb24,actual.data(),640*3)==0,"Cartridge panel verification");
+            if(actual!=*expected)throw std::runtime_error("Cartridge panel differs from reference");
+        }
+        s.GL_SwapWindow(window);
+    }
     void showNativeResident(fresh64::rdp::ComputeRdp& gpu){
         check(residentSupported()&&s.RenderFlush(renderer)==0,"Flush SDL display before native VI");
         gpu.blitNative();s.GL_SwapWindow(window);
@@ -384,6 +399,8 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
         const char* backend=std::getenv("MICHAEL64_RENDERER");
         nativeSandbox=!fixture&&resident&&std::strcmp(resident,"1")==0&&d.residentSupported()&&
             gpu.enableNativeOwner(backend&&std::strcmp(backend,"gles")==0);
+        if(!fixture&&d.cartridgeSupported()&&gpu.enableCartridgeDisplay())
+            std::cerr<<"Shared cartridge display enabled\n";
         gpu.enableWorker();
         if(nativeSandbox)std::cerr<<"Native 64DD resident test enabled\n";
         m.compute=&gpu;
@@ -487,7 +504,15 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 }
                 std::cerr<<"Resumed at step "<<m.guestSteps<<'\n';
                 m.pollLinuxInput();pad::forwardRumble(m.joybus,pads);
-                if(shown)d.showGame(m.lcdFrame,m.showingDiskIpl()?nullptr:&overlay);
+                if(shown){
+#ifdef FRESH64_COMPUTE
+                    if(m.lastFrameOnGpu){
+                        if(m.lastFrameCartridgeGpu)d.showCartridgeResident(gpu,overlay);
+                        else d.showNativeResident(gpu);
+                    }else
+#endif
+                        d.showGame(m.lcdFrame,m.showingDiskIpl()?nullptr:&overlay);
+                }
                 else if(fixture)d.show(card(message,"Waiting for first complete frame",fps));
                 const auto duration=Clock::now()-hostTime;
                 start+=duration;last+=duration;
@@ -520,7 +545,10 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                     if(!picking&&!m.showingDiskIpl())pickerDisplay.reset();
                     shown=gen;
 #ifdef FRESH64_COMPUTE
-                    if(m.lastFrameOnGpu)d.showNativeResident(gpu);
+                    if(m.lastFrameOnGpu){
+                        if(m.lastFrameCartridgeGpu)d.showCartridgeResident(gpu,overlay);
+                        else d.showNativeResident(gpu);
+                    }
                     else
 #endif
                         d.showGame(m.lcdFrame,m.showingDiskIpl()?nullptr:&overlay);

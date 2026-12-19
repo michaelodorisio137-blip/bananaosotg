@@ -56,8 +56,72 @@ int main(int argc,char** argv){
         demand(odd[2]==0&&odd[640*4+2]==255&&odd[478*640*4+2]==255&&odd[479*640*4+2]==0,
                "Odd centered VI row pairing or blanking differs");
         display.showResidentProbe(native,false);
+        // Test the actual cartridge path, including the SDL HUD, immutable
+        // ready snapshot and repeat presentation after the pause screen.
+        setenv("MICHAEL64_CART_RESIDENT","1",1);
+        setenv("MICHAEL64_CART_DEFERRED","1",1);
+        setenv("MICHAEL64_CART_DIRECT","1",1);
+        setenv("MICHAEL64_CART_MIN_FRAGMENTS","4096",1);
+        Machine m;fresh64::rdp::ComputeRdp gpu;
+        demand(gpu.start("gles")&&gpu.enableCartridgeDisplay(),"Shared cartridge GLES context");
+        gpu.enableWorker();m.compute=&gpu;m.autoExpanded=true;
+        m.vi={2,0x1000,320,0,0,0,525,3093,0,640,480,0,512,1024};
+        auto& r=m.renderer;
+        r.color={0,2,320,0x1000};r.scissor={0,0,320,240};
+        m.prepareExpanded();demand(r.expandedActive,"Expanded cartridge surface");
+        for(int y=0;y<240;++y)for(int x=0;x<320;++x)
+            r.expanded.drawLogical(x,y,{0,0,255,255},false,false,0,false,0,true,true);
+        auto reference=r;
+        const u64 rect[]={u64(0x244fc3bc)<<32,0};
+        for(auto* p:{&r,&reference}){
+            p->primitive=0xf80000ff;p->modes=0;p->combineSet=true;p->combine=(u64(3)<<6)|3;
+        }
+        auto ram=m.ram;reference.execute(ram,0x24,rect);reference.expanded.seal(1);
+        demand(gpu.submit(r,m.ram,0x24,rect)&&gpu.queueFrame(r,m.ram,1),"Deferred cartridge list queued");
+        m.retireRdp();m.presentExpanded();
+        demand(m.lastFrameOnGpu&&m.lastFrameCartridgeGpu&&m.cartridgeLcdFrames==1&&
+               gpu.cartridgeMetrics().readyReads==0&&gpu.cartridgeMetrics().workingReads==0,"Direct cartridge VI mapped pixels");
+        fresh64::presentation::Latch latch;
+        demand(latch.submit(reference.expanded.readyRgb,320,240,true),"Reference latch");
+        auto expected=*latch.current();Bytes hud(640*20*3,57);
+        for(unsigned y=0;y<20;++y)std::copy_n(hud.data()+y*640*3,176*3,expected.data()+((y+4)*640+4)*3);
+        display.showCartridgeResident(gpu,hud,&expected);
+        display.show(rgds::card("Paused",""));
+        display.showCartridgeResident(gpu,hud,&expected);
+        m.presentExpanded();demand(m.cartridgeLcdFrames==1,"Duplicated cartridge VI");
+        m.vi[1]=r.color.base=0x50000;m.prepareExpanded();
+        for(int y=0;y<240;++y)for(int x=0;x<320;++x)
+            r.expanded.drawLogical(x,y,{0,0,255,255},false,false,0,false,0,true,true);
+        r.primitive=0x00f800ff;
+        demand(gpu.submit(r,m.ram,0x24,rect)&&gpu.queueFrame(r,m.ram,2),"Second GPU snapshot");
+        m.retireRdp();m.presentExpanded();
+        demand(m.cartridgeLcdFrames==2,"Second GPU snapshot not presented");
+        m.vi[1]=0x1000;m.presentExpanded();
+        demand(m.cartridgeLcdFrames==3&&gpu.cartridgeMetrics().readyReads==0,"Cached GPU snapshot mapped or evicted");
+        display.showCartridgeResident(gpu,hud,&expected);
+        std::cout<<"PASS: shared cartridge scanout and HUD match software, including resume; no expanded readback\n";
         std::cout<<"PASS: real GPU shader to compositor to SDL EGL window without intermediate readback\n";
         return 0;
+    }
+    if(argc==6&&std::string(argv[1])=="--cart-display"){
+        rgds::Sdl api;rgds::Display display(api);
+        const Bytes hud(640*20*3,57);
+        setenv("MICHAEL64_RENDERER","gles",1);
+        setenv("MICHAEL64_CART_RESIDENT","1",1);
+        setenv("MICHAEL64_CART_DEFERRED","1",1);
+        setenv("MICHAEL64_CART_DIRECT","1",1);
+        setenv("MICHAEL64_CART_MIN_FRAGMENTS","4096",1);
+        const auto setup=[](auto& gpu){demand(gpu.enableCartridgeDisplay(),"Require shared cartridge context");};
+        const auto scan=[&](Machine& m,auto& gpu){
+            if(!m.lastFrameCartridgeGpu||!m.lastFrameOnGpu){
+                display.showGame(m.lcdFrame,&hud);return *m.lcdFrame.current();
+            }
+            const auto raw=gpu.verifyCartridgeOutput();Bytes rgb(640*480*3);
+            for(unsigned i=0;i<640*480;++i)std::copy_n(raw.data()+4*i,3,rgb.data()+3*i);
+            display.showCartridgeResident(gpu,hud);
+            return rgb;
+        };
+        return checkDdPad(argv[2],argv[3],argv[4],std::stoull(argv[5]),setup,scan);
     }
     if(argc<2||argc>4){std::cerr<<"Usage: bench_resident_replay IPL [cart [cart-frames-before-probe]]\n";return 1;}
     const unsigned skip=argc==4?std::stoul(argv[3]):30;

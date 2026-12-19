@@ -28,7 +28,9 @@ class ComputeDevice {
     unsigned residentPlane=0;
     Plane shadePlanes[5]{};
     unsigned shadePlane=0;
-    U residentDelta=0;
+    U residentDelta=0,backupBuffer=0;
+    Size backupCapacity=0;
+    Plane readyPlanes[8]{};
     Size residentDeltaCapacity=0;
     uint64_t precisionBytes=0;
     static constexpr U maxShadeTies=32768;
@@ -56,7 +58,7 @@ class ComputeDevice {
     X(U,glCreateProgram) X(void,glAttachShader,U,U) X(void,glDeleteShader,U) \
     X(void,glLinkProgram,U) X(void,glGetProgramiv,U,U,int*) X(void,glGetProgramInfoLog,U,int,int*,char*) \
     X(void,glUseProgram,U) X(void,glGenBuffers,int,U*) X(void,glBindBuffer,U,U) \
-    X(void,glBufferData,U,Size,const void*,U) X(void,glBufferSubData,U,Size,Size,const void*) X(void,glBindBufferBase,U,U,U) \
+    X(void,glCopyBufferSubData,U,U,Size,Size,Size) X(void,glBufferData,U,Size,const void*,U) X(void,glBufferSubData,U,Size,Size,const void*) X(void,glBindBufferBase,U,U,U) \
     X(void,glDispatchCompute,U,U,U) X(void,glMemoryBarrier,U) \
     X(void*,glMapBufferRange,U,Size,Size,U) X(unsigned char,glUnmapBuffer,U) \
     X(void,glGenTextures,int,U*) X(void,glBindTexture,U,U) \
@@ -327,12 +329,49 @@ public:
         if(capacity[1])glBindBufferBase(storage,1,buffers[1]);
         check("Select resident surface");
     }
-    void resetResidentStatus(unsigned word){
+    void resetResidentStatus(unsigned word,unsigned words=2){
         Binding save(*this);if(!save.nested)activate();
-        if(Size(word+2)*4>capacity[1])throw std::runtime_error("Resident status outside surface");
-        const U zero[]={0,0};
-        glBindBuffer(storage,buffers[1]);glBufferSubData(storage,Size(word)*4,sizeof zero,zero);
+        if(words>4||Size(word+words)*4>capacity[1])throw std::runtime_error("Resident status outside surface");
+        const U zero[]={0,0,0,0};
+        glBindBuffer(storage,buffers[1]);glBufferSubData(storage,Size(word)*4,Size(words)*4,zero);
         check("Reset resident metadata");
+    }
+    // Device-local transaction backup. No host mapping or transfer.
+    void backupResident(unsigned words,bool restore=false){
+        Binding save(*this);if(!save.nested)activate();
+        const Size bytes=Size(words)*4;
+        if(bytes>capacity[1])throw std::runtime_error("Resident backup outside surface");
+        if(!backupBuffer)glGenBuffers(1,&backupBuffer);
+        glBindBuffer(0x8f37,backupBuffer);
+        if(backupCapacity<bytes){
+            if(restore)throw std::runtime_error("Missing resident backup");
+            glBufferData(0x8f37,bytes,nullptr,0x88e9);backupCapacity=bytes;
+        }
+        glBindBuffer(0x8f36,restore?backupBuffer:buffers[1]);
+        glBindBuffer(0x8f37,restore?buffers[1]:backupBuffer);
+        glCopyBufferSubData(0x8f36,0x8f37,0,0,bytes);
+        glMemoryBarrier(0x2200);check("Resident transaction copy");
+    }
+    void bindReady(unsigned slot,unsigned words){
+        Binding save(*this);if(!save.nested)activate();
+        if(slot>=8)throw std::runtime_error("Ready snapshot slot");
+        auto& ready=readyPlanes[slot];
+        if(!ready.buffer)glGenBuffers(1,&ready.buffer);
+        glBindBuffer(storage,ready.buffer);
+        const Size bytes=Size(words)*4;
+        if(ready.capacity<bytes){glBufferData(storage,bytes,nullptr,0x88e9);ready.capacity=bytes;}
+        glBindBufferBase(storage,3,ready.buffer);check("Bind ready snapshot");
+    }
+    void readReady(unsigned slot,std::vector<U>& out){
+        Binding save(*this);if(!save.nested)activate();
+        const Size bytes=Size(out.size())*4;
+        if(slot>=8||!readyPlanes[slot].buffer||bytes>readyPlanes[slot].capacity)throw std::runtime_error("Ready read outside snapshot");
+        glBindBuffer(storage,readyPlanes[slot].buffer);
+        auto p=glMapBufferRange(storage,0,bytes,1);
+        if(!p)throw std::runtime_error("Ready snapshot unavailable");
+        std::memcpy(out.data(),p,bytes);
+        if(!glUnmapBuffer(storage))throw std::runtime_error("Ready snapshot lost");
+        check("Read ready snapshot");
     }
     void prepareResidentDelta(unsigned tiles){
         Binding save(*this);if(!save.nested)activate();

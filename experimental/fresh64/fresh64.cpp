@@ -301,9 +301,9 @@ struct Machine{
     void syncRdp(u32,unsigned,bool=false){}
 #endif
     fresh64::presentation::Latch lcdFrame;
-    u64 nativeLcdFrames=0;
-    bool lastFrameOnGpu=false;
-    u64 displayGeneration()const{return lcdFrame.generation()+nativeLcdFrames;}
+    u64 nativeLcdFrames=0,cartridgeLcdFrames=0;
+    bool lastFrameOnGpu=false,lastFrameCartridgeGpu=false;
+    u64 displayGeneration()const{return lcdFrame.generation()+nativeLcdFrames+cartridgeLcdFrames;}
     // Cached shadow targets hold only genuinely rasterized pixels. The native
     // guest framebuffer is always written with its original clipping.
     std::array<fresh64::rdp::ExpandedSurface,3> expandedCache{};
@@ -345,6 +345,12 @@ struct Machine{
         if(!height||img.width>1024||height>1024||(high&&(img.width>640||height>480)))return;
         auto& e=renderer.expanded;
         if(e.matchesLayout(img,height,high)){renderer.expandedActive=true;return;}
+        // Retire only the mutable working allocation before switching
+        // layouts. Sealed GPU snapshots are independently reference-counted
+        // and may be presented from a cached surface without readback.
+        if(e.workingRead){
+            retireRdp();e.ensureWorking();
+        }
         for(auto& cached:expandedCache)if(cached.matchesLayout(img,height,high)){
             std::swap(e,cached);renderer.expandedActive=true;return;
         }
@@ -370,7 +376,7 @@ struct Machine{
             // VI origin commonly starts one row into a framebuffer.
             // A complete snapshot must match the current mode AND format.
             const fresh64::rdp::Image i{0,size,v.stride,e.base};
-            if(!e.readySerial||e.readyRgb.size()!=std::size_t(e.width)*e.height*3||
+            if(!e.readySerial||!e.hasReady()||
                !e.matchesLayout(i,height,v.interlaced)||
                (v.origin!=e.base&&v.origin!=e.base+v.stride*v.bytesPerPixel()))return;
             // Prefer an exact address over a possible one-row alias. For
@@ -390,6 +396,13 @@ struct Machine{
         // fully black frame, including guest-authored fades. Diagnostic counters
         // preserve the distinction; this is not evidence of game progress.
         if(e->readyBlack){if(e->readyClearOnly)++heldClearFrames;else ++heldBlackFrames;return;}
+#ifdef FRESH64_COMPUTE
+        if(compute&&compute->presentCartridge(*e)){
+            lastFrameOnGpu=true;lastFrameCartridgeGpu=true;++cartridgeLcdFrames;++expandedFrames;
+            e->markPresented(e->readySerial);return;
+        }
+#endif
+        e->ensureReady();
         if(lcdFrame.submit(e->readyRgb,e->width,e->height,true)){lastFrameOnGpu=false;++expandedFrames;e->markPresented(e->readySerial);}
     }
 #ifdef FRESH64_GLES
@@ -689,7 +702,7 @@ struct Machine{
         const auto bytes=unsigned(last-v.origin+v.bytesPerPixel());
 #ifdef FRESH64_COMPUTE
         if(diskVideoReady&&compute&&!compute->touches(v.origin,bytes)&&compute->presentNative(v)){
-            ++nativeLcdFrames;lastFrameOnGpu=true;return;
+            ++nativeLcdFrames;lastFrameOnGpu=true;lastFrameCartridgeGpu=false;return;
         }
 #endif
         syncRdp(v.origin,bytes);
@@ -2355,12 +2368,22 @@ struct OutputDigest {
     }
 };
 // The LCD latch and audio from the IPL cannot count as game output.
-static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit){
+static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
+#ifdef FRESH64_RESIDENT_PROBE
+                      ,const std::function<void(fresh64::rdp::ComputeRdp&)>& setup={},
+                      const std::function<Bytes(Machine&,fresh64::rdp::ComputeRdp&)>& scan={}
+#endif
+                      ){
     using Stage=fresh64::dd::Stage;
     Machine m;
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp gpu;
-    if(gpu.start()){gpu.enableWorker();m.compute=&gpu;}
+    if(gpu.start()){
+#ifdef FRESH64_RESIDENT_PROBE
+        if(setup)setup(gpu);
+#endif
+        gpu.enableWorker();m.compute=&gpu;
+    }
 #endif
     m.startDd(fileBytes(rom),fileBytes(ipl),fileBytes(disk));
     const char* machineMode=std::getenv("MICHAEL64_CPU");
@@ -2399,7 +2422,11 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
             }
             if(entry&&m.expandedFrames!=pre+frames){
                 if(!frames)first=m.guestSteps;
+                #ifdef FRESH64_RESIDENT_PROBE
+                const auto frame=scan?scan(m,gpu):*m.lcdFrame.current();
+#else
                 const auto& frame=*m.lcdFrame.current();
+#endif
                 if(frames&&frame!=previous){++changes;lastChange=m.guestSteps;}
                 video.add(m.guestSteps);video.bytes(frame);
                 previous=frame;
