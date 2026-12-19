@@ -42,6 +42,11 @@ class Emit {
         w((negative?0x92800000u:0xd2800000u)|((negative?(n^0xffffu):n)<<5)|reg);
     }
     void binary(W op,unsigned x,unsigned y){w(op|(y<<16)|(x<<5)|out);}
+    void lessThan(unsigned x,unsigned y,bool logical){
+        w(0xeb00001fu|(y<<16)|(x<<5)); // CMP Xx,Xy
+        // CSET W10, LO or LT (CSINC with the inverse condition).
+        w(0x1a9f07e0u|((logical?2u:10u)<<12)|out);
+    }
     void sxtw(){w(0x93407c00u|(out<<5)|out);}
 public:
     explicit Emit(std::vector<W>& result):code(result){code.clear();}
@@ -104,6 +109,17 @@ public:
                 w((fn==3?0x13000000u:0x53000000u)|(r<<16)|(s<<10)|(x<<5)|out);
                 sxtw();store(rd);return true;
             }
+            if(fn==0x2a||fn==0x2b){
+                if(!rd)return true;
+                const auto x=fetch(rs,a),y=fetch(rt,b);
+                lessThan(x,y,fn==0x2b);store(rd);return true;
+            }
+            if(fn==4||fn==6||fn==7){
+                if(!rd)return true;
+                const auto x=fetch(rt,a),y=fetch(rs,b);
+                binary(fn==4?0x1ac02000u:fn==6?0x1ac02400u:0x1ac02800u,x,y);
+                sxtw();store(rd);return true;
+            }
             switch(fn){
             case 0x21:alu=0x0b000000;sign32=true;break; // ADDU
             case 0x23:alu=0x4b000000;sign32=true;break; // SUBU
@@ -121,6 +137,12 @@ public:
             if(fn==0x27)w(0xaa200000u|(out<<16)|(zr<<5)|out); // MVN
             if(sign32)sxtw();
             store(rd);return true;
+        }
+        if(kind==0x0a||kind==0x0b){
+            if(!rt)return true;
+            const auto x=fetch(rs,a);
+            imm16(b,imm,true); // SLTIU also sign-extends its immediate.
+            lessThan(x,b,kind==0x0b);store(rt);return true;
         }
         if(kind==0x0f){
             if(!rt)return true;
@@ -224,11 +246,17 @@ class Cache {
     using Native=unsigned(*)(D*,std::uint8_t*,unsigned);
     struct Entry {
         void* mem=nullptr;
-        unsigned pc=0,count=0,hits=0;
+        unsigned pc=0,count=0;
         bool allowRam=false,chain=false;
         std::array<std::uint8_t,maxOps*4> guest{};
     };
-    std::array<Entry,256> entries{};
+    // Keep cold probe counters separate. The previous direct-mapped table
+    // unmapped a compiled block on the first unrelated PC collision, even
+    // for code that can never compile. Two ways retain hot colliding loops.
+    struct Set {Entry way[2]; unsigned victim=0;};
+    struct Probe {unsigned pc=0,hits=0;};
+    std::array<Set,512> sets{};
+    std::array<Probe,4096> probes{};
     std::vector<W> temp;
     std::size_t page=0;
     bool disabled=false;
@@ -244,26 +272,32 @@ public:
     Cache& operator=(const Cache&)=delete;
     ~Cache(){
 #if defined(__linux__) && defined(__aarch64__)
-        for(auto& e:entries)retire(e);
+        for(auto& set:sets)for(auto& e:set.way)retire(e);
 #endif
     }
     unsigned run(unsigned pc,const std::uint8_t* guest,unsigned available,D* regs,
                  std::uint8_t* ram,bool allowRam,unsigned window,bool chain){
 #if defined(__linux__) && defined(__aarch64__)
         if(disabled||available<minOps)return 0;
-        auto& e=entries[((pc>>2)^(pc>>12)^(pc>>19)^(allowRam?0u:128u)^(chain?0u:64u))&(entries.size()-1)];
-        if(e.pc!=pc||e.allowRam!=allowRam||e.chain!=chain){retire(e);e.pc=pc;e.allowRam=allowRam;e.chain=chain;}
-        if(e.mem){
+        const auto key=(pc>>2)^(pc>>12)^(pc>>19)^(allowRam?0u:128u)^(chain?0u:64u);
+        auto& set=sets[key&(sets.size()-1)];
+        for(unsigned i=0;i<2;++i){
+            auto& e=set.way[i];
+            if(!e.mem||e.pc!=pc||e.allowRam!=allowRam||e.chain!=chain)continue;
             // Notice replaced code even when the new scheduler window is
             // shorter than the old block. Never inspect beyond that window.
             if(std::memcmp(e.guest.data(),guest,std::min(e.count,available)*4)==0){
                 if(e.count>available)return 0;
+                set.victim=i^1;
                 const auto n=reinterpret_cast<Native>(e.mem)(regs,ram,window);
                 ++blocks;ops+=n&255u;if((n&255u)>e.count)linkedOps+=n&255u;return n;
             }
-            retire(e);e.pc=pc;e.allowRam=allowRam;e.chain=chain; // instructions changed, including DMA/CPU writes
+            retire(e); // Modified guest code, including DMA or CPU stores.
+            break;
         }
-        if((++e.hits&31u)!=8u)return 0;
+        auto& candidate=probes[key&(probes.size()-1)];
+        if(candidate.pc!=pc)candidate={pc,0};
+        if((++candidate.hits&31u)!=8u)return 0;
         const auto n=translate(guest,available,temp,allowRam,true,chain,pc);
         if(!n)return 0;
         if(!page){
@@ -278,6 +312,10 @@ public:
         std::memcpy(mem,temp.data(),bytes);
         if(mprotect(mem,page,PROT_READ|PROT_EXEC)!=0){munmap(mem,page);disabled=true;return 0;}
         __builtin___clear_cache(static_cast<char*>(mem),static_cast<char*>(mem)+bytes);
+        const auto slot=!set.way[0].mem?0u:!set.way[1].mem?1u:set.victim;
+        auto& e=set.way[slot];
+        retire(e);set.victim=slot^1;
+        e.pc=pc;e.allowRam=allowRam;e.chain=chain;
         std::copy_n(guest,n*4,e.guest.begin());
         e.mem=mem;e.count=n;
         const auto ran=reinterpret_cast<Native>(e.mem)(regs,ram,window);

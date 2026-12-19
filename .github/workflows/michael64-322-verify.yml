@@ -1,0 +1,36 @@
+name: Michael64 3.0.22 ARM64 and threaded renderer verification
+on:
+  push:
+    branches: [michael64-322-validation]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y g++-aarch64-linux-gnu qemu-user libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 libsdl2-2.0-0
+      - working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          flags=(-std=c++17 -O2 -pthread -frounding-math -Wall -Wextra -Werror -DFRESH64_RGDS)
+          g++ "${flags[@]}" fresh64.cpp -ldl -o host
+          ./host host.ppm
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 fresh64.cpp -ldl -o arm
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm arm.ppm
+          cmp host.ppm arm.ppm
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 test_arm64_blocks.cpp -ldl -o arm-blocks
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm-blocks
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 bench_dd_boot.cpp -Wl,--wrap=time -ldl -o boot-verify
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror dd_asic_test.cpp -o dd-test
+          python3 make_launcher_ndd.py Michael64_Launcher.ndd
+          ./dd-test Michael64_Launcher.ndd
+          g++ "${flags[@]}" rdp_compute_test.cpp -ldl -o compute
+          export EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 MICHAEL64_RENDERER=gles
+          ./compute
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./host --rgds-smoke

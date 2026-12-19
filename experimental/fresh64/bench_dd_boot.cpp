@@ -15,7 +15,7 @@ int main(int argc,char** argv){
     Machine m;
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp gpu;
-    if(gpu.start())m.compute=&gpu;
+    if(gpu.start()){gpu.enableWorker();m.compute=&gpu;}
 #endif
     m.startDdMenu({},fileBytes(argv[1]));
     m.joybus.ports[0].connected=true;
@@ -46,6 +46,7 @@ int main(int argc,char** argv){
             }
         }
     }
+    m.retireRdp();
     const double sec=std::chrono::duration<double>(Clock::now()-start-digestTime).count();
     memory.bytes(m.ram);
     for(auto v:m.r)cpu.add(v);

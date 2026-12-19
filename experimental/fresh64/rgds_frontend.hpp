@@ -352,7 +352,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
     Sdl s;Display d(s);Audio audio(s);Machine m;LinuxPads pads("/dev/input",true);
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp gpu;
-    if(gpu.start(std::getenv("MICHAEL64_RENDERER")?nullptr:"hardware"))m.compute=&gpu;
+    if(gpu.start(std::getenv("MICHAEL64_RENDERER")?nullptr:"hardware")){gpu.enableWorker();m.compute=&gpu;}
     auto prevMetrics=gpu.metrics();
 #endif
     LoopTiming profileMs;
@@ -494,13 +494,14 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
             if(secs>=1){
                 uint64_t batches=0;
                 const char* backend="CPU";
-                double glMs=0,resolveMs=0;
+                double glMs=0,resolveMs=0,overlapMs=0;
 #ifdef FRESH64_COMPUTE
                 batches=gpu.batches();
                 backend=gpu.label(prevBatches);
                 const auto metrics=gpu.metrics();
                 glMs=metrics.dispatchMs-prevMetrics.dispatchMs;
                 resolveMs=metrics.resolveMs-prevMetrics.resolveMs;
+                overlapMs=metrics.overlapMs-prevMetrics.overlapMs;
                 timing.clear();
                 if(gpu.active()&&batches>prevBatches&&shown>prevShown){
                     std::ostringstream times;
@@ -523,7 +524,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 if(!shown&&fixture)d.show(card(message,"Waiting for first complete frame",fps));
                 if(profile){
                     // These scopes are nested in the guest-loop wall time.
-                    const double guest=std::max(0.0,profileMs.guest-glMs-resolveMs-profileMs.display-profileMs.audioQueue-m.rspBurstMs);
+                    const double guest=std::max(0.0,profileMs.guest+overlapMs-glMs-resolveMs-profileMs.display-profileMs.audioQueue-m.rspBurstMs);
                     const double other=std::max(0.0,1000*secs-profileMs.guest-profileMs.audioWait-profileMs.pacing);
                     const auto frames=shown-prevShown;
                     const auto emuPct=(m.guestSteps-prevSteps)/secs/937500.0;
@@ -534,7 +535,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                     profileDetail=brief.str();
                     std::cerr<<"[profile ms/interval] frames="<<frames<<" wall="<<1000*secs
                              <<" guest_other="<<guest<<" rsp_idle_batches="<<m.rspBurstMs<<" gl="<<glMs<<" resolve="<<resolveMs
-                             <<" display="<<profileMs.display<<" audio_queue="<<profileMs.audioQueue
+                             <<" gl_overlap="<<overlapMs<<" display="<<profileMs.display<<" audio_queue="<<profileMs.audioQueue
                              <<" audio_wait="<<profileMs.audioWait<<" pace="<<profileMs.pacing
                              <<" other="<<other<<" emu_pct="<<emuPct<<'\n';
                     profileMs={};m.rspBurstMs=0;

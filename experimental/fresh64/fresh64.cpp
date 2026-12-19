@@ -770,6 +770,9 @@ struct Machine{
             rdpPacket[rdpPacketCount++]=(u64(readWord(dpcStart))<<32)|readWord(dpcStart+4);
             dpcStart+=8;
             if(rdpPacketCount<rdpPacketSize)continue;
+#ifdef FRESH64_COMPUTE
+            if(compute&&compute->inFlight())retireRdp();
+#endif
             const auto a=u32(rdpPacket[0]>>32),b=u32(rdpPacket[0]);
             const unsigned command=(a>>24)&63u;
             const auto payload=(u64(a&0xffffffu)<<32)|b;
@@ -803,11 +806,18 @@ struct Machine{
             }
 #endif
 #ifdef FRESH64_COMPUTE
-            if(compute&&!consumed)consumed=compute->submit(renderer,ram,command,rdpPacket.data());
+            // Queue only the final complete draw batch. An incoming command,
+            // VI scanout, reset or memory hazard joins it before observing it.
+            const bool queued=command==0x29&&compute&&compute->queueFrame(renderer,ram,rdpFrameSerial+1);
+            if(compute&&!consumed&&!queued)consumed=compute->submit(renderer,ram,command,rdpPacket.data());
 #endif
             if(!consumed)renderer.execute(ram,command,rdpPacket.data());
             if(command==0x29){
-                ++rdpFrameSerial;renderer.expanded.seal(rdpFrameSerial);
+                ++rdpFrameSerial;
+#ifdef FRESH64_COMPUTE
+                if(!queued)
+#endif
+                    renderer.expanded.seal(rdpFrameSerial);
                 for(auto& cached:expandedCache)cached.seal(rdpFrameSerial);
                 dpInterrupt=true;
             }
@@ -2312,7 +2322,7 @@ static int checkDdPad(const char* ipl,const char* disk,const char* rom,u64 limit
     Machine m;
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp gpu;
-    if(gpu.start())m.compute=&gpu;
+    if(gpu.start()){gpu.enableWorker();m.compute=&gpu;}
 #endif
     m.startDd(fileBytes(rom),fileBytes(ipl),fileBytes(disk));
     const char* machineMode=std::getenv("MICHAEL64_CPU");

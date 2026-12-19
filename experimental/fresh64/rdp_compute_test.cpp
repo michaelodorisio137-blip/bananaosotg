@@ -10,6 +10,52 @@ static void compare(const Pipeline& cpu,const Pipeline& gpu,const Memory& a,cons
     for(unsigned i=cpu.color.base;i<cpu.color.base+cpu.color.width*128*2;i+=2)
         require(cpu.hidden.get(i)==gpu.hidden.get(i),"Hidden coverage differs");
 }
+static void testWorker(ComputeRdp& gl){
+    gl.enableWorker();
+    const auto initial=gl.metrics();
+    for(unsigned pass=0;pass<3;++pass){
+        Pipeline cpu,gpu;Memory a(1<<20,0xff),b;
+        cpu.color={0,2,320,0x1000};cpu.zBase=0x80000;cpu.zSet=true;
+        cpu.scissor={0,8,320,232};cpu.expanded.begin(cpu.color.base,320,240);
+        cpu.primitive=pass==2?0xff0030ff:0x1090ffff;
+        cpu.modes=0x34;cpu.primitiveDepth=1024;
+        cpu.combineSet=true;cpu.combine=(U64(3)<<6)|3;
+        for(int y=0;y<240;++y)for(int x=0;x<320;++x)
+            cpu.expanded.draw(x,y,{24,24,24,255},false,false,0,false);
+        if(pass==1)std::fill_n(a.begin()+cpu.zBase,320*240*2,0);
+        gpu=cpu;b=a;
+        const U64 rect[]={pair32(0x24100100,0),0};
+        cpu.execute(a,0x24,rect);
+        require(gl.submit(gpu,b,0x24,rect),"Worker draw rejected");
+        const auto defer=[&](unsigned op,U64 cmd){
+            cpu.execute(a,op,&cmd);
+            require(gl.submit(gpu,b,op,&cmd),"Terminal fill not deferred");
+        };
+        defer(0x2d,pair32(0x2d000000,(1280u<<12)|960u));
+        defer(0x27,pair32(0x27000000,0));
+        defer(0x2f,pair32(0x2f300000,0));
+        defer(0x37,pair32(0x37000000,0));
+        defer(0x36,pair32(0x364fc01c,0));
+        defer(0x36,pair32(0x364fc3bc,0x3a0));
+        const auto end=pair32(0x29000000,0);
+        cpu.execute(a,0x29,&end);cpu.expanded.seal(12);
+        require(gl.queueFrame(gpu,b,12),"Frame not sent to worker");
+        gpu.execute(b,0x29,&end);
+        require(gl.pending()&&gl.inFlight()&&gl.touches(0x1000+239*640,2)&&
+                gl.touches(0x80000,4)&&!gl.touches(0,4),"Worker hazard boundaries");
+        a[0]=b[0]=0xa5; // independent CPU write while GPU owns the targets
+        gl.flush(gpu,b);
+        require(gl.active()&&!gl.inFlight()&&!gl.pending(),"Worker failed to retire");
+        compare(cpu,gpu,a,b);
+        require(cpu.expanded.readyRgb==gpu.expanded.readyRgb&&cpu.expanded.readySerial==12&&
+                gpu.expanded.readySerial==12&&cpu.rectangles==gpu.rectangles&&
+                cpu.modes==gpu.modes&&cpu.scissor.top==gpu.scissor.top,"Worker FullSync state");
+        require(gl.metrics().hits==initial.hits+(pass?1:0),"Shader packet identity mismatch");
+    }
+    require(gl.metrics().background==initial.background+3&&gl.metrics().avoided>initial.avoided,
+            "Worker did not skip an identical transfer");
+    std::cout<<"PASS: threaded targets, hidden bits, edge fills, independent writes, shader reuse with changed depth and invalidation\n";
+}
 int main(){
     using Kind=ComputeDevice::Renderer;
     require(ComputeDevice::classify("Mali-G52 (Panfrost)")==Kind::Board,"Mali GPU identification");
@@ -195,6 +241,7 @@ int main(){
     std::cout<<"PASS: 12 draws with redundant target state share one GPU readback\n";
     const auto totals=gl.metrics();
     require(totals.upload>0&&totals.readback>0&&totals.dispatchMs>=0&&totals.resolveMs>=0,"Batch accounting");
+    testWorker(gl);
     gl.report();
     std::cout<<"PASS: OpenGL ES RDP compute matches CPU textures, triangles, hidden coverage, color, expanded pixels and depth\n";
 }

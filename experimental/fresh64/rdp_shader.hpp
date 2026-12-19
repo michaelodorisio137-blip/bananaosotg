@@ -55,7 +55,7 @@ ivec4 texel(uint t,int x,int y){
     if(fmt==0u&&size==2u)return rgba16(v);
     if(size<2u&&(fmt==2u||(flags&4096u)!=0u)){
         uint index=size==0u?(((spec>>8u)&15u)<<4u)+v:v;
-        v=p[p[base+7u]+1024u+index];
+        v=p[p[p[base+7u]+1024u]+index];
         if((flags&8192u)==0u)return rgba16(v);
         return ivec4(ivec3(v>>8u),v&255u);
     }

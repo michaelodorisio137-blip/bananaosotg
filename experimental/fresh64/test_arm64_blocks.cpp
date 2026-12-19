@@ -5,6 +5,30 @@
 static u64 randomWord(u64& seed){
     seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;return seed;
 }
+static void testCacheConflicts(){
+    using namespace fresh64::arm64;
+    Machine m;
+    m.setArmBlocks(true);
+    if(!m.armBlocksEnabled())return;
+    Cache cache;
+    // PCs 0x80001000 and 0x80001800 map to the same set. A probe at
+    // 0x8000200c also aliases that set, but cannot be translated.
+    constexpr u32 a=0x1000,b=0x1800,c=0x200c;
+    for(auto pc:{a,b})for(unsigned j=0;j<4;++j)put(m.ram,pc+4*j,0x24210001u,4);
+    put(m.ram,c,0x0000000du,4);
+    auto run=[&](u32 at){
+        return cache.run(0x80000000u+at,m.ram.data()+at,4,m.r.data(),m.ram.data(),true,4,true);
+    };
+    for(auto pc:{a,b}){
+        for(unsigned n=0;n<7;++n)demand(!run(pc),"Cold block compiled early");
+        demand(run(pc)==4,"Hot block not compiled");
+    }
+    for(unsigned j=0;j<40;++j)demand(!run(c),"BREAK must stay interpreted");
+    demand(run(a)==4&&run(b)==4&&m.r[1]==16,"Cold probes evicted colliding hot blocks");
+    put(m.ram,a,0x0000000du,4);
+    demand(!run(a)&&run(b)==4&&m.r[1]==20,"Modified code reused or wrong block evicted");
+    std::cout<<"PASS: ARM64 colliding hot blocks survive untranslatable probes and targeted invalidation\n";
+}
 static void testNativeLoop(){
     Machine fast,ref;
     fast.setArmBlocks(true);
@@ -112,8 +136,8 @@ int main(int argc,char** argv){
     Machine m;
     std::vector<W> code;
     u64 seed=0xb90287a342fb3191ull;
-    constexpr unsigned immOp[]={0x09,0x19,0x0c,0x0d,0x0e,0x0f};
-    constexpr unsigned regOp[]={0,2,3,0x21,0x23,0x24,0x25,0x26,0x27,0x2d,0x2f};
+    constexpr unsigned immOp[]={0x09,0x19,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f};
+    constexpr unsigned regOp[]={0,2,3,4,6,7,0x2a,0x2b,0x21,0x23,0x24,0x25,0x26,0x27,0x2d,0x2f};
     unsigned nativeRuns=0;
     m.bootStage=fresh64::dd::Stage::CartridgeApplication;
     m.setArmBlocks(true);
@@ -162,6 +186,6 @@ int main(int argc,char** argv){
     put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
     demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
     if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
-    if(!vectors){test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();}
+    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();}
     if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
 }

@@ -1,5 +1,10 @@
 #pragma once
 #include <chrono>
+#include <condition_variable>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include "rdp_reference.hpp"
 #include "gles_compute.hpp"
 #include "rdp_shader.hpp"
@@ -8,11 +13,31 @@ namespace fresh64::rdp {
 class ComputeRdp final : private SpanSink {
 public:
     struct Metrics {
-        U64 upload=0,readback=0;
+        U64 upload=0,readback=0,hits=0,avoided=0,background=0;
+        double waitMs=0,overlapMs=0;
         double dispatchMs=0,resolveMs=0;
     };
 private:
-    Metrics totals;
+    using Clock=std::chrono::steady_clock;
+    using Millis=std::chrono::duration<double,std::milli>;
+    Metrics totals,published;
+    U64 publishedBatches=0;
+    // Only the host thread changes queued. The worker owns its pipeline,
+    // scratch RDRAM, GL context and the current immutable draw list until
+    // the host observes completion under the lock. No guest pointers escape.
+    struct Worker {
+        Pipeline pipeline;
+        Memory scratch;
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool requested=false,done=false,stop=false;
+        std::exception_ptr error;
+        U64 serial=0;
+        std::thread thread;
+    };
+    std::unique_ptr<Worker> worker;
+    bool queued=false;
+    bool reuse=false;
     ComputeDevice device;
     bool enabled=false,forced=false;
     std::string failure="Software selected";
@@ -50,9 +75,22 @@ private:
     std::vector<Draw> draws;
     std::vector<Row> rows;
     std::vector<U32> packet{0},blocks,output;
+    // Cache the pure shader result, never the framebuffer. The CPU still
+    // applies the current Z, blend, clipping, tie and hidden-bit rules.
+    struct Shaded {std::vector<U32> inputs,results;};
+    std::array<Shaded,4> recent;
+    unsigned victim=0;
     const ExpandedSurface* surface=nullptr;
     U64 snapshotSerial=0;
     unsigned snapshot=0,commandBase=0,fragments=0,resultWords=0;
+    // Keep terminal edge fills in order after the draws that supply their
+    // saved pixels. The tail is bounded and never crosses another draw.
+    std::array<U64,16> tail{};
+    unsigned tailSize=0;
+    U64 tailModes=0;
+    void applyTail(Pipeline& r,Memory& ram){
+        for(unsigned i=0;i<tailSize;++i)r.execute(ram,unsigned(tail[i]>>56)&63,&tail[i]);
+    }
     U64 triangles=0,rectangles=0,pixels=0,dispatches=0,replayed=0,ties=0,zTies=0;
     struct Range {
         unsigned begin=0,end=0;
@@ -113,13 +151,18 @@ private:
     }
     unsigned snapshotTexture(const Pipeline& r){
         if(snapshot&&snapshotSerial==r.textureLoads)return snapshot;
+        // A texture load often modifies TMEM but leaves the palette alone.
+        // Reuse a palette only after an exact match within this packet.
+        const auto previous=snapshot?packet[snapshot+1024]:0u;
+        const bool unchanged=previous&&std::equal(r.tlut.begin(),r.tlut.end(),packet.begin()+previous);
         snapshotSerial=r.textureLoads;snapshot=unsigned(packet.size());
-        packet.resize(snapshot+1280);
+        packet.resize(snapshot+(unchanged?1025:1281));
         for(unsigned i=0;i<1024;++i){
             const auto* src=&r.tmem[4*i];
             packet[snapshot+i]=(U32(src[0])<<24)|(U32(src[1])<<16)|(U32(src[2])<<8)|src[3];
         }
-        std::copy(r.tlut.begin(),r.tlut.end(),packet.begin()+snapshot+1024);
+        packet[snapshot+1024]=unchanged?previous:snapshot+1025;
+        if(!unchanged)std::copy(r.tlut.begin(),r.tlut.end(),packet.begin()+snapshot+1025);
         return snapshot;
     }
     void encode(const Pipeline& r,const Draw& d,unsigned inputs){
@@ -168,7 +211,7 @@ private:
     }
     void restoreTexture(Pipeline& r,unsigned offset){
         for(unsigned i=0;i<4096;++i)r.tmem[i]=Byte(packet[offset+i/4]>>(24-8*(i&3)));
-        std::copy_n(packet.begin()+offset+1024,256,r.tlut.begin());
+        std::copy_n(packet.begin()+packet[offset+1024],256,r.tlut.begin());
     }
     void replay(Pipeline& r,Memory& ram){
         const Draw saved(r,0,0,0,0);const auto tiles=r.tiles;const auto mem=r.tmem;const auto lut=r.tlut;
@@ -301,57 +344,188 @@ public:
         }
         return enabled;
     }
-    bool active()const{return enabled;}
+    ~ComputeRdp(){
+        if(!worker)return;
+        {
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            worker->stop=true;
+        }
+        worker->changed.notify_one();
+        worker->thread.join();
+    }
+    void enableWorker(){
+        if(worker||!enabled)return;
+        const auto off=[](const char* key){const auto* v=std::getenv(key);return v&&std::strcmp(v,"0")==0;};
+        reuse=!off("MICHAEL64_REUSE");
+        if(off("MICHAEL64_THREADED"))return;
+        try{
+            worker=std::make_unique<Worker>();
+            worker->thread=std::thread([this]{
+                auto& w=*worker;
+                std::unique_lock<std::mutex> lock(w.mutex);
+                for(;;){
+                    w.changed.wait(lock,[&]{return w.requested||w.stop;});
+                    if(w.stop)return;
+                    w.requested=false;
+                    lock.unlock();
+                    try{
+                        render(w.pipeline,w.scratch);
+                        applyTail(w.pipeline,w.scratch);
+                        if(w.pipeline.mask.phase)w.pipeline.trackEdges(0x29,0,0);
+                        w.pipeline.expanded.seal(w.serial);
+                    }catch(...){w.error=std::current_exception();}
+                    lock.lock();
+                    w.done=true;
+                    w.changed.notify_one();
+                }
+            });
+        }catch(const std::exception& e){
+            worker.reset();
+            std::cerr<<"Using synchronous RDP: "<<e.what()<<'\n';
+        }
+    }
+    bool inFlight()const{return queued;}
+    bool active()const{return queued||enabled;}
     const std::string& driver()const{return device.name();}
-    const std::string& reason()const{return failure;}
+    const std::string& reason()const{static const std::string empty;return queued?empty:failure;}
     const char* label(U64 previous)const{
-        if(!enabled||dispatches==previous)return "CPU";
+        if(!active()||batches()==previous)return "CPU";
         return device.onBoardGpu()?"GPU":"GL";
     }
     bool pending()const{return !draws.empty();}
     bool touches(unsigned a,unsigned bytes)const{return color.touches(a,bytes)||z.touches(a,bytes);}
-    U64 batches()const{return dispatches;}
-    Metrics metrics()const{return totals;}
+    U64 batches()const{return publishedBatches;}
+    Metrics metrics()const{return published;}
     void report()const{
+        if(queued){std::cerr<<"RDP completion pending\n";return;}
         std::cerr<<"RDP compute batches="<<dispatches<<" triangles="<<triangles<<" texrects="<<rectangles
                  <<" candidates="<<pixels<<" colorTies="<<ties<<" zTies="<<zTies<<" CPU replay="<<replayed<<" active="<<enabled
                  <<" uploadBytes="<<totals.upload<<" readbackBytes="<<totals.readback
-                 <<" dispatchMs="<<totals.dispatchMs<<" resolveMs="<<totals.resolveMs<<'\n';
+                 <<" dispatchMs="<<totals.dispatchMs<<" resolveMs="<<totals.resolveMs
+                 <<" reuse="<<totals.hits<<" transferAvoided="<<totals.avoided
+                 <<" threaded="<<totals.background<<" waitMs="<<totals.waitMs<<" overlappedMs="<<totals.overlapMs<<'\n';
+    }
+    // FullSync advances the guest immediately. Defer only the host's
+    // independent work. All access to these RDRAM ranges still fences it.
+    bool queueFrame(Pipeline& r,const Memory& ram,U64 serial){
+        if(!worker||queued||!pending()||fragments<4096||r.mask.phase||
+           color.end>ram.size()||z.end>ram.size()||color.end<color.begin||z.end<z.begin)return false;
+        auto& w=*worker;
+        if(w.scratch.size()!=ram.size()){
+            try{w.scratch.resize(ram.size());}catch(const std::bad_alloc&){return false;}
+        }
+        copyTargets(w.scratch,ram);
+        auto& dst=w.pipeline;
+        dst.color=r.color;dst.zSet=r.zSet;dst.zBase=r.zBase;dst.expandedActive=r.expandedActive;
+        dst.scissor=r.scissor;dst.scissorField=r.scissorField;dst.modes=r.modes;
+        dst.fill=r.fill;dst.rectangles=r.rectangles;dst.mask.phase=0;
+        std::swap(dst.expanded,r.expanded);std::swap(dst.hidden,r.hidden);
+        surface=&dst.expanded;
+        w.serial=serial;w.error=nullptr;
+        queued=true;
+        {
+            std::lock_guard<std::mutex> lock(w.mutex);
+            w.requested=true;w.done=false;
+        }
+        w.changed.notify_one();
+        return true;
     }
     void flush(Pipeline& r,Memory& ram){
         if(!pending())return;
-        if(!forced&&fragments<4096)replay(r,ram);
-        else{
-            packet[0]=unsigned(packet.size());packet.insert(packet.end(),blocks.begin(),blocks.end());
+        if(queued){
+            auto& w=*worker;
+            const auto t=Clock::now();
+            std::unique_lock<std::mutex> lock(w.mutex);
+            w.changed.wait(lock,[&]{return w.done;});
+            lock.unlock();
+            const auto wait=Millis(Clock::now()-t).count();
+            totals.waitMs+=wait;
+            totals.overlapMs+=std::max(0.0,totals.dispatchMs-published.dispatchMs+
+                                         totals.resolveMs-published.resolveMs-wait);
+            ++totals.background;
+            queued=false;
+            std::swap(r.expanded,w.pipeline.expanded);std::swap(r.hidden,w.pipeline.hidden);
+            if(w.error)std::rethrow_exception(w.error);
+            copyTargets(ram,w.scratch);
+            if(tailSize){
+                r.scissor=w.pipeline.scissor;r.scissorField=w.pipeline.scissorField;
+                r.modes=w.pipeline.modes;r.fill=w.pipeline.fill;r.rectangles=w.pipeline.rectangles;
+            }
+        }else{
+            render(r,ram);
+            applyTail(r,ram);
+        }
+        tailSize=0;
+        published=totals;publishedBatches=dispatches;
+        blocks.clear();rows.clear();draws.clear();packet.resize(1);fragments=snapshot=resultWords=0;
+        color={};z={};surface=nullptr;
+    }
+private:
+    void copyTargets(Memory& dst,const Memory& src)const{
+        for(const auto& range:{color,z})
+            if(range.end>range.begin)std::memcpy(dst.data()+range.begin,src.data()+range.begin,range.end-range.begin);
+    }
+    void render(Pipeline& r,Memory& ram){
+        if(!forced&&fragments<4096){replay(r,ram);return;}
+        packet[0]=unsigned(packet.size());packet.insert(packet.end(),blocks.begin(),blocks.end());
+        const auto start=Clock::now();
+        const bool cacheable=reuse&&fragments>=4096&&packet.size()+resultWords<=1024*1024;
+        Shaded* hit=nullptr;
+        if(cacheable){
+            for(auto& item:recent){
+                if(item.results.size()==resultWords&&item.inputs==packet){hit=&item;break;}
+            }
+        }
+        if(hit){
+            output.swap(hit->results);++totals.hits;
+            totals.avoided+=(packet.size()+resultWords)*sizeof(U32);
+        }else{
             output.resize(resultWords);
-            using Clock=std::chrono::steady_clock;
-            using Millis=std::chrono::duration<double,std::milli>;
-            const auto start=Clock::now();
             try{
                 device.dispatch(packet,unsigned(blocks.size()),output);
                 ++dispatches;pixels+=fragments;
             }catch(const std::exception& e){
                 enabled=false;failure=e.what();
                 std::cerr<<"RDP compute failed, replaying in software: "<<e.what()<<'\n';
+                replay(r,ram);return;
             }
-            if(enabled){
-                // Wall clock includes buffer upload, driver wait and readback.
-                // Do not introduce a GL finish or a timer query to measure it.
-                const auto returned=Clock::now();
-                resolve(r,ram);
-                totals.resolveMs+=Millis(Clock::now()-returned).count();
-                totals.dispatchMs+=Millis(returned-start).count();
-                totals.upload+=packet.size()*sizeof(U32);
-                totals.readback+=output.size()*sizeof(U32);
-            }else replay(r,ram);
+            totals.upload+=packet.size()*sizeof(U32);
+            totals.readback+=output.size()*sizeof(U32);
         }
-        blocks.clear();rows.clear();draws.clear();packet.resize(1);fragments=snapshot=resultWords=0;
-        color={};z={};surface=nullptr;
+        const auto returned=Clock::now();
+        resolve(r,ram);
+        totals.resolveMs+=Millis(Clock::now()-returned).count();
+        totals.dispatchMs+=Millis(returned-start).count();
+        if(hit)output.swap(hit->results);
+        else if(cacheable){
+            auto& item=recent[victim++%recent.size()];
+            packet.swap(item.inputs);output.swap(item.results);
+        }
     }
+public:
     // Submit only draws. State setters remain synchronous. Before any
     // dependency, retire earlier spans in command order (including Z/alpha).
     bool submit(Pipeline& r,Memory& ram,unsigned op,const U64* cmd){
+        if(queued)flush(r,ram);
+        if(tailSize){
+            const bool raw=op==0x36&&((tailModes>>52)&3)==3&&!(tailModes&0x34);
+            if(tailSize<tail.size()&&(op==0x27||op==0x2f||op==0x37||raw)){
+                if(op==0x2f)tailModes=*cmd;
+                tail[tailSize++]=*cmd;
+                return true;
+            }
+            flush(r,ram);
+        }
         if(!enabled)return false;
+        if(worker&&op==0x2d&&pending()&&fragments>=4096&&r.color.width==320&&r.color.size==2&&
+           r.expandedActive&&r.expanded.matches(r.color)&&!r.expanded.projected&&
+           !r.scissorField&&!r.mask.phase&&changesTarget(r,op,*cmd)){
+            // Restoring the full 320x240 scissor may introduce edge fills
+            // beyond the previous clip. Protect those bytes from the CPU.
+            color.end=std::max(color.end,color.begin+320u*240u*2u);
+            tailModes=r.modes;tail[tailSize++]=*cmd;
+            return true;
+        }
         const bool tri=op>=8&&op<16;
         if(!tri&&op!=0x24&&op!=0x25){
             if(pending()&&(op==0x29||op==0x36||changesTarget(r,op,*cmd)||
