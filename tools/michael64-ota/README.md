@@ -33,3 +33,16 @@ LCD candidates. None establishes playable real-device gameplay or full speed.
 The packaging workflow checks the original rootfs and board checksums,
 runs ARM64 core fixtures against the extracted RG DS sysroot via QEMU, and
 checks a strict file-change manifest before publishing the normal OTA feed.
+
+### 64DD library development overlay
+
+With the matching native build installed, run
+`python3 tools/michael64-ota/install-64dd-library.py ROOTFS` when preparing a
+new image. This adds an independent **Nintendo 64DD → 64DD Library** entry
+without changing the historical OTA recipe or routing disks to another emulator.
+The existing experimental cartridge route also passes the disk list to the
+native 64DD menu. Local `.ndd` files are discovered beneath the `64dd`, `n64dd`,
+and `n64` folders of the configured ROM root and standard MikeOS ROM mounts.
+Discovery does not modify the files or guarantee retail disk compatibility.
+Validate the overlay with `python3 tools/michael64-ota/test-64dd-library-install.py`
+and validate both launcher command lines with `python3 tools/michael64-ota/test-launch.py`.

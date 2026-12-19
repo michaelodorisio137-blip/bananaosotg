@@ -91,3 +91,47 @@ for a fresh Start press. Holding Start while entering the screen does not
 launch. B returns to the library. The prompt executes no guest instructions
 and is excluded from the speed counters. The cartridge-test route still
 uses the original isolated handoff fixture. Trace-only commands are unchanged.
+
+### Earlier live-insertion experiment (superseded)
+
+The 64DD mode starts with a connected drive but no inserted media. It
+shows native IPL video without the 3.0.17 frontend prompt or FPS overlay.
+After the empty-drive status has been observed and the logo intro has
+had 240 visible fields, a new Start press sets Disk Present and Disk
+Changed in the running ASIC. The cartridge-test mode bypasses this
+screen so it remains an explicitly separate diagnostic.
+
+The supplied US IPL reached its own animated logo and clock on the host.
+Cold boot with media present reached the cartridge application. In the
+empty-drive run, inserting the same disk after the animation let the
+IPL acknowledge media change, but it kept polling RTC without seeking
+or handing off. That is an unresolved release blocker; no OTA is produced
+by this development branch.
+
+
+### 64DD cartridge and disk tabs (unreleased)
+
+Boot the original 64DD IPL with an empty drive on the top LCD. The bottom
+menu defaults to **Cartridge** when opened from an N64 game, and to **64DD
+Disks** when opened from the standalone library. Left/Right or Menu switches
+the tabs. Up/Down selects a disk. A fresh Start after the original screen is
+ready resets only the emulated console. Start on Cartridge runs the selected
+cartridge startup; Start on Disks restarts the original IPL with that disk
+mounted. The previous real IPL frame stays on top until the new program
+draws. No new prompt, physical reboot, file modification, or automatic
+fallback occurs. A disk that cannot be mounted is reported on the bottom
+screen without leaving the native menu.
+
+The disk picker is a read-only browser, and the native disk parser is still
+limited to compatible US type-6 logical NDD layouts. Disk writes and save
+persistence are not supported. The bottom renderer uses SDL's existing DRM fd
+and refuses a shared or uncertain output. The selected cartridge path works
+without the additional screen if the route is unavailable, but the disk
+picker does not borrow the top panel.
+
+Host verification: the supplied US IPL reached its own empty-drive screen,
+then a reset into Super Mario 64 reached the cartridge application and
+produced ten new frames. A second run selected an original homebrew NDD; the
+unmodified IPL loaded and executed its guest code after the reset. SDL dummy and Mesa GLES smoke tests, mocked KMS
+route isolation and restore, launcher argument handling, and library
+installation passed. Physical RG DS output and retail NDD games are unverified.

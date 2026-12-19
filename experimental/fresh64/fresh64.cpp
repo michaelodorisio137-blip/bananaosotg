@@ -64,6 +64,11 @@ struct Machine{
     fresh64::dd::Asic ddDrive;
     fresh64::dd::Stage bootStage=fresh64::dd::Stage::Off;
     bool cartVisible=true,handoffRequested=false,cicX105=false;
+    bool nativeDiskBoot=false,diskVideoReady=false;
+    // Measured with the supported US IPL: its empty-drive poll precedes
+    // the visible logo fade. Let the native presentation finish first.
+    static constexpr unsigned DiskIntroVisibleFields=240;
+    unsigned diskIntroFields=0;
     std::array<u32,8> ri{};
     u32 cartEntry=0;
     static constexpr u32 handoffAddress=0x05ff0000u,handoffMagic=0x4d363442u;
@@ -156,7 +161,7 @@ struct Machine{
     void tickVi(){
         if(guestSteps<viNextStep)return;
         unsigned line=(vi[4]&0x3feu)+2;
-        if(line>=(vi[6]&0x3ffu)+1){line=0;viField=(vi[0]&64u)?viField^1u:0u;++viFields;presentExpanded();}
+        if(line>=(vi[6]&0x3ffu)+1){line=0;viField=(vi[0]&64u)?viField^1u:0u;++viFields;if(showingDiskIpl())presentDiskIpl();else presentExpanded();}
         vi[4]=line|viField;
         if(vi[4]==(vi[3]&0x3ffu))viInterrupt=true;
         scheduleVi();
@@ -398,24 +403,53 @@ struct Machine{
         pc=0xa4000040u;next=pc+4;
         bootStage=disk?fresh64::dd::Stage::DiskIpl3:fresh64::dd::Stage::CartridgeIpl3;
     }
-    void startDd(Bytes c,Bytes ipl,Bytes disk){
+    void startDd(Bytes c,Bytes ipl,Bytes disk,bool waitForDisk=false){
         cart=normalize(std::move(c));cartEntry=word(cart,8);
         // Preflight the actual IPL3 family, not a per-title selection.
         (void)fresh64::dd::cartSeed(fresh64::dd::crc32(cart.data()+64,4032));
         ddIpl.load(std::move(ipl));fresh64::dd::Disk media;media.load(std::move(disk));
-        ddDrive.attach(std::move(media));cartVisible=false;handoffRequested=false;
+        ddDrive.attach(std::move(media),!waitForDisk);cartVisible=false;handoffRequested=false;
+        nativeDiskBoot=waitForDisk;diskVideoReady=false;diskIntroFields=0;
         configureCartridge({});enterIpl3(true);
     }
-    bool launcherBytesMatch()const{
+    void startDdMenu(Bytes c,Bytes ipl){
+        if(!c.empty()){
+            cart=normalize(std::move(c));cartEntry=word(cart,8);
+            (void)fresh64::dd::cartSeed(fresh64::dd::crc32(cart.data()+64,4032));
+        }
+        ddIpl.load(std::move(ipl));ddDrive.attach(fresh64::dd::Disk{},false);
+        cartVisible=false;handoffRequested=false;
+        nativeDiskBoot=true;diskVideoReady=false;diskIntroFields=0;
+        configureCartridge({});enterIpl3(true);
+    }
+    bool canLaunchFromDdMenu()const{
+        return nativeDiskBoot&&diskVideoReady&&!ddDrive.inserted&&
+            bootStage==fresh64::dd::Stage::DiskIplApplication;
+    }
+    bool resetToSelectedCart(){
+        if(!canLaunchFromDdMenu()||cart.empty())return false;
+        ddDrive.reset();diskVideoReady=false;diskIntroFields=0;
+        bootSelectedCart();
+        return true;
+    }
+    bool resetWithSelectedDisk(fresh64::dd::Disk disk){
+        if(!canLaunchFromDdMenu()||disk.bytes.empty()||disk.launcher||!cart.empty())return false;
+        ddDrive.attach(std::move(disk),true);diskVideoReady=false;diskIntroFields=0;
+        enterIpl3(true);
+        return true;
+    }
+    bool diskBootBytesMatch()const{
         const auto& disk=ddDrive.media;
+        if(!ddDrive.inserted||!disk.initialBlocks)return false;
         const size_t dst=disk.entry&0x1fffffffu,n=disk.bootBytes();
-        return disk.launcher&&dst<=ram.size()&&n<=ram.size()-dst&&
+        return dst<=ram.size()&&n<=ram.size()-dst&&
             std::equal(disk.bootData(),disk.bootData()+n,ram.begin()+dst);
     }
     void trackBoot(){
         using Stage=fresh64::dd::Stage;
         if(bootStage==Stage::DiskIpl3&&pc==0x80260000u)bootStage=Stage::DiskIplApplication;
-        if(bootStage==Stage::DiskIplApplication&&pc==ddDrive.media.entry&&launcherBytesMatch())bootStage=Stage::Launcher;
+        if(bootStage==Stage::DiskIplApplication&&pc==ddDrive.media.entry&&diskBootBytesMatch())
+            bootStage=ddDrive.media.launcher?Stage::Launcher:Stage::DiskApplication;
         if(bootStage==Stage::CartridgeIpl3&&pc==cartEntry)bootStage=Stage::CartridgeApplication;
     }
     void stageLauncherFixture(){
@@ -428,6 +462,9 @@ struct Machine{
     }
     void completeHandoff(){
         if(cartVisible||bootStage!=fresh64::dd::Stage::Launcher)throw std::runtime_error("Invalid boot handoff state");
+        bootSelectedCart();
+    }
+    void bootSelectedCart(){
         handoffRequested=false;cartVisible=true;
         gsCodes.clear();storage.setTitle(cart);configureCartridge(cartridgeProfile(cart));
         // Same physical DD device, disk and RTC survive this virtual reset.
@@ -491,6 +528,40 @@ struct Machine{
             }
         }
         return f;
+    }
+    bool showingDiskIpl()const{
+        using Stage=fresh64::dd::Stage;
+        return nativeDiskBoot&&(bootStage==Stage::DiskIpl3||
+            bootStage==Stage::DiskIplApplication||bootStage==Stage::Launcher);
+    }
+    void presentDiskIpl(){
+        // Keep the last real empty-drive frame visible through the restart.
+        if(ddDrive.inserted)return;
+        retireRdp();
+        const auto v=nativeVideo();
+        if(!v.containsPointField(ram.size()))return;
+        const auto f=scanoutNativeField();
+        if(!f.width||!f.height)return;
+        // Preserve the actual IPL scanout. The progressive field's lines are
+        // doubled; the active window stays centered and is not filled in.
+        constexpr unsigned w=640,h=480;
+        const auto copyWidth=std::min(w,f.width),copyLines=std::min(h/2,f.height);
+        const auto left=(w-copyWidth)/2, sourceLeft=(f.width-copyWidth)/2;
+        const auto top=(h-2*copyLines)/2, sourceTop=(f.height-copyLines)/2;
+        Bytes frame(w*h*3);
+        for(unsigned line=0;line<copyLines;++line){
+            const auto* src=f.rgb.data()+3*((line+sourceTop)*f.width+sourceLeft);
+            auto* dst=frame.data()+3*((2*line+top)*w+left);
+            std::copy_n(src,3*copyWidth,dst);
+            std::copy_n(src,3*copyWidth,dst+3*w);
+        }
+        const bool visible=std::any_of(frame.begin(),frame.end(),[](Byte b){return b!=0;});
+        if(lcdFrame.submit(frame,w,h,true)){
+            if(bootStage==fresh64::dd::Stage::DiskIplApplication&&ddDrive.emptyObserved&&visible){
+                if(diskIntroFields<DiskIntroVisibleFields)++diskIntroFields;
+            }else if(!diskVideoReady)diskIntroFields=0;
+            diskVideoReady=diskIntroFields==DiskIntroVisibleFields;
+        }
     }
     u32 read(u32 a,unsigned n){
         if(a&(n-1))throw GuestException(4,0,a,true);
@@ -913,7 +984,7 @@ struct Machine{
     }
     void writePeripheral(u32 a,u32 v,unsigned n){
         if(n==4&&a==handoffAddress&&ddDrive.attached){
-            if(v!=handoffMagic||bootStage!=fresh64::dd::Stage::Launcher||cartVisible||!launcherBytesMatch())
+            if(v!=handoffMagic||bootStage!=fresh64::dd::Stage::Launcher||cartVisible||!diskBootBytesMatch())
                 throw std::runtime_error("Rejected Michael64 handoff request");
             handoffRequested=true;return;
         }
@@ -2187,6 +2258,10 @@ int main(int argc,char**argv){
             if(argc==2&&mode=="--choose")return rgds::choose();
             if(argc==2&&mode=="--rgds-smoke")return rgds::smoke();
             if(argc==2&&mode=="--rgds-notice")return rgds::notice();
+            if(argc>=5&&mode=="--rgds-dd-menu")
+                return rgds::run(argv[2],argv[3],nullptr,argv[4],false,0,{argv+5,argv+argc});
+            if(argc>=4&&mode=="--rgds-disks")
+                return rgds::run(nullptr,argv[2],nullptr,argv[3],false,0,{argv+4,argv+argc});
             if((argc==6||argc==7)&&(mode=="--rgds-dd"||mode=="--rgds-fixture"))
                 return rgds::run(argv[2],argv[3],argv[4],argv[5],mode=="--rgds-fixture",argc==7?std::stoull(argv[6]):0);
         }

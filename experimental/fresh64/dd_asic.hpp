@@ -12,7 +12,7 @@ public:
         MechIrq=0x02000000,Present=0x01000000,Busy=0x00800000,Reset=0x00400000,
         Stopped=0x00100000,Retracted=0x00080000,WriteProtect=0x00040000,MechError=0x00020000,Changed=0x00010000;
     Disk media;
-    bool attached=false;
+    bool attached=false, inserted=false, emptyObserved=false;
     uint32_t status=0,data=0,track=0,bm=0,err=0,seq=0,hostSize=0,secSize=0,currentSector=0;
     std::array<uint8_t,64> micro{};
     std::array<uint8_t,232> sector{};
@@ -21,10 +21,16 @@ public:
     uint32_t sense=0;unsigned diskType=6;
     std::array<uint16_t,3> rtc{};
     bool rtcLatched=false;
-    void attach(Disk disk){media=std::move(disk);attached=true;reset();}
+    void attach(Disk disk,bool withDisk=true){
+        media=std::move(disk);attached=true;inserted=withDisk&&!media.bytes.empty();reset();
+    }
+    bool insert(){
+        if(!attached||inserted||media.bytes.empty())return false;
+        inserted=true;status|=Present|Changed;return true;
+    }
     void reset(){
-        status=Reset|Changed|Stopped|Retracted|(media.bytes.empty()?0u:Present);data=track=bm=err=seq=hostSize=secSize=currentSector=sense=0;
-        commandTicks=sectorTicks=transferBlocks=0;index=0;diskType=6;
+        status=Reset|Changed|Stopped|Retracted|(inserted?Present:0u);data=track=bm=err=seq=hostSize=secSize=currentSector=sense=0;
+        commandTicks=sectorTicks=transferBlocks=0;index=0;diskType=6;emptyObserved=false;
     }
     bool irq()const{return attached&&(status&(MechIrq|BmIrq));}
     static uint8_t bcd(unsigned n){return uint8_t((n/10)*16+n%10);}
@@ -124,7 +130,7 @@ public:
         if(off>=0x580&&off<0x5c0){const auto i=off-0x580;return (uint32_t(micro[i])<<24)|(uint32_t(micro[i+1])<<16)|(uint32_t(micro[i+2])<<8)|micro[i+3];}
         switch(off){
         case 0x500:return data;
-        case 0x508:{uint32_t value=status;status&=~BmIrq;if((value&BmIrq)&&!(value&(DataReq|C2Req|BmError))&&transferBlocks)advance();return value;}
+        case 0x508:{uint32_t value=status;if(!(value&(Reset|Present)))emptyObserved=true;status&=~BmIrq;if((value&BmIrq)&&!(value&(DataReq|C2Req|BmError))&&transferBlocks)advance();return value;}
         case 0x50c:return track;case 0x510:return bm;case 0x514:return err;case 0x518:return seq;case 0x51c:return currentSector;
         case 0x528:return hostSize;case 0x530:return secSize;case 0x540:return 0x00030000u;
         default:throw std::runtime_error("Unimplemented 64DD MMIO read "+std::to_string(off));
@@ -142,7 +148,7 @@ public:
             if(value&0x80000000){
                 const auto block=((value>>16)&0xff)>=90?1u:0u;
                 const auto i=media.find((track>>28)&1,(track>>16)&0xfff,block);
-                if(!(value&0x40000000)||i<0){bm=0x04000000;status|=BmError|BmIrq;return;}
+                if(!inserted||!(value&0x40000000)||i<0){bm=0x04000000;status|=BmError|BmIrq;return;}
                 lba=unsigned(i);index=((value>>16)&0xff)%90;transferBlocks=(value&0x02000000)?2:1;bm=0x80000000;sectorTicks=32;
             }return;
         case 0x518:seq=value&0xf0000000;return;

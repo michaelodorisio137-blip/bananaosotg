@@ -14,6 +14,64 @@ IPL_NAMES = ("64DD_IPL_US_ALLREGION_HARDWARE.n64", "64DD_IPL.n64",
              "64DD_IPL_US_region-free.n64", "64DD_IPL_US.n64",
              "64DD_IPL_US_region-free.zip")
 IPL_SIZE = 4 * 1024 * 1024
+DISK_FOLDERS = ("64dd", "n64dd", "n64")
+LAUNCHER_DISK = "michael64_launcher.ndd"
+
+def find_disks(data, roms=None, extra_roots=None):
+    """Return read-only disk paths, deduplicated across ROM mount aliases."""
+    roots = (roms, data / "roms")
+    if extra_roots is None:
+        extra_roots = (Path("/roms"), Path("/storage/roms"), Path("/run/sd2/roms"))
+    found = set()
+    scanned = set()
+    for root in (*roots, *extra_roots):
+        if root is None:
+            continue
+        for name in DISK_FOLDERS:
+            try:
+                folder = (root / name).resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if folder in scanned or not folder.is_dir():
+                continue
+            scanned.add(folder)
+            for directory, dirs, files in os.walk(folder, followlinks=False):
+                dirs[:] = [name for name in dirs if not name.startswith(".")]
+                for name in files:
+                    p = Path(directory) / name
+                    if name.startswith(".") or p.suffix.lower() != ".ndd" or name.casefold() == LAUNCHER_DISK:
+                        continue
+                    try:
+                        target = p.resolve(strict=True)
+                        if target.name.casefold() != LAUNCHER_DISK and target.is_file() and target.stat().st_size:
+                            found.add(target)
+                    except (OSError, RuntimeError):
+                        continue
+    return sorted(found, key=lambda path: (path.name.casefold(), str(path)))
+
+def launch_disk_library(data, package=PACKAGE, roms=None, extra_roots=None):
+    """Open 64DD without selecting a cartridge, even with no disks available."""
+    logs = data / "banana/launch-logs"
+    settings = data / "banana/michael64-experimental"
+    saves = data / "saves/michael64-experimental"
+    for directory in (logs, settings, saves):
+        directory.mkdir(parents=True, exist_ok=True)
+    exe = package / "michael64"
+    with (logs / "n64-64dd.log").open("w") as log:
+        if not exe.is_file():
+            print("Michael64 binary is missing; refusing fallback", file=log, flush=True)
+            return 2
+        env = env_for_device()
+        with tempfile.TemporaryDirectory(prefix="library-", dir=settings) as name:
+            try:
+                ipl = find_ipl(data, Path(name))
+                disks = find_disks(data, roms, extra_roots)
+            except (OSError, ValueError, zipfile.BadZipFile) as e:
+                print(f"Michael64 64DD library: {e}", file=log, flush=True)
+                child([exe, "--rgds-notice"], log, env)
+                return 2
+            print(f"64DD library: found {len(disks)} local NDD image(s)", file=log, flush=True)
+            return child([exe, "--rgds-disks", ipl.resolve(), saves, *disks], log, env)
 
 def env_for_device():
     env = dict(os.environ)
@@ -80,9 +138,14 @@ def experimental(rom, choice, data, package, log, env):
             print(f"Michael64 experimental: {e}", file=log, flush=True)
             child([exe, "--rgds-notice"], log, env)
             return 2
-        mode = "--rgds-dd" if choice == 11 else "--rgds-fixture"
-        print(f"Experimental mode {mode}; 8 MiB, DD attached, saves isolated", file=log, flush=True)
-        return child([exe, mode, rom.resolve(), ipl.resolve(), package/"Michael64_Launcher.ndd", saves], log, env)
+        if choice == 11:
+            configured_roms = env.get("BANANA_ROMS")
+            disks = find_disks(data, Path(configured_roms) if configured_roms else None)
+            print(f"Experimental 64DD menu: {len(disks)} local NDD image(s)", file=log, flush=True)
+            return child([exe, "--rgds-dd-menu", rom.resolve(), ipl.resolve(), saves, *disks], log, env)
+        print("Experimental fixture; 8 MiB, DD attached, saves isolated", file=log, flush=True)
+        return child([exe, "--rgds-fixture", rom.resolve(), ipl.resolve(),
+                      package / "Michael64_Launcher.ndd", saves], log, env)
 
 def launch_selected(rom, mode, data, package=PACKAGE):
     """Explicit selection never invokes or falls back to the existing emulator."""

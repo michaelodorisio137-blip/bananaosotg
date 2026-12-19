@@ -96,9 +96,10 @@ public:
         std::copy_n(bytes.data()+b.offset+sector*n,n,out);return true;
     }
 };
-enum class Stage { Off, DiskIpl3, DiskIplApplication, Launcher, CartridgeIpl3, CartridgeApplication };
+enum class Stage { Off, DiskIpl3, DiskIplApplication, DiskApplication, Launcher, CartridgeIpl3, CartridgeApplication };
 inline const char* stageName(Stage s){
     switch(s){case Stage::Off:return "off";case Stage::DiskIpl3:return "64DD IPL3";case Stage::DiskIplApplication:return "64DD IPL application";
+    case Stage::DiskApplication:return "64DD disk application";
     case Stage::Launcher:return "NDD launcher";case Stage::CartridgeIpl3:return "cartridge IPL3";case Stage::CartridgeApplication:return "cartridge application";}return "unknown";
 }
 inline uint8_t cartSeed(uint32_t fingerprint){
