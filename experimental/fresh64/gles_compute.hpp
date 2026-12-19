@@ -21,6 +21,15 @@ class ComputeDevice {
     U program=0,buffers[2]{},residentTexture=0,residentFbo=0;
     U linkedShadeProgram=0,linkedShadeBuffer=0,shadeTieBuffer=0;
     Size linkedShadeCapacity=0;
+    // Cartridge plane cache. Each slot retains its SSBO across draws;
+    // changing planes never copies the shaded fragment buffer.
+    struct Plane {U buffer=0;Size capacity=0;};
+    Plane residentPlanes[6]{};
+    unsigned residentPlane=0;
+    Plane shadePlanes[5]{};
+    unsigned shadePlane=0;
+    U residentDelta=0;
+    Size residentDeltaCapacity=0;
     uint64_t precisionBytes=0;
     static constexpr U maxShadeTies=32768;
     unsigned residentW=0,residentH=0;
@@ -259,10 +268,11 @@ public:
         if(!residentTexture)throw std::runtime_error("Resident shade target missing");
         Binding save(*this);if(!save.nested)activate();
         if(!linkedShadeProgram){
-            linkedShadeProgram=makeProgram(shader);glGenBuffers(1,&linkedShadeBuffer);
+            linkedShadeProgram=makeProgram(shader);
             glGenBuffers(1,&shadeTieBuffer);glBindBuffer(storage,shadeTieBuffer);
             glBufferData(storage,Size(maxShadeTies+2)*4,nullptr,0x88e9);
         }
+        if(!linkedShadeBuffer)glGenBuffers(1,&linkedShadeBuffer);
         const U control[]={0,trackTies?maxShadeTies:0u};
         glBindBuffer(storage,shadeTieBuffer);glBufferSubData(storage,0,sizeof control,control);
         glBindBufferBase(storage,3,shadeTieBuffer);
@@ -275,6 +285,16 @@ public:
         // map, memcpy, or CPU-side intermediate color/depth array.
         glBindBufferBase(storage,2,linkedShadeBuffer);
         check("Link shade output to compositor");
+    }
+    void selectResidentShade(unsigned slot){
+        if(slot>=5||!residentTexture)throw std::runtime_error("Resident shade slot");
+        if(slot==shadePlane)return;
+        Binding save(*this);if(!save.nested)activate();
+        shadePlanes[shadePlane]={linkedShadeBuffer,linkedShadeCapacity};
+        const auto& next=shadePlanes[slot];
+        linkedShadeBuffer=next.buffer;linkedShadeCapacity=next.capacity;shadePlane=slot;
+        if(linkedShadeBuffer)glBindBufferBase(storage,2,linkedShadeBuffer);
+        check("Select resident shade cache");
     }
     uint64_t shadePrecisionBytes()const{return precisionBytes;}
     bool readShadeTies(std::vector<uint32_t>& ties){
@@ -295,6 +315,57 @@ public:
         }
         check("Read sparse shader corrections");
         return true;
+    }
+    void selectResidentPlane(unsigned plane){
+        if(plane>=6||!residentTexture)throw std::runtime_error("Resident plane index");
+        if(plane==residentPlane)return;
+        Binding save(*this);if(!save.nested)activate();
+        residentPlanes[residentPlane]={buffers[1],capacity[1]};
+        auto& next=residentPlanes[plane];
+        if(!next.buffer)glGenBuffers(1,&next.buffer);
+        buffers[1]=next.buffer;capacity[1]=next.capacity;residentPlane=plane;
+        if(capacity[1])glBindBufferBase(storage,1,buffers[1]);
+        check("Select resident surface");
+    }
+    void resetResidentStatus(unsigned word){
+        Binding save(*this);if(!save.nested)activate();
+        if(Size(word+2)*4>capacity[1])throw std::runtime_error("Resident status outside surface");
+        const U zero[]={0,0};
+        glBindBuffer(storage,buffers[1]);glBufferSubData(storage,Size(word)*4,sizeof zero,zero);
+        check("Reset resident metadata");
+    }
+    void prepareResidentDelta(unsigned tiles){
+        Binding save(*this);if(!save.nested)activate();
+        if(!residentDelta)glGenBuffers(1,&residentDelta);
+        glBindBuffer(storage,residentDelta);
+        const Size bytes=Size(3+65*tiles)*4;
+        if(residentDeltaCapacity<bytes){
+            glBufferData(storage,bytes,nullptr,0x88e9);residentDeltaCapacity=bytes;
+        }
+        const U zero[]={0,0,0};
+        glBufferSubData(storage,0,sizeof zero,zero);
+        glBindBufferBase(storage,3,residentDelta);
+        check("Prepare resident delta");
+    }
+    // The compact tile output holds count, precision status and lifecycle
+    // flags in one header. Map the payload only after validating its size.
+    bool readResidentDelta(unsigned tiles,std::vector<U>& out,std::vector<U>& header){
+        Binding save(*this);if(!save.nested)activate();
+        glBindBuffer(storage,residentDelta);
+        header.resize(3);
+        auto p=glMapBufferRange(storage,0,12,1);
+        if(!p)throw std::runtime_error("Resident delta count unavailable");
+        std::memcpy(header.data(),p,12);
+        if(!glUnmapBuffer(storage))throw std::runtime_error("Resident delta header lost");
+        if(header[0]>tiles||header[1])return false;
+        out.resize(65*header[0]);
+        if(!out.empty()){
+            p=glMapBufferRange(storage,12,Size(out.size())*4,1);
+            if(!p)throw std::runtime_error("Resident delta unavailable");
+            std::memcpy(out.data(),p,Size(out.size())*4);
+            if(!glUnmapBuffer(storage))throw std::runtime_error("Resident delta lost");
+        }
+        check("Read resident delta");return true;
     }
     void dispatchResident(const std::vector<uint32_t>& packet,unsigned groups,unsigned words,bool present=false){
         if(!residentTexture)throw std::runtime_error("Resident output missing");

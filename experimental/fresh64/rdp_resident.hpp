@@ -14,6 +14,8 @@ layout(local_size_x=32) in;
 layout(std430,binding=0) readonly buffer Packet {uint p[];};
 layout(std430,binding=1) buffer Surface {uvec2 pixel[];};
 layout(std430,binding=2) buffer Shaded {uint shaded[];};
+layout(std430,binding=3) buffer Delta {uint delta[];};
+shared uint tileChanged,tileError,tileLife,tileSlot;
 layout(binding=0,rgba8) writeonly uniform highp image2D scanout;
 
 uvec3 expandRgb5(uint packedColor){
@@ -26,7 +28,7 @@ uvec4 decode(uint value){
 uint encode(uvec4 rgba){
     return (rgba.x<<24u)|(rgba.y<<16u)|(rgba.z<<8u)|rgba.w;
 }
-void composite(inout uvec2 state,uvec4 c,uint z,uint cv,uint modes,uint args,uint fmt){
+void composite(inout uvec2 state,uvec4 c,uint z,uint cv,uint modes,uint args,uint fmt,inout uint life){
     uint cycle=args&3u,threshold=(args>>8u)&255u;
     if(cv==0u)return;
     bool blend=false;
@@ -48,7 +50,7 @@ void composite(inout uvec2 state,uvec4 c,uint z,uint cv,uint modes,uint args,uin
     if(fmt>=4u){
         // Independent expanded viewport: keep full Z and a presence bit,
         // without allowing the extra pixels to write native guest RAM.
-        if((args&0x10000u)!=0u)atomicOr(pixel[p[1]*p[2]].y,2u);
+        if((args&0x10000u)!=0u)life|=2u;
         if((args&4u)!=0u){
             if((modes&16u)!=0u&&z>state.y)return;
             if((modes&32u)!=0u)state.y=z;
@@ -61,7 +63,7 @@ void composite(inout uvec2 state,uvec4 c,uint z,uint cv,uint modes,uint args,uin
             uvec3 q=c.xyz>>3u;c.xyz=(q<<3u)|(q>>2u);
         }
         c.w=1u;state.x=encode(c);
-        if((args&0x10000u)!=0u)atomicOr(pixel[p[1]*p[2]].y,1u);
+        if((args&0x10000u)!=0u)life|=1u;
         return;
     }
     if((args&4u)!=0u){
@@ -135,28 +137,70 @@ void main(){
         return;
     }
     uint n=w*h;
-    if(op==5u){
+    if(op==8u){
+        uint lane=gl_LocalInvocationID.x,at=4u+65u*gl_WorkGroupID.x;
+        uint pos=p[at]*32u+lane;
+        pixel[pos]=uvec2(p[at+1u+2u*lane],p[at+2u+2u*lane]);
+        return;
+    }
+    if(op==10u){
+        if(i<n)pixel[i]=uvec2(pixel[i].x&0xffffff00u,0xffffffffu);
+        return;
+    }
+    if(op==11u){
+        if(i<n)pixel[i]=(pixel[i]&~uvec2(p[4],p[6]))|uvec2(p[5],p[7]);
+        return;
+    }
+    if(op==5u||op==9u){
         uint tiles=(w+31u)>>5u,bins=tiles*h,references=5u+bins;
         uint base=references+p[4u+bins];
         uint bin=p[p[base]+gl_WorkGroupID.x];
         uint y=bin/tiles,x=(bin%tiles)*32u+gl_LocalInvocationID.x;
-        if(x>=w)return;
+        if(x>=w)return; // op 9 requires a width divisible by 32.
         i=y*w+x;
-        uvec2 state=pixel[i];
+        uvec2 state=pixel[i],before=state;
+        uint life=0u,error=0u;
         for(uint index=p[4u+bin];index<p[5u+bin];++index){
             uint at=base+1u+8u*p[references+index],lr=p[at],left=lr&65535u,right=lr>>16u;
             if(x<left||x>=right)continue;
             uint localX=x-left,slot=p[at+1u]+2u*localX;
             uint aux=shaded[slot+1u],cv=aux>>24u,z=aux&0xfffffu,args=p[at+3u];
             if(cv==0u)continue;
-            if((aux&0x100000u)!=0u){atomicOr(pixel[n].x,1u);continue;}
+            if((aux&0x100000u)!=0u){error|=1u;continue;}
             if((args&4u)!=0u&&(aux&0x200000u)!=0u){
-                if((args&8u)==0u){atomicOr(pixel[n].x,2u);continue;}
+                if((args&8u)==0u){error|=2u;continue;}
                 z=exactDepth(localX,at+4u);
             }
-            composite(state,decode(shaded[slot]),z,cv,p[at+2u],args,fmt);
+            composite(state,decode(shaded[slot]),z,cv,p[at+2u],args,fmt,life);
         }
         pixel[i]=state;
+        if(op==9u){
+            // One compact record per actually changed 32-pixel tile,
+            // not per candidate fragment. Reduce metadata within the group.
+            uint lane=gl_LocalInvocationID.x;
+            if(lane==0u){tileChanged=0u;tileError=0u;tileLife=0u;}
+            barrier();
+            if(any(notEqual(state,before)))atomicOr(tileChanged,1u);
+            if(error!=0u)atomicOr(tileError,error);
+            if(life!=0u)atomicOr(tileLife,life);
+            barrier();
+            if(lane==0u){
+                if(tileError!=0u)atomicOr(delta[1],tileError);
+                if(tileLife!=0u)atomicOr(delta[2],tileLife);
+                if(tileChanged!=0u){
+                    tileSlot=3u+65u*atomicAdd(delta[0],1u);
+                    delta[tileSlot]=bin;
+                }
+            }
+            barrier();
+            if(tileChanged!=0u){
+                delta[tileSlot+1u+lane*2u]=state.x;
+                delta[tileSlot+2u+lane*2u]=state.y;
+            }
+        }else{
+            if(error!=0u)atomicOr(pixel[n].x,error);
+            if(life!=0u)atomicOr(pixel[n].y,life);
+        }
         return;
     }
     if(i>=n){
@@ -166,6 +210,7 @@ void main(){
     if(op==0u){pixel[i]=uvec2(p[4],p[5]);return;}
     if(op==3u){pixel[i]=uvec2(p[4u+2u*i],p[5u+2u*i]);return;}
     uvec2 state=pixel[i];
+    uint life=0u;
     if(op==4u){
         uint x=i%w,y=i/w,base=5u+h;
         for(uint span=p[4u+y];span<p[5u+y];++span){
@@ -176,7 +221,7 @@ void main(){
                 uint e=p[at+5u+row],lo=e&65535u,hi=e>>16u,t=(x-left)*8u+1u+(row&1u)*2u;
                 cv+=uint(t>=lo&&t<hi)+uint(t+4u>=lo&&t+4u<hi);
             }
-            composite(state,decode(p[at+1u]),p[at+2u],cv,p[at+3u],p[at+4u],fmt);
+            composite(state,decode(p[at+1u]),p[at+2u],cv,p[at+3u],p[at+4u],fmt,life);
         }
         pixel[i]=state;
         return;
@@ -185,7 +230,7 @@ void main(){
         uint at=5u+n+5u*j;
         uvec4 c=decode(p[at]);
         uint z=p[at+1u],cv=p[at+2u],modes=p[at+3u],args=p[at+4u];
-        composite(state,c,z,cv,modes,args,fmt);
+        composite(state,c,z,cv,modes,args,fmt,life);
     }
     pixel[i]=state;
 }
@@ -299,6 +344,9 @@ public:
         device.shadeToResident(shader.c_str(),shaderPacket,groups,words,trackTies);
         shadedWords=words;
     }
+    void selectShade(unsigned slot,unsigned words){
+        device.selectResidentShade(slot);shadedWords=words;
+    }
     template<class Action>
     void withCurrent(Action&& action){device.withCurrent(std::forward<Action>(action));}
     bool readColorTies(std::vector<U32>& ties){return device.readShadeTies(ties);}
@@ -311,14 +359,40 @@ public:
         }
         dispatch(unsigned(corrected.size()));
     }
-    void composeShaded(const std::vector<ShadedSpan>& spans){
+    void selectPlane(unsigned slot,unsigned fmt){
+        if(fmt<2||fmt>5)throw std::runtime_error("Invalid resident plane format");
+        device.selectResidentPlane(slot);format=fmt;lastNativeVi.clear();
+    }
+    // Each tile record is its linear tile index plus 32 packed state pairs.
+    void patchTiles(const std::vector<U32>& records){
+        if(width%32||records.size()%65)throw std::runtime_error("Invalid resident tile patch");
+        if(records.empty())return;
+        for(unsigned i=0;i<records.size();i+=65)
+            if(records[i]>=count/32)throw std::runtime_error("Resident patch outside target");
+        header(8);packet.insert(packet.end(),records.begin(),records.end());
+        dispatch(unsigned(records.size()/65)*32);
+    }
+    void fillPlaneFields(U32 mask0,U32 value0,U32 mask1,U32 value1){
+        if((value0&~mask0)||(value1&~mask1))throw std::runtime_error("Invalid resident field fill");
+        header(11);packet.insert(packet.end(),{mask0,value0,mask1,value1});dispatch(count);
+    }
+    void resetShadowDepth(){
+        if(format<4)throw std::runtime_error("Cannot reset native depth as shadow");
+        header(10);dispatch(count);
+    }
+    void resetStatus(){device.resetResidentStatus(count*2);}
+    bool readDelta(std::vector<U32>& records,std::vector<U32>& status){
+        return device.readResidentDelta(count/32,records,status);
+    }
+    void composeShaded(const std::vector<ShadedSpan>& spans,bool delta=false){
         if(!shadedWords||spans.size()>1000000)throw std::runtime_error("Invalid linked shade list");
         if(spans.empty())return;
         // CPU builds only references to overlapping 32-pixel bins. The
         // GPU doesn't scan every primitive on a whole row for each pixel,
         // and a span touching several bins keeps one copy of its metadata.
         const unsigned tiles=(width+31)/32,bins=tiles*height;
-        header(5);packet.resize(5+bins);
+        if(delta&&width%32)throw std::runtime_error("Delta requires whole tiles");
+        header(delta?9:5);packet.resize(5+bins);
         for(const auto& span:spans){
             if(span.y>=height||span.left>=span.right||span.right>width||
                (span.inputs&3u)==3u||(span.shadeOffset&1)||span.shadeOffset>=shadedWords||
@@ -345,6 +419,7 @@ public:
             packet[at+4]=U32(start);packet[at+5]=U32(start>>32);
             packet[at+6]=U32(step);packet[at+7]=U32(step>>32);
         }
+        if(delta)device.prepareResidentDelta(bins);
         dispatch(activeBins*32);
     }
     // Only a correctness/qualification probe may sample this small status

@@ -2,8 +2,9 @@
 #include <iostream>
 using namespace fresh64::rdp;
 static void require(bool b,const char* why){if(!b)throw std::runtime_error(why);}
-static void test(unsigned format,bool threaded){
+static void test(unsigned format,bool threaded,bool persistent=true){
     setenv("MICHAEL64_CART_RESIDENT","1",1);
+    setenv("MICHAEL64_CART_PERSISTENT",persistent?"1":"0",1);
     ComputeRdp gl;require(gl.start("gles"),"Need GLES");
     if(threaded)gl.enableWorker();
     Pipeline cpu,gpu;Memory a(2<<20,0xff),b;
@@ -15,9 +16,10 @@ static void test(unsigned format,bool threaded){
     if(threaded){cpu.expanded.seal(7);cpu.expanded.markPresented(7);}
     gpu=cpu;b=a;
     const U64 rect[]={U64(0x244fc3bc)<<32,0};
-    for(unsigned i=0;i<7;++i){
+    const auto run=[&](unsigned serial,unsigned bias=0){
+    for(unsigned i=0;i<6;++i){
         for(auto* r:{&cpu,&gpu}){
-            r->primitive=0x305070ffu+i*0x03020100u;
+            r->primitive=0x305070ffu+i*0x03020100u+bias*0x20000000u;
             r->primitiveDepth=18000-i*300;
             r->modes=0x34;
             r->combineSet=true;r->combine=(U64(3)<<6)|3;
@@ -25,10 +27,10 @@ static void test(unsigned format,bool threaded){
         cpu.execute(a,0x24,rect);
         require(gl.submit(gpu,b,0x24,rect),"Cartridge batch not submitted");
     }
-    if(threaded)require(gl.queueFrame(gpu,b,1),"Could not queue cartridge resolve");
+    if(threaded)require(gl.queueFrame(gpu,b,serial),"Could not queue cartridge resolve");
     gl.flush(gpu,b);
-    if(threaded)cpu.expanded.seal(1);
-    require(gl.cartridgeGpuBatches()==1,"Dual-plane GPU resolve did not execute");
+    if(threaded)cpu.expanded.seal(serial);
+    require(gl.cartridgeGpuBatches()==serial,"Dual-plane GPU resolve did not execute");
     require(a==b,"Native color or depth mismatch");
     const auto& l=cpu.expanded;const auto& r=gpu.expanded;
     require(l.rgb==r.rgb&&l.coverage==r.coverage&&l.depth==r.depth&&l.covered==r.covered&&
@@ -36,9 +38,64 @@ static void test(unsigned format,bool threaded){
     if(format==2)for(unsigned i=cpu.color.base;i<cpu.color.base+320*240*2;i+=2)
         require(cpu.hidden.get(i)==gpu.hidden.get(i),"Hidden coverage mismatch");
     require(gl.metrics().readback==0,"Fragment buffer read back");
+    };
+    run(1);
+    const auto initial=gl.cartridgeMetrics();
+    if(persistent){
+        run(2);
+        const auto repeated=gl.cartridgeMetrics();
+        require(repeated.reused>=initial.reused+2&&repeated.shadeReuse>initial.shadeReuse,
+                "Unmodified plane or shader re-uploaded");
+        require(repeated.uploads==initial.uploads&&repeated.downloads-initial.downloads==24,
+                "Identical frame transferred unchanged tiles");
+        // Alter guest bytes and expanded state outside the rectangle. The
+        // exact mirror must detect external changes and patch both caches.
+        const unsigned i=320*240-1,at=cpu.color.base+i*(format==2?2:4);
+        store(a,at,format==2?2:4,0x1234u);store(b,at,format==2?2:4,0x1234u);
+        store(a,cpu.zBase+i*2,2,1);store(b,gpu.zBase+i*2,2,1);
+        if(format==2){cpu.hidden.set(at,1);gpu.hidden.set(at,1);}
+        for(auto* r:{&cpu,&gpu})r->expanded.drawLogical(319,239,{12,34,56,255},false,true,3,false,0,format==2);
+        run(3);
+        const auto patched=gl.cartridgeMetrics();
+        require(patched.patchTiles>=repeated.patchTiles+2,"External tile edits not uploaded");
+        if(threaded){
+            // The already-presented latch starts a new shadow frame. RGB
+            // is retained but coverage and full depth must reset on GPU.
+            // The rectangle leaves the right/bottom edge uncovered. Fill
+            // those pixels with their existing RGB before presenting the
+            // complete frame, without changing the cached color values.
+            for(auto* r:{&cpu,&gpu}){
+                auto& e=r->expanded;
+                for(unsigned i=0;i<e.coverage.size();++i)if(!e.coverage[i])
+                    e.drawLogical(int(i%320),int(i/320),
+                                  {e.rgb[3*i],e.rgb[3*i+1],e.rgb[3*i+2],255},false,false,0,false);
+                e.seal(3);require(e.complete(),"Frame not complete");
+                e.markPresented(3);
+            }
+            run(4);
+            require(gl.cartridgeMetrics().resets>patched.resets,"Shadow frame reset required CPU import");
+        }
+        const unsigned serial=threaded?5:4;
+        run(serial,1);
+        const auto changed=gl.cartridgeMetrics();
+        run(serial+1,2);
+        require(gl.cartridgeMetrics().denseReads>changed.denseReads,"Dense plane did not bypass compaction");
+        const auto beforeFill=gl.cartridgeMetrics();
+        // Simulated full native depth clear: colors and hidden bits are
+        // intentionally left heterogeneous, so a uniform whole-plane
+        // upload cannot substitute for the selective GPU field fill.
+        for(unsigned i=0;i<320*240;++i){
+            store(a,cpu.zBase+2*i,2,60000);store(b,gpu.zBase+2*i,2,60000);
+        }
+        run(serial+2,2);
+        require(gl.cartridgeMetrics().fieldFills>beforeFill.fieldFills,"Uniform Z field was not filled on GPU");
+        const auto beforeReuse=gl.cartridgeMetrics();
+        run(serial+3,1);
+        require(gl.cartridgeMetrics().shadeReuse>beforeReuse.shadeReuse,"Alternating exact shade packet not cached on GPU");
+    }
     gl.report();
 }
 int main(){
-    test(2,false);test(3,true);
+    test(2,false);test(3,true);test(2,false,false);
     std::cout<<"PASS: one shader output resolves native and expanded cartridge planes without per-fragment readback\n";
 }

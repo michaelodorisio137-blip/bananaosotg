@@ -132,3 +132,42 @@ guest cycles accepted 82 dual-plane batches with zero precision fallback.
 All 54 cartridge frame hashes, PCM, RAM, CPU state and guest timing matched
 the OTA 22 comparison. The plane transfers were 201523200 bytes, so this
 trace is a correctness result rather than evidence of a bandwidth win.
+
+## Persistent cartridge planes and sparse coherence
+
+The experimental cartridge path now retains six GPU state buffers (three
+native, three expanded) in the same GLES context as the linked shade buffer.
+A target is keyed by physical color/depth layout and format. Its exact CPU
+mirror is compared to the next seed before drawing, so CPU/DMA writes,
+software fallback, layout reuse and changes to hidden coverage cannot
+silently reuse stale GPU state. Unchanged planes skip import. Whole clears,
+consumed shadow coverage/depth resets, and independently uniform packed
+fields (including native Z) are generated on the GPU. Other CPU modifications
+are uploaded in 32-pixel tiles or as a full seed when that is cheaper.
+
+The ordered compositor compares each finished tile with its input. A
+bounded GPU delta queue returns only changed tiles and precision/lifecycle
+metadata; independent CPU writes and the reference latch see the same
+results. When the previous use of a plane was dense and the shade list
+changed, the implementation can skip compaction and read the plane once.
+No native/expanded result is committed until both resolve passes validate.
+The exact patched shade result is cached in up to four bounded GPU buffers;
+large packets use a separate scratch buffer.
+
+This is persistent GPU storage with coherent CPU mirrors, not yet GPU-only
+cartridge VI presentation. Native and expanded data still synchronize at
+the end of accepted batches, but the full two-plane round trip is no longer
+unconditional. The unchanged renderer remains the default.
+`MICHAEL64_CART_RESIDENT=1` enables the experiment and
+`MICHAEL64_CART_PERSISTENT=0` selects the previous full-plane method for
+comparison. `MICHAEL64_CART_MIN_FRAGMENTS=4096` is for qualification.
+
+The persistent test checks exact repeated frames (only 24 bytes of delta
+headers and no surface upload), external native/expanded tile edits,
+hidden coverage, consumed-frame reset, dense readback, uniform Z fill,
+alternating shader-cache packets, both native formats, threaded and
+synchronous execution, and the full-plane comparison route. Reported
+`cartridgePlaneBytes` includes submitted state seeds and returned plane
+data/metadata; it excludes shader packets and precision correction data.
+These host Mesa checks do not establish RG DS hardware speed or zero-copy
+LCD presentation.

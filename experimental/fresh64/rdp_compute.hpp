@@ -27,9 +27,9 @@ private:
     using Millis=std::chrono::duration<double,std::milli>;
     Metrics totals,published;
     std::unique_ptr<NativeOwner> nativeOwner;
-    bool cartridgeEnabled=false,softwareAllowed=false;
+    bool cartridgeEnabled=false,softwareAllowed=false,cartridgePersistent=true;
     unsigned cartridgeMinFragments=250000;
-    U64 cartridgeBatches=0,cartridgeFallbacks=0,cartridgeTransfers=0;
+    U64 cartridgeBatches=0,cartridgeFallbacks=0;
 #ifdef FRESH64_RESIDENT_PROBE
     unsigned pendingResidentProbes=0,verifiedResidentBatches=0;
 #endif
@@ -507,6 +507,8 @@ public:
         softwareAllowed=mode=="gles";
         const auto* cart=std::getenv("MICHAEL64_CART_RESIDENT");
         cartridgeEnabled=cart&&std::strcmp(cart,"1")==0;
+        if(const auto* persistent=std::getenv("MICHAEL64_CART_PERSISTENT"))
+            cartridgePersistent=std::strcmp(persistent,"0")!=0;
         if(const auto* min=std::getenv("MICHAEL64_CART_MIN_FRAGMENTS")){
             char* end=nullptr;const auto n=std::strtoul(min,&end,10);
             if(end!=min&&!*end&&n>=4096&&n<=2000000)cartridgeMinFragments=unsigned(n);
@@ -624,6 +626,7 @@ public:
         return !queued||(hasFrame&&(origin==frameBase||origin==frameAlias));
     }
     U64 cartridgeGpuBatches()const{return cartridgeBatches;}
+    CartridgeResolve::Metrics cartridgeMetrics()const{return cartridgeResolve?cartridgeResolve->metrics:CartridgeResolve::Metrics{};}
     bool active()const{return queued||enabled;}
     const std::string& driver()const{return device.name();}
     const std::string& reason()const{static const std::string empty;return queued?empty:failure;}
@@ -643,7 +646,18 @@ public:
                  <<" uploadBytes="<<totals.upload<<" readbackBytes="<<totals.readback
                  <<" dispatchMs="<<totals.dispatchMs<<" resolveMs="<<totals.resolveMs
                  <<" reuse="<<totals.hits<<" transferAvoided="<<totals.avoided
-                 <<" cartridgeGpu="<<cartridgeBatches<<" cartridgeFallbacks="<<cartridgeFallbacks<<" cartridgePlaneBytes="<<cartridgeTransfers
+                 <<" cartridgeGpu="<<cartridgeBatches<<" cartridgeFallbacks="<<cartridgeFallbacks
+                 <<" cartridgePlaneBytes="<<(cartridgeResolve?cartridgeResolve->metrics.uploads+cartridgeResolve->metrics.downloads:0)
+                 <<" cartridgeSeedBytes="<<(cartridgeResolve?cartridgeResolve->metrics.uploads:0)
+                 <<" cartridgeReadBytes="<<(cartridgeResolve?cartridgeResolve->metrics.downloads:0)
+                 <<" cartridgeSeedHits="<<(cartridgeResolve?cartridgeResolve->metrics.reused:0)
+                 <<" cartridgePatchedTiles="<<(cartridgeResolve?cartridgeResolve->metrics.patchTiles:0)
+                 <<" cartridgeDeltaTiles="<<(cartridgeResolve?cartridgeResolve->metrics.deltaTiles:0)
+                 <<" cartridgeClearSeeds="<<(cartridgeResolve?cartridgeResolve->metrics.clears:0)
+                 <<" cartridgeResetSeeds="<<(cartridgeResolve?cartridgeResolve->metrics.resets:0)
+                 <<" cartridgeShadeHits="<<(cartridgeResolve?cartridgeResolve->metrics.shadeReuse:0)
+                 <<" cartridgeDenseReads="<<(cartridgeResolve?cartridgeResolve->metrics.denseReads:0)
+                 <<" cartridgeFieldFills="<<(cartridgeResolve?cartridgeResolve->metrics.fieldFills:0)
                  <<" threaded="<<totals.background<<" waitMs="<<totals.waitMs<<" overlappedMs="<<totals.overlapMs<<'\n';
     }
     // FullSync advances the guest immediately. Defer only the host's
@@ -743,7 +757,7 @@ private:
             return false;
         // Both results must be validated before any CPU state is changed.
         try{
-            if(!cartridgeResolve)cartridgeResolve=std::make_unique<CartridgeResolve>();
+            if(!cartridgeResolve)cartridgeResolve=std::make_unique<CartridgeResolve>(cartridgePersistent);
             auto& gpu=*cartridgeResolve;
             std::vector<U32> initial(2*n);
             for(unsigned i=0;i<n;++i){
@@ -752,21 +766,21 @@ private:
                 initial[2*i]=c;
                 initial[2*i+1]=zv|((bpp==2?r.hidden.get(r.color.base+i*bpp):0u)<<16);
             }
-            device.withCurrent([&]{gpu.seed(r.color.size,initial,softwareAllowed);});
+            device.withCurrent([&]{gpu.seed(r.color.size,r.color.base,depth?r.zBase:~U32(0),initial,softwareAllowed);});
             // Shade and resolve the native plane first. The correction queue
             // covers all shading rows, not just native scissor survivors.
             linkResidentDraw(gpu,r);
             if(!gpu.ready()){++cartridgeFallbacks;return false;}
-            const auto native=gpu.snapshot();
+            const auto native=gpu.changedTiles();
             const bool reset=e.sealed&&e.complete()&&e.presentedSerial==e.serial;
             for(unsigned i=0;i<n;++i){
                 initial[2*i]=encode32({e.rgb[3*i],e.rgb[3*i+1],e.rgb[3*i+2],reset?0:e.coverage[i]});
                 initial[2*i+1]=reset?0xffffffffu:e.depth[i];
             }
-            gpu.secondPlane(r.color.size+2,initial);
+            gpu.secondPlane(r.color.size+2,e.base,initial);
             linkResidentDraw(gpu,r,true);
             if(!gpu.ready()){++cartridgeFallbacks;return false;}
-            const auto shadow=gpu.snapshot();
+            const auto shadow=gpu.changedTiles();
             const auto changed=gpu.shadowChanges();
             const bool entered=changed&2u;
             if(entered){
@@ -774,23 +788,34 @@ private:
                     if(reset)e.nextFrame();
                     else {e.sealed=false;e.onlyClear=true;}
                 }
-                e.fieldMask=3;e.covered=0;
+                e.fieldMask=3;
             }
-            for(unsigned i=0;i<n;++i){
-                store(ram,r.color.base+i*bpp,bpp,native[2*i]);
-                if(bpp==2)r.hidden.set(r.color.base+2*i,native[2*i+1]>>16);
-                if(depth)store(ram,r.zBase+2*i,2,native[2*i+1]&65535u);
-                if(entered){
-                    const auto c=rgba(shadow[2*i]);
-                    e.coverage[i]=Byte(c[3]);e.covered+=e.coverage[i]!=0;
+            // Commit only GPU-dirty tiles. Native and shadow both have exact
+            // CPU seeds, so unchanged pixels retain their prior guest state.
+            for(unsigned at=0;at<native.size();at+=65){
+                const auto first=native[at]*32;
+                for(unsigned lane=0;lane<32;++lane){
+                    const auto i=first+lane,c=native[at+1+2*lane],zv=native[at+2+2*lane];
+                    store(ram,r.color.base+i*bpp,bpp,c);
+                    if(bpp==2)r.hidden.set(r.color.base+2*i,zv>>16);
+                    if(depth)store(ram,r.zBase+2*i,2,zv&65535u);
+                }
+            }
+            if(entered)for(unsigned at=0;at<shadow.size();at+=65){
+                const auto first=shadow[at]*32;
+                for(unsigned lane=0;lane<32;++lane){
+                    const auto i=first+lane;
+                    const auto c=rgba(shadow[at+1+2*lane]);
+                    if(e.coverage[i]&&!c[3])--e.covered;
+                    if(!e.coverage[i]&&c[3])++e.covered;
+                    e.coverage[i]=Byte(c[3]);
                     for(unsigned k=0;k<3;++k)e.rgb[3*i+k]=Byte(c[k]);
-                    e.depth[i]=shadow[2*i+1];
+                    e.depth[i]=shadow[at+2+2*lane];
                 }
             }
             if(changed&1u){e.dirty=true;e.onlyClear=false;}
             for(const auto& d:draws){if(d.op<16)++triangles;else ++rectangles;}
             ++cartridgeBatches;++dispatches;pixels+=fragments;
-            cartridgeTransfers+=4u*n*sizeof(U32)*2u;
             return true;
         }catch(const std::exception& error){
             ++cartridgeFallbacks;cartridgeEnabled=false;
