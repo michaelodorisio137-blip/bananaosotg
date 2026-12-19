@@ -8,6 +8,9 @@
 #include "rdp_reference.hpp"
 #include "gles_compute.hpp"
 #include "rdp_shader.hpp"
+#ifdef FRESH64_RESIDENT_PROBE
+#include "rdp_resident_probe.hpp"
+#endif
 
 namespace fresh64::rdp {
 class ComputeRdp final : private SpanSink {
@@ -21,6 +24,9 @@ private:
     using Clock=std::chrono::steady_clock;
     using Millis=std::chrono::duration<double,std::milli>;
     Metrics totals,published;
+#ifdef FRESH64_RESIDENT_PROBE
+    unsigned pendingResidentProbes=0,verifiedResidentBatches=0;
+#endif
     U64 publishedBatches=0;
     // Only the host thread changes queued. The worker owns its pipeline,
     // scratch RDRAM, GL context and the current immutable draw list until
@@ -271,6 +277,18 @@ private:
         const Draw saved(r,0,0,0,0);const auto tiles=r.tiles;
         const auto mem=r.tmem;const auto lut=r.tlut;
         unsigned restored=0;
+#ifdef FRESH64_RESIDENT_PROBE
+        std::unique_ptr<ResidentReplayProbe> probe;
+        if(pendingResidentProbes&&fragments>=1024&&r.color.format==0&&r.color.width==320&&
+           (r.color.size==2||r.color.size==3)){
+            constexpr unsigned pixels=320u*240u;
+            const unsigned cl=r.color.base,cr=cl+pixels*(r.color.size==2?2:4);
+            const unsigned zl=r.zBase,zr=zl+2*pixels;
+            if(cr<=ram.size()&&(!r.zSet||(zr<=ram.size()&&(cr<=zl||zr<=cl)))&&
+               std::all_of(rows.begin(),rows.end(),[](const auto& row){return row.projected||row.y<240;}))
+                device.withCurrent([&]{probe=std::make_unique<ResidentReplayProbe>(r,ram,240);});
+        }
+#endif
         for(const auto& d:draws){
             d.restore(r);
             const bool zTest=d.usesDepth();
@@ -302,11 +320,19 @@ private:
                         }
                     }
                     if(line.projected)r.projectedPixel(line.x+int(i),line.y,c,zTest,depth,false,cv);
-                    else r.pixel(ram,line.x+int(i),line.y,c,zTest,depth,false,cv);
+                    else {
+#ifdef FRESH64_RESIDENT_PROBE
+                        if(probe)probe->add(r,line.x+int(i),line.y,c,zTest,depth,cv);
+#endif
+                        r.pixel(ram,line.x+int(i),line.y,c,zTest,depth,false,cv);
+                    }
                 }
             }
         }
         saved.restore(r);r.tiles=tiles;if(restored){r.tmem=mem;r.tlut=lut;}
+#ifdef FRESH64_RESIDENT_PROBE
+        if(probe){probe->verify(r,ram);--pendingResidentProbes;++verifiedResidentBatches;}
+#endif
     }
     // Keep a batch across redundant attachment reassertions and ordinary
     // scissor changes. Each draw captures its own clip; the terminal edge-mask
@@ -330,6 +356,10 @@ private:
         return last>first&&touches(t.base+first*n/8,((last-first)*n+14)/8);
     }
 public:
+#ifdef FRESH64_RESIDENT_PROBE
+    void probeResident(unsigned count){pendingResidentProbes=count;}
+    unsigned residentProbeCount()const{return verifiedResidentBatches;}
+#endif
     bool start(const char* requested=nullptr){
         const char* env=requested?requested:std::getenv("MICHAEL64_RENDERER");
         const std::string mode=env?env:"auto";

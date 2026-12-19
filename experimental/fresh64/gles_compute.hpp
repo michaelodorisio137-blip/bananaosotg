@@ -18,7 +18,9 @@ class ComputeDevice {
     using Handle=void*;
     using Size=std::ptrdiff_t;
     Handle egl=nullptr,gl=nullptr,display=nullptr,context=nullptr,surface=nullptr;
-    U program=0,buffers[2]{};
+    U program=0,buffers[2]{},residentTexture=0,residentFbo=0;
+    unsigned residentW=0,residentH=0;
+    Handle shareWith=nullptr,scanoutReady=nullptr,scanoutConsumed=nullptr;
     Size capacity[2]{};
     bool initialized=false;
     std::string driver;
@@ -43,7 +45,18 @@ class ComputeDevice {
     X(void,glUseProgram,U) X(void,glGenBuffers,int,U*) X(void,glBindBuffer,U,U) \
     X(void,glBufferData,U,Size,const void*,U) X(void,glBufferSubData,U,Size,Size,const void*) X(void,glBindBufferBase,U,U,U) \
     X(void,glDispatchCompute,U,U,U) X(void,glMemoryBarrier,U) \
-    X(void*,glMapBufferRange,U,Size,Size,U) X(unsigned char,glUnmapBuffer,U)
+    X(void*,glMapBufferRange,U,Size,Size,U) X(unsigned char,glUnmapBuffer,U) \
+    X(void,glGenTextures,int,U*) X(void,glBindTexture,U,U) \
+    X(void,glTexStorage2D,U,int,U,int,int) X(void,glTexParameteri,U,U,int) \
+    X(void,glBindImageTexture,U,U,int,unsigned char,int,U,U) \
+    X(void,glGenFramebuffers,int,U*) X(void,glBindFramebuffer,U,U) \
+    X(void,glFramebufferTexture2D,U,U,U,U,int) X(U,glCheckFramebufferStatus,U) \
+    X(void,glReadPixels,int,int,int,int,U,U,void*) \
+    X(void,glDeleteFramebuffers,int,const U*) X(void,glDeleteTextures,int,const U*) \
+    X(void,glBlitFramebuffer,int,int,int,int,int,int,int,int,U,U) \
+    X(Handle,glFenceSync,U,U) X(void,glWaitSync,Handle,U,uint64_t) \
+    X(void,glDeleteSync,Handle) X(void,glFlush) \
+    X(unsigned char,glIsEnabled,U) X(void,glEnable,U) X(void,glDisable,U)
 #define DECL(ret,name,...) ret (*name)(__VA_ARGS__)=nullptr;
     MICHAEL_EGL(DECL)
     MICHAEL_GL(DECL)
@@ -87,14 +100,23 @@ public:
     ComputeDevice(const ComputeDevice&)=delete;
     ComputeDevice& operator=(const ComputeDevice&)=delete;
     ~ComputeDevice(){
-        // The private context owns the program, shader and all buffer objects.
+        // Shared textures and syncs survive context destruction, so release
+        // those explicitly while their owner is available.
+        if(context&&residentTexture){
+            Binding save(*this);
+            if(eglBindAPI(0x30a0)&&eglMakeCurrent(display,surface,surface,context)){
+                if(scanoutReady)glDeleteSync(scanoutReady);
+                if(scanoutConsumed)glDeleteSync(scanoutConsumed);
+                glDeleteTextures(1,&residentTexture);
+            }
+        }
         if(context)eglDestroyContext(display,context);
         if(surface)eglDestroySurface(display,surface);
         if(initialized)eglTerminate(display);
         if(gl)dlclose(gl);
         if(egl)dlclose(egl);
     }
-    void start(const char* shader,bool softwareOk){
+    void start(const char* shader,bool softwareOk,bool shareCurrent=false){
         egl=dlopen("libEGL.so.1",RTLD_NOW|RTLD_LOCAL);
         gl=dlopen("libGLESv2.so.2",RTLD_NOW|RTLD_LOCAL);
         if(!egl||!gl)throw std::runtime_error("Missing EGL/GLES libraries");
@@ -103,6 +125,10 @@ public:
 #undef GET_EGL
         Binding save(*this);
         display=save.original;
+        if(shareCurrent){
+            if(!display||!save.ctx)throw std::runtime_error("No current display context to share");
+            shareWith=save.ctx;
+        }
         if(!display){
             // SDL's software presenter has no current EGL display. Ask Mesa
             // for a render-node display without touching KMS scanout.
@@ -128,7 +154,7 @@ public:
             const int configAttrs[]={0x3033,surfaceBits,0x3040,0x40,0x3038};
             Handle config=nullptr;int count=0;
             if(!eglChooseConfig(display,configAttrs,&config,1,&count)||!count)continue;
-            context=eglCreateContext(display,config,nullptr,attrs);
+            context=eglCreateContext(display,config,shareWith,attrs);
             if(!context)continue;
             if(surfaceBits)surface=eglCreatePbufferSurface(display,config,size);
             if(eglMakeCurrent(display,surface,surface,context))break;
@@ -162,19 +188,17 @@ public:
         glUseProgram(program);glGenBuffers(2,buffers);
         check("Compute setup");
     }
-    void dispatch(const std::vector<uint32_t>& packet,unsigned groups,std::vector<uint32_t>& result){
+private:
+    void dispatchBound(const std::vector<uint32_t>& packet,unsigned groups,Size bytes,unsigned barriers){
         if(!groups||groups>65535||packet.size()>(1u<<24))throw std::runtime_error("Compute batch bounds");
-        Binding save(*this);activate();
-        // Reuse both SSBOs. Mapping the preceding batch has already
-        // synchronized these objects, so no orphan or fence per draw is needed.
-        const Size bytes=Size(result.size()*4),input=Size(packet.size()*4);
+        const Size input=Size(packet.size()*4);
         for(U i=0;i<2;++i){
             glBindBuffer(storage,buffers[i]);
             const Size required=i?bytes:input;
             if(capacity[i]<required){
                 Size grow=4096;
                 while(grow<required)grow*=2;
-                glBufferData(storage,grow,nullptr,i?0x88e9:0x88e8); // DYNAMIC_READ / DRAW
+                glBufferData(storage,grow,nullptr,i?0x88e9:0x88e8);
                 glBindBufferBase(storage,i,buffers[i]);
                 capacity[i]=grow;
             }
@@ -182,8 +206,14 @@ public:
         }
         check("Buffer allocation");
         glDispatchCompute(groups,1,1);
-        glMemoryBarrier(0x0200); // BUFFER_UPDATE_BARRIER_BIT before CPU mapping
+        glMemoryBarrier(barriers);
         check("Dispatch");
+    }
+public:
+    void dispatch(const std::vector<uint32_t>& packet,unsigned groups,std::vector<uint32_t>& result){
+        Binding save(*this);activate();
+        const Size bytes=Size(result.size()*4);
+        dispatchBound(packet,groups,bytes,0x0200);
         auto data=glMapBufferRange(storage,0,bytes,1);
         if(!data)throw std::runtime_error("Cannot map compute output");
         // Stage before committing any guest writes. An invalid unmap can
@@ -191,6 +221,100 @@ public:
         std::memcpy(result.data(),data,bytes);
         if(!glUnmapBuffer(storage))throw std::runtime_error("Lost compute output");
         check("Readback");
+    }
+    // Resident work writes an addressable surface and an RGBA8 scanout
+    // texture. Neither submitting nor producing the texture maps a buffer.
+    void createResidentOutput(unsigned w,unsigned h){
+        if(!w||!h||residentTexture)throw std::runtime_error("Invalid resident output");
+        Binding save(*this);activate();
+        glGenTextures(1,&residentTexture);glBindTexture(0x0de1,residentTexture);
+        glTexStorage2D(0x0de1,1,0x8058,int(w),int(h));
+        glTexParameteri(0x0de1,0x2801,0x2600);glTexParameteri(0x0de1,0x2800,0x2600);
+        glBindImageTexture(0,residentTexture,0,0,0,0x88b9,0x8058);
+        check("Resident output setup");
+        residentW=w;residentH=h;
+    }
+    template<class Action>
+    void withCurrent(Action&& action){
+        Binding save(*this);activate();action();
+    }
+    void dispatchResident(const std::vector<uint32_t>& packet,unsigned groups,unsigned words,bool present=false){
+        if(!residentTexture)throw std::runtime_error("Resident output missing");
+        Binding save(*this);activate();
+        // SSBO order; image writes before subsequent sampling or FBO reads;
+        // buffer update order before an explicitly requested guest copy.
+        if(present&&scanoutConsumed){
+            glWaitSync(scanoutConsumed,0,~uint64_t(0));glDeleteSync(scanoutConsumed);scanoutConsumed=nullptr;
+        }
+        dispatchBound(packet,groups,Size(words)*4,0x2348);
+        if(present&&shareWith){
+            if(scanoutReady)glDeleteSync(scanoutReady);
+            scanoutReady=glFenceSync(0x9117,0);glFlush();
+            if(!scanoutReady)throw std::runtime_error("No GPU scanout fence");
+        }
+    }
+    // GPU-only handoff to the KMS/presentation context. Only framebuffer
+    // objects are local to that context; attachment storage is shared.
+    void blitResidentToCurrent(unsigned w,unsigned h,bool flip){
+        if(!shareWith||eglGetCurrentContext()!=shareWith||eglGetCurrentDisplay()!=display||
+           !scanoutReady||w!=residentW||h!=residentH)throw std::runtime_error("Incompatible display context or extent");
+        glWaitSync(scanoutReady,0,~uint64_t(0));glDeleteSync(scanoutReady);scanoutReady=nullptr;
+        int previousRead=0;
+        glGetIntegerv(0x8caa,&previousRead); // READ_FRAMEBUFFER_BINDING
+        U read=0;
+        glGenFramebuffers(1,&read);glBindFramebuffer(0x8ca8,read);
+        glFramebufferTexture2D(0x8ca8,0x8ce0,0x0de1,residentTexture,0);
+        const bool ready=glCheckFramebufferStatus(0x8ca8)==0x8cd5;
+        const bool scissor=glIsEnabled(0x0c11);
+        if(scissor)glDisable(0x0c11);
+        if(ready)glBlitFramebuffer(0,flip?int(h):0,int(w),flip?0:int(h),0,0,int(w),int(h),0x4000,0x2600);
+        if(scissor)glEnable(0x0c11);
+        glBindFramebuffer(0x8ca8,U(previousRead));glDeleteFramebuffers(1,&read);
+        if(!ready)throw std::runtime_error("Shared scanout texture is not renderable");
+        scanoutConsumed=glFenceSync(0x9117,0);glFlush();
+        if(!scanoutConsumed)throw std::runtime_error("No GPU presentation fence");
+        check("GPU presentation");
+    }
+    template<class Action>
+    std::vector<uint8_t> verifyResidentBlit(Action&& draw){
+        if(!residentTexture)throw std::runtime_error("No verification target");
+        Binding save(*this);activate();
+        U target=0;glGenFramebuffers(1,&target);glBindFramebuffer(0x8d40,target);
+        glFramebufferTexture2D(0x8d40,0x8ce0,0x0de1,residentTexture,0);
+        if(glCheckFramebufferStatus(0x8d40)!=0x8cd5)throw std::runtime_error("Shared scanout verification target incomplete");
+        draw();
+        std::vector<uint8_t> out(std::size_t(residentW)*residentH*4);
+        glReadPixels(0,0,int(residentW),int(residentH),0x1908,0x1401,out.data());
+        glBindFramebuffer(0x8d40,0);glDeleteFramebuffers(1,&target);
+        check("Test shared display pixels");
+        return out;
+    }
+    void readResident(unsigned offset,std::vector<uint32_t>& out){
+        if(out.empty())return;
+        const Size begin=Size(offset)*4,bytes=Size(out.size())*4;
+        if(begin>capacity[1]||bytes>capacity[1]-begin)throw std::runtime_error("Resident read outside surface");
+        Binding save(*this);activate();glBindBuffer(storage,buffers[1]);
+        const auto data=glMapBufferRange(storage,begin,bytes,1);
+        if(!data)throw std::runtime_error("Resident state unavailable");
+        std::memcpy(out.data(),data,bytes);
+        if(!glUnmapBuffer(storage))throw std::runtime_error("Lost resident state");
+        check("Guest range readback");
+    }
+    // This is test-only. An actual display consumes the texture, not these
+    // bytes. The context still owns it; sharing with the RG DS presenter is
+    // a separate integration step.
+    std::vector<uint8_t> verifyResidentTexture(){
+        if(!residentTexture)throw std::runtime_error("Resident texture missing");
+        Binding save(*this);activate();
+        if(!residentFbo){
+            glGenFramebuffers(1,&residentFbo);glBindFramebuffer(0x8d40,residentFbo);
+            glFramebufferTexture2D(0x8d40,0x8ce0,0x0de1,residentTexture,0);
+            if(glCheckFramebufferStatus(0x8d40)!=0x8cd5)throw std::runtime_error("Resident scanout FBO incomplete");
+        }else glBindFramebuffer(0x8d40,residentFbo);
+        std::vector<uint8_t> pixels(std::size_t(residentW)*residentH*4);
+        glReadPixels(0,0,int(residentW),int(residentH),0x1908,0x1401,pixels.data());
+        check("Test scanout readback");
+        return pixels;
     }
 };
 }

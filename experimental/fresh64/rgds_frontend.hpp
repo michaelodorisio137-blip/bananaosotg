@@ -37,6 +37,9 @@ public:
     SDL_FN(int,UpdateTexture,Texture*,const Rect*,const void*,int)
     SDL_FN(int,RenderCopy,Renderer*,Texture*,const Rect*,const Rect*) SDL_FN(void,RenderPresent,Renderer*)
     SDL_FN(int,RenderReadPixels,Renderer*,const Rect*,uint32_t,void*,int)
+#ifdef FRESH64_RESIDENT_PROBE
+    SDL_FN(int,RenderFlush,Renderer*) SDL_FN(void,GL_SwapWindow,Window*)
+#endif
     SDL_FN(int,SetHint,const char*,const char*) SDL_FN(int,PollEvent,void*)
     SDL_FN(const uint8_t*,GetKeyboardState,int*)
     SDL_FN(uint32_t,OpenAudioDevice,const char*,int,const AudioSpec*,AudioSpec*,int)
@@ -53,6 +56,9 @@ public:
           LOAD(CreateRenderer) LOAD(DestroyRenderer) LOAD(GetRendererOutputSize)
           LOAD(CreateTexture) LOAD(DestroyTexture) LOAD(UpdateTexture) LOAD(RenderCopy)
           LOAD(RenderReadPixels) LOAD(RenderPresent) LOAD(SetHint) LOAD(PollEvent) LOAD(GetKeyboardState)
+#ifdef FRESH64_RESIDENT_PROBE
+          LOAD(RenderFlush) LOAD(GL_SwapWindow)
+#endif
           LOAD(OpenAudioDevice) LOAD(CloseAudioDevice) LOAD(PauseAudioDevice)
           LOAD(QueueAudio) LOAD(GetQueuedAudioSize) LOAD(InitSubSystem)
 #undef LOAD
@@ -140,6 +146,22 @@ public:
         }
         s.RenderPresent(renderer);
     }
+#ifdef FRESH64_RESIDENT_PROBE
+    void showResidentProbe(fresh64::rdp::ResidentTarget& target,bool verify){
+        check(s.RenderFlush(renderer)==0,"Flush SDL display before direct scanout");
+        target.blitToDisplay();
+        if(verify){
+            // A diagnostic reads the panel image, not the emulated buffer.
+            Bytes panel(640*480*3);
+            check(s.RenderReadPixels(renderer,nullptr,rgb24,panel.data(),640*3)==0,"Resident SDL effect read");
+            constexpr unsigned blue=((480-1)*640+639)*3;
+            if(panel[0]!=255||panel[1]!=0||panel[2]!=0||
+               panel[blue]!=0||panel[blue+1]!=0||panel[blue+2]!=255)
+                throw std::runtime_error("Direct SDL scanout colors or orientation differ");
+        }
+        s.GL_SwapWindow(window);
+    }
+#endif
     bool quit(){
         // SDL_Event is 56 bytes on supported SDL2 ABIs; aligned oversized buffer.
         alignas(8) std::array<uint32_t,16> e{};

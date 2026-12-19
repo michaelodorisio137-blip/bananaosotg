@@ -1,0 +1,37 @@
+name: Verify Michael64 GPU-owned compositor
+on:
+  push:
+    branches: [michael64-gpu-owned]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y g++-aarch64-linux-gnu qemu-user libegl1 libgles2 libgl1-mesa-dri libsdl2-2.0-0
+      - working-directory: experimental/fresh64
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          LP_NUM_THREADS: "2"
+        run: |
+          set -euo pipefail
+          flags=(-std=c++17 -O2 -frounding-math -Wall -Wextra -Werror -DFRESH64_RGDS)
+          g++ "${flags[@]}" fresh64.cpp -ldl -o host
+          ./host host.ppm
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 fresh64.cpp -ldl -o arm
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm arm.ppm
+          cmp host.ppm arm.ppm
+          g++ "${flags[@]}" rdp_compute_test.cpp -ldl -o legacy-gles
+          ./legacy-gles
+          g++ "${flags[@]}" rdp_resident_test.cpp -ldl -o resident
+          ./resident
+          g++ "${flags[@]}" bench_resident_replay.cpp -ldl -Wl,--wrap=time -o replay
+          SDL_VIDEODRIVER=offscreen SDL_RENDER_DRIVER=opengles2 ./replay --display
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 bench_resident_replay.cpp -ldl -Wl,--wrap=time -o replay-arm
