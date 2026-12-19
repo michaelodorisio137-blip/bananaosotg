@@ -48,6 +48,7 @@ void composite(inout uvec2 state,uvec4 c,uint z,uint cv,uint modes,uint args,uin
     if(fmt>=4u){
         // Independent expanded viewport: keep full Z and a presence bit,
         // without allowing the extra pixels to write native guest RAM.
+        if((args&0x10000u)!=0u)atomicOr(pixel[p[1]*p[2]].y,2u);
         if((args&4u)!=0u){
             if((modes&16u)!=0u&&z>state.y)return;
             if((modes&32u)!=0u)state.y=z;
@@ -60,6 +61,7 @@ void composite(inout uvec2 state,uvec4 c,uint z,uint cv,uint modes,uint args,uin
             uvec3 q=c.xyz>>3u;c.xyz=(q<<3u)|(q>>2u);
         }
         c.w=1u;state.x=encode(c);
+        if((args&0x10000u)!=0u)atomicOr(pixel[p[1]*p[2]].y,1u);
         return;
     }
     if((args&4u)!=0u){
@@ -91,12 +93,18 @@ uint exactDepth(uint i,uint at){
 void main(){
     uint i=gl_GlobalInvocationID.x,op=p[0],w=p[1],h=p[2],fmt=p[3];
     if(op==2u){
-        uint scale=p[4],ow=w*scale,oh=h*scale;
-        if(i>=ow*oh)return;
-        uint x=i%ow,y=i/ow;
-        uint raw=pixel[(y/scale)*w+(x/scale)].x;
+        uint scale=p[4];
+        if(i>=w*h)return;
+        uint x=i%w*scale,y=i/w*scale;
+        uint raw=pixel[i].x;
         uvec3 rgb=fmt==2u?expandRgb5(raw):decode(raw).xyz;
-        imageStore(scanout,ivec2(x,y),vec4(vec3(rgb)/255.0,1.0));
+        vec4 color=vec4(vec3(rgb)/255.0,1.0);
+        imageStore(scanout,ivec2(x,y),color);
+        if(scale==2u){
+            imageStore(scanout,ivec2(x+1u,y),color);
+            imageStore(scanout,ivec2(x,y+1u),color);
+            imageStore(scanout,ivec2(x+1u,y+1u),color);
+        }
         return;
     }
     if(op==6u){
@@ -232,6 +240,17 @@ public:
         if(!count||words.size()!=2u*count)throw std::runtime_error("Invalid resident import");
         header(3);packet.insert(packet.end(),words.begin(),words.end());dispatch(count+1);
     }
+    // Switch only the state representation; the immutable linked shade
+    // buffer remains valid for the second plane of the same draw list.
+    void importPlane(unsigned fmt,const std::vector<U32>& words){
+        if(fmt<2||fmt>5)throw std::runtime_error("Invalid resident plane");
+        format=fmt;
+        importState(words);
+    }
+    std::array<U32,2> linkedStatus(){
+        std::vector<U32> status(2);device.readResident(2*count,status);
+        return {status[0],status[1]};
+    }
     void apply(const std::vector<Fragment>& draws){
         if(!count||draws.size()>1000000)throw std::runtime_error("Invalid resident fragment list");
         if(draws.empty())return;
@@ -331,11 +350,11 @@ public:
     // Only a correctness/qualification probe may sample this small status
     // slot. Never present a batch that can have unresolved precision flags.
     U32 verifyLinkedStatus(){
-        std::vector<U32> status(2);device.readResident(2*count,status);return status[0];
+        return linkedStatus()[0];
     }
     void renderScanout(){
         if(!count)throw std::runtime_error("Resident target missing");
-        header(2);packet.push_back(scale);dispatch(count*scale*scale,true);++presentations;
+        header(2);packet.push_back(scale);dispatch(count,true);++presentations;
     }
     bool renderNativeVi(const fresh64::vi::Geometry& field,U32 physicalBase){
         const unsigned bpp=format==2?2u:4u;

@@ -99,3 +99,27 @@ export EGL_PLATFORM=surfaceless SDL_VIDEODRIVER=offscreen SDL_RENDER_DRIVER=open
 /tmp/native-integration /path/to/your/64dd-ipl.n64 1 1
 # Last argument 0 disables output digest reads for timing.
 ```
+
+## Cartridge compact-plane integration
+
+Enable `MICHAEL64_CART_RESIDENT=1` with GLES for the next guarded development
+stage. Large supported progressive cartridge batches share a single resident
+shade buffer across native and independent expanded color/depth/coverage
+resolves. Both outputs are validated before committing anything to guest RAM
+or the existing VI latch. The existing synchronous and threaded renderers
+remain the fallback. Projected and interlaced layouts, aliasing targets,
+precision overflow, and unsupported batches retain the reference route.
+
+The new path still imports and reads back the two compact planes; its
+`cartridgePlaneBytes` counter measures only those transfers, not command
+packets or precision metadata. This removes per-fragment transfer and CPU
+blend/depth resolution from accepted batches, but does not yet keep the
+cartridge planes resident across VI/FullSync or enable direct cartridge
+scanout. The existing no-border/black-frame policy remains in the latch.
+Do not enable by default until hardware profiling and regression checks pass.
+
+The synthetic cartridge test covers RAM, hidden bits, full-depth shadow,
+both color formats, synchronous and threaded retirement, and the reset on a
+previously presented sealed frame. It requires a real accepted GPU batch,
+not a fallback. The scanout kernel also generates four exact 2x output
+texels from one source sample rather than four shader invocations.

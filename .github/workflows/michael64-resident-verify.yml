@@ -34,6 +34,8 @@ jobs:
           ./legacy-gles
           g++ "${flags[@]}" rdp_resident_test.cpp -ldl -o resident
           ./resident
+          g++ "${flags[@]}" rdp_cartridge_resolve_test.cpp -ldl -o cartridge-resolve
+          ./cartridge-resolve
           g++ "${flags[@]}" bench_resident_replay.cpp -ldl -Wl,--wrap=time -o replay
           SDL_VIDEODRIVER=offscreen SDL_RENDER_DRIVER=opengles2 ./replay --display
           aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 bench_resident_replay.cpp -ldl -Wl,--wrap=time -o replay-arm

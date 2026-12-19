@@ -124,6 +124,22 @@ public:
                 w((fn==3?0x13000000u:0x53000000u)|(r<<16)|(s<<10)|(x<<5)|out);
                 sxtw();store(rd);return true;
             }
+            // MIPS III 64-bit shifts operate on all 64 bits, including
+            // sign-extended noncanonical values, without trapping.
+            if(fn==0x38||fn==0x3a||fn==0x3b||fn==0x3c||fn==0x3e||fn==0x3f){
+                if(!rd)return true;
+                const auto x=fetch(rt,a),shift=sa+(fn>=0x3c?32u:0u);
+                const bool left=(fn&3u)==0;
+                const unsigned r=left?((64-shift)&63):shift,s=left?63-shift:63;
+                w(((fn&3u)==3?0x93400000u:0xd3400000u)|(r<<16)|(s<<10)|(x<<5)|out);
+                store(rd);return true;
+            }
+            if(fn==0x14||fn==0x16||fn==0x17){
+                if(!rd)return true;
+                const auto x=fetch(rt,a),y=fetch(rs,b);
+                binary(fn==0x14?0x9ac02000u:fn==0x16?0x9ac02400u:0x9ac02800u,x,y);
+                store(rd);return true;
+            }
             if(fn==0x2a||fn==0x2b){
                 if(!rd)return true;
                 const auto x=fetch(rs,a),y=fetch(rt,b);
@@ -174,8 +190,14 @@ public:
         }
         if(!rt)return true;
         const auto x=fetch(rs,a);
-        imm16(b,imm,kind==0x09||kind==0x19);
-        binary(alu,x,b);
+        const int delta=int(imm)-((imm&0x8000u)?65536:0);
+        if((kind==0x09||kind==0x19)&&delta>=-4095&&delta<=4095&&x!=zr){
+            const W base=sign32?0x11000000u:0x91000000u;
+            w(base|(delta<0?0x40000000u:0u)|(unsigned(delta<0?-delta:delta)<<10)|(x<<5)|out);
+        }else{
+            imm16(b,imm,kind==0x09||kind==0x19);
+            binary(alu,x,b);
+        }
         if(sign32)sxtw();
         store(rt);return true;
     }

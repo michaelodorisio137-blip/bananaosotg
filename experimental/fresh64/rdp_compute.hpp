@@ -9,6 +9,7 @@
 #include "gles_compute.hpp"
 #include "rdp_shader.hpp"
 #include "rdp_native_owner.hpp"
+#include "rdp_cartridge_resolve.hpp"
 #ifdef FRESH64_RESIDENT_PROBE
 #include "rdp_resident_probe.hpp"
 #endif
@@ -26,6 +27,8 @@ private:
     using Millis=std::chrono::duration<double,std::milli>;
     Metrics totals,published;
     std::unique_ptr<NativeOwner> nativeOwner;
+    bool cartridgeEnabled=false,softwareAllowed=false;
+    U64 cartridgeBatches=0,cartridgeFallbacks=0,cartridgeTransfers=0;
 #ifdef FRESH64_RESIDENT_PROBE
     unsigned pendingResidentProbes=0,verifiedResidentBatches=0;
 #endif
@@ -49,6 +52,7 @@ private:
     bool hasFrame=false;
     bool reuse=false;
     ComputeDevice device;
+    std::unique_ptr<CartridgeResolve> cartridgeResolve;
     bool enabled=false,forced=false;
     std::string failure="Software selected";
     struct Draw {
@@ -499,6 +503,9 @@ public:
         // Hardware submits even small supported batches, without ever
         // opting into a CPU OpenGL implementation like the host tests do.
         forced=mode=="gles"||mode=="hardware";
+        softwareAllowed=mode=="gles";
+        const auto* cart=std::getenv("MICHAEL64_CART_RESIDENT");
+        cartridgeEnabled=cart&&std::strcmp(cart,"1")==0;
         try{device.start(rdpComputeShader,mode=="gles");enabled=true;failure.clear();}
         catch(const std::exception& e){
             failure=e.what();
@@ -611,6 +618,7 @@ public:
     bool needsFrame(U32 origin)const{
         return !queued||(hasFrame&&(origin==frameBase||origin==frameAlias));
     }
+    U64 cartridgeGpuBatches()const{return cartridgeBatches;}
     bool active()const{return queued||enabled;}
     const std::string& driver()const{return device.name();}
     const std::string& reason()const{static const std::string empty;return queued?empty:failure;}
@@ -630,6 +638,7 @@ public:
                  <<" uploadBytes="<<totals.upload<<" readbackBytes="<<totals.readback
                  <<" dispatchMs="<<totals.dispatchMs<<" resolveMs="<<totals.resolveMs
                  <<" reuse="<<totals.hits<<" transferAvoided="<<totals.avoided
+                 <<" cartridgeGpu="<<cartridgeBatches<<" cartridgeFallbacks="<<cartridgeFallbacks<<" cartridgePlaneBytes="<<cartridgeTransfers
                  <<" threaded="<<totals.background<<" waitMs="<<totals.waitMs<<" overlappedMs="<<totals.overlapMs<<'\n';
     }
     // FullSync advances the guest immediately. Defer only the host's
@@ -649,6 +658,16 @@ public:
         hasFrame=r.expanded.width!=0;
         frameBase=r.expanded.base;
         frameAlias=frameBase+r.expanded.sourceWidth*(r.expanded.sourceSize==2?2:4);
+        // The experimental compact-plane import needs complete planes,
+        // including untouched rows outside the current scissor. Keep normal
+        // queue hazards unchanged for all other layouts.
+        if(cartridgeEnabled&&r.expandedActive&&r.expanded.width==320&&r.color.width==320&&
+           (r.color.size==2||r.color.size==3)&&fragments>=250000){
+            const auto end=U64(r.color.base)+320u*240u*(r.color.size==2?2:4);
+            if(end<=ram.size())color.end=std::max(color.end,U32(end));
+            if(r.zSet&&!std::none_of(draws.begin(),draws.end(),[](const Draw& d){return d.usesDepth();})&&
+               U64(r.zBase)+320u*240u*2<=ram.size())z.end=std::max(z.end,r.zBase+320u*240u*2);
+        }
         copyTargets(w.scratch,ram);
         auto& dst=w.pipeline;
         dst.color=r.color;dst.zSet=r.zSet;dst.zBase=r.zBase;dst.expandedActive=r.expandedActive;
@@ -701,12 +720,88 @@ private:
         for(const auto& range:{color,z})
             if(range.end>range.begin)std::memcpy(dst.data()+range.begin,src.data()+range.begin,range.end-range.begin);
     }
+    bool renderCartridge(Pipeline& r,Memory& ram){
+        constexpr unsigned n=320*240;
+        auto& e=r.expanded;
+        const auto bpp=r.color.size==2?2u:4u;
+        const bool depth=r.zSet&&std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.usesDepth();});
+        const auto fits=[&](U32 at,unsigned bytes){return U64(at)+bytes<=ram.size();};
+        const bool disjoint=!depth||U64(r.color.base)+n*bpp<=r.zBase||U64(r.zBase)+2*n<=r.color.base;
+        // Only use the bounded dual plane resolve on progressive layouts.
+        // Interlaced fields and projected surfaces retain the legacy path.
+        if(!cartridgeEnabled||fragments<250000||!r.expandedActive||!e.matches(r.color)||
+           e.width!=320||e.height!=240||e.projected||
+           std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.field!=0;})||
+           r.color.width!=320||(r.color.size!=2&&r.color.size!=3)||
+           !fits(r.color.base,n*bpp)||(depth&&!fits(r.zBase,2*n))||!disjoint||
+           std::any_of(rows.begin(),rows.end(),[](const Row& row){return row.projected||row.y<0||row.y>=240;}))
+            return false;
+        // Both results must be validated before any CPU state is changed.
+        try{
+            if(!cartridgeResolve)cartridgeResolve=std::make_unique<CartridgeResolve>();
+            auto& gpu=*cartridgeResolve;
+            std::vector<U32> initial(2*n);
+            for(unsigned i=0;i<n;++i){
+                U32 c=0,zv=65535;
+                if(!load(ram,r.color.base+i*bpp,bpp,c)||(depth&&!load(ram,r.zBase+i*2,2,zv)))return false;
+                initial[2*i]=c;
+                initial[2*i+1]=zv|((bpp==2?r.hidden.get(r.color.base+i*bpp):0u)<<16);
+            }
+            device.withCurrent([&]{gpu.seed(r.color.size,initial,softwareAllowed);});
+            // Shade and resolve the native plane first. The correction queue
+            // covers all shading rows, not just native scissor survivors.
+            linkResidentDraw(gpu,r);
+            if(!gpu.ready()){++cartridgeFallbacks;return false;}
+            const auto native=gpu.snapshot();
+            const bool reset=e.sealed&&e.complete()&&e.presentedSerial==e.serial;
+            for(unsigned i=0;i<n;++i){
+                initial[2*i]=encode32({e.rgb[3*i],e.rgb[3*i+1],e.rgb[3*i+2],reset?0:e.coverage[i]});
+                initial[2*i+1]=reset?0xffffffffu:e.depth[i];
+            }
+            gpu.secondPlane(r.color.size+2,initial);
+            linkResidentDraw(gpu,r,true);
+            if(!gpu.ready()){++cartridgeFallbacks;return false;}
+            const auto shadow=gpu.snapshot();
+            const auto changed=gpu.shadowChanges();
+            const bool entered=changed&2u;
+            if(entered){
+                if(e.sealed){
+                    if(reset)e.nextFrame();
+                    else {e.sealed=false;e.onlyClear=true;}
+                }
+                e.fieldMask=3;e.covered=0;
+            }
+            for(unsigned i=0;i<n;++i){
+                store(ram,r.color.base+i*bpp,bpp,native[2*i]);
+                if(bpp==2)r.hidden.set(r.color.base+2*i,native[2*i+1]>>16);
+                if(depth)store(ram,r.zBase+2*i,2,native[2*i+1]&65535u);
+                if(entered){
+                    const auto c=rgba(shadow[2*i]);
+                    e.coverage[i]=Byte(c[3]);e.covered+=e.coverage[i]!=0;
+                    for(unsigned k=0;k<3;++k)e.rgb[3*i+k]=Byte(c[k]);
+                    e.depth[i]=shadow[2*i+1];
+                }
+            }
+            if(changed&1u){e.dirty=true;e.onlyClear=false;}
+            for(const auto& d:draws){if(d.op<16)++triangles;else ++rectangles;}
+            ++cartridgeBatches;++dispatches;pixels+=fragments;
+            cartridgeTransfers+=4u*n*sizeof(U32)*2u;
+            return true;
+        }catch(const std::exception& error){
+            ++cartridgeFallbacks;cartridgeEnabled=false;
+            std::cerr<<"Cartridge resolve disabled: "<<error.what()<<'\n';
+            return false;
+        }
+    }
     void render(Pipeline& r,Memory& ram){
         // Both callers have already synchronized any native owner on the
         // guest thread. Never touch that owner's GL surfaces on the worker.
         if(!forced&&fragments<4096){replay(r,ram);return;}
         packet[0]=unsigned(packet.size());packet.insert(packet.end(),blocks.begin(),blocks.end());
         const auto start=Clock::now();
+        if(renderCartridge(r,ram)){
+            totals.dispatchMs+=Millis(Clock::now()-start).count();return;
+        }
         const bool cacheable=reuse&&fragments>=4096&&packet.size()+resultWords<=1024*1024;
         Shaded* hit=nullptr;
         if(cacheable){
