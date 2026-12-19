@@ -340,8 +340,10 @@ struct Machine{
         renderer.expandedActive=true;
     }
     void presentExpanded(){
-        retireRdp();
         const auto v=nativeVideo();
+#ifdef FRESH64_COMPUTE
+        if(compute&&compute->needsFrame(v.origin))retireRdp();
+#endif
         if(!autoExpanded||!v.visible())return;
         const unsigned size=v.bytesPerPixel()==2?2u:3u;
         const auto height=logicalSourceHeight(v,v.stride);
@@ -662,9 +664,12 @@ struct Machine{
     void presentDiskIpl(){
         // Keep the last real empty-drive frame visible through the restart.
         if(ddDrive.inserted)return;
-        retireRdp();
         const auto v=nativeVideo();
         if(!v.containsPointField(ram.size()))return;
+        // Only the native VI field reads RDRAM here. Do not stall a
+        // completed list for an unrelated color/depth target.
+        const auto last=v.sourceAddress(v.xVideo.size()-1,v.activeFieldLines()-1);
+        syncRdp(v.origin,unsigned(last-v.origin+v.bytesPerPixel()));
         const auto f=scanoutNativeField();
         if(!f.width||!f.height)return;
         // Preserve the actual IPL scanout. The progressive field's lines are
@@ -1143,7 +1148,11 @@ struct Machine{
         if(n==4 && a>=viBase && (a-viBase)/4<vi.size()){
             const auto index=(a-viBase)/4;
             if(index==4){viInterrupt=false;return;}
-            if(vi[index]!=v)retireRdp();
+#ifdef FRESH64_COMPUTE
+            // FullSync captured the old mode. Scanout checks the new origin
+            // against that snapshot before it can display any of its pixels.
+            if(vi[index]!=v&&compute&&!compute->inFlight())retireRdp();
+#endif
             vi[index]=v;
             if(index==6||index==7){viRemainder=0;scheduleVi();}
             return;

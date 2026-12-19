@@ -43,6 +43,8 @@ static void testWorker(ComputeRdp& gl){
         gpu.execute(b,0x29,&end);
         require(gl.pending()&&gl.inFlight()&&gl.touches(0x1000+239*640,2)&&
                 gl.touches(0x80000,4)&&!gl.touches(0,4),"Worker hazard boundaries");
+        require(gl.needsFrame(0x1000)&&gl.needsFrame(0x1000+640)&&!gl.needsFrame(0x80000),
+                "VI must wait for exact and one-line aliases only");
         a[0]=b[0]=0xa5; // independent CPU write while GPU owns the targets
         gl.flush(gpu,b);
         require(gl.active()&&!gl.inFlight()&&!gl.pending(),"Worker failed to retire");

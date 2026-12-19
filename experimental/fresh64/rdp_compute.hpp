@@ -37,6 +37,8 @@ private:
     };
     std::unique_ptr<Worker> worker;
     bool queued=false;
+    U32 frameBase=0,frameAlias=0;
+    bool hasFrame=false;
     bool reuse=false;
     ComputeDevice device;
     bool enabled=false,forced=false;
@@ -385,6 +387,11 @@ public:
         }
     }
     bool inFlight()const{return queued;}
+    // The VI may be scanning a different completed buffer while we are
+    // rendering the next one. Support the same one-line alias as the latch.
+    bool needsFrame(U32 origin)const{
+        return !queued||(hasFrame&&(origin==frameBase||origin==frameAlias));
+    }
     bool active()const{return queued||enabled;}
     const std::string& driver()const{return device.name();}
     const std::string& reason()const{static const std::string empty;return queued?empty:failure;}
@@ -414,6 +421,11 @@ public:
         if(w.scratch.size()!=ram.size()){
             try{w.scratch.resize(ram.size());}catch(const std::bad_alloc&){return false;}
         }
+        // No Z hazard or copy for a batch whose draws cannot touch depth.
+        if(std::none_of(draws.begin(),draws.end(),[](const Draw& d){return d.usesDepth();}))z={};
+        hasFrame=r.expanded.width!=0;
+        frameBase=r.expanded.base;
+        frameAlias=frameBase+r.expanded.sourceWidth*(r.expanded.sourceSize==2?2:4);
         copyTargets(w.scratch,ram);
         auto& dst=w.pipeline;
         dst.color=r.color;dst.zSet=r.zSet;dst.zBase=r.zBase;dst.expandedActive=r.expandedActive;
