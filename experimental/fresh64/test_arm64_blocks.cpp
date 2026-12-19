@@ -129,6 +129,38 @@ static void testNativeMemoryAndBranch(){
         "ARM64 must leave outstanding LL/SC reservation to interpreter");
     std::cout<<"PASS: direct big-endian loads and stores, branch delay slots, and precise fallbacks\n";
 }
+static void testLiveRdpGuard(){
+    using namespace fresh64::arm64;
+    Machine m;
+    m.setArmBlocks(true);
+    if(!m.armBlocksEnabled())return;
+    Cache cache;
+    constexpr u32 at=0x7000,pc=0x80007000;
+    // Two ordinary instructions, LW through a cached alias, then
+    // SW through an uncached alias. Both map the same physical RDRAM.
+    const std::array<u32,4> ops{0x24840001u,0x24a50001u,0x8c220000u,0xace30000u};
+    for(unsigned i=0;i<ops.size();++i)put(m.ram,at+i*4,ops[i],4);
+    const auto run=[&](unsigned start,unsigned bytes){
+        return cache.run(pc,m.ram.data()+at,4,m.r.data(),m.ram.data(),true,4,true,start,bytes);
+    };
+    m.r[1]=0x80008300;m.r[7]=0xa0008400;m.r[3]=0x12345678;
+    put(m.ram,0x8300,0xfedcba98,4);
+    put(m.ram,0x8400,0,4);
+    for(unsigned i=0;i<7;++i)demand(run(0x8000,8)==0,"Guarded warmup executed before compilation");
+    demand(run(0x8000,8)==4&&m.r[2]==0xfffffffffedcba98ull&&word(m.ram,0x8400)==0x12345678,
+           "A pending graphics range blocked unrelated RAM instructions");
+    m.r[2]=99;put(m.ram,0x8400,0,4);
+    demand(run(0x8303,1)==2&&m.r[2]==99&&word(m.ram,0x8400)==0,
+           "A byte at the right edge of a loaded word did not fence that load");
+    demand(run(0x8401,2)==3&&m.r[2]==0xfffffffffedcba98ull&&word(m.ram,0x8400)==0,
+           "Store touching GPU state was not left to the interpreter");
+    demand(run(0x8304,0xfc)==4&&word(m.ram,0x8400)==0x12345678,
+           "Two adjacent but disjoint accesses were blocked");
+    put(m.ram,0x8400,0,4);
+    demand(run(0x8400,4)==3&&!word(m.ram,0x8400),
+           "Reused block failed to honor a new graphics range");
+    std::cout<<"PASS: ARM64 memory operations retain native execution around live GPU ranges and exit precisely on aliases\n";
+}
 int main(int argc,char** argv){
     using namespace fresh64::arm64;
     constexpr u32 at=0x3000, start=0x80003000;
@@ -186,6 +218,6 @@ int main(int argc,char** argv){
     put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
     demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
     if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
-    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();}
+    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();}
     if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
 }

@@ -195,20 +195,25 @@ struct Machine{
         const auto count=static_cast<unsigned>(std::min<u64>({fresh64::arm64::maxOps,budget,
             quietThrough-guestSteps,(4096-(at&4095u))/4}));
         if(count<fresh64::arm64::minOps)return 0;
-        bool allowRam=!llBit; // existing reservation is handled by ordinary stores
+        const bool allowRam=!llBit; // existing reservation is handled by ordinary stores
+        unsigned protectedStart=0,protectedBytes=0;
 #ifdef FRESH64_COMPUTE
         // Wait for the original instruction-by-instruction path if any
         // candidate bytes alias a pending graphics write. Do not retire
         // graphics early just because translation scanned past the PC.
         if(compute&&(compute->touches(at,count*4)||compute->nativeTouches(at,count*4)))return 0;
-        // Native emitters access RDRAM without the interpreter's overlap
-        // hooks. Keep register-only blocks; execute memory ops through the
-        // coherent path until native code can perform the same checks.
-        if(compute&&(compute->pending()||compute->nativeMemoryPending()))allowRam=false;
+        // Every native load/store that could overlap graphics exits
+        // before the guest instruction. Normal dispatch performs the
+        // exact coherence check; unrelated RDRAM stays in native ARM.
+        if(compute){
+            const auto [first,last]=compute->cpuProtected();
+            if(first<last){protectedStart=first;protectedBytes=last-first;}
+        }
 #endif
         const auto window=unsigned(std::min<u64>({fresh64::arm64::maxWindow,budget,quietThrough-guestSteps}));
         const auto originalPc=pc;
-        const auto result=blocks.run(pc,ram.data()+at,count,r.data(),ram.data(),allowRam,window,armChain);
+        const auto result=blocks.run(pc,ram.data()+at,count,r.data(),ram.data(),allowRam,window,armChain,
+                                     protectedStart,protectedBytes);
         const auto n=result&255u;
         if(n){
             guestSteps+=n;rspClockPhase=(rspClockPhase+2*n)%3;pc+=4*n;next=pc+4;

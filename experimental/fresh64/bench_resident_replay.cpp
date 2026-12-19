@@ -48,6 +48,14 @@ int main(int argc,char** argv){
         demand(native.renderNativeVi(vi,vi.origin)&&native.passes()==first+3,"VI register change invalidates the field");
         demand(native.verifyTexture()[2]==0,"Centered native field keeps the new left blanking");
         display.showResidentProbe(native,false);
+        // An odd active-field centering starts row pairs at y=1 and
+        // still leaves both edge lines black, including the wrapped pair.
+        vi.xVideo.end=640;vi.yVideo.end=478;
+        demand(native.renderNativeVi(vi,vi.origin),"Odd centered native field");
+        const auto odd=native.verifyTexture();
+        demand(odd[2]==0&&odd[640*4+2]==255&&odd[478*640*4+2]==255&&odd[479*640*4+2]==0,
+               "Odd centered VI row pairing or blanking differs");
+        display.showResidentProbe(native,false);
         std::cout<<"PASS: real GPU shader to compositor to SDL EGL window without intermediate readback\n";
         return 0;
     }

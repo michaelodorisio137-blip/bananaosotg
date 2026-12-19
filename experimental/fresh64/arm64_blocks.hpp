@@ -19,13 +19,15 @@ inline W guestWord(const std::uint8_t* p){
 }
 
 // Only register operations that cannot trap. Each block uses caller-save
-// registers. Arguments: guest registers, RDRAM base and safe cycle budget.
+// registers. Arguments: guest registers, RDRAM base, safe cycle budget,
+// and the live byte range owned by graphics (start and extent).
 class Emit {
     static constexpr unsigned a=8,b=9,out=10,zr=31;
     std::vector<W>& code;
     unsigned previous=0;
     std::vector<std::pair<unsigned,unsigned>> bailouts;
     bool ended=false;
+    bool protectedRam=false;
     void w(W x){code.push_back(x);}
     unsigned fetch(unsigned guest,unsigned scratch){
         if(!guest)return zr;
@@ -49,7 +51,7 @@ class Emit {
     }
     void sxtw(){w(0x93407c00u|(out<<5)|out);}
 public:
-    explicit Emit(std::vector<W>& result):code(result){code.clear();}
+    explicit Emit(std::vector<W>& result,bool protect=false):code(result),protectedRam(protect){code.clear();}
     void result(unsigned v){w(0x52800000u|(v<<5));w(0xd65f03c0u);}
     bool instruction(W op,unsigned index,bool ram,bool branches){
         const unsigned kind=op>>26,rs=(op>>21)&31,rt=(op>>16)&31,
@@ -78,6 +80,19 @@ public:
             bailouts.emplace_back(unsigned(code.size()),index);
             w(0x54000001u); // B.NE patched to return before this instruction
             w(0x53005800u|(11<<5)|11); // UBFX W11,W11,#0,#23
+            if(protectedRam){
+                // Unsigned [address,address+size) overlap. Aligned, already
+                // checked RDRAM addresses cannot wrap, but subtraction can;
+                // wrap makes accesses entirely before the range compare high.
+                w(0x4b03016cu); // SUB W12,W11,W3 (offset from protected start)
+                if(size>1){
+                    w(0x1100018cu|((size-1)<<10)); // ADD W12,W12,#size-1
+                    w(0x1100008du|((size-1)<<10)); // ADD W13,W4,#size-1
+                }
+                w(0x6b00019fu|((size>1?13u:4u)<<16)); // CMP W12,W13 or W4
+                bailouts.emplace_back(unsigned(code.size()),index);
+                w(0x54000003u); // B.LO: overlap, resume before this guest op
+            }
             w(0x8b000000u|(11<<16)|(1<<5)|12); // X12 = RAM base + W11
             if(read){
                 const W base=size==4?0xb9400000u:size==2?0x79400000u:0x39400000u;
@@ -222,8 +237,9 @@ public:
 };
 
 inline unsigned translate(const std::uint8_t* bytes,unsigned limit,std::vector<W>& code,
-                          bool ram=false,bool branches=false,bool chain=false,unsigned pc=0){
-    Emit emit(code);
+                          bool ram=false,bool branches=false,bool chain=false,unsigned pc=0,
+                          bool protectedRam=false){
+    Emit emit(code,protectedRam);
     unsigned n=0;
     const auto available=std::min(limit,maxOps);
     if(chain)code.push_back(0x52800011u); // MOV W17,#0, before any linked loop
@@ -243,11 +259,11 @@ inline unsigned translate(const std::uint8_t* bytes,unsigned limit,std::vector<W
 
 class Cache {
 #if defined(__linux__) && defined(__aarch64__)
-    using Native=unsigned(*)(D*,std::uint8_t*,unsigned);
+    using Native=unsigned(*)(D*,std::uint8_t*,unsigned,unsigned,unsigned);
     struct Entry {
         void* mem=nullptr;
         unsigned pc=0,count=0;
-        bool allowRam=false,chain=false;
+        bool allowRam=false,chain=false,guarded=false;
         std::array<std::uint8_t,maxOps*4> guest{};
     };
     // Keep cold probe counters separate. The previous direct-mapped table
@@ -276,20 +292,22 @@ public:
 #endif
     }
     unsigned run(unsigned pc,const std::uint8_t* guest,unsigned available,D* regs,
-                 std::uint8_t* ram,bool allowRam,unsigned window,bool chain){
+                 std::uint8_t* ram,bool allowRam,unsigned window,bool chain,
+                 unsigned protectedStart=0,unsigned protectedBytes=0){
 #if defined(__linux__) && defined(__aarch64__)
         if(disabled||available<minOps)return 0;
-        const auto key=(pc>>2)^(pc>>12)^(pc>>19)^(allowRam?0u:128u)^(chain?0u:64u);
+        const bool guarded=allowRam&&protectedBytes;
+        const auto key=(pc>>2)^(pc>>12)^(pc>>19)^(allowRam?0u:128u)^(chain?0u:64u)^(guarded?256u:0u);
         auto& set=sets[key&(sets.size()-1)];
         for(unsigned i=0;i<2;++i){
             auto& e=set.way[i];
-            if(!e.mem||e.pc!=pc||e.allowRam!=allowRam||e.chain!=chain)continue;
+            if(!e.mem||e.pc!=pc||e.allowRam!=allowRam||e.chain!=chain||e.guarded!=guarded)continue;
             // Notice replaced code even when the new scheduler window is
             // shorter than the old block. Never inspect beyond that window.
             if(std::memcmp(e.guest.data(),guest,std::min(e.count,available)*4)==0){
                 if(e.count>available)return 0;
                 set.victim=i^1;
-                const auto n=reinterpret_cast<Native>(e.mem)(regs,ram,window);
+                const auto n=reinterpret_cast<Native>(e.mem)(regs,ram,window,protectedStart,protectedBytes);
                 ++blocks;ops+=n&255u;if((n&255u)>e.count)linkedOps+=n&255u;return n;
             }
             retire(e); // Modified guest code, including DMA or CPU stores.
@@ -298,7 +316,7 @@ public:
         auto& candidate=probes[key&(probes.size()-1)];
         if(candidate.pc!=pc)candidate={pc,0};
         if((++candidate.hits&31u)!=8u)return 0;
-        const auto n=translate(guest,available,temp,allowRam,true,chain,pc);
+        const auto n=translate(guest,available,temp,allowRam,true,chain,pc,guarded);
         if(!n)return 0;
         if(!page){
             const long p=sysconf(_SC_PAGESIZE);
@@ -315,13 +333,13 @@ public:
         const auto slot=!set.way[0].mem?0u:!set.way[1].mem?1u:set.victim;
         auto& e=set.way[slot];
         retire(e);set.victim=slot^1;
-        e.pc=pc;e.allowRam=allowRam;e.chain=chain;
+        e.pc=pc;e.allowRam=allowRam;e.chain=chain;e.guarded=guarded;
         std::copy_n(guest,n*4,e.guest.begin());
         e.mem=mem;e.count=n;
-        const auto ran=reinterpret_cast<Native>(e.mem)(regs,ram,window);
+        const auto ran=reinterpret_cast<Native>(e.mem)(regs,ram,window,protectedStart,protectedBytes);
         ++blocks;ops+=ran&255u;if((ran&255u)>e.count)linkedOps+=ran&255u;return ran;
 #else
-        (void)pc;(void)guest;(void)available;(void)regs;(void)ram;(void)allowRam;(void)window;(void)chain;return 0;
+        (void)pc;(void)guest;(void)available;(void)regs;(void)ram;(void)allowRam;(void)window;(void)chain;(void)protectedStart;(void)protectedBytes;return 0;
 #endif
     }
 };

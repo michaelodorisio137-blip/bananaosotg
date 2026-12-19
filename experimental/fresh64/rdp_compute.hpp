@@ -516,7 +516,14 @@ public:
         }
     }
     bool hasNativeOwner()const{return nativeOwner!=nullptr;}
-    bool nativeMemoryPending()const{return nativeOwner&&nativeOwner->owns();}
+    std::pair<U32,U32> cpuProtected()const{
+        auto result=nativeOwner?nativeOwner->cpuProtected():std::pair<U32,U32>{~U32(0),0};
+        for(const auto& range:{color,z})if(range.begin<range.end){
+            result.first=std::min(result.first,range.begin);
+            result.second=std::max(result.second,range.end);
+        }
+        return result;
+    }
     bool nativeTouches(U32 at,unsigned bytes)const{return nativeOwner&&nativeOwner->touches(at,bytes);}
     void retireNative(Pipeline& r,Memory& ram){
         if(nativeOwner)nativeOwner->finish(r,ram);

@@ -13,6 +13,12 @@ class NativeOwner {
         std::unique_ptr<ResidentMemory> authority;
         U32 base=0,zBase=0;
         bool depth=false,accepted=false;
+        // This packet is an exact description of the pure GPU shade
+        // results in this target (including an immutable texture snapshot).
+        // Never cache the destination's color/depth or the resolve result.
+        std::vector<U32> shadeKey;
+        unsigned shadeGroups=0,shadeWords=0;
+        bool shadeTrackedTies=false;
         auto fetch(){
             return [this](unsigned first,unsigned count){return target.readGuest(first,count);};
         }
@@ -48,7 +54,7 @@ class NativeOwner {
         bool intersects(U32 at,unsigned n)const{return n&&at<last&&first<U64(at)+n;}
     };
     Bounds mapped,clears;
-    U64 acceptedFrames=0,directFrames=0,hostBytes=0,metadata=0,seedClears=0,seedUploads=0;
+    U64 acceptedFrames=0,directFrames=0,hostBytes=0,metadata=0,seedClears=0,seedUploads=0,shadeHits=0;
     void invalidateUniform(U32 at,unsigned n){
         for(auto& u:uniforms)if(u.valid&&at<U64(u.addr)+bytes&&u.addr<U64(at)+n)u.valid=false;
     }
@@ -67,6 +73,9 @@ public:
         return std::any_of(slots.begin(),slots.end(),[](const auto& s){return s&&s->accepted;});
     }
     bool drew()const{return selected&&selected->accepted;}
+    std::pair<U32,U32> cpuProtected()const{
+        return {std::min(mapped.first,clears.first),U32(std::max(mapped.last,clears.last))};
+    }
     bool touches(U32 at,unsigned size)const{
         if(!mapped.intersects(at,size))return false;
         const auto hit=[&](U32 base){return at<U64(base)+bytes&&base<U64(at)+size;};
@@ -152,15 +161,27 @@ public:
         if(!selected||!selected->authority||spans.empty())return;
         auto& target=selected->target;
         const auto prior=target.precisionReadbackBytes();
-        bool complete=false;
+        const bool reused=selected->shadeGroups==groups&&selected->shadeWords==words&&
+            selected->shadeTrackedTies==needColorTies&&selected->shadeKey==packet;
+        bool complete=false,uncorrected=false;
         target.withCurrent([&]{
-            target.shadeDirect(packet,groups,words,needColorTies);
-            std::vector<U32> ties;
-            if(needColorTies&&!target.readColorTies(ties))return;
-            target.patchColorTies(correct(ties));
+            if(!reused){
+                selected->shadeKey.clear();
+                target.shadeDirect(packet,groups,words,needColorTies);
+                std::vector<U32> ties;
+                if(needColorTies&&!target.readColorTies(ties))return;
+                uncorrected=ties.empty();
+                target.patchColorTies(correct(ties));
+            }
             target.composeShaded(spans);
             complete=target.verifyLinkedStatus()==0;
         });
+        if(complete&&uncorrected&&packet.size()<=256u*1024u){
+            selected->shadeKey=packet;
+            selected->shadeGroups=groups;selected->shadeWords=words;
+            selected->shadeTrackedTies=needColorTies;
+        }
+        if(complete&&reused)++shadeHits;
         if(!complete)return; // Never publish an uncorrected draw.
         metadata+=target.precisionReadbackBytes()-prior;
         for(const auto& span:spans){
@@ -191,7 +212,7 @@ public:
         for(const auto& s:slots)if(s)reused+=s->target.reusedViFrames();
         for(const auto& s:slots)if(s&&s->authority)sync+=s->authority->stats().pixelsRead*8;
         std::cerr<<"native_resident_batches="<<acceptedFrames<<" direct_vi_frames="<<directFrames
-                 <<" reused_vi_frames="<<reused<<" guest_sync_bytes="<<sync<<" precision_metadata_bytes="<<metadata<<" seed_clears="<<seedClears<<" seed_uploads="<<seedUploads<<'\n';
+                 <<" reused_vi_frames="<<reused<<" gpu_shade_hits="<<shadeHits<<" guest_sync_bytes="<<sync<<" precision_metadata_bytes="<<metadata<<" seed_clears="<<seedClears<<" seed_uploads="<<seedUploads<<'\n';
     }
 };
 }

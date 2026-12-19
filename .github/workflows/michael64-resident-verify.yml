@@ -28,6 +28,8 @@ jobs:
           aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 fresh64.cpp -ldl -o arm
           qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm arm.ppm
           cmp host.ppm arm.ppm
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 test_arm64_blocks.cpp -ldl -o arm-block-guard
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm-block-guard
           g++ "${flags[@]}" rdp_compute_test.cpp -ldl -o legacy-gles
           ./legacy-gles
           g++ "${flags[@]}" rdp_resident_test.cpp -ldl -o resident

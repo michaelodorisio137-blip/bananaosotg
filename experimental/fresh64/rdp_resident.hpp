@@ -107,10 +107,13 @@ void main(){
         return;
     }
     if(op==7u){
-        // Original IPL/guest VI point field, including exact centering and
-        // blanking. The texture is 640x480, independent of the guest stride.
-        if(i>=307200u)return;
-        uint x=i%640u,y=i/640u,copyW=p[4],copyH=p[5],left=p[6],top=p[7];
+        // Original IPL/guest VI point field. Read one source sample
+        // per doubled row pair and share it between both output stores.
+        // Rotate the pairs by a pixel for oddly centered active windows;
+        // the wrapping pair is necessarily entirely inside blanking.
+        if(i>=153600u)return;
+        uint x=i%640u,row=i/640u,copyW=p[4],copyH=p[5],left=p[6],top=p[7];
+        uint y=row*2u+(top&1u);
         uvec3 rgb=uvec3(0u);
         if(x>=left&&x<left+copyW&&y>=top&&y<top+copyH*2u){
             uint srcX=((x-left+p[8])*p[12]+p[13])>>10u;
@@ -118,7 +121,9 @@ void main(){
             uint state=pixel[p[10]+srcY*w+srcX].x;
             rgb=fmt==2u?expandRgb5(state):decode(state).xyz;
         }
-        imageStore(scanout,ivec2(x,y),vec4(vec3(rgb)/255.0,1.0));
+        vec4 color=vec4(vec3(rgb)/255.0,1.0);
+        imageStore(scanout,ivec2(x,y),color);
+        imageStore(scanout,ivec2(x,y==479u?0u:y+1u),color);
         return;
     }
     uint n=w*h;
@@ -347,7 +352,7 @@ public:
         // The VI can scan the same surface twice without another RDP
         // draw. Reuse only if both the pixels and VI register inputs match.
         if(packet!=lastNativeVi){
-            dispatch(640u*480u,true);
+            dispatch(640u*240u,true);
             lastNativeVi=packet;
         }else ++viReused;
         ++presentations;return true;
