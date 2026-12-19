@@ -200,8 +200,11 @@ struct Machine{
         // Wait for the original instruction-by-instruction path if any
         // candidate bytes alias a pending graphics write. Do not retire
         // graphics early just because translation scanned past the PC.
-        if(compute&&compute->touches(at,count*4))return 0;
-        if(compute&&compute->pending())allowRam=false;
+        if(compute&&(compute->touches(at,count*4)||compute->nativeTouches(at,count*4)))return 0;
+        // Native emitters access RDRAM without the interpreter's overlap
+        // hooks. Keep register-only blocks; execute memory ops through the
+        // coherent path until native code can perform the same checks.
+        if(compute&&(compute->pending()||compute->nativeMemoryPending()))allowRam=false;
 #endif
         const auto window=unsigned(std::min<u64>({fresh64::arm64::maxWindow,budget,quietThrough-guestSteps}));
         const auto originalPc=pc;
@@ -277,16 +280,23 @@ struct Machine{
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp* compute=nullptr;
     void retireRdp(){
-        if(compute&&compute->pending())compute->flush(renderer,ram);
+        if(!compute)return;
+        if(compute->pending())compute->flush(renderer,ram);
+        compute->retireNative(renderer,ram);
     }
-    void syncRdp(u32 at,unsigned bytes){
-        if(compute&&compute->touches(at,bytes))compute->flush(renderer,ram);
+    void syncRdp(u32 at,unsigned bytes,bool writing=false){
+        if(!compute)return;
+        if(compute->touches(at,bytes))compute->flush(renderer,ram);
+        compute->accessNative(renderer,ram,at,bytes,writing);
     }
 #else
     void retireRdp(){}
-    void syncRdp(u32,unsigned){}
+    void syncRdp(u32,unsigned,bool=false){}
 #endif
     fresh64::presentation::Latch lcdFrame;
+    u64 nativeLcdFrames=0;
+    bool lastFrameOnGpu=false;
+    u64 displayGeneration()const{return lcdFrame.generation()+nativeLcdFrames;}
     // Cached shadow targets hold only genuinely rasterized pixels. The native
     // guest framebuffer is always written with its original clipping.
     std::array<fresh64::rdp::ExpandedSurface,3> expandedCache{};
@@ -373,7 +383,7 @@ struct Machine{
         // fully black frame, including guest-authored fades. Diagnostic counters
         // preserve the distinction; this is not evidence of game progress.
         if(e->readyBlack){if(e->readyClearOnly)++heldClearFrames;else ++heldBlackFrames;return;}
-        if(lcdFrame.submit(e->readyRgb,e->width,e->height,true)){++expandedFrames;e->markPresented(e->readySerial);}
+        if(lcdFrame.submit(e->readyRgb,e->width,e->height,true)){lastFrameOnGpu=false;++expandedFrames;e->markPresented(e->readySerial);}
     }
 #ifdef FRESH64_GLES
     GlesRdp* gles=nullptr;
@@ -669,7 +679,13 @@ struct Machine{
         // Only the native VI field reads RDRAM here. Do not stall a
         // completed list for an unrelated color/depth target.
         const auto last=v.sourceAddress(v.xVideo.size()-1,v.activeFieldLines()-1);
-        syncRdp(v.origin,unsigned(last-v.origin+v.bytesPerPixel()));
+        const auto bytes=unsigned(last-v.origin+v.bytesPerPixel());
+#ifdef FRESH64_COMPUTE
+        if(diskVideoReady&&compute&&!compute->touches(v.origin,bytes)&&compute->presentNative(v)){
+            ++nativeLcdFrames;lastFrameOnGpu=true;return;
+        }
+#endif
+        syncRdp(v.origin,bytes);
         const auto f=scanoutNativeField();
         if(!f.width||!f.height)return;
         // Preserve the actual IPL scanout. The progressive field's lines are
@@ -687,6 +703,7 @@ struct Machine{
         }
         const bool visible=std::any_of(frame.begin(),frame.end(),[](Byte b){return b!=0;});
         if(lcdFrame.submit(frame,w,h,true)){
+            lastFrameOnGpu=false;
             if(bootStage==fresh64::dd::Stage::DiskIplApplication&&ddDrive.emptyObserved&&visible){
                 if(diskIntroFields<DiskIntroVisibleFields)++diskIntroFields;
             }else if(!diskVideoReady)diskIntroFields=0;
@@ -813,8 +830,10 @@ struct Machine{
 #ifdef FRESH64_COMPUTE
             // Queue only the final complete draw batch. An incoming command,
             // VI scanout, reset or memory hazard joins it before observing it.
-            const bool queued=command==0x29&&compute&&compute->queueFrame(renderer,ram,rdpFrameSerial+1);
-            if(compute&&!consumed&&!queued)consumed=compute->submit(renderer,ram,command,rdpPacket.data());
+            const bool native=command==0x29&&compute&&diskVideoReady&&showingDiskIpl()&&!ddDrive.inserted&&
+                compute->finishNativeList(renderer,ram);
+            const bool queued=!native&&command==0x29&&compute&&compute->queueFrame(renderer,ram,rdpFrameSerial+1);
+            if(compute&&!consumed&&!queued&&!native)consumed=compute->submit(renderer,ram,command,rdpPacket.data());
 #endif
             if(!consumed)renderer.execute(ram,command,rdpPacket.data());
             if(command==0x29){
@@ -901,7 +920,7 @@ struct Machine{
     }
     void clockSi(){
         if(!siRemaining || --siRemaining)return;
-        syncRdp(siLatchedAddress,Joybus::Size);
+        syncRdp(siLatchedAddress,Joybus::Size,!siToPif);
         auto rdram=ram.begin()+siLatchedAddress;
         if(siToPif){
             std::copy_n(rdram,Joybus::Size,joybus.pif.begin());
@@ -1118,7 +1137,7 @@ struct Machine{
         a=phys(a,true);
         if(llBit&&(a&~15u)==llAddress)llBit=false;
         if(a<ramSize&&n<=ramSize-a){
-            syncRdp(a,n);
+            syncRdp(a,n,true);
 #if !defined(FRESH64_REFERENCE_READ) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
             if(n==4){v=__builtin_bswap32(v);std::memcpy(ram.data()+a,&v,4);return;}
             if(n==2){const auto h=__builtin_bswap16(uint16_t(v));std::memcpy(ram.data()+a,&h,2);return;}
@@ -1151,7 +1170,7 @@ struct Machine{
 #ifdef FRESH64_COMPUTE
             // FullSync captured the old mode. Scanout checks the new origin
             // against that snapshot before it can display any of its pixels.
-            if(vi[index]!=v&&compute&&!compute->inFlight())retireRdp();
+            if(vi[index]!=v&&compute&&!compute->inFlight()&&compute->pending())compute->flush(renderer,ram);
 #endif
             vi[index]=v;
             if(index==6||index==7){viRemainder=0;scheduleVi();}
@@ -1332,9 +1351,12 @@ struct Machine{
         // Only advance devices with work pending. AI uses batches so empty
         // queues do not impose one oscillator update per interpreted opcode.
 #ifdef FRESH64_COMPUTE
-        if(compute&&compute->pending()){
-            if(sp.readReg(6))syncRdp(sp.readReg(1),8);
-            if(pi.active())retireRdp();
+        if(compute&&(compute->pending()||compute->hasNativeOwner())){
+            if(sp.readReg(6))syncRdp(sp.readReg(1),8,sp.dmaWritesRdram());
+            if(pi.active()){
+                if(compute->pending())retireRdp();
+                else pi.beforeTransfer([this](u32 addr,unsigned size,bool writes){syncRdp(addr,size,writes);});
+            }
         }
 #endif
         if(pi.active())pi.tick(ram.data(),ram.size(),

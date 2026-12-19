@@ -14,6 +14,10 @@ struct CartridgePi {
     std::array<uint32_t,8> domain{};
     bool active() const {return (status&Busy)!=0;}
     bool irq() const {return (status&Irq)!=0;}
+    // Only the latched final PI DMA tick accesses this RDRAM span.
+    template<class Observe> void beforeTransfer(Observe&& observe)const{
+        if(remaining==1)observe(targetDram,unsigned(size),fromCart);
+    }
     uint32_t read(uint32_t off) const {
         switch(off){
         case 0:return dram;

@@ -77,4 +77,52 @@ public:
                  <<" metadata bytes), zero framebuffer readback for display\n";
     }
 };
+class ExpandedReplayProbe {
+    ComputeDevice display;
+    ResidentTarget target;
+    bool linked=false;
+    unsigned width,height;
+public:
+    explicit ExpandedReplayProbe(const ExpandedSurface& e):width(e.width),height(e.height){
+        display.start(residentShader,true);
+        const unsigned scale=width==320?2:1;
+        display.createResidentOutput(width*scale,height*scale);
+        display.withCurrent([&]{target.start(width,height,e.sourceSize+2,scale,true,true);});
+        std::vector<U32> state(2*width*height);
+        const bool reset=e.sealed&&e.complete()&&e.presentedSerial==e.serial;
+        for(unsigned i=0;i<width*height;++i){
+            state[2*i]=encode32({e.rgb[3*i],e.rgb[3*i+1],e.rgb[3*i+2],reset?0:e.coverage[i]});
+            state[2*i+1]=reset?0xffffffffu:e.depth[i];
+        }
+        target.importState(state);
+    }
+    template<class Correct>
+    void tryLink(const std::vector<U32>& packet,unsigned groups,unsigned words,
+                 const std::vector<ResidentTarget::ShadedSpan>& spans,bool needColorTies,Correct&& correct){
+        if(spans.empty())return;
+        target.shadeDirect(packet,groups,words,needColorTies);
+        std::vector<U32> ties;
+        if(needColorTies&&!target.readColorTies(ties))return;
+        target.patchColorTies(correct(ties));
+        target.composeShaded(spans);
+        linked=target.verifyLinkedStatus()==0;
+    }
+    void verify(const ExpandedSurface& e){
+        if(!linked){std::cerr<<"Expanded linked precision fallback\n";return;}
+        target.renderScanout();
+        const auto rgb=display.verifyResidentBlit([&]{target.blitToDisplay(false);});
+        if(target.guestReadbackBytes())throw std::runtime_error("Expanded presentation copied framebuffer");
+        const auto state=target.readGuest(0,width*height);
+        const unsigned scale=width==320?2:1;
+        for(unsigned i=0;i<width*height;++i){
+            const auto c=rgba(state[2*i]);
+            if(c[3]!=e.coverage[i]||state[2*i+1]!=e.depth[i])throw std::runtime_error("Expanded GPU metadata differs");
+            const auto off=4*((i/width)*scale*width*scale+(i%width)*scale);
+            for(unsigned j=0;j<3;++j)if(c[j]!=e.rgb[3*i+j]||c[j]!=rgb[off+j])
+                throw std::runtime_error("Expanded GPU color/display differs");
+        }
+        std::cerr<<"PASS: linked expanded color, coverage and depth from real RDP draws\n";
+    }
+};
+
 }

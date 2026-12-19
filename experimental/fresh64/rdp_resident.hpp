@@ -4,6 +4,7 @@
 #include "gles_compute.hpp"
 #include "rdp_reference.hpp"
 #include "rdp_shader.hpp"
+#include "vi_geometry.hpp"
 
 namespace fresh64::rdp {
 inline constexpr char residentShader[]=R"GLSL(#version 310 es
@@ -43,6 +44,23 @@ void composite(inout uvec2 state,uvec4 c,uint z,uint cv,uint modes,uint args,uin
             if(weight==3u&&second==1u)return;
             blend=!(weight==3u&&second==0u)&&!(first==0u&&second==0u&&(mux&3u)==0u);
         }
+    }
+    if(fmt>=4u){
+        // Independent expanded viewport: keep full Z and a presence bit,
+        // without allowing the extra pixels to write native guest RAM.
+        if((args&4u)!=0u){
+            if((modes&16u)!=0u&&z>state.y)return;
+            if((modes&32u)!=0u)state.y=z;
+        }
+        if(blend&&c.w<255u){
+            if((state.x&1u)==0u)return;
+            c.xyz=(c.xyz*c.w+decode(state.x).xyz*(255u-c.w))/255u;
+        }
+        if(fmt==4u){
+            uvec3 q=c.xyz>>3u;c.xyz=(q<<3u)|(q>>2u);
+        }
+        c.w=1u;state.x=encode(c);
+        return;
     }
     if((args&4u)!=0u){
         uint nz=min(65535u,z>>2u),old=state.y&65535u;
@@ -86,6 +104,21 @@ void main(){
             uint slot=p[5u+2u*i];
             shaded[slot]=p[6u+2u*i];shaded[slot+1u]&=~0x100000u;
         }
+        return;
+    }
+    if(op==7u){
+        // Original IPL/guest VI point field, including exact centering and
+        // blanking. The texture is 640x480, independent of the guest stride.
+        if(i>=307200u)return;
+        uint x=i%640u,y=i/640u,copyW=p[4],copyH=p[5],left=p[6],top=p[7];
+        uvec3 rgb=uvec3(0u);
+        if(x>=left&&x<left+copyW&&y>=top&&y<top+copyH*2u){
+            uint srcX=((x-left+p[8])*p[12]+p[13])>>10u;
+            uint srcY=(((y-top)/2u+p[9])*p[14]+p[15])>>10u;
+            uint state=pixel[p[10]+srcY*w+srcX].x;
+            rgb=fmt==2u?expandRgb5(state):decode(state).xyz;
+        }
+        imageStore(scanout,ivec2(x,y),vec4(vec3(rgb)/255.0,1.0));
         return;
     }
     uint n=w*h;
@@ -145,7 +178,7 @@ void main(){
 
 class ResidentTarget {
     ComputeDevice device;
-    unsigned width=0,height=0,format=0,scale=0,count=0;
+    unsigned width=0,height=0,format=0,scale=0,count=0,outputWidth=0,outputHeight=0;
     std::vector<U32> packet,cursor;
     U64 guestRead=0;
     unsigned packets=0,presentations=0,shadedWords=0;
@@ -169,18 +202,20 @@ public:
     };
     // inputs: low two bits cycle; bit 2 says depth enabled with a Z image;
     // bits 8..15 are the alpha-compare threshold. Already shaded RGBA.
-    void start(unsigned w,unsigned h,unsigned fmt,unsigned integerScale,bool softwareOk=false,bool shareCurrent=false){
-        if(width||!w||!h||(integerScale!=1&&integerScale!=2)||(fmt!=2&&fmt!=3)||
+    void start(unsigned w,unsigned h,unsigned fmt,unsigned integerScale,bool softwareOk=false,bool shareCurrent=false,
+               bool nativeVi=false){
+        if(width||!w||!h||(integerScale!=1&&integerScale!=2)||(fmt<2||fmt>5)||(nativeVi&&fmt>=4)||
            w>640/integerScale||h>480/integerScale)throw std::runtime_error("Unsupported resident target");
         device.start(residentShader,softwareOk,shareCurrent);
-        device.createResidentOutput(w*integerScale,h*integerScale);
+        outputWidth=nativeVi?640:w*integerScale;outputHeight=nativeVi?480:h*integerScale;
+        device.createResidentOutput(outputWidth,outputHeight);
         width=w;height=h;format=fmt;scale=integerScale;count=w*h;
-        clear(0,65535);
+        clear(0,fmt>=4?0xffffffffu:65535u);
     }
     void clear(U32 rawColor,U32 depth,U32 hidden=0){
-        if(!count||depth>65535||hidden>3||(format==2&&rawColor>65535))
+        if(!count||(format<4&&depth>65535)||hidden>3||(format==2&&rawColor>65535)||(format>=4&&hidden))
             throw std::runtime_error("Invalid resident clear");
-        header(0);packet.push_back(rawColor);packet.push_back(depth|(hidden<<16));dispatch(count+1);
+        header(0);packet.push_back(rawColor);packet.push_back(format>=4?depth:(depth|(hidden<<16)));dispatch(count+1);
     }
     // Snapshot import is only for switching from the legacy owner. Once
     // resident, subsequent batches don't re-upload color or depth.
@@ -287,6 +322,20 @@ public:
         if(!count)throw std::runtime_error("Resident target missing");
         header(2);packet.push_back(scale);dispatch(count*scale*scale,true);++presentations;
     }
+    bool renderNativeVi(const fresh64::vi::Geometry& field,U32 physicalBase){
+        const unsigned bpp=format==2?2u:4u;
+        if(!count||outputWidth!=640||outputHeight!=480||!field.visible()||field.interlaced||
+           field.stride!=width||field.bytesPerPixel()!=bpp||field.origin<physicalBase||
+           (field.origin-physicalBase)%bpp||!field.containsPointField(U64(physicalBase)+U64(count)*bpp))
+            return false;
+        const auto w=field.xVideo.size(),h=field.activeFieldLines();
+        const auto ww=std::min(640u,w),hh=std::min(240u,h);
+        header(7);
+        packet.insert(packet.end(),{ww,hh,(640-ww)/2,(480-2*hh)/2,(w-ww)/2,(h-hh)/2,
+                                    (field.origin-physicalBase)/bpp,0,
+                                    field.x.step,field.x.offset,field.y.step,field.y.offset});
+        dispatch(640u*480u,true);++presentations;return true;
+    }
     std::vector<U32> readGuest(unsigned first,unsigned pixels){
         if(first>count||pixels>count-first)throw std::runtime_error("Guest read outside resident target");
         std::vector<U32> result(2*pixels);
@@ -297,7 +346,7 @@ public:
     U64 precisionReadbackBytes()const{return device.shadePrecisionBytes();}
     unsigned passes()const{return packets;}
     unsigned frames()const{return presentations;}
-    void blitToDisplay(bool flip=true){device.blitResidentToCurrent(width*scale,height*scale,flip);}
+    void blitToDisplay(bool flip=true){device.blitResidentToCurrent(outputWidth,outputHeight,flip);}
     std::vector<Byte> verifyTexture(){return device.verifyResidentTexture();}
 };
 }

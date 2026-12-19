@@ -37,9 +37,7 @@ public:
     SDL_FN(int,UpdateTexture,Texture*,const Rect*,const void*,int)
     SDL_FN(int,RenderCopy,Renderer*,Texture*,const Rect*,const Rect*) SDL_FN(void,RenderPresent,Renderer*)
     SDL_FN(int,RenderReadPixels,Renderer*,const Rect*,uint32_t,void*,int)
-#ifdef FRESH64_RESIDENT_PROBE
     SDL_FN(int,RenderFlush,Renderer*) SDL_FN(void,GL_SwapWindow,Window*)
-#endif
     SDL_FN(int,SetHint,const char*,const char*) SDL_FN(int,PollEvent,void*)
     SDL_FN(const uint8_t*,GetKeyboardState,int*)
     SDL_FN(uint32_t,OpenAudioDevice,const char*,int,const AudioSpec*,AudioSpec*,int)
@@ -56,9 +54,8 @@ public:
           LOAD(CreateRenderer) LOAD(DestroyRenderer) LOAD(GetRendererOutputSize)
           LOAD(CreateTexture) LOAD(DestroyTexture) LOAD(UpdateTexture) LOAD(RenderCopy)
           LOAD(RenderReadPixels) LOAD(RenderPresent) LOAD(SetHint) LOAD(PollEvent) LOAD(GetKeyboardState)
-#ifdef FRESH64_RESIDENT_PROBE
-          LOAD(RenderFlush) LOAD(GL_SwapWindow)
-#endif
+          RenderFlush=reinterpret_cast<decltype(RenderFlush)>(dlsym(lib,"SDL_RenderFlush"));
+          GL_SwapWindow=reinterpret_cast<decltype(GL_SwapWindow)>(dlsym(lib,"SDL_GL_SwapWindow"));
           LOAD(OpenAudioDevice) LOAD(CloseAudioDevice) LOAD(PauseAudioDevice)
           LOAD(QueueAudio) LOAD(GetQueuedAudioSize) LOAD(InitSubSystem)
 #undef LOAD
@@ -146,6 +143,13 @@ public:
         }
         s.RenderPresent(renderer);
     }
+#ifdef FRESH64_COMPUTE
+    bool residentSupported()const{return s.RenderFlush&&s.GL_SwapWindow;}
+    void showNativeResident(fresh64::rdp::ComputeRdp& gpu){
+        check(residentSupported()&&s.RenderFlush(renderer)==0,"Flush SDL display before native VI");
+        gpu.blitNative();s.GL_SwapWindow(window);
+    }
+#endif
 #ifdef FRESH64_RESIDENT_PROBE
     void showResidentProbe(fresh64::rdp::ResidentTarget& target,bool verify){
         check(s.RenderFlush(renderer)==0,"Flush SDL display before direct scanout");
@@ -374,7 +378,16 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
     Sdl s;Display d(s);Audio audio(s);Machine m;LinuxPads pads("/dev/input",true);
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp gpu;
-    if(gpu.start(std::getenv("MICHAEL64_RENDERER")?nullptr:"hardware")){gpu.enableWorker();m.compute=&gpu;}
+    bool nativeSandbox=false;
+    if(gpu.start(std::getenv("MICHAEL64_RENDERER")?nullptr:"hardware")){
+        const char* resident=std::getenv("MICHAEL64_NATIVE_RESIDENT");
+        const char* backend=std::getenv("MICHAEL64_RENDERER");
+        nativeSandbox=!fixture&&resident&&std::strcmp(resident,"1")==0&&d.residentSupported()&&
+            gpu.enableNativeOwner(backend&&std::strcmp(backend,"gles")==0);
+        if(!nativeSandbox)gpu.enableWorker();
+        else std::cerr<<"Native 64DD resident test enabled\n";
+        m.compute=&gpu;
+    }
     auto prevMetrics=gpu.metrics();
 #endif
     LoopTiming profileMs;
@@ -491,17 +504,26 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 const auto remaining=limit?std::min<uint64_t>(8192-i,limit-m.guestSteps):8192-i;
                 if(const auto native=m.runArmBlock(unsigned(remaining))){i+=native-1;continue;}
                 m.stepScheduled();
+#ifdef FRESH64_COMPUTE
+                if(nativeSandbox&&!m.showingDiskIpl()){
+                    gpu.releaseNative(m.renderer,m.ram);gpu.enableWorker();nativeSandbox=false;
+                }
+#endif
                 if(!storageAttached&&m.bootStage==fresh64::dd::Stage::CartridgeIpl3){
                     prevRsp=0; // The disk-to-cartridge handoff resets the RSP.
                     for(auto& p:m.joybus.paks)p.type=Joybus::Accessory::ControllerPak;
                     m.attachStorage(saves);storageAttached=true;
                 }
-                auto gen=m.lcdFrame.generation();
+                auto gen=m.displayGeneration();
                 if(gen!=shown){
                     const PhaseScope draw(profile?&profileMs.display:nullptr);
                     if(!picking&&!m.showingDiskIpl())pickerDisplay.reset();
                     shown=gen;
-                    d.showGame(m.lcdFrame,m.showingDiskIpl()?nullptr:&overlay);
+#ifdef FRESH64_COMPUTE
+                    if(m.lastFrameOnGpu)d.showNativeResident(gpu);
+                    else
+#endif
+                        d.showGame(m.lcdFrame,m.showingDiskIpl()?nullptr:&overlay);
                     if(picking&&!bottomAttempted){
                         bottomAttempted=true;
                         pickerDisplay=std::make_unique<BottomDisplay>(s,d.nativeWindow());

@@ -1,7 +1,7 @@
 name: Verify Michael64 GPU-owned compositor
 on:
   push:
-    branches: [michael64-gpu-owned, michael64-gpu-linked]
+    branches: [michael64-gpu-owned, michael64-gpu-linked, michael64-resident-integration]
 permissions:
   contents: read
 jobs:
@@ -35,3 +35,13 @@ jobs:
           g++ "${flags[@]}" bench_resident_replay.cpp -ldl -Wl,--wrap=time -o replay
           SDL_VIDEODRIVER=offscreen SDL_RENDER_DRIVER=opengles2 ./replay --display
           aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 bench_resident_replay.cpp -ldl -Wl,--wrap=time -o replay-arm
+          if test -f rdp_resident_memory_test.cpp; then
+             g++ "${flags[@]}" rdp_resident_memory_test.cpp -o memory-check
+             ./memory-check
+             aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 rdp_resident_memory_test.cpp -o arm-memory-check
+             qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm-memory-check
+             g++ "${flags[@]}" rdp_expanded_resident_test.cpp -ldl -o expanded-resident
+             ./expanded-resident
+             g++ "${flags[@]}" bench_native_integration.cpp -Wl,--wrap=time -ldl -o native-integration
+             aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 bench_native_integration.cpp -Wl,--wrap=time -ldl -o native-integration-arm
+          fi

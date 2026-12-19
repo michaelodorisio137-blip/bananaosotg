@@ -8,6 +8,7 @@
 #include "rdp_reference.hpp"
 #include "gles_compute.hpp"
 #include "rdp_shader.hpp"
+#include "rdp_native_owner.hpp"
 #ifdef FRESH64_RESIDENT_PROBE
 #include "rdp_resident_probe.hpp"
 #endif
@@ -24,6 +25,7 @@ private:
     using Clock=std::chrono::steady_clock;
     using Millis=std::chrono::duration<double,std::milli>;
     Metrics totals,published;
+    std::unique_ptr<NativeOwner> nativeOwner;
 #ifdef FRESH64_RESIDENT_PROBE
     unsigned pendingResidentProbes=0,verifiedResidentBatches=0;
 #endif
@@ -273,8 +275,8 @@ private:
         }
         return count;
     }
-#ifdef FRESH64_RESIDENT_PROBE
-    void linkResidentProbe(ResidentReplayProbe& probe,Pipeline& r){
+    template<class Target>
+    void linkResidentDraw(Target& probe,Pipeline& r,bool shadow=false){
         if(packet.empty()||packet[0]>=packet.size())return;
         auto linkedPacket=packet;
         linkedPacket.resize(packet[0]);
@@ -315,18 +317,31 @@ private:
                 const unsigned rowOffset=words;
                 links.push_back({rowOffset,j,&d});
                 words+=2u*line.count;
-                if(line.projected||line.y<d.scissor.top||line.y>=d.scissor.bottom||
-                   line.y<0||line.y>=240||(d.field&2&&unsigned(line.y&1)!=(d.field&1)))continue;
-                const int left=std::max({0,line.x,d.scissor.left});
-                const int right=std::min({int(r.color.width),line.x+int(line.count),d.scissor.right});
+                const auto& expanded=r.expanded;
+                int left=0,right=0,xoff=0,yoff=0;
+                if(shadow){
+                    if(line.projected!=expanded.projected)continue;
+                    if(!line.projected){
+                        if(d.field&2&&unsigned(line.y&1)!=(d.field&1))continue;
+                        xoff=expanded.offsetX;yoff=expanded.offsetY;
+                    }
+                    if(line.y+yoff<0||line.y+yoff>=int(expanded.height))continue;
+                    left=std::max(-xoff,line.x);
+                    right=std::min(int(expanded.width)-xoff,line.x+int(line.count));
+                }else{
+                    if(line.projected||line.y<d.scissor.top||line.y>=d.scissor.bottom||
+                       line.y<0||line.y>=240||(d.field&2&&unsigned(line.y&1)!=(d.field&1)))continue;
+                    left=std::max({0,line.x,d.scissor.left});
+                    right=std::min({int(r.color.width),line.x+int(line.count),d.scissor.right});
+                }
                 if(right<=left)continue;
                 const auto flags=linkedPacket[linkedPacket[addr]&0x7fffffffu];
                 needColorTies=needColorTies||(flags&3u)||((flags&4u)&&!exactByRow[addr]);
                 const unsigned cycle=unsigned(d.modes>>52)&3u;
-                ResidentTarget::ShadedSpan span{unsigned(line.y),unsigned(left),unsigned(right),
+                ResidentTarget::ShadedSpan span{unsigned(line.y+yoff),unsigned(left+xoff),unsigned(right+xoff),
                     rowOffset+2u*unsigned(left-line.x),U32(d.modes),
-                    cycle|(d.usesDepth()&&r.zSet?4u:0u)|((d.blend&255u)<<8)};
-                if((span.inputs&4u)&&d.op<16&&(d.op&1)){
+                    cycle|(d.usesDepth()&&(shadow||r.zSet)?4u:0u)|((d.blend&255u)<<8)};
+                if((span.inputs&4u)&&d.op<16&&(d.op&1)&&!line.projected){
                     const auto* z=d.command.data()+commandWords(d.op)-2;
                     const double dx=left+0.5-line.anchor;
                     const double a=fixed(U32(z[0]>>32)),b=fixed(U32(z[0])),c=fixed(U32(z[1]>>32));
@@ -359,27 +374,28 @@ private:
                 if((slot&1u)||slot>=words||row==links.end())throw std::runtime_error("GPU correction slot outside shaded list");
                 while(row+1!=links.end()&&(row+1)->offset<=slot)++row;
                 const auto& line=rows[row->row];
-                if(line.projected)continue; // Not consumed by the native target.
+                if(line.projected&&!shadow)continue;
                 const auto& d=*row->draw;
                 if(current!=&d){
                     d.restore(r);current=&d;
                     if(d.tmem&&d.tmem!=snapshotOffset){restoreTexture(r,d.tmem);snapshotOffset=d.tmem;}
                 }
                 const int x=line.x+int((slot-row->offset)/2);
-                const double dx=x+0.5-(d.op>=0x24?0.5:0)-line.anchor;
+                const auto sx=line.projected?surface->sourceX(x+0.5):x+0.5;
+                const double dx=sx-(d.op>=0x24?0.5:0)-line.anchor;
                 patches.emplace_back(slot,encode32(preciseColor(r,d,dx,line.dy)));
             }
             saved.restore(r);r.tiles=tiles;r.tmem=mem;r.tlut=lut;
             return patches;
         });
     }
-#endif
     void resolve(Pipeline& r,Memory& ram){
         const Draw saved(r,0,0,0,0);const auto tiles=r.tiles;
         const auto mem=r.tmem;const auto lut=r.tlut;
         unsigned restored=0;
 #ifdef FRESH64_RESIDENT_PROBE
         std::unique_ptr<ResidentReplayProbe> probe;
+        std::unique_ptr<ExpandedReplayProbe> shadowProbe;
         if(pendingResidentProbes&&fragments>=1024&&r.color.format==0&&r.color.width==320&&
            (r.color.size==2||r.color.size==3)){
             constexpr unsigned pixels=320u*240u;
@@ -388,7 +404,13 @@ private:
             if(cr<=ram.size()&&(!r.zSet||(zr<=ram.size()&&(cr<=zl||zr<=cl)))&&
                std::all_of(rows.begin(),rows.end(),[](const auto& row){return row.projected||row.y<240;}))
                 device.withCurrent([&]{probe=std::make_unique<ResidentReplayProbe>(r,ram,240);});
-            if(probe)linkResidentProbe(*probe,r);
+            if(probe){
+                linkResidentDraw(*probe,r);
+                if(r.expandedActive&&r.expanded.matches(r.color)&&!r.expanded.projected){
+                    device.withCurrent([&]{shadowProbe=std::make_unique<ExpandedReplayProbe>(r.expanded);});
+                    linkResidentDraw(*shadowProbe,r,true);
+                }
+            }
         }
 #endif
         for(const auto& d:draws){
@@ -434,6 +456,7 @@ private:
         saved.restore(r);r.tiles=tiles;if(restored){r.tmem=mem;r.tlut=lut;}
 #ifdef FRESH64_RESIDENT_PROBE
         if(probe){probe->verify(r,ram);--pendingResidentProbes;++verifiedResidentBatches;}
+        if(shadowProbe)shadowProbe->verify(r.expanded);
 #endif
     }
     // Keep a batch across redundant attachment reassertions and ordinary
@@ -449,13 +472,18 @@ private:
             b==((320u*4<<12)|240u*4);
         return false;
     }
-    bool textureHazard(const Image& t,unsigned op,U64 cmd)const{
+    static std::pair<U32,unsigned> textureRange(const Image& t,unsigned op,U64 cmd){
         const U32 a=U32(cmd>>32),b=U32(cmd);
         const unsigned sl=(a>>12)&4095,tl=a&4095,sh=(b>>12)&4095,th=b&4095;
+        // LOADBLOCK and LOADTLUT use different coordinate semantics.
         const unsigned first=op==0x33?tl*t.width+sl:(tl/4)*t.width+sl/4;
         const unsigned last=op==0x33?first+4096:op==0x30?first+256:(th/4)*t.width+sh/4+1;
         const unsigned n=4u<<t.size;
-        return last>first&&touches(t.base+first*n/8,((last-first)*n+14)/8);
+        return {t.base+first*n/8,last>first?((last-first)*n+14)/8:0};
+    }
+    bool textureHazard(const Image& t,unsigned op,U64 cmd)const{
+        const auto [at,bytes]=textureRange(t,op,cmd);
+        return bytes&&touches(at,bytes);
     }
 public:
 #ifdef FRESH64_RESIDENT_PROBE
@@ -478,6 +506,58 @@ public:
         }
         return enabled;
     }
+    bool enableNativeOwner(bool softwareOk){
+        if(!enabled||worker||nativeOwner)return false;
+        try{
+            auto owner=std::make_unique<NativeOwner>();
+            owner->start(softwareOk);nativeOwner=std::move(owner);return true;
+        }catch(const std::exception& e){
+            std::cerr<<"Native resident renderer not available: "<<e.what()<<'\n';return false;
+        }
+    }
+    bool hasNativeOwner()const{return nativeOwner!=nullptr;}
+    bool nativeMemoryPending()const{return nativeOwner&&nativeOwner->owns();}
+    bool nativeTouches(U32 at,unsigned bytes)const{return nativeOwner&&nativeOwner->touches(at,bytes);}
+    void retireNative(Pipeline& r,Memory& ram){
+        if(nativeOwner)nativeOwner->finish(r,ram);
+    }
+    void releaseNative(Pipeline& r,Memory& ram){
+        if(nativeOwner){nativeOwner->finish(r,ram);nativeOwner->report();nativeOwner.reset();}
+    }
+    void accessNative(Pipeline& r,Memory& ram,U32 a,unsigned n,bool writing=false){
+        if(!nativeOwner)return;
+        if(writing)nativeOwner->write(r,ram,a,n);
+        else nativeOwner->read(r,ram,a,n);
+    }
+    bool presentNative(const fresh64::vi::Geometry& v){return nativeOwner&&nativeOwner->present(v);}
+    void blitNative(){if(nativeOwner)nativeOwner->blit();}
+#ifdef FRESH64_RESIDENT_PROBE
+    std::vector<Byte> verifyNativeOutput(){return nativeOwner->verifyOutput();}
+#endif
+    bool finishNativeList(Pipeline& r,Memory& ram){
+        if(!nativeOwner||!enabled||queued||tailSize||!pending()||r.mask.phase||
+           !nativeOwner->fits(r,ram)||std::any_of(rows.begin(),rows.end(),[](const Row& row){
+               return row.projected||row.y<0||row.y>=240;
+           }))return false;
+        const auto packetEnd=packet.size();
+        try{
+            // Independent native ownership: no software resolve or fragment
+            // transfer runs on a successful path.
+            nativeOwner->seed(r,ram);
+            packet[0]=unsigned(packetEnd);packet.insert(packet.end(),blocks.begin(),blocks.end());
+            linkResidentDraw(*nativeOwner,r);
+        }catch(const std::exception& e){
+            std::cerr<<"Native resident list fell back: "<<e.what()<<'\n';
+        }
+        if(!nativeOwner->drew()){
+            packet.resize(packetEnd);
+            return false;
+        }
+        ++dispatches;pixels+=fragments;publishedBatches=dispatches;
+        blocks.clear();rows.clear();draws.clear();packet.resize(1);fragments=snapshot=resultWords=0;
+        color={};z={};surface=nullptr;
+        return true;
+    }
     ~ComputeRdp(){
         if(!worker)return;
         {
@@ -488,7 +568,7 @@ public:
         worker->thread.join();
     }
     void enableWorker(){
-        if(worker||!enabled)return;
+        if(worker||!enabled||nativeOwner)return;
         const auto off=[](const char* key){const auto* v=std::getenv(key);return v&&std::strcmp(v,"0")==0;};
         reuse=!off("MICHAEL64_REUSE");
         if(off("MICHAEL64_THREADED"))return;
@@ -536,6 +616,7 @@ public:
     U64 batches()const{return publishedBatches;}
     Metrics metrics()const{return published;}
     void report()const{
+        if(nativeOwner)nativeOwner->report();
         if(queued){std::cerr<<"RDP completion pending\n";return;}
         std::cerr<<"RDP compute batches="<<dispatches<<" triangles="<<triangles<<" texrects="<<rectangles
                  <<" candidates="<<pixels<<" colorTies="<<ties<<" zTies="<<zTies<<" CPU replay="<<replayed<<" active="<<enabled
@@ -610,6 +691,9 @@ private:
             if(range.end>range.begin)std::memcpy(dst.data()+range.begin,src.data()+range.begin,range.end-range.begin);
     }
     void render(Pipeline& r,Memory& ram){
+        // Legacy draws may read destination color/depth or blend state.
+        // Before entering this path the guest buffers must be coherent.
+        retireNative(r,ram);
         if(!forced&&fragments<4096){replay(r,ram);return;}
         packet[0]=unsigned(packet.size());packet.insert(packet.end(),blocks.begin(),blocks.end());
         const auto start=Clock::now();
@@ -672,8 +756,26 @@ public:
         }
         const bool tri=op>=8&&op<16;
         if(!tri&&op!=0x24&&op!=0x25){
+            const bool tmem=op==0x30||op==0x33||op==0x34;
             if(pending()&&(op==0x29||op==0x36||changesTarget(r,op,*cmd)||
-               ((op==0x30||op==0x33||op==0x34)&&textureHazard(r.texture,op,*cmd))))flush(r,ram);
+               (tmem&&textureHazard(r.texture,op,*cmd))))flush(r,ram);
+            if(nativeOwner){
+                if(tmem&&nativeOwner->owns()){
+                    const auto [at,size]=textureRange(r.texture,op,*cmd);
+                    nativeOwner->read(r,ram,at,size);
+                }
+                if(op==0x36){
+                    // Only an exact whole native clear replaces both color
+                    // words and hidden coverage without needing old pixels.
+                    const U32 a=U32(*cmd>>32),b=U32(*cmd);
+                    const bool clear=r.cycle()==3&&r.color.size==2&&r.color.format==0&&r.color.width==320&&
+                        !r.scissorField&&!r.expandedActive&&!(r.modes&0x34)&&
+                        r.scissor.left==0&&r.scissor.top==0&&r.scissor.right==320&&r.scissor.bottom==240&&
+                        b==0&&(a&0xffffffu)==((319u*4<<12)|239u*4);
+                    if(clear)nativeOwner->noteClear(r,ram,r.color.base,r.fill);
+                    else retireNative(r,ram);
+                }
+            }
             return false;
         }
         r.mask.phase=0; // An intervening queued primitive cancels the paired edge fills.

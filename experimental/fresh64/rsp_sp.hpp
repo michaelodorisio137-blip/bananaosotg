@@ -19,6 +19,7 @@ public:
     std::array<uint8_t,BankSize> dmem{},imem{};
 
     bool halted() const {return state_&Halt;}
+    bool dmaWritesRdram() const {return active_&&!current_.intoSp;}
     bool singleStep() const {return state_&SingleStep;}
     bool interrupt() const {return irq_;}
     void onBreak(){

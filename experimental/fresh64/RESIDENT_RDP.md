@@ -62,3 +62,40 @@ GPU shading and composition without any intermediate CPU transfer. The
 running game still uses the shipped path: native color/depth/coverage
 ownership across RDP/VI and guest accesses, expanded geometry and final
 RG DS frontend selection must be integrated before release.
+
+## First live native VI integration (development only)
+
+`MICHAEL64_NATIVE_RESIDENT=1` enables the native RG DS test path on the
+original 64DD screen after Start is available. It does not enable cartridge
+rendering. The unchanged launcher does not set this variable. Native
+RGBA5551 targets use physical, nonoverlapping color/depth ranges; buffers
+are retained separately as VI alternates between them. A small ledger only
+copies touched dirty words for RDRAM consumers and preserves hidden
+coverage through CPU/DMA writes. A verified complete native clear can
+replace stale GPU words without copying them and can seed the next GPU
+draw without uploading the entire target. AArch64 register-only blocks
+remain usable; memory operations fall through to the coherent interpreter
+while a framebuffer is resident.
+
+The actual Machine, VI and SDL GPU path replay to 660 million guest cycles
+matched all 387 frame hashes and PCM, CPU, and native RDRAM hashes against
+OTA 22. Of those, 87 fields went directly to SDL from the GPU. The native
+window used 45 GPU-owned lists and about 1.17 MB of selective guest state
+synchronization; none of that was used to copy a frame out for display.
+These are Mesa host results, not RG DS speed results.
+
+The same GPU resolve was also compared against real expanded Mario 64 draw
+batches, including RGB, presence coverage and full precision depth. That
+test does not manage the expanded frame's lifecycle. Expanded cartridge
+surfaces still need a live owner across VI latching, pre/post draw state
+and fallback, and both modes need a real RG DS run before claiming speed
+or replacing the production renderer.
+
+To reproduce the live VI differential without measuring the diagnostic reads:
+```bash
+c++ $CXXFLAGS bench_native_integration.cpp -ldl -Wl,--wrap=time -o /tmp/native-integration
+export EGL_PLATFORM=surfaceless SDL_VIDEODRIVER=offscreen SDL_RENDER_DRIVER=opengles2
+/tmp/native-integration /path/to/your/64dd-ipl.n64 0 1
+/tmp/native-integration /path/to/your/64dd-ipl.n64 1 1
+# Last argument 0 disables output digest reads for timing.
+```
