@@ -53,3 +53,21 @@ frames, disk state, and Start gate, not an accelerated or cut-down animation.
 Cold firmware bootstrap and mounted-media handoff stay on the existing
 single-step path; nothing skips those transitions. Michael64's standalone
 64DD Library also gets the ARM64 default. No other emulator is affected.
+
+## Device-event batching (development)
+
+The audio interface still fetches PCM on exactly the same 64-cycle boundaries
+or explicit MMIO reads. For every queued word, the scheduler calculates the
+first boundary that can fetch it instead of checking all earlier boundaries.
+Idle CPU dispatch and reusable ARM64 blocks may now extend to that point,
+the next VI or Compare event, or the next controller poll. SP register
+writes, interrupts and DMA still retain their existing boundaries.
+`FRESH64_REFERENCE_AI_POLL` retains the old periodic polling path for A/B.
+
+A local Super Mario 64 run through 2.1 billion guest cycles produced the
+same 499 accepted frames, 480,373 nonzero stereo pairs, input counters and
+video/audio/RDRAM/register fingerprints. On one host CPU comparison,
+wall time was 24.286 s before and 20.838 s after (14.2% less). The dedicated
+NTSC/PAL/MPAL test preserved exact PCM emission cycles and AI interrupts
+across rate changes, MMIO reads, and enable/disable. These are development
+measurements, not a physical RG DS speed result.
