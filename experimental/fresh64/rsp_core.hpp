@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 #if !defined(FRESH64_REFERENCE_SP) && !defined(FRESH64_SCALAR_RSP) && defined(__GNUC__) && \
     (defined(__aarch64__) || defined(__SSE2__))
 #define FRESH64_RSP_SIMD
@@ -286,16 +287,50 @@ class RspCore {
         return (Quad)_mm_mulhi_epu16((__m128i)a,(__m128i)b);
 #endif
     }
+#if defined(__aarch64__)
+    static std::pair<Quad,Quad> fullProduct(Quad a,Quad b){
+        const auto first=vmull_u16(vget_low_u16(a),vget_low_u16(b));
+        const auto second=vmull_high_u16(a,b);
+        const auto lo=vreinterpretq_u16_u32(first),hi=vreinterpretq_u16_u32(second);
+        return {vuzp1q_u16(lo,hi),vuzp2q_u16(lo,hi)};
+    }
+#endif
+    static std::pair<Quad,Quad> signedProduct(Quad a,Quad b){
+#if defined(__aarch64__)
+        const auto x=vreinterpretq_s16_u16(a),y=vreinterpretq_s16_u16(b);
+        const auto first=vmull_s16(vget_low_s16(x),vget_low_s16(y));
+        const auto second=vmull_high_s16(x,y);
+        const auto lo=vreinterpretq_u16_s32(first),hi=vreinterpretq_u16_s32(second);
+        return {vuzp1q_u16(lo,hi),vuzp2q_u16(lo,hi)};
+#else
+        return {a*b,(Quad)_mm_mulhi_epi16((__m128i)a,(__m128i)b)};
+#endif
+    }
     static Quad signMask(Quad a){return -(a>>15);}
     static Quad choose(Quad mask,Quad yes,Quad no){return (yes&mask)|(no&~mask);}
     static Quad one(H v){return Quad{}+v;}
     template<unsigned Fn> void multiplyPacked(unsigned vs,unsigned vt,unsigned vd,unsigned e){
         const Quad a=lanes(vr_[vs]),b=selected(vr_[vt],e);
-        Quad lo=a*b,mid=highProduct(a,b),hi{};
+        Quad lo,mid,hi{};
         constexpr unsigned kind=Fn&7;
-        // Correct the unsigned high product for each signed operand.
-        if constexpr(kind!=4&&kind!=6)mid-=signMask(a)&b;
-        if constexpr(kind!=4&&kind!=5)mid-=signMask(b)&a;
+        if constexpr(kind==7||kind<4){
+            // Signed-by-signed VMADH and fractional ops can widen directly,
+            // with no per-operand sign fixups.
+            const auto product=signedProduct(a,b);
+            lo=product.first;mid=product.second;
+        }else{
+#if defined(__aarch64__)
+            // Widen once and deinterleave both halves for mixed-sign VMADN
+            // and VMADM. VMUDL/VMADL need only the high half.
+            if constexpr(kind!=4){
+                const auto product=fullProduct(a,b);
+                lo=product.first;mid=product.second;
+            }else
+#endif
+            {lo=a*b;mid=highProduct(a,b);}
+            if constexpr(kind==5)mid-=signMask(a)&b;
+            if constexpr(kind==6)mid-=signMask(b)&a;
+        }
         if constexpr(kind==4){lo=mid;mid=Quad{};}
         else if constexpr(kind==7){hi=mid;mid=lo;lo=Quad{};}
         else if constexpr(kind==5||kind==6)hi=signMask(mid);

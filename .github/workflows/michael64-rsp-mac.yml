@@ -1,0 +1,35 @@
+name: Verify Michael64 RSP multiply-accumulate
+on:
+  push:
+    branches: [michael64-rsp-mac]
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y g++-aarch64-linux-gnu qemu-user
+      - working-directory: experimental/fresh64
+        run: |
+          set -euo pipefail
+          flags=(-std=c++17 -Wall -Wextra -Werror -O2 -frounding-math -DFRESH64_RGDS)
+          g++ "${flags[@]}" fresh64.cpp -ldl -o host
+          ./host host.ppm
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 fresh64.cpp -ldl -o arm
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm arm.ppm
+          cmp host.ppm arm.ppm
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 test_arm64_blocks.cpp -ldl -o arm-blocks
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm-blocks
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 bench_dd_boot.cpp -ldl -Wl,--wrap=time -o arm-bench
+          g++ "${flags[@]}" -DFRESH64_REFERENCE_SP rsp_core_test.cpp -o rsp-reference
+          ./rsp-reference
+          g++ "${flags[@]}" rsp_core_test.cpp -o rsp-x86
+          ./rsp-x86
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 rsp_core_test.cpp -o rsp-neon
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./rsp-neon
