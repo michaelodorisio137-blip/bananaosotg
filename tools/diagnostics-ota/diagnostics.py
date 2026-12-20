@@ -27,10 +27,20 @@ MAX_REPORTS = 64
 MAX_AGE = 7 * 86400
 MAX_BODY = 4096
 APPS = frozenset("64dd-library activity azdesktop bananads bananafront bank cartridge dodakvarter drastic gameman gw mac68k mgba-vulkan n64-standalone nds our-appstore pico8 port ps1 retroarch store store-app t2mgba".split())
-METRICS = frozenset("frames wall guest_other rsp_idle_batches gl resolve gl_overlap display audio_queue audio_wait pace other emu_pct fields_per_second cpu_steps_per_second rsp_steps_per_second lcd_fps".split())
+METRICS = frozenset("frames wall guest_other rsp_idle_batches gl resolve gl_overlap display audio_queue audio_wait pace other emu_pct fields_per_second cpu_steps_per_second rsp_steps_per_second lcd_fps cpu_peak_khz gpu_clock_hz".split())
 STATUS = frozenset("queued sent retry pairing_required off storage_unavailable".split())
 LOGS = {"n64-standalone": ("n64-experimental.log", "n64-64dd.log"),
-        "64dd-library": ("n64-64dd.log", "n64-experimental.log")}
+        "64dd-library": ("n64-64dd.log", "n64-experimental.log"),
+        "nds": ("nds-performance.log",), "bananads": ("nds-performance.log",),
+        "drastic": ("nds-performance.log",), "t2mgba": ("gba-performance.log",),
+        "mgba-vulkan": ("gba-performance.log",)}
+CPU_CLOCK = re.compile(r"/sys/devices/system/cpu/cpufreq/policy[0-9]{1,3}/scaling_cur_freq=([0-9]{1,10})\Z")
+GPU_CLOCK = re.compile(r"/sys/class/devfreq/[0-9a-f]+\.gpu/cur_freq=([0-9]{1,10})\Z")
+
+def log_names(app):
+    if app == "retroarch" and os.environ.get("BANANA_SYSTEM") == "gba":
+        return ("gba-performance.log",)
+    return LOGS.get(app, ())
 NUM = r"[0-9]{1,12}(?:\.[0-9]{1,6})?"
 PROFILE = re.compile(r"^\[profile ms/interval\] (.*)$")
 STATS = re.compile(r"^LCD (" + NUM + r") FPS.*? VI (" + NUM + r") fields/s CPU (" + NUM + r") steps/s RSP (" + NUM + r") inst/s(?: |$)")
@@ -126,7 +136,7 @@ def sane_report(d):
 
 def snapshot(app):
     ans = {}
-    for name in LOGS.get(app, ()):
+    for name in log_names(app):
         p = LOGROOT / name
         with contextlib.suppress(OSError):
             st = p.lstat()
@@ -150,6 +160,12 @@ def metrics(app, before):
         except OSError:
             continue
         for ln in data.splitlines():
+            if name in ("nds-performance.log","gba-performance.log"):
+                if m := CPU_CLOCK.fullmatch(ln):
+                    out["cpu_peak_khz"] = max(out.get("cpu_peak_khz",0),int(m[1]))
+                if m := GPU_CLOCK.fullmatch(ln):
+                    out["gpu_clock_hz"] = int(m[1])
+                continue
             if m := STATS.match(ln):
                 out.update(zip(("lcd_fps","fields_per_second","cpu_steps_per_second","rsp_steps_per_second"),map(float,m.groups())))
             elif m := PROFILE.fullmatch(ln):

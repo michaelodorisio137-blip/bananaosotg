@@ -72,6 +72,21 @@ class Diagnostics(unittest.TestCase):
         p.symlink_to(d.VERSION)
         self.assertEqual(d.metrics("n64-standalone",{}),{})
 
+    def test_ds_gba_clocks_do_not_copy_file_paths_or_core_names(self):
+        text = ("system=nds\ncore=/private/file/player_name\n"
+                "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq=1416000\n"
+                "/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq=1800000\n"
+                "/sys/class/devfreq/fde60000.gpu/cur_freq=800000000\n")
+        (d.LOGROOT/"nds-performance.log").write_text(text)
+        (d.LOGROOT/"gba-performance.log").write_text(text)
+        metrics={"cpu_peak_khz":1800000,"gpu_clock_hz":800000000}
+        self.assertEqual(d.metrics("nds",{}),metrics)
+        self.assertEqual(d.metrics("t2mgba",{}),metrics)
+        with patch.dict(d.os.environ,{"BANANA_SYSTEM":"gba"}):
+            self.assertEqual(d.metrics("retroarch",{}),metrics)
+        with patch.dict(d.os.environ,{"BANANA_SYSTEM":"snes"}):
+            self.assertEqual(d.metrics("retroarch",{}),{})
+
     def test_send_button_authorizes_only_current_reports(self):
         d.set_pair(self.pair)
         d.add_report(self.doc,self.pair)
