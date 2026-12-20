@@ -292,3 +292,9 @@ still runs for uncertain texture and interpolated color results.
 small-list experiments; the default and 4096-fragment regression profile
 are unchanged. These changes do not establish Mali GPU throughput or
 remove the legacy path for unsupported attachments.
+
+In auto native mode the map-pressure guard now also checks real CPU and
+TMEM dependencies between batches. A burst of at least 512 maps averaging
+over 16 per accepted list retires lazy ownership early; this prevents
+small-read workloads from issuing thousands of synchronous mappings before
+the 64-list window closes. Forced native mode remains unchanged for A/B.

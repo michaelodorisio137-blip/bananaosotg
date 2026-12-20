@@ -274,8 +274,30 @@ static void solidAndField(){
     }
     std::cout<<"PASS: small untextured fill rectangles and native-only field draw remain GPU-resident\n";
 }
+static void adaptiveBurst(){
+    setenv("MICHAEL64_CART_RESIDENT","1",1);
+    setenv("MICHAEL64_CART_DEFERRED","1",1);
+    setenv("MICHAEL64_CART_NATIVE","auto",1);
+    setenv("MICHAEL64_CART_MIN_FRAGMENTS","4096",1);
+    ComputeRdp gl;require(gl.start("gles"),"Need GLES");
+    Pipeline cpu,gpu;Memory a(2<<20,0xff),b=a;
+    cpu.color={0,2,320,0x1000};cpu.scissor={0,0,320,240};
+    cpu.expandedActive=false;cpu.primitive=0x20b0f0ff;gpu=cpu;
+    const U64 rect=(U64(0x364fc3bc)<<32); // non-fill cycle, full-screen-ish
+    cpu.execute(a,0x36,&rect);require(gl.submit(gpu,b,0x36,&rect),"Burst fixture draw");
+    gl.flush(gpu,b);require(gl.nativeTouches(cpu.color.base,1),"No native owner for burst");
+    for(unsigned i=0;i<320*236;i+=128)
+        gl.accessNative(gpu,b,cpu.color.base+2*i,1);
+    require(!gl.nativeTouches(cpu.color.base,1),"Native ownership failed to retreat during guest burst");
+    require(gl.cartridgeMetrics().nativeGuestReads<=540,"Adaptive guard allowed excess readback");
+    require(a==b,"Burst retreat lost native color");
+    for(unsigned i=cpu.color.base;i<cpu.color.base+320*240*2;i+=2)
+        require(cpu.hidden.get(i)==gpu.hidden.get(i),"Burst retreat lost hidden bits");
+    std::cout<<"PASS: auto resident ownership caps frequent guest readbacks within one draw batch\n";
+}
 int main(){
     solidAndField();
+    adaptiveBurst();
     unsetenv("MICHAEL64_CART_MIN_FRAGMENTS");
     test(2,false);test(3,true);test(2,false,false);
     deferredTest(2,false);deferredTest(3,true);

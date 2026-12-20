@@ -578,11 +578,16 @@ public:
         }
     }
     void checkNativePressure(Pipeline& r,Memory& ram){
-        if(!nativeAdaptive||!cartridgeNative||!cartridgeResolve||cartridgeBatches-nativeWindowBatches<64)return;
+        if(!nativeAdaptive||!cartridgeNative||!cartridgeResolve)return;
         const auto n=cartridgeBatches-nativeWindowBatches;
         const auto& m=cartridgeResolve->metrics;
-        const bool feedbackHeavy=m.nativeGuestBytes-nativeWindowBytes>n*256u*1024u||
-                                 m.nativeGuestReads-nativeWindowMaps>n*128u;
+        const auto maps=m.nativeGuestReads-nativeWindowMaps,bytes=m.nativeGuestBytes-nativeWindowBytes;
+        // A feedback burst can occur between two draws. Waiting for 64
+        // accepted lists alone allowed thousands of synchronous maps.
+        // A hard burst cap is checked at real memory dependencies too.
+        const bool burst=maps>=512&&maps>std::max<U64>(n,1)*16;
+        if(n<64&&!burst)return;
+        const bool feedbackHeavy=burst||bytes>n*256u*1024u||maps>n*128u;
         nativeWindowBatches=cartridgeBatches;nativeWindowBytes=m.nativeGuestBytes;nativeWindowMaps=m.nativeGuestReads;
         if(!feedbackHeavy)return;
         // A frequently sampled framebuffer is cheaper to synchronize
@@ -655,7 +660,10 @@ public:
         if(nativeOwner){nativeOwner->finish(r,ram);nativeOwner->report();nativeOwner.reset();}
     }
     void accessNative(Pipeline& r,Memory& ram,U32 a,unsigned n,bool writing=false){
-        if(cartridgeNative&&cartridgeResolve)cartridgeResolve->accessNative(r,ram,a,n,writing);
+        if(cartridgeNative&&cartridgeResolve&&cartridgeResolve->nativeTouches(a,n)){
+            cartridgeResolve->accessNative(r,ram,a,n,writing);
+            checkNativePressure(r,ram);
+        }
         if(!nativeOwner)return;
         if(writing)nativeOwner->write(r,ram,a,n);
         else nativeOwner->read(r,ram,a,n);
@@ -1036,6 +1044,7 @@ public:
         if(!enabled){
             if(cartridgeNative&&cartridgeResolve&&(op==0x30||op==0x33||op==0x34)){
                 const auto [at,size]=textureRange(r.texture,op,*cmd);cartridgeResolve->accessNative(r,ram,at,size);
+                checkNativePressure(r,ram);
             }
             return false;
         }
@@ -1059,6 +1068,7 @@ public:
             if(cartridgeNative&&cartridgeResolve&&tmem){
                 const auto [at,size]=textureRange(r.texture,op,*cmd);
                 cartridgeResolve->accessNative(r,ram,at,size);
+                checkNativePressure(r,ram);
             }
             // Raw RGBA5551 rectangles to an already resident offscreen
             // color target need no CPU rasterization, even for odd widths
