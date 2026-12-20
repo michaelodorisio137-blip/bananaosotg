@@ -79,15 +79,19 @@ int main(int argc,char** argv){
         }
 #endif
         const auto launch=m.guestSteps;
-        while(m.guestSteps-launch<600000000&&m.lcdFrame.generation()==generation){
-            const auto budget=unsigned(std::min<u64>(8192,600000000-(m.guestSteps-launch)));
+        // Some retail games perform lengthy startup work before emitting
+        // their first nonblack frame (e.g. Conker). Use the same long
+        // cycle bound as the retail regression, not a short menu budget.
+        constexpr u64 titleLimit=4400000000ull;
+        while(m.guestSteps-launch<titleLimit&&m.lcdFrame.generation()==generation){
+            const auto budget=unsigned(std::min<u64>(8192,titleLimit-(m.guestSteps-launch)));
             if(m.delaySlot&&m.next+4==m.pc&&m.skipIdle(budget))continue;
             if(m.runArmBlock(budget))continue;
             m.stepScheduled();
         }
         m.retireRdp();
         if(m.lcdFrame.generation()==generation){
-            std::cerr<<"No completed cartridge frame after Start\n";return 4;
+            std::cerr<<"No completed cartridge frame after Start within "<<titleLimit<<" guest cycles\n";return 4;
         }
         std::cout<<"PASS: authentic empty-drive IPL waits for Start, retains completed image across reset,"
                     " and produces a new cartridge frame at +"<<m.guestSteps-launch<<" guest cycles\n";

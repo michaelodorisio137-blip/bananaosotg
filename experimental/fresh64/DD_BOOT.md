@@ -129,3 +129,22 @@ MICHAEL64_CART_RESIDENT=1 MICHAEL64_CART_DEFERRED=1 MICHAEL64_CART_NATIVE=auto .
 The optional cartridge checks denied early resets, the retained completed IPL
 frame at handoff, and a completed new title frame. No ROM or IPL media is
 packaged by this test.
+
+Verified selected-cartridge handoff (native-auto default, Mesa llvmpipe).
+All five local cartridge tests reproduce the cold-boot digest above, reject a
+premature Start/reset, retain the last IPL image on reset, and produce a
+new completed frame. First new frame after reset, in guest cycles:
+
+| Title | Cycles |
+|---|---:|
+| Super Mario 64 | 252092434 |
+| GoldenEye | 357752969 |
+| Shadows of the Empire | 222318460 |
+| Rogue Squadron | 830481321 |
+| Conker's Bad Fur Day | 2215825635 |
+
+These are first-frame checks, not proof of full gameplay compatibility or
+physical performance. Rogue Squadron and Conker exceed the initial
+600-million-cycle test limit; the updated 4.4-billion-cycle limit covers
+their normal longer startup sequences. The single native-auto Super Mario
+64 run was 14.396 seconds to ready on the host, not a hardware speed result.
