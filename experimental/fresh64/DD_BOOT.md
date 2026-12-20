@@ -92,3 +92,40 @@ presentation, and acceptance/retention rules. They are included in host CI.
 The later RDP/Expansion Pak work and actual IPL retest are documented in
 [N64DOCS_AUDIT.md](N64DOCS_AUDIT.md). Authentic IPL-mediated launcher load now passes; full game rendering and
 physical display verification remain separate acceptance gates.
+
+## Empty-drive startup / Start handoff
+
+The authentic IPL runs continuously, not a prerecorded boot movie. Empty-drive
+IPL scheduling can overlap the CPU and RSP in quiet windows while still
+issuing every SP instruction at its original phase. SP control writes and
+BREAK exit the window before they execute. On AArch64, guarded store loops can
+continue across stores to other RDRAM pages; a write to the translated code
+page (including an uncached alias) retires that single store and redispatches.
+Existing device, graphics-ownership, alignment and LL/SC checks still apply.
+
+The boot renderer's adaptive native-ownership retreat is now limited to the
+IPL session. The selected title regains its configured native path after
+Start, unless an actual renderer failure has disabled it. No change to the
+fresh-Start gate or frame retention. An optional
+`MICHAEL64_DD_THREADED=1` allows a threaded GPU intro A/B test before restoring
+the game policy. It is not the default: host measurements do not demonstrate
+a substantial or repeatable win and the threaded path transfers more bytes.
+
+A fixed-RTC cold-boot replay on x86-64 with Mesa llvmpipe reported 519924295
+guest cycles (5.546 seconds at nominal clock), 298 completed LCD frames,
+71207750 RSP instructions, and matching baseline digests
+(image e64e320a0976f0d5, PCM cb634c072ef1c12b, RAM 75c8f0e1b27ff937,
+CPU cc9faf403a58483). Paired runs with the optional threaded intro were
+13.85 and 12.85 seconds versus 13.82 and 13.52 for the unchanged native-auto
+baseline. These are host tests, not RG DS hardware timing. Full-speed boot is
+not established. Host fixtures cover concurrent SP DMA/BREAK and exact native
+ownership restoration; ARM64 CI covers store chains and same-page writes.
+
+For a supplied IPL and optionally a supplied cartridge:
+```sh
+c++ -O2 -std=c++17 -frounding-math -DFRESH64_RGDS bench_dd_boot.cpp -ldl -Wl,--wrap=time -o boot-check
+MICHAEL64_CART_RESIDENT=1 MICHAEL64_CART_DEFERRED=1 MICHAEL64_CART_NATIVE=auto ./boot-check IPL [CARTRIDGE]
+```
+The optional cartridge checks denied early resets, the retained completed IPL
+frame at handoff, and a completed new title frame. No ROM or IPL media is
+packaged by this test.

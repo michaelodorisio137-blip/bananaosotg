@@ -27,7 +27,8 @@ class Emit {
     unsigned previous=0;
     std::vector<std::pair<unsigned,unsigned>> bailouts;
     bool ended=false;
-    bool protectedRam=false,linkedLoop=false;
+    bool protectedRam=false,linkedLoop=false,chainStores=false;
+    unsigned codePage=0;
     void w(W x){code.push_back(x);}
     unsigned fetch(unsigned guest,unsigned scratch){
         if(!guest)return zr;
@@ -51,7 +52,8 @@ class Emit {
     }
     void sxtw(){w(0x93407c00u|(out<<5)|out);}
 public:
-    explicit Emit(std::vector<W>& result,bool protect=false):code(result),protectedRam(protect){code.clear();}
+    explicit Emit(std::vector<W>& result,bool protect=false,bool stores=false,unsigned pc=0):
+        code(result),protectedRam(protect),chainStores(stores),codePage((pc&0x7fffffu)>>12){code.clear();}
     void result(unsigned v){w(0x52800000u|(v<<5));w(0xd65f03c0u);}
     bool instruction(W op,unsigned index,bool ram,bool branches){
         const unsigned kind=op>>26,rs=(op>>21)&31,rt=(op>>16)&31,
@@ -110,8 +112,17 @@ public:
             if(size>=2){value=13;w((size==8?0xdac00c00u:size==4?0x5ac00800u:0x5ac00400u)|(rtReg<<5)|value);}
             const W base=size==8?0xf9000000u:size==4?0xb9000000u:size==2?0x79000000u:0x39000000u;
             w(base|(12<<5)|value);
-            // Do not fetch any further instructions after an emulated store:
-            // the store may have changed guest code (including its successor).
+            if(chainStores){
+                // W11 is the already checked, aligned physical address.
+                // A store outside this code page cannot change any emitted
+                // opcode. For a same-page store retire it exactly once and
+                // re-dispatch before reading any possibly modified code.
+                w(0x53000000u|(12u<<16)|(22u<<10)|(11u<<5)|12u); // UBFX W12,W11,#12,#11
+                w(0x7100019fu|(codePage<<10)); // CMP W12,#codePage
+                bailouts.emplace_back(unsigned(code.size()),index+1);
+                w(0x54000000u); // B.EQ, resume after completed store
+                return true;
+            }
             result(index+1);ended=true;return true;
         }
         if(kind==0x2f)return true; // CACHE: coherent backing memory, as in interpreter.
@@ -229,7 +240,7 @@ public:
             // W17 accumulates whole prior iterations. A guarded load can
             // still exit midway through the current iteration, returning
             // exactly the retired prefix plus that accumulated count.
-            // Stores already end the block before it can link backward.
+            // Same-page stores in a guarded loop exit after the store.
             linkedLoop=true;
             w(0x11000231u|(count<<10)); // ADD W17,W17,#count
             w(0x51000042u|(count<<10)); // SUB W2,W2,#count
@@ -272,8 +283,8 @@ public:
 
 inline unsigned translate(const std::uint8_t* bytes,unsigned limit,std::vector<W>& code,
                           bool ram=false,bool branches=false,bool chain=false,unsigned pc=0,
-                          bool protectedRam=false){
-    Emit emit(code,protectedRam);
+                          bool protectedRam=false,bool chainStores=false){
+    Emit emit(code,protectedRam,chainStores,pc);
     unsigned n=0;
     const auto available=std::min(limit,maxOps);
     if(chain)code.push_back(0x52800011u); // MOV W17,#0, before any linked loop
@@ -297,7 +308,7 @@ class Cache {
     struct Entry {
         void* mem=nullptr;
         unsigned pc=0,count=0;
-        bool allowRam=false,chain=false,guarded=false;
+        bool allowRam=false,chain=false,guarded=false,chainStores=false;
         std::array<std::uint8_t,maxOps*4> guest{};
     };
     // Keep cold probe counters separate. The previous direct-mapped table
@@ -327,15 +338,15 @@ public:
     }
     unsigned run(unsigned pc,const std::uint8_t* guest,unsigned available,D* regs,
                  std::uint8_t* ram,bool allowRam,unsigned window,bool chain,
-                 unsigned protectedStart=0,unsigned protectedBytes=0){
+                 unsigned protectedStart=0,unsigned protectedBytes=0,bool chainStores=false){
 #if defined(__linux__) && defined(__aarch64__)
         if(disabled||available<minOps)return 0;
         const bool guarded=allowRam&&protectedBytes;
-        const auto key=(pc>>2)^(pc>>12)^(pc>>19)^(allowRam?0u:128u)^(chain?0u:64u)^(guarded?256u:0u);
+        const auto key=(pc>>2)^(pc>>12)^(pc>>19)^(allowRam?0u:128u)^(chain?0u:64u)^(guarded?256u:0u)^(chainStores?512u:0u);
         auto& set=sets[key&(sets.size()-1)];
         for(unsigned i=0;i<2;++i){
             auto& e=set.way[i];
-            if(!e.mem||e.pc!=pc||e.allowRam!=allowRam||e.chain!=chain||e.guarded!=guarded)continue;
+            if(!e.mem||e.pc!=pc||e.allowRam!=allowRam||e.chain!=chain||e.guarded!=guarded||e.chainStores!=chainStores)continue;
             // Notice replaced code even when the new scheduler window is
             // shorter than the old block. Never inspect beyond that window.
             if(std::memcmp(e.guest.data(),guest,std::min(e.count,available)*4)==0){
@@ -350,7 +361,7 @@ public:
         auto& candidate=probes[key&(probes.size()-1)];
         if(candidate.pc!=pc)candidate={pc,0};
         if((++candidate.hits&31u)!=8u)return 0;
-        const auto n=translate(guest,available,temp,allowRam,true,chain,pc,guarded);
+        const auto n=translate(guest,available,temp,allowRam,true,chain,pc,guarded,chainStores);
         if(!n)return 0;
         if(!page){
             const long p=sysconf(_SC_PAGESIZE);
@@ -367,13 +378,13 @@ public:
         const auto slot=!set.way[0].mem?0u:!set.way[1].mem?1u:set.victim;
         auto& e=set.way[slot];
         retire(e);set.victim=slot^1;
-        e.pc=pc;e.allowRam=allowRam;e.chain=chain;e.guarded=guarded;
+        e.pc=pc;e.allowRam=allowRam;e.chain=chain;e.guarded=guarded;e.chainStores=chainStores;
         std::copy_n(guest,n*4,e.guest.begin());
         e.mem=mem;e.count=n;
         const auto ran=reinterpret_cast<Native>(e.mem)(regs,ram,window,protectedStart,protectedBytes);
         ++blocks;ops+=ran&255u;if((ran&255u)>e.count)linkedOps+=ran&255u;return ran;
 #else
-        (void)pc;(void)guest;(void)available;(void)regs;(void)ram;(void)allowRam;(void)window;(void)chain;(void)protectedStart;(void)protectedBytes;return 0;
+        (void)pc;(void)guest;(void)available;(void)regs;(void)ram;(void)allowRam;(void)window;(void)chain;(void)protectedStart;(void)protectedBytes;(void)chainStores;return 0;
 #endif
     }
 };

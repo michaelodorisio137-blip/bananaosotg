@@ -29,6 +29,10 @@ private:
     std::unique_ptr<NativeOwner> nativeOwner;
     bool cartridgeEnabled=false,softwareAllowed=false,cartridgePersistent=true,cartridgeDeferred=false,cartridgeNative=false;
     bool nativeAdaptive=false;
+    // The original empty-drive intro favors overlapping CPU/RSP work and
+    // the threaded legacy shader. Lazy native feedback disables the worker
+    // and can stall the intro; restore the selected cartridge path at insert.
+    bool introProfile=false,introThreaded=false,introSavedCart=false,introSavedNative=false;
     U64 nativeWindowBatches=0,nativeWindowBytes=0,nativeWindowMaps=0,nativeAdaptiveRetreats=0;
     unsigned cartridgeMinFragments=250000;
     U64 cartridgeBatches=0,cartridgeFallbacks=0,solidGpuRects=0;
@@ -536,6 +540,31 @@ public:
         }
         return enabled;
     }
+    void beginDdIntro(){
+        const auto* profile=std::getenv("MICHAEL64_DD_THREADED");
+        if(introProfile||!enabled)return;
+        introSavedCart=cartridgeEnabled;introSavedNative=cartridgeNative;
+        introProfile=true;
+        // Keep the GPU-resident default until an actual handheld timing
+        // comparison justifies switching. A/B test the threaded path
+        // without changing cartridge policy after the Start handoff.
+        introThreaded=profile&&std::strcmp(profile,"1")==0;
+        if(introThreaded){cartridgeEnabled=false;cartridgeNative=false;enableWorker();}
+    }
+    void endDdIntro(){
+        if(!introProfile)return;
+        if(pending())throw std::runtime_error("64DD renderer transition before retiring work");
+        // An adaptive feedback retreat during the IPL must not disable
+        // native ownership for the next title. A genuine shader failure
+        // still disables the cartridge path rather than retrying it.
+        if(introThreaded)cartridgeEnabled=introSavedCart;
+        cartridgeNative=cartridgeEnabled&&introSavedNative;
+        introProfile=false;introThreaded=false;
+        nativeWindowBatches=cartridgeBatches;
+        nativeWindowBytes=cartridgeResolve?cartridgeResolve->metrics.nativeGuestBytes:0;
+        nativeWindowMaps=cartridgeResolve?cartridgeResolve->metrics.nativeGuestReads:0;
+    }
+    bool ddIntroProfile()const{return introProfile;}
     bool enableNativeOwner(bool softwareOk){
         if(!enabled||nativeOwner)return false;
         try{

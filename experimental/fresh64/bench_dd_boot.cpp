@@ -11,13 +11,16 @@ extern "C" std::time_t __wrap_time(std::time_t* p){
 #undef main
 
 int main(int argc,char** argv){
-    if(argc!=2){std::cerr<<"Usage: bench_dd_boot IPL\n";return 1;}
+    if(argc!=2&&argc!=3){std::cerr<<"Usage: bench_dd_boot IPL [CARTRIDGE]\n";return 1;}
     Machine m;
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp gpu;
     if(gpu.start()){gpu.enableWorker();m.compute=&gpu;}
 #endif
-    m.startDdMenu({},fileBytes(argv[1]));
+    m.startDdMenu(argc==3?fileBytes(argv[2]):Bytes{},fileBytes(argv[1]));
+    if(argc==3&&(m.resetToSelectedCart()||m.cartVisible)){
+        std::cerr<<"Selected cartridge bypassed the IPL readiness gate\n";return 3;
+    }
     m.joybus.ports[0].connected=true;
     m.setArmBlocks(true);
     OutputDigest image,pcm,memory,cpu;
@@ -61,5 +64,33 @@ int main(int argc,char** argv){
 #ifdef FRESH64_COMPUTE
     if(m.compute)gpu.report();
 #endif
-    return m.canLaunchFromDdMenu()?0:2;
+    if(!m.canLaunchFromDdMenu())return 2;
+    if(argc==3){
+        const auto generation=m.lcdFrame.generation();
+        const auto retained=m.lcdFrame.current();
+        if(m.cartVisible||!retained||!m.resetToSelectedCart()||!m.cartVisible||
+           !m.ddDrive.attached||m.lcdFrame.generation()!=generation||
+           m.lcdFrame.current()!=retained){
+            std::cerr<<"64DD Start handoff did not retain the completed IPL image\n";return 3;
+        }
+#ifdef FRESH64_COMPUTE
+        if(m.compute&&gpu.ddIntroProfile()){
+            std::cerr<<"64DD startup rendering policy leaked into game\n";return 3;
+        }
+#endif
+        const auto launch=m.guestSteps;
+        while(m.guestSteps-launch<600000000&&m.lcdFrame.generation()==generation){
+            const auto budget=unsigned(std::min<u64>(8192,600000000-(m.guestSteps-launch)));
+            if(m.delaySlot&&m.next+4==m.pc&&m.skipIdle(budget))continue;
+            if(m.runArmBlock(budget))continue;
+            m.stepScheduled();
+        }
+        m.retireRdp();
+        if(m.lcdFrame.generation()==generation){
+            std::cerr<<"No completed cartridge frame after Start\n";return 4;
+        }
+        std::cout<<"PASS: authentic empty-drive IPL waits for Start, retains completed image across reset,"
+                    " and produces a new cartridge frame at +"<<m.guestSteps-launch<<" guest cycles\n";
+    }
+    return 0;
 }

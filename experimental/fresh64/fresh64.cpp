@@ -135,6 +135,7 @@ struct Machine{
     struct Translation {u32 tag=0,page=0;};
     mutable std::array<Translation,128> translations{};
     u64 quietThrough=0;
+    bool quietRspActive=false;
 #if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
     fresh64::arm64::Cache blocks;
     bool armBlocks=false,armChain=true;
@@ -186,7 +187,7 @@ struct Machine{
     }
     unsigned runArmBlock(unsigned budget){
 #if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
-        if(!armBlocks||budget<fresh64::arm64::minOps||guestSteps>=quietThrough||
+        if(!armBlocks||quietRspActive||budget<fresh64::arm64::minOps||guestSteps>=quietThrough||
            quietThrough-guestSteps<fresh64::arm64::minOps||delaySlot||next!=pc+4||
            (pc&0xdf800003u)!=0x80000000u)return 0;
         // Existing scheduler guards all pending device/interrupt work.
@@ -212,8 +213,10 @@ struct Machine{
 #endif
         const auto window=unsigned(std::min<u64>({fresh64::arm64::maxWindow,budget,quietThrough-guestSteps}));
         const auto originalPc=pc;
+        const bool chainStores=armChain&&bootStage==fresh64::dd::Stage::DiskIplApplication&&
+            nativeDiskBoot&&!ddDrive.inserted;
         const auto result=blocks.run(pc,ram.data()+at,count,r.data(),ram.data(),allowRam,window,armChain,
-                                     protectedStart,protectedBytes);
+                                     protectedStart,protectedBytes,chainStores);
         const auto n=result&255u;
         if(n){
             guestSteps+=n;rspClockPhase=(rspClockPhase+2*n)%3;pc+=4*n;next=pc+4;
@@ -503,7 +506,7 @@ struct Machine{
         const Bytes& src=disk?ddIpl.bytes:cart;
         if(src.size()<4096)throw std::runtime_error("Missing IPL3");
         const uint8_t seed=disk?0xde:fresh64::dd::cartSeed(fresh64::dd::crc32(src.data()+64,4032));
-        std::fill(ram.begin(),ram.end(),0);r={};fpr={};cp0={};tlb={};translations={};quietThrough=0;hi=lo=0;
+        std::fill(ram.begin(),ram.end(),0);r={};fpr={};cp0={};tlb={};translations={};quietThrough=0;quietRspActive=false;hi=lo=0;
         status=0x34000000u;cause=epc=errorEpc=fcsr=0;delaySlot=false;timerPending=false;llBit=false;llAddress=0;
         countOffset=0u-u32(guestSteps/2);cp0[16]=3;
         siAddress=siLatchedAddress=miMask=miMode=siRemaining=0;siInterrupt=siDmaError=siToPif=false;
@@ -558,6 +561,9 @@ struct Machine{
         cartVisible=false;handoffRequested=false;
         nativeDiskBoot=true;diskVideoReady=false;diskIntroFields=0;
         configureCartridge({});enterIpl3(true);
+#ifdef FRESH64_COMPUTE
+        if(compute)compute->beginDdIntro();
+#endif
     }
     bool canLaunchFromDdMenu()const{
         return nativeDiskBoot&&diskVideoReady&&!ddDrive.inserted&&
@@ -567,12 +573,18 @@ struct Machine{
         if(!canLaunchFromDdMenu()||cart.empty())return false;
         ddDrive.reset();diskVideoReady=false;diskIntroFields=0;
         bootSelectedCart();
+#ifdef FRESH64_COMPUTE
+        if(compute)compute->endDdIntro();
+#endif
         return true;
     }
     bool resetWithSelectedDisk(fresh64::dd::Disk disk){
         if(!canLaunchFromDdMenu()||disk.bytes.empty()||disk.launcher||!cart.empty())return false;
         ddDrive.attach(std::move(disk),true);diskVideoReady=false;diskIntroFields=0;
         enterIpl3(true);
+#ifdef FRESH64_COMPUTE
+        if(compute)compute->endDdIntro();
+#endif
         return true;
     }
     bool diskBootBytesMatch()const{
@@ -1429,13 +1441,35 @@ struct Machine{
         if(guestSteps>=quietThrough&&!canScheduleQuietCpu()){step();return;}
         const u32 here=pc;const bool inDelay=delaySlot;
         try{
-            if(guestSteps<quietThrough){
+            bool quiet=guestSteps<quietThrough;
+            u32 rspOp=0;
+            // During empty-drive IPL animation the CPU and SP often work
+            // simultaneously. Keep every SP issue at its original phase,
+            // but avoid polling inactive devices on each CPU tick. SP
+            // control writes and BREAK must go through the full event path.
+            if(quiet&&quietRspActive&&rspClockPhase){
+                rspOp=sp.instruction();
+                if((rspOp>>21)==0x204u||(rspOp&0xfc00003fu)==13)quiet=false;
+            }
+            if(quiet){
                 ++guestSteps;
-                rspClockPhase=rspClockPhase?rspClockPhase-1:2;
+                const bool issued=rspClockPhase!=0;
+                rspClockPhase=issued?rspClockPhase-1:2;
+                if(quietRspActive&&issued)
+                    rsp.stepFetched(sp,rspOp,[this](unsigned i){return readDp(i);},
+                                           [this](unsigned i,u32 v){writeDp(i,v);});
             }else{
+                quietThrough=0;quietRspActive=false;
                 if(!clockDevices())return;
-                if(sp.halted()&&!sp.readReg(6)&&!siRemaining&&!pi.active()&&
+                const bool introRsp=
+#ifndef FRESH64_REFERENCE_DD_RSP
+                    bootStage==fresh64::dd::Stage::DiskIplApplication&&nativeDiskBoot&&!ddDrive.inserted;
+#else
+                    false;
+#endif
+                if((sp.halted()||introRsp)&&!sp.readReg(6)&&!siRemaining&&!pi.active()&&
                    !ddDrive.commandTicks&&!ddDrive.sectorTicks&&viNextStep>guestSteps){
+                    quietRspActive=!sp.halted();
                     // AI and input polling share a 64-tick boundary. Count
                     // increments on even ticks, including across 32-bit wrap.
                     const u32 counts=cp0[11]-countReg();
@@ -2068,6 +2102,35 @@ static void testScheduledCpu(bool emptyDd=false){
     std::cout<<"PASS: "<<(emptyDd?"empty-drive 64DD":"cartridge")
              <<" scheduler equivalence during DMA, SP, VI and Compare\n";
 }
+static void testDdConcurrentRsp(){
+    Machine ref,fast;
+    for(auto* m:{&ref,&fast}){
+        m->nativeDiskBoot=true;m->ddDrive.attached=true;
+        m->bootStage=fresh64::dd::Stage::DiskIplApplication;
+        m->pc=0x80000400;m->next=m->pc+4;
+        m->viNextStep=57;m->status=0;m->cp0[11]=93;
+        // Independent non-idle CPU and SP streams. A control write then
+        // starts DMA, followed by BREAK; both must use the ordinary tick.
+        for(unsigned i=0;i<256;++i)put(m->ram,0x400+i*4,0x24840001,4);
+        for(unsigned i=0;i<60;++i)m->sp.writeMem(4096+i*4,0x24210001,4);
+        m->sp.writeMem(4096+60*4,0x40801000,4); // MTC0 SP_RD_LEN
+        m->sp.writeMem(4096+63*4,13,4);
+        m->sp.writeReg(0,0);m->sp.writeReg(1,0x3000);
+        for(unsigned i=0;i<8;++i)m->ram[0x3000+i]=Byte(12+i);
+        m->sp.writeReg(4,1);
+    }
+    for(unsigned i=0;i<200;++i){
+        ref.step();fast.stepScheduled();
+        demand(fast.guestSteps==ref.guestSteps&&fast.r==ref.r&&fast.pc==ref.pc&&
+            fast.rspClockPhase==ref.rspClockPhase&&fast.rsp.instructions==ref.rsp.instructions&&
+            fast.sp.readPc()==ref.sp.readPc()&&fast.sp.readReg(4)==ref.sp.readReg(4)&&
+            fast.sp.readReg(6)==ref.sp.readReg(6)&&fast.sp.dmem==ref.sp.dmem&&
+            fast.readCause()==ref.readCause(),"64DD concurrent CPU/RSP schedule diverged");
+    }
+    demand(fast.rsp.instructions==64&&fast.sp.dmem[0]==12&&fast.sp.halted(),
+        "64DD concurrent SP events did not execute");
+    std::cout<<"PASS: 64DD concurrent CPU/RSP scheduling preserves DMA, phase and BREAK\n";
+}
 static void testAudioBatchDeadline(){
     using Region=michael64::AiRegion;
     constexpr auto base=michael64::NativeAi::base|0xa0000000u;
@@ -2622,7 +2685,7 @@ int main(int argc,char**argv){
         testExpansionPak();
         testDocumentedExceptions();
         testX105Challenge();
-        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testDdBootInterruptWindow();testAudioBatchDeadline();testIdle();
+        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testDdBootInterruptWindow();testDdConcurrentRsp();testAudioBatchDeadline();testIdle();
         testExpandedMachine();
         testPresentationModeIdentity();
         testNoBlackLcdTransitions();

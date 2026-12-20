@@ -280,6 +280,7 @@ static void adaptiveBurst(){
     setenv("MICHAEL64_CART_NATIVE","auto",1);
     setenv("MICHAEL64_CART_MIN_FRAGMENTS","4096",1);
     ComputeRdp gl;require(gl.start("gles"),"Need GLES");
+    gl.beginDdIntro();
     Pipeline cpu,gpu;Memory a(2<<20,0xff),b=a;
     cpu.color={0,2,320,0x1000};cpu.scissor={0,0,320,240};
     cpu.expandedActive=false;cpu.primitive=0x20b0f0ff;gpu=cpu;
@@ -293,9 +294,43 @@ static void adaptiveBurst(){
     require(a==b,"Burst retreat lost native color");
     for(unsigned i=cpu.color.base;i<cpu.color.base+320*240*2;i+=2)
         require(cpu.hidden.get(i)==gpu.hidden.get(i),"Burst retreat lost hidden bits");
-    std::cout<<"PASS: auto resident ownership caps frequent guest readbacks within one draw batch\n";
+    gl.finishCartridge(gpu,b);
+    gl.endDdIntro();
+    cpu.execute(a,0x36,&rect);require(gl.submit(gpu,b,0x36,&rect),"Game draw after adaptive DD retreat");
+    gl.flush(gpu,b);require(gl.nativeTouches(cpu.color.base,1),"DD adaptive retreat leaked into cartridge");
+    gl.finishCartridge(gpu,b);require(a==b,"Adaptive DD handoff changed native pixels");
+    std::cout<<"PASS: auto resident ownership caps frequent guest readbacks and resets on DD handoff\n";
+}
+static void bootProfileHandoff(){
+    setenv("MICHAEL64_CART_RESIDENT","1",1);
+    setenv("MICHAEL64_CART_DEFERRED","1",1);
+    setenv("MICHAEL64_CART_NATIVE","1",1);
+    setenv("MICHAEL64_CART_MIN_FRAGMENTS","64",1);
+    setenv("MICHAEL64_DD_THREADED","1",1);
+    ComputeRdp gl;require(gl.start("gles"),"Need GLES");
+    gl.beginDdIntro();require(gl.ddIntroProfile(),"No DD startup profile");
+    Pipeline cpu,gpu;Memory a(2<<20,0xff),b=a;
+    cpu.color={0,2,320,0x1000};cpu.scissor={0,0,320,240};
+    cpu.expandedActive=false;cpu.primitive=0x20b0f0ff;gpu=cpu;
+    const U64 rect=(U64(0x364fc3bc)<<32);
+    cpu.execute(a,0x36,&rect);
+    if(!gl.submit(gpu,b,0x36,&rect))gpu.execute(b,0x36,&rect);
+    gl.flush(gpu,b);
+    require(a==b&&!gl.cartridgeGpuBatches(),"DD intro diverged or retained native ownership");
+    gl.finishCartridge(gpu,b);
+    gl.endDdIntro();require(!gl.ddIntroProfile(),"DD renderer leaked into game");
+    cpu.primitive=gpu.primitive=0x80a030ff;
+    cpu.execute(a,0x36,&rect);
+    require(gl.submit(gpu,b,0x36,&rect),"Cartridge GPU not restored");
+    gl.flush(gpu,b);
+    require(gl.cartridgeGpuBatches()==1&&gl.nativeTouches(cpu.color.base,1),"Native owner not restored on Start");
+    gl.finishCartridge(gpu,b);
+    require(a==b,"Renderer handoff corrupted game pixels");
+    unsetenv("MICHAEL64_DD_THREADED");
+    std::cout<<"PASS: DD startup profile restores native cartridge ownership without pixel changes\n";
 }
 int main(){
+    bootProfileHandoff();
     solidAndField();
     adaptiveBurst();
     unsetenv("MICHAEL64_CART_MIN_FRAGMENTS");

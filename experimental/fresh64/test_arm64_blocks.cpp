@@ -241,6 +241,36 @@ static void testLinkedLoadGuard(){
            "Linked bailout must restore the exact Machine PC, results and timing after multiple loops");
     std::cout<<"PASS: ARM64 links safe load loops and accounts for all retired work on graphics guards\n";
 }
+static void testDdStoreLoop(){
+    Machine fast,ref;
+    fast.setArmBlocks(true);
+    if(!fast.armBlocksEnabled())return;
+    constexpr u32 pc=0x80005000,at=0x5000;
+    // Store, increment, bounded back edge, delay-slot increment.
+    const std::array<u32,5> ops={0xac220000,0x24210004,0x24420001,0x1443fffcu,0x24840001};
+    auto reset=[&](Machine& m,u32 dst){
+        m.bootStage=fresh64::dd::Stage::DiskIplApplication;m.nativeDiskBoot=true;
+        m.ddDrive.attached=true;m.ddDrive.inserted=false;
+        m.r={};m.r[1]=0xffffffff00000000ull|dst;m.r[2]=1;m.r[3]=5;
+        m.pc=pc;m.next=pc+4;m.delaySlot=false;m.guestSteps=128;m.quietThrough=200;m.rspClockPhase=0;
+        for(unsigned i=0;i<ops.size();++i)put(m.ram,at+4*i,ops[i],4);
+    };
+    reset(fast,0x80006000);reset(ref,0x80006000);
+    unsigned ran=0;for(unsigned i=0;i<33&&!ran;++i)ran=fast.runArmBlock(24);
+    for(unsigned i=0;i<20;++i)ref.step();
+    demand(ran==20&&fast.pc==ref.pc&&fast.next==ref.next&&fast.r==ref.r&&
+        fast.guestSteps==ref.guestSteps&&fast.rspClockPhase==ref.rspClockPhase&&fast.ram==ref.ram,
+        "64DD native guarded store loop differs from interpreted execution");
+    // First iteration writes the next guest instruction via an uncached
+    // alias. Its store retires, but the newly written opcode must not run
+    // from the translated block.
+    reset(fast,0xa0005004);reset(ref,0xa0005004);
+    ran=fast.runArmBlock(24);ref.step();
+    demand(ran==1&&fast.pc==ref.pc&&fast.r==ref.r&&word(fast.ram,at+4)==1&&
+        fast.guestSteps==ref.guestSteps&&fast.rspClockPhase==ref.rspClockPhase,
+        "64DD guarded store executed stale guest code");
+    std::cout<<"PASS: guarded 64DD store chains and exact self-modifying code exit\n";
+}
 int main(int argc,char** argv){
     using namespace fresh64::arm64;
     constexpr u32 at=0x3000, start=0x80003000;
@@ -298,6 +328,6 @@ int main(int argc,char** argv){
     put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
     demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
     if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
-    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();testWideMemory();testLinkedLoadGuard();}
+    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();testWideMemory();testLinkedLoadGuard();testDdStoreLoop();}
     if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
 }
