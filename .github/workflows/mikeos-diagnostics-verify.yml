@@ -1,0 +1,62 @@
+name: Verify MikeOS Updates diagnostics button
+on:
+  push:
+    branches: [mikeos-diagnostics-staging]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: fddd35aa0c2d1d68d531d486e3f153d6c0d914f0
+          path: ui-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: ui-recipes/BananaLinux
+          persist-credentials: false
+      - name: Reconstruct the released UI and add the explicit experimental menu entries
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y g++-aarch64-linux-gnu gcc-aarch64-linux-gnu qemu-user squashfs-tools build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev libsdl2-dev
+          cd ui-recipes
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/native-vulkan-menu.py BananaLinux
+          python3 tools/wireless-display/menu.py BananaLinux
+          python3 tools/miracast/menu.py BananaLinux
+          python3 tools/wireless-display/feedback.py BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/bold-dark-settings-hook.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/n64-ota/ui.py" BananaLinux
+          git -C BananaLinux apply --recount --include=ui/src/kms.cpp --include=ui/src/kms.h --include=ui/src/main.cpp "$GITHUB_WORKSPACE/tools/display-mask/system-menu.patch"
+          python3 "$GITHUB_WORKSPACE/tools/display-mask/ui-settings.py" BananaLinux
+          git -C BananaLinux apply --check "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          git -C BananaLinux apply "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          python3 "$GITHUB_WORKSPACE/tools/genre-playlists/integrate.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/menu-cleanup/ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad/list-ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/mikeos/menu.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/michael64-ota/list-ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/diagnostics-ota/ui.py" BananaLinux
+          make -C BananaLinux/ui host CXXFLAGS=-O0
+          rm -rf BananaLinux/ui/banana-ui BananaLinux/ui/rc-obj
+          make -C BananaLinux banana-ui-rgds
+          cd "$GITHUB_WORKSPACE"
+          PYTHONDONTWRITEBYTECODE=1 python3 tools/diagnostics-ota/test_diagnostics.py
+          bash tools/diagnostics-ota/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-diagnostics-verification-only
+          path: staged/*
+          compression-level: 0
+          if-no-files-found: error
