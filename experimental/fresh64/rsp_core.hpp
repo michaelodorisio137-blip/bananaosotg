@@ -538,6 +538,23 @@ class RspCore {
         vr_[vd]=out;
     }
 public:
+    // CPU native blocks access only GPRs and guarded RDRAM. SP can
+    // execute an independent straight-line sequence in its private memory
+    // over the same cycles. End before COP0/BREAK or an unknown branch
+    // successor; never speculate across a pending branch delay slot.
+    unsigned independentPrefix(const Sp& sp,unsigned limit)const{
+        if(pending_||sp.halted()||sp.singleStep())return 0;
+        unsigned pc=sp.readPc(),n=0;
+        while(n<limit){
+            const auto op=sp.readMem(Sp::BankSize+pc,4);
+            const unsigned p=op>>26,fn=op&63;
+            if(p==16||(p==0&&fn==13))break;
+            ++n;
+            if((p>=1&&p<=7)||(p==0&&(fn==8||fn==9)))break;
+            pc=(pc+4)&0xffc;
+        }
+        return n;
+    }
     void pcWritten(){pending_=false;}
     U reg(unsigned i) const {return gpr_.at(i);}
     H lane(unsigned v,unsigned i) const {return vr_.at(v).at(i);}

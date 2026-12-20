@@ -36,6 +36,8 @@ public:
     SDL_FN(Texture*,CreateTexture,Renderer*,uint32_t,int,int,int) SDL_FN(void,DestroyTexture,Texture*)
     SDL_FN(int,UpdateTexture,Texture*,const Rect*,const void*,int)
     SDL_FN(int,RenderCopy,Renderer*,Texture*,const Rect*,const Rect*) SDL_FN(void,RenderPresent,Renderer*)
+    SDL_FN(int,SetRenderDrawColor,Renderer*,uint8_t,uint8_t,uint8_t,uint8_t)
+    SDL_FN(int,RenderClear,Renderer*)
     SDL_FN(int,RenderReadPixels,Renderer*,const Rect*,uint32_t,void*,int)
     SDL_FN(int,RenderFlush,Renderer*) SDL_FN(void,GL_SwapWindow,Window*)
     SDL_FN(int,SetHint,const char*,const char*) SDL_FN(int,PollEvent,void*)
@@ -53,7 +55,7 @@ public:
           LOAD(Init) LOAD(Quit) LOAD(GetError) LOAD(CreateWindow) LOAD(DestroyWindow)
           LOAD(CreateRenderer) LOAD(DestroyRenderer) LOAD(GetRendererOutputSize)
           LOAD(CreateTexture) LOAD(DestroyTexture) LOAD(UpdateTexture) LOAD(RenderCopy)
-          LOAD(RenderReadPixels) LOAD(RenderPresent) LOAD(SetHint) LOAD(PollEvent) LOAD(GetKeyboardState)
+          LOAD(RenderReadPixels) LOAD(RenderPresent) LOAD(SetRenderDrawColor) LOAD(RenderClear) LOAD(SetHint) LOAD(PollEvent) LOAD(GetKeyboardState)
           RenderFlush=reinterpret_cast<decltype(RenderFlush)>(dlsym(lib,"SDL_RenderFlush"));
           GL_SwapWindow=reinterpret_cast<decltype(GL_SwapWindow)>(dlsym(lib,"SDL_GL_SwapWindow"));
           LOAD(OpenAudioDevice) LOAD(CloseAudioDevice) LOAD(PauseAudioDevice)
@@ -67,12 +69,14 @@ public:
 class Display {
     Sdl& s;Window* window=nullptr;Renderer* renderer=nullptr;Texture* texture=nullptr;
     Texture* progressive=nullptr;
+    Texture* iplField=nullptr;
     Texture* hud=nullptr;
     static constexpr uint32_t rgb24=0x17101803u;
     bool init=false;
     void close(){
         if(hud)s.DestroyTexture(hud);
         if(progressive)s.DestroyTexture(progressive);
+        if(iplField)s.DestroyTexture(iplField);
         if(texture)s.DestroyTexture(texture);
         if(renderer)s.DestroyRenderer(renderer);
         if(window)s.DestroyWindow(window);
@@ -98,7 +102,10 @@ public:
             // SDL_PIXELFORMAT_RGB24 (array RGB, 24 bits, 3 bytes).
             texture=s.CreateTexture(renderer,rgb24,1,640,480);
             check(texture!=nullptr,"RGB24 streaming texture");
-            if(nearest)progressive=s.CreateTexture(renderer,rgb24,1,320,240);
+            if(nearest){
+                progressive=s.CreateTexture(renderer,rgb24,1,320,240);
+                iplField=s.CreateTexture(renderer,rgb24,1,640,240);
+            }
             hud=s.CreateTexture(renderer,rgb24,1,176,20);
             std::cerr<<"SDL renderer="<<(accelerated?"accelerated":"software")
                      <<" 240p upload="<<(progressive?"320x240":"640x480")
@@ -118,16 +125,24 @@ public:
         if(!latch.source()||(strip&&strip->size()!=640*20*3))throw std::runtime_error("Invalid game display data");
         const Rect dst{4,4,176,20};
         const bool small=progressive&&latch.sourceWidth()==320;
+        const bool field=iplField&&latch.sourceWidth()==640&&latch.sourceHeight()==240;
         if(strip&&!hud){
             Bytes composited=*latch.current();
             for(int y=0;y<dst.h;++y)std::copy_n(strip->data()+y*640*3,dst.w*3,
                 composited.data()+((y+dst.y)*640+dst.x)*3);
             show(composited);return;
         }
-        auto* target=small?progressive:texture;
-        const auto& pixels=small?*latch.source():*latch.current();
+        auto* target=small?progressive:field?iplField:texture;
+        const auto& pixels=(small||field)?*latch.source():*latch.current();
         check(s.UpdateTexture(target,nullptr,pixels.data(),small?960:1920)==0,"Game upload");
-        check(s.RenderCopy(renderer,target,nullptr,nullptr)==0,"Game presentation");
+        if(field&&latch.fieldOffset()){
+            // An odd top margin needs a one-line destination offset.
+            // Clear the uncovered first line; clipping removes only the
+            // padding at the bottom, exactly as the CPU reference does.
+            const Rect shifted{0,int(latch.fieldOffset()),640,480};
+            check(s.SetRenderDrawColor(renderer,0,0,0,255)==0&&s.RenderClear(renderer)==0,"IPL field padding");
+            check(s.RenderCopy(renderer,target,nullptr,&shifted)==0,"IPL field presentation");
+        }else check(s.RenderCopy(renderer,target,nullptr,nullptr)==0,"Game presentation");
         if(strip){
             check(s.UpdateTexture(hud,nullptr,strip->data(),640*3)==0,"HUD upload");
             check(s.RenderCopy(renderer,hud,nullptr,&dst)==0,"HUD presentation");
@@ -462,7 +477,8 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                     const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(hostTime-start).count();
                     std::cerr<<"64DD Insert Disk ready: host_ms="<<ms
                              <<" nominal_ms="<<m.guestSteps/93750u<<" fields="<<shown
-                             <<" native_ops="<<m.recompiledOps()<<" rsp_ops="<<m.rsp.instructions;
+                             <<" native_ops="<<m.recompiledOps()<<" rsp_ops="<<m.rsp.instructions
+                             <<" quiet_ops="<<m.quietBootOps<<" concurrent_native_ops="<<m.concurrentArmOps;
 #ifdef FRESH64_COMPUTE
                     const auto gpuBoot=gpu.metrics();
                     std::cerr<<" gl_batches="<<gpu.batches()<<" gl_ms="<<gpuBoot.dispatchMs
@@ -528,6 +544,7 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 }
                 const auto remaining=limit?std::min<uint64_t>(8192-i,limit-m.guestSteps):8192-i;
                 if(const auto native=m.runArmBlock(unsigned(remaining))){i+=native-1;continue;}
+                if(const auto quiet=m.runQuietBoot(unsigned(remaining))){i+=quiet-1;continue;}
                 m.stepScheduled();
 #ifdef FRESH64_COMPUTE
                 if(nativeSandbox&&!m.showingDiskIpl()){
@@ -669,8 +686,8 @@ static int smoke(){
     demand(!boot.diskVideoReady,"First intro frame armed insertion");
     boot.diskIntroFields=Machine::DiskIntroVisibleFields-1;
     boot.presentDiskIpl();
-    const auto* frame=boot.lcdFrame.source();
-    demand(boot.diskVideoReady&&frame&&(*frame)[0]==213&&(*frame)[640*3]==213,
+    const auto* frame=boot.lcdFrame.current();
+    demand(boot.diskVideoReady&&boot.lcdFrame.sourceHeight()==240&&frame&&(*frame)[0]==213&&(*frame)[640*3]==213,
            "IPL frame not shown at exact line doubling before insertion");
     d.showGame(boot.lcdFrame,nullptr,true);
     boot.ddDrive.attached=true;
@@ -725,6 +742,13 @@ static int smoke(){
         Bytes rgb(width*(width*3/4)*3);
         for(size_t i=0;i<rgb.size();++i)rgb[i]=Byte(i*37+(i>>10));
         if(!fixture.submit(rgb,width,width*3/4,true))throw std::runtime_error("Display fixture rejected");
+        d.showGame(fixture,nullptr,true);
+        d.showGame(fixture,&strip,true);
+    }
+    Bytes field(640*240*3);
+    for(size_t i=0;i<field.size();++i)field[i]=Byte(i*13+(i>>9));
+    for(unsigned offset:{0u,1u}){
+        if(!fixture.submitField(field,offset))throw std::runtime_error("IPL field fixture rejected");
         d.showGame(fixture,nullptr,true);
         d.showGame(fixture,&strip,true);
     }

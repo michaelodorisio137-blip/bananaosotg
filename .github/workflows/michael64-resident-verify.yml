@@ -29,6 +29,10 @@ jobs:
           qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm-rsp
           g++ "${flags[@]}" fresh64.cpp -ldl -o host
           ./host host.ppm
+          g++ "${flags[@]}" presentation_latch_test.cpp -o presentation-latch
+          ./presentation-latch
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./host --rgds-smoke
+          SDL_VIDEODRIVER=offscreen SDL_RENDER_DRIVER=opengles2 SDL_AUDIODRIVER=dummy ./host --rgds-smoke
           aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 fresh64.cpp -ldl -o arm
           qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm arm.ppm
           cmp host.ppm arm.ppm

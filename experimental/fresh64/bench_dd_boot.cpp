@@ -40,6 +40,7 @@ int main(int argc,char** argv){
                 if(const auto n=m.skipIdle(budget)){i+=n-1;continue;}
             }
             if(const auto n=m.runArmBlock(budget)){i+=n-1;continue;}
+            if(const auto n=m.runQuietBoot(budget)){i+=n-1;continue;}
             m.stepScheduled();
             if(m.lcdFrame.generation()!=fields){
                 const auto before=Clock::now();
@@ -60,7 +61,8 @@ int main(int argc,char** argv){
              <<" ready="<<m.canLaunchFromDdMenu()<<std::hex<<" image="<<image.value
              <<" audio="<<pcm.value<<" ram="<<memory.value<<" cpu="<<cpu.value<<std::dec<<"\n"
              <<"boot_seconds="<<sec<<" nominal_seconds="<<m.guestSteps/93750000.0
-             <<" native_ops="<<m.recompiledOps()<<" linked_ops="<<m.linkedArmOps()<<'\n';
+             <<" native_ops="<<m.recompiledOps()<<" linked_ops="<<m.linkedArmOps()
+             <<" quiet_ops="<<m.quietBootOps<<" concurrent_native_ops="<<m.concurrentArmOps<<'\n';
 #ifdef FRESH64_COMPUTE
     if(m.compute)gpu.report();
 #endif

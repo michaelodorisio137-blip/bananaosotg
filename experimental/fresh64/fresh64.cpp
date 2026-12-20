@@ -136,6 +136,13 @@ struct Machine{
     mutable std::array<Translation,128> translations{};
     u64 quietThrough=0;
     bool quietRspActive=false;
+    u64 quietBootOps=0,concurrentArmOps=0;
+#ifdef FRESH64_COMPUTE
+    // Conservative GPU ownership envelope for the current event-free CPU
+    // window. No MMIO or RSP control write may occur inside this window.
+    u32 quietGpuFirst=0,quietGpuLast=0;
+    bool quietGpuValid=false;
+#endif
 #if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
     fresh64::arm64::Cache blocks;
     bool armBlocks=false,armChain=true;
@@ -187,14 +194,22 @@ struct Machine{
     }
     unsigned runArmBlock(unsigned budget){
 #if defined(__linux__) && defined(__aarch64__) && !defined(FRESH64_REFERENCE_SCHEDULER)
-        if(!armBlocks||quietRspActive||budget<fresh64::arm64::minOps||guestSteps>=quietThrough||
+        if(!armBlocks||budget<fresh64::arm64::minOps||guestSteps>=quietThrough||
            quietThrough-guestSteps<fresh64::arm64::minOps||delaySlot||next!=pc+4||
            (pc&0xdf800003u)!=0x80000000u)return 0;
         // Existing scheduler guards all pending device/interrupt work.
         // Native blocks cannot affect it; stop before any MMIO/CPU event.
         const auto at=pc&(ramSize-1);
-        const auto count=static_cast<unsigned>(std::min<u64>({fresh64::arm64::maxOps,budget,
-            quietThrough-guestSteps,(4096-(at&4095u))/4}));
+        auto window=unsigned(std::min<u64>({fresh64::arm64::maxWindow,budget,quietThrough-guestSteps}));
+        if(quietRspActive){
+            // No SP DMA or host-visible control access can occur inside
+            // this prefix. RSP private-memory work commutes with the
+            // native CPU block's guarded register/RDRAM work.
+            const auto spOps=rsp.independentPrefix(sp,std::min(16u,(rspClockPhase+2*window)/3));
+            window=std::min(window,(3*spOps+2-rspClockPhase)/2);
+        }
+        const auto count=static_cast<unsigned>(std::min<u64>({fresh64::arm64::maxOps,window,
+            (4096-(at&4095u))/4}));
         if(count<fresh64::arm64::minOps)return 0;
         const bool allowRam=!llBit; // existing reservation is handled by ordinary stores
         unsigned protectedStart=0,protectedBytes=0;
@@ -202,16 +217,16 @@ struct Machine{
         // Wait for the original instruction-by-instruction path if any
         // candidate bytes alias a pending graphics write. Do not retire
         // graphics early just because translation scanned past the PC.
-        if(compute&&(compute->touches(at,count*4)||compute->nativeTouches(at,count*4)))return 0;
+        if(compute&&(!quietGpuValid||(at<quietGpuLast&&quietGpuFirst<at+count*4))&&
+           (compute->touches(at,count*4)||compute->nativeTouches(at,count*4)))return 0;
         // Every native load/store that could overlap graphics exits
         // before the guest instruction. Normal dispatch performs the
         // exact coherence check; unrelated RDRAM stays in native ARM.
         if(compute){
-            const auto [first,last]=compute->cpuProtected();
+            const auto [first,last]=quietGpuValid?std::pair<u32,u32>{quietGpuFirst,quietGpuLast}:compute->cpuProtected();
             if(first<last){protectedStart=first;protectedBytes=last-first;}
         }
 #endif
-        const auto window=unsigned(std::min<u64>({fresh64::arm64::maxWindow,budget,quietThrough-guestSteps}));
         const auto originalPc=pc;
         const bool chainStores=armChain&&bootStage==fresh64::dd::Stage::DiskIplApplication&&
             nativeDiskBoot&&!ddDrive.inserted;
@@ -219,7 +234,14 @@ struct Machine{
                                      protectedStart,protectedBytes,chainStores);
         const auto n=result&255u;
         if(n){
-            guestSteps+=n;rspClockPhase=(rspClockPhase+2*n)%3;pc+=4*n;next=pc+4;
+            const unsigned phase=rspClockPhase+2*n;
+            if(quietRspActive){
+                concurrentArmOps+=n;
+                for(unsigned i=0;i<phase/3;++i)
+                    rsp.stepFetched(sp,sp.instruction(),[this](unsigned j){return readDp(j);},
+                        [this](unsigned j,u32 v){writeDp(j,v);});
+            }
+            guestSteps+=n;rspClockPhase=phase%3;pc+=4*n;next=pc+4;
             if(result&0x10000u){
                 pc=originalPc+4*((result>>8)&31u);next=pc+4;
             }else if(result&0x100u){
@@ -291,14 +313,31 @@ struct Machine{
 #ifdef FRESH64_COMPUTE
     fresh64::rdp::ComputeRdp* compute=nullptr;
     void retireRdp(){
+        quietGpuValid=false;
         if(!compute)return;
         if(compute->pending())compute->flush(renderer,ram);
         compute->retireNative(renderer,ram);
     }
-    void syncRdp(u32 at,unsigned bytes,bool writing=false){
-        if(!compute)return;
+    void refreshQuietGpu(){
+        if(!compute){quietGpuValid=false;return;}
+        const auto [first,last]=compute->cpuProtected();
+        quietGpuFirst=first;quietGpuLast=last;
+        quietGpuValid=true;
+    }
+    // Cold path: a flush can promote a partial pending range to a whole
+    // native surface, so refresh the envelope after *every* real hazard.
+    [[gnu::noinline]] void syncRdpSlow(u32 at,unsigned bytes,bool writing){
         if(compute->touches(at,bytes))compute->flush(renderer,ram);
         compute->accessNative(renderer,ram,at,bytes,writing);
+        if(quietGpuValid)refreshQuietGpu();
+    }
+    [[gnu::always_inline]] inline void syncRdp(u32 at,unsigned bytes,bool writing=false){
+        if(!compute)return;
+#ifndef FRESH64_REFERENCE_GPU_SYNC
+        if(quietGpuValid&&guestSteps<=quietThrough&&
+           (at>=quietGpuLast||u64(at)+bytes<=quietGpuFirst))return;
+#endif
+        syncRdpSlow(at,bytes,writing);
     }
 #else
     void retireRdp(){}
@@ -732,15 +771,17 @@ struct Machine{
         const auto copyWidth=std::min(w,f.width),copyLines=std::min(h/2,f.height);
         const auto left=(w-copyWidth)/2, sourceLeft=(f.width-copyWidth)/2;
         const auto top=(h-2*copyLines)/2, sourceTop=(f.height-copyLines)/2;
-        Bytes frame(w*h*3);
+        // Upload only one real field; the original vertical pixel
+        // repetition is exact on the display. The line offset preserves
+        // the original centering even when the margin is odd.
+        Bytes frame(w*(h/2)*3);
         for(unsigned line=0;line<copyLines;++line){
             const auto* src=f.rgb.data()+3*((line+sourceTop)*f.width+sourceLeft);
-            auto* dst=frame.data()+3*((2*line+top)*w+left);
+            auto* dst=frame.data()+3*((line+top/2)*w+left);
             std::copy_n(src,3*copyWidth,dst);
-            std::copy_n(src,3*copyWidth,dst+3*w);
         }
         const bool visible=std::any_of(frame.begin(),frame.end(),[](Byte b){return b!=0;});
-        if(lcdFrame.submit(frame,w,h,true)){
+        if(lcdFrame.submitField(std::move(frame),top&1u)){
             lastFrameOnGpu=false;
             if(bootStage==fresh64::dd::Stage::DiskIplApplication&&ddDrive.emptyObserved&&visible){
                 if(diskIntroFields<DiskIntroVisibleFields)++diskIntroFields;
@@ -1284,6 +1325,9 @@ struct Machine{
         status|=exl;pc=(status&bev)?0xbfc00380u:0x80000180u;next=pc+4;delaySlot=false;r[0]=0;
     }
     void step(){
+#ifdef FRESH64_COMPUTE
+        quietGpuValid=false;
+#endif
         const u32 here=pc;const bool inDelay=delaySlot;
         try{trackBoot();stepImpl();if(handoffRequested)completeHandoff();trackBoot();}catch(const TlbFault& f){tlbException(f,here,inDelay);}catch(const GuestException& e){cpuException(e,here,inDelay);}
     }
@@ -1300,7 +1344,8 @@ struct Machine{
 #else
         if(!delaySlot||next+4!=pc||budget<2||sp.readReg(6)||
            siRemaining||pi.active()||ddDrive.commandTicks||ddDrive.sectorTicks||
-           handoffRequested||viNextStep<=guestSteps||((pc&4095)<4)||(pc&3))return 0;
+           handoffRequested||viNextStep<=guestSteps||((pc&4095)<4)||(pc&3)||
+           (!sp.halted()&&sp.singleStep()))return 0;
         using Stage=fresh64::dd::Stage;
         if(bootStage!=Stage::CartridgeApplication&&bootStage!=Stage::DiskIplApplication&&
            bootStage!=Stage::Off)return 0;
@@ -1460,6 +1505,9 @@ struct Machine{
                                            [this](unsigned i,u32 v){writeDp(i,v);});
             }else{
                 quietThrough=0;quietRspActive=false;
+#ifdef FRESH64_COMPUTE
+                quietGpuValid=false;
+#endif
                 if(!clockDevices())return;
                 const bool introRsp=
 #ifndef FRESH64_REFERENCE_DD_RSP
@@ -1467,7 +1515,7 @@ struct Machine{
 #else
                     false;
 #endif
-                if((sp.halted()||introRsp)&&!sp.readReg(6)&&!siRemaining&&!pi.active()&&
+                if((sp.halted()||(introRsp&&!sp.singleStep()))&&!sp.readReg(6)&&!siRemaining&&!pi.active()&&
                    !ddDrive.commandTicks&&!ddDrive.sectorTicks&&viNextStep>guestSteps){
                     quietRspActive=!sp.halted();
                     // AI and input polling share a 64-tick boundary. Count
@@ -1475,11 +1523,163 @@ struct Machine{
                     const u32 counts=cp0[11]-countReg();
                     quietThrough=std::min(quietDeviceEnd(),viNextStep-1);
                     if(counts)quietThrough=std::min(quietThrough,guestSteps+u64(counts)*2-(guestSteps&1)-1);
+#ifdef FRESH64_COMPUTE
+#ifndef FRESH64_REFERENCE_GPU_SYNC
+                    if(bootStage==fresh64::dd::Stage::DiskIplApplication&&nativeDiskBoot&&!ddDrive.inserted)
+                        refreshQuietGpu();
+#endif
+#endif
                 }
             }
-            executeCpu();
+            if(!(quiet&&nativeDiskBoot&&!ddDrive.inserted&&
+                 bootStage==fresh64::dd::Stage::DiskIplApplication&&executeQuietBootFast()))
+                executeCpu();
         }catch(const TlbFault& f){quietThrough=0;tlbException(f,here,inDelay);}
          catch(const GuestException& e){quietThrough=0;cpuException(e,here,inDelay);}
+#endif
+    }
+    // Only use the portable fast loop for the authentic empty-drive IPL.
+    // Every opcode is fetched from live RDRAM and every guest tick is
+    // retired; unsupported instructions use the exact ordinary interpreter.
+    bool quietBootRam(u32 at,unsigned n)const{
+        if((at&0xdf800000u)!=0x80000000u||(at&(n-1)))return false;
+#ifdef FRESH64_COMPUTE
+        const auto a=at&(ramSize-1);
+        if(compute&&(!quietGpuValid||!(a>=quietGpuLast||u64(a)+n<=quietGpuFirst)))return false;
+#endif
+        return true;
+    }
+    bool executeQuietBootFast(){
+#if defined(FRESH64_REFERENCE_QUIET_RUN) || !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+        return false;
+#else
+        const u32 here=pc;
+        if(!quietBootRam(here,4))return false;
+        u32 ins;
+        std::memcpy(&ins,ram.data()+(here&(ramSize-1)),4);
+        ins=__builtin_bswap32(ins);
+        const unsigned op=ins>>26,a=(ins>>21)&31,b=(ins>>16)&31,d=(ins>>11)&31,sa=(ins>>6)&31;
+        const u32 imm=ins&65535u;
+        unsigned dest=b;
+        u64 value=0;
+        bool branch=false;
+        u32 target=next+4;
+        switch(op){
+        case 0:
+            dest=d;
+            switch(ins&63){
+            case 0:value=s32(u32(r[b])<<sa);break;
+            case 2:value=s32(u32(r[b])>>sa);break;
+            case 3:value=s32(sar32(u32(r[b]),sa));break;
+            case 4:value=s32(u32(r[b])<<(r[a]&31));break;
+            case 6:value=s32(u32(r[b])>>(r[a]&31));break;
+            case 7:value=s32(sar32(u32(r[b]),r[a]&31));break;
+            case 8:branch=true;target=u32(r[a]);dest=0;break;
+            case 9:branch=true;target=u32(r[a]);value=s32(here+8);break;
+            case 0x21:value=s32(u32(r[a])+u32(r[b]));break;
+            case 0x23:value=s32(u32(r[a])-u32(r[b]));break;
+            case 0x24:value=r[a]&r[b];break;
+            case 0x25:value=r[a]|r[b];break;
+            case 0x26:value=r[a]^r[b];break;
+            case 0x27:value=~(r[a]|r[b]);break;
+            case 0x2a:value=signed64(r[a])<signed64(r[b]);break;
+            case 0x2b:value=r[a]<r[b];break;
+            case 0x2d:value=r[a]+r[b];break;
+            case 0x2f:value=r[a]-r[b];break;
+            default:return false;
+            }
+            break;
+        case 2:case 3:
+            dest=op==3?31:0;value=s32(here+8);branch=true;
+            target=((here+4)&0xf0000000u)|((ins&0x03ffffffu)<<2);break;
+        case 4:case 5:case 6:case 7:{
+            const bool taken=op==4?r[a]==r[b]:op==5?r[a]!=r[b]:op==6?signed64(r[a])<=0:signed64(r[a])>0;
+            if(taken)target=here+4+u32(s16(imm)*4);
+            branch=true;dest=0;break;
+        }
+        case 9:value=s32(u32(r[a])+u32(s16(imm)));break;
+        case 0xa:value=signed64(r[a])<s16(imm);break;
+        case 0xb:value=r[a]<u64(int64_t(s16(imm)));break;
+        case 0xc:value=r[a]&imm;break;
+        case 0xd:value=r[a]|imm;break;
+        case 0xe:value=r[a]^imm;break;
+        case 0xf:value=s32(imm<<16);break;
+        case 0x19:value=r[a]+u64(int64_t(s16(imm)));break;
+        case 0x20:case 0x21:case 0x23:case 0x24:case 0x25:case 0x27:
+        case 0x28:case 0x29:case 0x2b:{
+            const unsigned n=(op==0x23||op==0x27||op==0x2b)?4:(op==0x21||op==0x25||op==0x29)?2:1;
+            const u32 addr=u32(r[a])+u32(s16(imm));
+            if(!quietBootRam(addr,n))return false;
+            const u32 phys=addr&(ramSize-1);auto* p=ram.data()+phys;
+            if(op>=0x28){
+                if(llBit&&(phys&~15u)==llAddress)llBit=false;
+                if(n==4){const auto v=__builtin_bswap32(u32(r[b]));std::memcpy(p,&v,4);}
+                else if(n==2){const auto v=__builtin_bswap16(uint16_t(r[b]));std::memcpy(p,&v,2);}
+                else *p=Byte(r[b]);
+                dest=0;
+            }else{
+                if(n==4){u32 v;std::memcpy(&v,p,4);value=__builtin_bswap32(v);if(op==0x23)value=s32(u32(value));}
+                else if(n==2){uint16_t v;std::memcpy(&v,p,2);value=__builtin_bswap16(v);if(op==0x21)value=u64(int64_t(s16(u32(value))));}
+                else {value=*p;if(op==0x20&&value>=128)value-=256;}
+            }
+            break;
+        }
+        default:return false;
+        }
+        pc=next;next=target;delaySlot=branch;
+        if(dest)r[dest]=value;
+        return true;
+#endif
+    }
+    template<bool RspLive> unsigned runQuietBootSpan(u64 last){
+        const auto start=guestSteps;
+        unsigned phaseDebt=0;
+        auto flushPhase=[&]{
+            if constexpr(!RspLive){
+                rspClockPhase=(rspClockPhase+2*phaseDebt)%3;
+                phaseDebt=0;
+            }
+        };
+        while(guestSteps<last&&guestSteps<quietThrough){
+            // Leave known idle loops for the existing event-aware idle
+            // runner, including precise RSP processing during CPU idle.
+            if(delaySlot&&next+4==pc)break;
+            u32 rspOp=0;
+            bool issue=false;
+            if constexpr(RspLive){
+                issue=rspClockPhase!=0;
+                if(issue){
+                    rspOp=sp.instruction();
+                    if((rspOp>>21)==0x204u||(rspOp&0xfc00003fu)==13)break;
+                }
+            }
+            const u32 here=pc;const bool inDelay=delaySlot;
+            ++guestSteps;
+            if constexpr(RspLive)rspClockPhase=rspClockPhase?rspClockPhase-1:2;
+            else ++phaseDebt;
+            try{
+                if constexpr(RspLive){
+                    if(issue)rsp.stepFetched(sp,rspOp,[this](unsigned i){return readDp(i);},
+                        [this](unsigned i,u32 v){writeDp(i,v);});
+                }
+                if(!executeQuietBootFast()){flushPhase();executeCpu();}
+            }catch(const TlbFault& f){flushPhase();quietThrough=0;tlbException(f,here,inDelay);}
+             catch(const GuestException& e){flushPhase();quietThrough=0;cpuException(e,here,inDelay);}
+        }
+        flushPhase();
+        return unsigned(guestSteps-start);
+    }
+    unsigned runQuietBoot(unsigned budget){
+#if defined(FRESH64_REFERENCE_SCHEDULER) || defined(FRESH64_REFERENCE_QUIET_RUN)
+        (void)budget;return 0;
+#else
+        if(budget<2||guestSteps>=quietThrough||
+           bootStage!=fresh64::dd::Stage::DiskIplApplication||!nativeDiskBoot||ddDrive.inserted||
+           (armBlocksEnabled()&&!quietRspActive))return 0;
+        const auto last=std::min(guestSteps+std::min(budget,armBlocksEnabled()?16u:240u),quietThrough);
+        const auto retired=quietRspActive?runQuietBootSpan<true>(last):runQuietBootSpan<false>(last);
+        quietBootOps+=retired;
+        return retired;
 #endif
     }
     u32 fetchInstruction(u32 addr){
@@ -2102,7 +2302,7 @@ static void testScheduledCpu(bool emptyDd=false){
     std::cout<<"PASS: "<<(emptyDd?"empty-drive 64DD":"cartridge")
              <<" scheduler equivalence during DMA, SP, VI and Compare\n";
 }
-static void testDdConcurrentRsp(){
+static void testDdConcurrentRsp(bool batched=false){
     Machine ref,fast;
     for(auto* m:{&ref,&fast}){
         m->nativeDiskBoot=true;m->ddDrive.attached=true;
@@ -2119,8 +2319,10 @@ static void testDdConcurrentRsp(){
         for(unsigned i=0;i<8;++i)m->ram[0x3000+i]=Byte(12+i);
         m->sp.writeReg(4,1);
     }
-    for(unsigned i=0;i<200;++i){
-        ref.step();fast.stepScheduled();
+    while(fast.guestSteps<200){
+        const auto n=batched?fast.runQuietBoot(unsigned(200-fast.guestSteps)):0;
+        if(!n)fast.stepScheduled();
+        for(unsigned i=0;i<std::max(1u,n);++i)ref.step();
         demand(fast.guestSteps==ref.guestSteps&&fast.r==ref.r&&fast.pc==ref.pc&&
             fast.rspClockPhase==ref.rspClockPhase&&fast.rsp.instructions==ref.rsp.instructions&&
             fast.sp.readPc()==ref.sp.readPc()&&fast.sp.readReg(4)==ref.sp.readReg(4)&&
@@ -2129,7 +2331,70 @@ static void testDdConcurrentRsp(){
     }
     demand(fast.rsp.instructions==64&&fast.sp.dmem[0]==12&&fast.sp.halted(),
         "64DD concurrent SP events did not execute");
-    std::cout<<"PASS: 64DD concurrent CPU/RSP scheduling preserves DMA, phase and BREAK\n";
+    std::cout<<"PASS: 64DD concurrent CPU/RSP "<<(batched?"batch":"single-step")<<" preserves DMA, phase and BREAK\n";
+}
+static void testDdRspSingleStep(){
+    Machine ref,fast;
+    for(auto* m:{&ref,&fast}){
+        m->nativeDiskBoot=true;m->ddDrive.attached=true;
+        m->bootStage=fresh64::dd::Stage::DiskIplApplication;
+        m->pc=0x80000400;m->next=m->pc+4;m->viNextStep=500;
+        m->sp.writeMem(4096,0x24210001,4);
+        m->sp.writeMem(4100,0x24210001,4);
+        m->sp.writeReg(4,0x41); // clear halt, set single-step
+        put(m->ram,0x400,0x1000ffff,4);put(m->ram,0x404,0,4);
+    }
+    while(fast.guestSteps<200){
+        auto n=fast.skipIdle(unsigned(200-fast.guestSteps));
+        if(!n)n=fast.runQuietBoot(unsigned(200-fast.guestSteps));
+        if(!n){fast.stepScheduled();n=1;}
+        for(unsigned i=0;i<n;++i)ref.step();
+        demand(ref.rsp.instructions==fast.rsp.instructions&&ref.sp.readPc()==fast.sp.readPc()&&
+            ref.rspClockPhase==fast.rspClockPhase&&ref.pc==fast.pc&&ref.next==fast.next&&
+            ref.sp.readReg(4)==fast.sp.readReg(4),"RSP single-step violated by boot scheduling");
+    }
+    demand(fast.rsp.instructions==1&&fast.sp.halted(),"Single-step SP should retire exactly one instruction");
+    std::cout<<"PASS: 64DD idle and batch dispatch honor RSP single-step halt\n";
+}
+static void testDdFastOpcodes(){
+#if !defined(FRESH64_REFERENCE_QUIET_RUN) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    Machine ref,fast;
+    constexpr u32 pc=0x80000400,at=0x400;
+    constexpr unsigned special[]={0,2,3,4,6,7,8,9,0x21,0x23,0x24,0x25,0x26,0x27,0x2a,0x2b,0x2d,0x2f};
+    constexpr unsigned primary[]={2,3,4,5,6,7,9,0xa,0xb,0xc,0xd,0xe,0xf,0x19,0x20,0x21,0x23,0x24,0x25,0x27,0x28,0x29,0x2b};
+    u32 rng=0x12345678u;
+    const auto rand=[&](){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng;};
+    for(unsigned i=0;i<4096;++i){
+        u32 op;
+        const unsigned a=1,b=i%7?2:0,d=i%11?3:0;
+        if(i&1)op=(a<<21)|(b<<16)|(d<<11)|((rand()&31)<<6)|special[(i/2)%(sizeof special/sizeof *special)];
+        else{
+            const auto kind=primary[(i/2)%(sizeof primary/sizeof *primary)];
+            op=(kind<<26)|(a<<21)|(b<<16)|(kind>=0x20?0:(rand()&65535));
+        }
+        const u64 x=(u64(rand())<<32)|rand(),y=(u64(rand())<<32)|rand();
+        for(auto* m:{&ref,&fast}){
+            m->r={};m->r[1]=(op>>26)>=0x20?u64(0xffffffff80003000ull|((i&4)?0x20000000u:0)):x;
+            m->r[2]=y;m->r[3]=0x10302040;
+            m->pc=pc;m->next=(i&8)?pc+4:pc+16;m->delaySlot=(i&8)==0;
+            m->llBit=(i&4)!=0;m->llAddress=0x3000;
+            put(m->ram,at,op,4);put(m->ram,0x3000,0x80ff1234,4);
+        }
+        ref.executeCpu();demand(fast.executeQuietBootFast(),"Supported boot opcode missed fast dispatch");
+        demand(ref.r==fast.r&&ref.pc==fast.pc&&ref.next==fast.next&&ref.delaySlot==fast.delaySlot&&
+            ref.llBit==fast.llBit&&word(ref.ram,0x3000)==word(fast.ram,0x3000),
+            "Portable fast boot CPU opcode differs from interpreter");
+    }
+    // No mutation on an opcode or address that needs the general path.
+    for(const auto op:{0x8c220001u,0x8c220000u,0x40816000u}){
+        fast.r[1]=op==0x8c220000u?0xa4400000u:0x80003000u;
+        fast.pc=pc;fast.next=pc+4;fast.delaySlot=false;
+        put(fast.ram,at,op,4);const auto r=fast.r;
+        demand(!fast.executeQuietBootFast()&&fast.pc==pc&&fast.next==pc+4&&fast.r==r,
+            "Boot fast path consumed unaligned/MMIO/control instruction");
+    }
+    std::cout<<"PASS: 4096 portable boot CPU opcode comparisons and exact slow-path exits\n";
+#endif
 }
 static void testAudioBatchDeadline(){
     using Region=michael64::AiRegion;
@@ -2685,7 +2950,7 @@ int main(int argc,char**argv){
         testExpansionPak();
         testDocumentedExceptions();
         testX105Challenge();
-        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testDdBootInterruptWindow();testDdConcurrentRsp();testAudioBatchDeadline();testIdle();
+        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testDdBootInterruptWindow();testDdConcurrentRsp();testDdConcurrentRsp(true);testDdRspSingleStep();testDdFastOpcodes();testAudioBatchDeadline();testIdle();
         testExpandedMachine();
         testPresentationModeIdentity();
         testNoBlackLcdTransitions();

@@ -148,3 +148,40 @@ physical performance. Rogue Squadron and Conker exceed the initial
 600-million-cycle test limit; the updated 4.4-billion-cycle limit covers
 their normal longer startup sequences. The single native-auto Super Mario
 64 run was 14.396 seconds to ready on the host, not a hardware speed result.
+
+## Event-window and field-upload acceleration
+
+A fixed-RTC host profile of the unoptimized empty-drive IPL found
+429737364 CPU interpreter calls and 626093593 graphics synchronization calls.
+The portable boot runner now retires short, bounded groups of live MIPS
+opcodes. Direct aligned RDRAM operations are permitted only outside the
+conservative GPU ownership envelope; questionable addresses, COP0, FP,
+exceptions and the remainder of the instruction set use the original path.
+All guest instruction counts and device deadlines are maintained. The
+envelope is refreshed after each real graphics hazard; it is not a stale
+framebuffer cache. Halted RSP periods coalesce only the clock-phase arithmetic,
+not the CPU instructions. Single-step SP halt is now also honored by idle
+dispatch.
+
+On AArch64, native CPU blocks may run alongside a bounded independent
+straight-line RSP prefix. The SP has private memory; CPU blocks can only
+access registers and guarded RDRAM. A COP0 access, BREAK, branch successor,
+single-step or DMA hazard ends the safe prefix. An exact phase/retires
+calculation issues the RSP instructions in the original order. This is not
+a replacement microcode or guest boot shortcut.
+
+The IPL display latch retains the centered 640x240 field (including any
+one-line vertical origin offset). Where an exact nearest texture is
+available, SDL uploads 460800 RGB bytes rather than 921600 per IPL frame.
+The 640x480 reference image is reconstructed only on demand or if the
+field texture cannot be allocated. Both the even and odd placement
+fixtures compare exact displayed pixels on software and GLES SDL renderers.
+
+Paired software-OpenGL host timings before the final field change:
+baseline 17.123 and 13.490 seconds, optimized 10.057 and 9.561 seconds.
+The final field path also reproduced all 298 images, native PCM and CPU/RAM
+digests through the authentic Start gate. A separate O3 run measured
+12.459 seconds to ready (420793057 portable quiet-window cycles) and
+produced a new Super Mario 64 frame at precisely +252092434 cycles.
+The spread is host timing variability, not an ARM64 handheld benchmark.
+Full speed is not established; the target remains 5.546 seconds.

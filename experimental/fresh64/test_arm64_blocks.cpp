@@ -271,6 +271,31 @@ static void testDdStoreLoop(){
         "64DD guarded store executed stale guest code");
     std::cout<<"PASS: guarded 64DD store chains and exact self-modifying code exit\n";
 }
+static void testConcurrentNativeDd(){
+    Machine fast,ref;
+    fast.setArmBlocks(true);
+    if(!fast.armBlocksEnabled())return;
+    constexpr u32 pc=0x80005000,at=0x5000;
+    const std::array<u32,4> ops={0x24420001,0x24840001,0x1443fffdu,0};
+    for(auto* m:{&fast,&ref}){
+        m->bootStage=fresh64::dd::Stage::DiskIplApplication;m->nativeDiskBoot=true;
+        m->ddDrive.attached=true;m->pc=pc;m->next=pc+4;m->r[3]=100;
+        m->guestSteps=128;m->quietThrough=200;m->quietRspActive=true;m->rspClockPhase=0;
+        for(unsigned i=0;i<ops.size();++i)put(m->ram,at+4*i,ops[i],4);
+        for(unsigned i=0;i<8;++i)m->sp.writeMem(4096+i*4,0x24210001,4);
+        m->sp.writeMem(4096+8*4,0x40803800,4); // MTC0 SP semaphore
+        m->sp.writeMem(4096+9*4,13,4);
+        m->sp.writeReg(4,1);
+    }
+    unsigned ran=0;for(unsigned i=0;i<33&&!ran;++i)ran=fast.runArmBlock(24);
+    for(unsigned i=0;i<ran;++i)ref.step();
+    demand(ran==12&&ref.r==fast.r&&ref.pc==fast.pc&&ref.next==fast.next&&
+        ref.guestSteps==fast.guestSteps&&ref.rspClockPhase==fast.rspClockPhase&&
+        ref.rsp.instructions==fast.rsp.instructions&&ref.rsp.reg(1)==fast.rsp.reg(1)&&
+        ref.sp.readPc()==fast.sp.readPc(),"Native concurrent CPU/RSP boot block differed");
+    demand(!fast.runArmBlock(24),"Native CPU block crossed RSP control write");
+    std::cout<<"PASS: ARM64 CPU loops execute alongside private RSP work and stop before control writes\n";
+}
 int main(int argc,char** argv){
     using namespace fresh64::arm64;
     constexpr u32 at=0x3000, start=0x80003000;
@@ -328,6 +353,6 @@ int main(int argc,char** argv){
     put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
     demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
     if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
-    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();testWideMemory();testLinkedLoadGuard();testDdStoreLoop();}
+    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();testWideMemory();testLinkedLoadGuard();testDdStoreLoop();testConcurrentNativeDd();}
     if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
 }
