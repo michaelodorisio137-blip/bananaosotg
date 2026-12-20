@@ -225,8 +225,9 @@ struct Machine{
                 const auto afterBranch=originalPc+4*(index+1);
                 const auto ins=word(ram,at+4*index);
                 const auto target=(result&0x200u)?
-                    ((ins>>26)==2?((afterBranch&0xf0000000u)|((ins&0x03ffffffu)<<2)):
+                    ((ins>>26)==2||(ins>>26)==3?((afterBranch&0xf0000000u)|((ins&0x03ffffffu)<<2)):
                     afterBranch+u32(s16(ins)*4)):afterBranch+4;
+                if((ins>>26)==3)r[31]=s32(afterBranch+4);
                 delaySlot=!fused;
                 if(fused){pc=target;next=pc+4;}
                 else next=target;

@@ -142,6 +142,11 @@ int main(){
     require(cpu.expanded.covered>500,"No covered samples");
     draw(15,tri);
     require(gl.touches(0x1000,4)&&gl.touches(0x80000,4)&&!gl.touches(0,4),"Dependency range");
+    // This single texel ends before the pending native color target.
+    // The old maximum-size LOADBLOCK envelope overlapped it anyway.
+    gpu.texture={0,2,320,0x0ffe};
+    U64 shortLoad=pair32(0x33000000,0);
+    require(!gl.submit(gpu,b,0x33,&shortLoad)&&gl.pending(),"Unrelated one-texel LOADBLOCK flushed draws");
     gpu.texture={0,2,320,0x1000};
     U64 load=pair32(0x34000000,0x0000c004);
     require(!gl.submit(gpu,b,0x34,&load)&&!gl.pending(),"Framebuffer texture dependency");

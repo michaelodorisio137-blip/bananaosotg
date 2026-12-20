@@ -31,7 +31,7 @@ private:
     bool nativeAdaptive=false;
     U64 nativeWindowBatches=0,nativeWindowBytes=0,nativeWindowMaps=0,nativeAdaptiveRetreats=0;
     unsigned cartridgeMinFragments=250000;
-    U64 cartridgeBatches=0,cartridgeFallbacks=0;
+    U64 cartridgeBatches=0,cartridgeFallbacks=0,solidGpuRects=0;
 #ifdef FRESH64_RESIDENT_PROBE
     unsigned pendingResidentProbes=0,verifiedResidentBatches=0;
 #endif
@@ -268,7 +268,7 @@ private:
                 else{s=v[0]/32;t=v[1]/32;}
             }
         }
-        return r.fragment(shade,r.textureInputs(d.op>=0x24||(d.op&2)),d.tile,s,t);
+        return r.fragment(shade,r.textureInputs(d.op!=0x36&&(d.op>=0x24||(d.op&2))),d.tile,s,t);
     }
     // Reuse the exact integer edges submitted to GLES. No second texture
     // lookup or color interpolation for a partially covered no-Z pixel.
@@ -294,6 +294,8 @@ private:
         unsigned words=0;
         bool needColorTies=false;
         for(const auto& d:draws){
+            Pipeline::Plane plane;
+            if(d.op<16&&(d.op&4))plane.decode(d.command.data()+4);
             for(unsigned j=d.start;j<d.end;++j){
                 const auto& line=rows[j];
                 const auto addr=line.edges-4;
@@ -301,7 +303,6 @@ private:
                 linkedPacket[addr+1]=(linkedPacket[addr+1]&0xffc00000u)|words;
                 if(!line.projected&&d.op<16&&(d.op&4)){
                     const double dx=line.x+0.5-line.anchor;
-                    Pipeline::Plane plane;plane.decode(d.command.data()+4);
                     std::array<U32,16> coefficients{};
                     bool exact=true;
                     for(unsigned k=0;k<4;++k){
@@ -321,6 +322,10 @@ private:
                         linkedPacket.insert(linkedPacket.end(),coefficients.begin(),coefficients.end());
                     }
                 }
+                const auto flags=linkedPacket[linkedPacket[addr]&0x7fffffffu];
+                // All shaded rows matter, including those clipped by the
+                // native target but consumed later by the expanded plane.
+                needColorTies=needColorTies||(flags&3u)||((flags&4u)&&!exactByRow[addr]);
                 const unsigned rowOffset=words;
                 links.push_back({rowOffset,j,&d});
                 words+=2u*line.count;
@@ -342,8 +347,6 @@ private:
                     right=std::min({int(r.color.width),line.x+int(line.count),d.scissor.right});
                 }
                 if(right<=left)continue;
-                const auto flags=linkedPacket[linkedPacket[addr]&0x7fffffffu];
-                needColorTies=needColorTies||(flags&3u)||((flags&4u)&&!exactByRow[addr]);
                 const unsigned cycle=unsigned(d.modes>>52)&3u;
                 ResidentTarget::ShadedSpan span{unsigned(line.y+yoff),unsigned(left+xoff),unsigned(right+xoff),
                     rowOffset+2u*unsigned(left-line.x),U32(d.modes),
@@ -483,11 +486,15 @@ private:
     static std::pair<U32,unsigned> textureRange(const Image& t,unsigned op,U64 cmd){
         const U32 a=U32(cmd>>32),b=U32(cmd);
         const unsigned sl=(a>>12)&4095,tl=a&4095,sh=(b>>12)&4095,th=b&4095;
-        // LOADBLOCK and LOADTLUT use different coordinate semantics.
+        // Match Pipeline::loadTexture, including fractional origins and
+        // lengths. The old maximum LOADBLOCK/LOADTLUT envelopes pulled
+        // unrelated resident framebuffer bytes into CPU ownership.
+        if(sh<sl||(op==0x34&&th<tl))return {0,0};
         const unsigned first=op==0x33?tl*t.width+sl:(tl/4)*t.width+sl/4;
-        const unsigned last=op==0x33?first+4096:op==0x30?first+256:(th/4)*t.width+sh/4+1;
-        const unsigned n=4u<<t.size;
-        return {t.base+first*n/8,last>first?((last-first)*n+14)/8:0};
+        const unsigned len=op==0x33?sh-sl+1:op==0x30?std::min(256u,(sh-sl)/4+1):
+            ((th-tl)/4)*t.width+(sh-sl)/4+1;
+        const U64 n=4u<<t.size,lo=U64(first)*n/8,hi=(U64(first+len)*n+7)/8;
+        return {U32(t.base+lo),unsigned(hi-lo)};
     }
     bool textureHazard(const Image& t,unsigned op,U64 cmd)const{
         const auto [at,bytes]=textureRange(t,op,cmd);
@@ -520,7 +527,7 @@ public:
         }
         if(const auto* min=std::getenv("MICHAEL64_CART_MIN_FRAGMENTS")){
             char* end=nullptr;const auto n=std::strtoul(min,&end,10);
-            if(end!=min&&!*end&&n>=4096&&n<=2000000)cartridgeMinFragments=unsigned(n);
+            if(end!=min&&!*end&&n>=64&&n<=2000000)cartridgeMinFragments=unsigned(n);
         }
         try{device.start(rdpComputeShader,mode=="gles");enabled=true;failure.clear();}
         catch(const std::exception& e){
@@ -749,7 +756,7 @@ public:
                  <<" uploadBytes="<<totals.upload<<" readbackBytes="<<totals.readback
                  <<" dispatchMs="<<totals.dispatchMs<<" resolveMs="<<totals.resolveMs
                  <<" reuse="<<totals.hits<<" transferAvoided="<<totals.avoided
-                 <<" cartridgeGpu="<<cartridgeBatches<<" cartridgeFallbacks="<<cartridgeFallbacks
+                 <<" solidGpuRects="<<solidGpuRects<<" cartridgeGpu="<<cartridgeBatches<<" cartridgeFallbacks="<<cartridgeFallbacks
                  <<" cartridgePlaneBytes="<<(cartridgeResolve?cartridgeResolve->metrics.uploads+cartridgeResolve->metrics.downloads:0)
                  <<" cartridgeSeedBytes="<<(cartridgeResolve?cartridgeResolve->metrics.uploads:0)
                  <<" cartridgeReadBytes="<<(cartridgeResolve?cartridgeResolve->metrics.downloads:0)
@@ -772,6 +779,7 @@ public:
                  <<" cartridgeNativeReuses="<<(cartridgeResolve?cartridgeResolve->metrics.nativeReuses:0)
                  <<" cartridgeNativeRetirements="<<(cartridgeResolve?cartridgeResolve->metrics.nativeRetirements:0)
                  <<" cartridgeNativeCpuPatches="<<(cartridgeResolve?cartridgeResolve->metrics.nativeCpuPatches:0)
+                 <<" cartridgeNativeGpuRects="<<(cartridgeResolve?cartridgeResolve->metrics.nativeGpuRects:0)
                  <<" cartridgeNativeGpuFills="<<(cartridgeResolve?cartridgeResolve->metrics.nativeGpuFills:0)
                  <<" cartridgeNativeDepthCopies="<<(cartridgeResolve?cartridgeResolve->metrics.nativeDepthCopies:0)
                  <<" cartridgeNativeUniformFills="<<(cartridgeResolve?cartridgeResolve->metrics.nativeUniformFills:0)
@@ -878,7 +886,7 @@ private:
         const bool shadowActive=r.expandedActive&&e.matches(r.color);
         if(!cartridgeEnabled||(cartridgeNative&&nativeOwner)||fragments<cartridgeMinFragments||(!shadowActive&&!cartridgeNative)||
            (shadowActive&&(e.width!=320||e.height!=240||e.projected))||
-           std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.field!=0;})||
+           (shadowActive&&std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.field!=0;}))||
            r.color.width!=320||(r.color.size!=2&&r.color.size!=3)||
            !fits(r.color.base,n*bpp)||(depth&&!fits(r.zBase,2*n))||!disjoint||
            std::any_of(rows.begin(),rows.end(),[](const Row& row){return row.projected||row.y<0||row.y>=240;}))
@@ -887,76 +895,79 @@ private:
         try{
             if(!cartridgeResolve)cartridgeResolve=std::make_shared<CartridgeResolve>(cartridgePersistent);
             auto& gpu=*cartridgeResolve;
-            std::vector<U32> initial(2*n);
-            if(!cartridgeNative)for(unsigned i=0;i<n;++i){
-                U32 c=0,zv=65535;
-                if(!load(ram,r.color.base+i*bpp,bpp,c)||(depth&&!load(ram,r.zBase+i*2,2,zv)))return false;
-                initial[2*i]=c;
-                initial[2*i+1]=zv|((bpp==2?r.hidden.get(r.color.base+i*bpp):0u)<<16);
-            }
-            if(cartridgeNative)gpu.beginNative(r,ram,r.color.size,r.color.base,depth?r.zBase:~U32(0),softwareAllowed);
-            else device.withCurrent([&]{gpu.seed(r.color.size,r.color.base,depth?r.zBase:~U32(0),initial,softwareAllowed);});
-            // Shade and resolve the native plane first. The correction queue
-            // covers all shading rows, not just native scissor survivors.
-            linkResidentDraw(gpu,r);
-            if(!gpu.ready()){if(cartridgeNative)gpu.abortNative();++cartridgeFallbacks;return false;}
-            const auto native=cartridgeNative?std::vector<U32>{}:gpu.changedTiles();
-            if(!shadowActive){
-                gpu.commitNative();
+            return gpu.transaction(r.color.size,softwareAllowed,[&]()->bool{
+                std::vector<U32> initial;
+                if(!cartridgeNative||(shadowActive&&!e.workingRead))initial.resize(2*n);
+                if(!cartridgeNative)for(unsigned i=0;i<n;++i){
+                    U32 c=0,zv=65535;
+                    if(!load(ram,r.color.base+i*bpp,bpp,c)||(depth&&!load(ram,r.zBase+i*2,2,zv)))return false;
+                    initial[2*i]=c;
+                    initial[2*i+1]=zv|((bpp==2?r.hidden.get(r.color.base+i*bpp):0u)<<16);
+                }
+                if(cartridgeNative)gpu.beginNative(r,ram,r.color.size,r.color.base,depth?r.zBase:~U32(0),softwareAllowed);
+                else gpu.seed(r.color.size,r.color.base,depth?r.zBase:~U32(0),initial,softwareAllowed);
+                // Shade and resolve the native plane first. The correction queue
+                // covers all shading rows, not just native scissor survivors.
+                linkResidentDraw(gpu,r);
+                if(!gpu.ready()){if(cartridgeNative)gpu.abortNative();++cartridgeFallbacks;return false;}
+                const auto native=cartridgeNative?std::vector<U32>{}:gpu.changedTiles();
+                if(!shadowActive){
+                    gpu.commitNative();
+                    for(const auto& d:draws){if(d.op<16)++triangles;else ++rectangles;}
+                    ++cartridgeBatches;++dispatches;pixels+=fragments;return true;
+                }
+                const bool reset=e.sealed&&e.complete()&&e.presentedSerial==e.serial;
+                if(!e.workingRead)for(unsigned i=0;i<n;++i){
+                    initial[2*i]=encode32({e.rgb[3*i],e.rgb[3*i+1],e.rgb[3*i+2],reset?0:e.coverage[i]});
+                    initial[2*i+1]=reset?0xffffffffu:e.depth[i];
+                }
+                if(cartridgeDeferred)gpu.beginDeferred(e,r.color.size+2,reset,initial);
+                else gpu.secondPlane(r.color.size+2,e.base,initial);
+                linkResidentDraw(gpu,r,true);
+                if(!gpu.ready()||(cartridgeDeferred&&!gpu.commitDeferred(e,reset))){
+                    if(cartridgeDeferred)gpu.abortDeferred();
+                    if(cartridgeNative)gpu.abortNative();
+                    ++cartridgeFallbacks;return false;
+                }
+                if(cartridgeNative)gpu.commitNative();
+                const auto shadow=cartridgeDeferred?std::vector<U32>{}:gpu.changedTiles();
+                const auto changed=gpu.shadowChanges();
+                const bool entered=changed&2u;
+                if(entered&&!cartridgeDeferred){
+                    if(e.sealed){
+                        if(reset)e.nextFrame();
+                        else {e.sealed=false;e.onlyClear=true;}
+                    }
+                    e.fieldMask=3;
+                }
+                // Commit only GPU-dirty tiles. Native and shadow both have exact
+                // CPU seeds, so unchanged pixels retain their prior guest state.
+                for(unsigned at=0;at<native.size();at+=65){
+                    const auto first=native[at]*32;
+                    for(unsigned lane=0;lane<32;++lane){
+                        const auto i=first+lane,c=native[at+1+2*lane],zv=native[at+2+2*lane];
+                        store(ram,r.color.base+i*bpp,bpp,c);
+                        if(bpp==2)r.hidden.set(r.color.base+2*i,zv>>16);
+                        if(depth)store(ram,r.zBase+2*i,2,zv&65535u);
+                    }
+                }
+                if(entered)for(unsigned at=0;at<shadow.size();at+=65){
+                    const auto first=shadow[at]*32;
+                    for(unsigned lane=0;lane<32;++lane){
+                        const auto i=first+lane;
+                        const auto c=rgba(shadow[at+1+2*lane]);
+                        if(e.coverage[i]&&!c[3])--e.covered;
+                        if(!e.coverage[i]&&c[3])++e.covered;
+                        e.coverage[i]=Byte(c[3]);
+                        for(unsigned k=0;k<3;++k)e.rgb[3*i+k]=Byte(c[k]);
+                        e.depth[i]=shadow[at+2+2*lane];
+                    }
+                }
+                if(!cartridgeDeferred&&(changed&1u)){e.dirty=true;e.onlyClear=false;}
                 for(const auto& d:draws){if(d.op<16)++triangles;else ++rectangles;}
-                ++cartridgeBatches;++dispatches;pixels+=fragments;return true;
-            }
-            const bool reset=e.sealed&&e.complete()&&e.presentedSerial==e.serial;
-            if(!e.workingRead)for(unsigned i=0;i<n;++i){
-                initial[2*i]=encode32({e.rgb[3*i],e.rgb[3*i+1],e.rgb[3*i+2],reset?0:e.coverage[i]});
-                initial[2*i+1]=reset?0xffffffffu:e.depth[i];
-            }
-            if(cartridgeDeferred)gpu.beginDeferred(e,r.color.size+2,reset,initial);
-            else gpu.secondPlane(r.color.size+2,e.base,initial);
-            linkResidentDraw(gpu,r,true);
-            if(!gpu.ready()||(cartridgeDeferred&&!gpu.commitDeferred(e,reset))){
-                if(cartridgeDeferred)gpu.abortDeferred();
-                if(cartridgeNative)gpu.abortNative();
-                ++cartridgeFallbacks;return false;
-            }
-            if(cartridgeNative)gpu.commitNative();
-            const auto shadow=cartridgeDeferred?std::vector<U32>{}:gpu.changedTiles();
-            const auto changed=gpu.shadowChanges();
-            const bool entered=changed&2u;
-            if(entered&&!cartridgeDeferred){
-                if(e.sealed){
-                    if(reset)e.nextFrame();
-                    else {e.sealed=false;e.onlyClear=true;}
-                }
-                e.fieldMask=3;
-            }
-            // Commit only GPU-dirty tiles. Native and shadow both have exact
-            // CPU seeds, so unchanged pixels retain their prior guest state.
-            for(unsigned at=0;at<native.size();at+=65){
-                const auto first=native[at]*32;
-                for(unsigned lane=0;lane<32;++lane){
-                    const auto i=first+lane,c=native[at+1+2*lane],zv=native[at+2+2*lane];
-                    store(ram,r.color.base+i*bpp,bpp,c);
-                    if(bpp==2)r.hidden.set(r.color.base+2*i,zv>>16);
-                    if(depth)store(ram,r.zBase+2*i,2,zv&65535u);
-                }
-            }
-            if(entered)for(unsigned at=0;at<shadow.size();at+=65){
-                const auto first=shadow[at]*32;
-                for(unsigned lane=0;lane<32;++lane){
-                    const auto i=first+lane;
-                    const auto c=rgba(shadow[at+1+2*lane]);
-                    if(e.coverage[i]&&!c[3])--e.covered;
-                    if(!e.coverage[i]&&c[3])++e.covered;
-                    e.coverage[i]=Byte(c[3]);
-                    for(unsigned k=0;k<3;++k)e.rgb[3*i+k]=Byte(c[k]);
-                    e.depth[i]=shadow[at+2+2*lane];
-                }
-            }
-            if(!cartridgeDeferred&&(changed&1u)){e.dirty=true;e.onlyClear=false;}
-            for(const auto& d:draws){if(d.op<16)++triangles;else ++rectangles;}
-            ++cartridgeBatches;++dispatches;pixels+=fragments;
-            return true;
+                ++cartridgeBatches;++dispatches;pixels+=fragments;
+                return true;
+            });
         }catch(const std::exception& error){
             if(cartridgeDeferred&&cartridgeResolve)cartridgeResolve->abortDeferred();
             if(cartridgeNative&&cartridgeResolve)cartridgeResolve->abortNative();
@@ -968,7 +979,7 @@ private:
     void render(Pipeline& r,Memory& ram){
         // Both callers have already synchronized any native owner on the
         // guest thread. Never touch that owner's GL surfaces on the worker.
-        if(!forced&&fragments<4096){syncPendingSoftware(r,ram);replay(r,ram);return;}
+        if(!forced&&fragments<4096&&!(cartridgeEnabled&&fragments>=cartridgeMinFragments)){syncPendingSoftware(r,ram);replay(r,ram);return;}
         packet[0]=unsigned(packet.size());packet.insert(packet.end(),blocks.begin(),blocks.end());
         const auto start=Clock::now();
         if(renderCartridge(r,ram)){
@@ -1038,13 +1049,32 @@ public:
             return true;
         }
         const bool tri=op>=8&&op<16;
-        if(!tri&&op!=0x24&&op!=0x25){
+        const bool solid=op==0x36&&cartridgeEnabled&&r.cycle()!=3&&
+            (!r.expandedActive||!r.expanded.matches(r.color)||
+             (r.expanded.sourceWidth==r.expanded.width&&r.expanded.sourceHeight==r.expanded.height));
+        if(!tri&&op!=0x24&&op!=0x25&&!solid){
             const bool tmem=op==0x30||op==0x33||op==0x34;
             if(pending()&&(op==0x29||op==0x36||changesTarget(r,op,*cmd)||
                (tmem&&textureHazard(r.texture,op,*cmd))))flush(r,ram);
             if(cartridgeNative&&cartridgeResolve&&tmem){
                 const auto [at,size]=textureRange(r.texture,op,*cmd);
                 cartridgeResolve->accessNative(r,ram,at,size);
+            }
+            // Raw RGBA5551 rectangles to an already resident offscreen
+            // color target need no CPU rasterization, even for odd widths
+            // or alternating fill words. The GPU keeps hidden coverage.
+            if(op==0x36&&cartridgeNative&&cartridgeResolve&&!r.mask.phase&&r.cycle()==3&&
+               r.color.format==0&&r.color.size==2&&r.color.width==320&&!r.scissorField&&!(r.modes&0x34)&&
+               !(r.expandedActive&&r.expanded.matches(r.color))){
+                const auto a=U32(*cmd>>32),b=U32(*cmd);
+                const int x0=std::max({0,r.scissor.left,(int((b>>12)&4095u)+3)/4});
+                const int x1=std::min({320,r.scissor.right,(int((a>>12)&4095u)+3)/4+1});
+                const int y0=std::max({0,r.scissor.top,(int(b&4095u)+3)/4});
+                const int y1=std::min(r.scissor.bottom,(int(a&4095u)+3)/4+1);
+                if(x1>x0&&y1>y0&&y1<=240&&
+                   cartridgeResolve->clearNativeRect(r.color.base,unsigned(x0),unsigned(y0),unsigned(x1-x0),unsigned(y1-y0),r.fill)){
+                    ++r.rectangles;++rectangles;return true;
+                }
             }
             if(nativeOwner){
                 if(tmem&&nativeOwner->owns()){
@@ -1066,7 +1096,7 @@ public:
             return false;
         }
         r.mask.phase=0; // An intervening queued primitive cancels the paired edge fills.
-        const unsigned inputs=r.textureInputs(!tri||(op&2));
+        const unsigned inputs=r.textureInputs(!solid&&(!tri||(op&2)));
         const unsigned tile=unsigned(*cmd>>(tri?48:24))&7;
         if(!r.color.width||r.cycle()==3||r.color.size<1||r.color.size>3||
            (r.color.size!=1&&r.color.format!=0)||
@@ -1097,6 +1127,7 @@ public:
         encode(r,d,inputs);
         if(tri)r.triangle(ram,op,cmd,this);else r.rectangle(ram,op,cmd,this);
         d.end=unsigned(rows.size());
+        if(solid&&first!=d.end)++solidGpuRects;
         if(first==d.end){
             draws.pop_back();
             if(!pending()){packet.resize(1);snapshot=0;color={};z={};surface=nullptr;}

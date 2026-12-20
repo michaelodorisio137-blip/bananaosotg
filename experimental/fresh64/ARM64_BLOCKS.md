@@ -86,3 +86,17 @@ Set `MICHAEL64_DISABLE_CHAIN=1` for a control run with the earlier JIT.
 Synthetic checks test taken and untaken paths, short event budgets,
 guest clock progression, and a rewritten delay slot. Coverage and
 throughput on the physical RG DS must be measured separately.
+
+## Additional CPU and RSP coverage
+
+The native block emitter can retire JAL, signed BLTZ/BGEZ and the
+reference core's coherent CACHE no-op. JAL's link becomes visible before
+the separately dispatched delay slot; likely/linking REGIMM variants and
+faulting operations remain interpreted. New assertions cover taken and
+untaken paths and reading the JAL link in its delay slot.
+
+Non-wrapping RSP DMEM halfword/word stores use byte-swapped native
+stores. Aligned eight- and sixteen-byte vector transfers use NEON
+lane-byte reversal on ARM64; wrapped, partial, and unusual vector
+encodings keep existing reference semantics. The ARM64 RSP corpus is
+included in the CI job. Timing and device-event scheduling are unchanged.

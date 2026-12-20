@@ -57,11 +57,11 @@ public:
         const unsigned kind=op>>26,rs=(op>>21)&31,rt=(op>>16)&31,
             rd=(op>>11)&31,sa=(op>>6)&31,fn=op&63,imm=op&65535;
         // End at ordinary branches; their delay slot stays in the interpreter.
-        if(branches&&(kind==2||(kind>=4&&kind<=7))){
-            if(kind==2){result(index+1+0x300u);ended=true;return true;}
-            const auto x=fetch(rs,a),y=kind<=5?fetch(rt,b):zr;
+        if(branches&&(kind==2||kind==3||(kind>=4&&kind<=7)||(kind==1&&rt<=1))){
+            if(kind==2||kind==3){result(index+1+0x300u);ended=true;return true;}
+            const auto x=fetch(rs,a),y=kind>=4&&kind<=5?fetch(rt,b):zr;
             w(0xeb00001fu|(y<<16)|(x<<5)); // CMP Xrs,Xrt
-            const unsigned cond=kind==4?0:kind==5?1:kind==6?13:12;
+            const unsigned cond=kind==1?(rt==0?11:10):kind==4?0:kind==5?1:kind==6?13:12;
             w(0x54000000u|(3u<<5)|cond); // skip the not-taken return
             result(index+1+0x100u);result(index+1+0x300u);ended=true;return true;
         }
@@ -114,6 +114,7 @@ public:
             // the store may have changed guest code (including its successor).
             result(index+1);ended=true;return true;
         }
+        if(kind==0x2f)return true; // CACHE: coherent backing memory, as in interpreter.
         W alu=0;
         bool sign32=false;
         if(kind==0){

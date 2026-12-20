@@ -171,7 +171,7 @@ class CartridgeResolve : public std::enable_shared_from_this<CartridgeResolve> {
 public:
     struct Metrics {
         U64 uploads=0,downloads=0,reused=0,patchTiles=0,deltaTiles=0,clears=0,resets=0,shadeReuse=0,denseReads=0,fieldFills=0,metadataReads=0,workingReads=0,snapshots=0,readyReads=0,backupBytes=0,directFrames=0,coalescedReads=0,gpuClears=0,gpuRowFills=0,gpuEdgeRestores=0,
-            nativeGuestBytes=0,nativeGuestReads=0,nativeMetadata=0,nativeSeeds=0,nativeReuses=0,nativeRetirements=0,nativeCpuPatches=0,nativeUniformFills=0,nativeDepthCopies=0,nativeGpuFills=0;
+            nativeGuestBytes=0,nativeGuestReads=0,nativeMetadata=0,nativeSeeds=0,nativeReuses=0,nativeRetirements=0,nativeCpuPatches=0,nativeUniformFills=0,nativeDepthCopies=0,nativeGpuFills=0,nativeGpuRects=0;
     } metrics;
     explicit CartridgeResolve(bool keep=true):persistent(keep){}
 private:
@@ -281,6 +281,15 @@ public:
         if(started)throw std::runtime_error("Cartridge context already started");
         target.start(320,240,2,2,software,true);started=true;sharedDisplay=true;
     }
+    template<class Action>
+    bool transaction(unsigned fmt,bool software,Action&& action){
+        if(!started){target.start(320,240,fmt,2,software);started=true;}
+        bool result=false;
+        // Keep one EGL binding across seed, shade, both resolves and their
+        // status reads. Restore SDL/the caller only after the transaction.
+        target.withCurrent([&]{result=action();});
+        return result;
+    }
     void blit(){target.blitToDisplay();}
     std::vector<Byte> verifyOutput(){return target.verifyTexture();}
     bool ownsNative()const{return nativeFirst<nativeLast;}
@@ -310,6 +319,18 @@ public:
                 c?((value&1)?3u<<16:0):value);
             p.owner->overwriteGpu(first,count,z);
             metrics.uploads+=40;++metrics.nativeGpuFills;return true;
+        }
+        return false;
+    }
+    bool clearNativeRect(U32 base,unsigned x,unsigned y,unsigned w,unsigned h,U32 fill){
+        for(unsigned i=0;i<nativePlanes.size();++i){
+            auto& p=nativePlanes[i];
+            if(!p.owner||p.fmt!=2||p.base!=base)continue;
+            target.withCurrent([&]{
+                selectNative(i);target.fillNativeRect(x,y,w,h,fill);
+            });
+            for(unsigned j=y;j<y+h;++j)p.owner->overwriteGpu(j*320+x,w);
+            metrics.uploads+=36;++metrics.nativeGpuRects;return true;
         }
         return false;
     }
@@ -509,7 +530,7 @@ public:
     }
     template<class Correct>
     void tryLink(const std::vector<U32>& packet,unsigned g,unsigned w,
-                 const std::vector<ResidentTarget::ShadedSpan>& spans,bool,Correct&& correct){
+                 const std::vector<ResidentTarget::ShadedSpan>& spans,bool needColorTies,Correct&& correct){
         if(spans.empty())return;
         target.withCurrent([&]{
             bool cache=shaded&&groups==g&&words==w&&key==packet;
@@ -537,10 +558,12 @@ public:
                     activeShade=int(victim);shadeCache[victim].valid=false;
                 }
                 target.selectShade(unsigned(activeShade+1),0);
-                target.shadeDirect(packet,g,w,true);
-                std::vector<U32> ties;
-                if(!target.readColorTies(ties))return;
-                target.patchColorTies(correct(ties));
+                target.shadeDirect(packet,g,w,needColorTies);
+                if(needColorTies){
+                    std::vector<U32> ties;
+                    if(!target.readColorTies(ties))return;
+                    target.patchColorTies(correct(ties));
+                }
                 key=packet;groups=g;words=w;shaded=true;
                 if(activeShade>=0){
                     auto& item=shadeCache[unsigned(activeShade)];

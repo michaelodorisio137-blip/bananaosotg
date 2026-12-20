@@ -264,3 +264,31 @@ average over 256 KiB or 128 range maps per batch. This retains the expanded
 GPU improvements and avoids repeatedly forcing high-frequency CPU/TMEM
 feedback through lazy ownership. These are development thresholds, not
 RG DS measured tuning. Use `1` to force the lazy native path during testing.
+
+## Narrow dependency synchronization and reduced submit overhead
+
+The resident compositor now uses the exact byte envelope of LOADBLOCK,
+LOADTLUT and LOADTILE from the reference TMEM loader, rather than maximum
+block/palette lengths. Unrelated texture loads no longer force pending
+draws or resident readback. Strided LOADTILE still conservatively covers
+the intervening bytes. Guest sampling that really depends on rendered RAM
+continues to synchronize before reading.
+
+Eligible untextured non-fill-cycle rectangles are now ordinary GPU draws
+(including depth, blend and coverage). Native-only interlaced draws use
+the compositor's existing per-row field selection. On an already resident
+offscreen RGBA5551 color image, arbitrary clipped raw rectangles,
+including alternating fill halfwords, update GPU color and hidden
+coverage without native readback or per-pixel CPU rasterization.
+Expanded field/offset layouts, raw shadow lifecycle and unsupported
+layouts keep their existing exact paths.
+
+The compositor uses one EGL binding across the native and expanded
+transaction. Fixed-point shading planes are decoded once per draw, empty
+resident seeds are not allocated, and exact untextured shade packets
+avoid the sparse precision-status map. The precision correction path
+still runs for uncertain texture and interpolated color results.
+`MICHAEL64_CART_MIN_FRAGMENTS` may be set as low as 64 for controlled
+small-list experiments; the default and 4096-fragment regression profile
+are unchanged. These changes do not establish Mali GPU throughput or
+remove the legacy path for unsupported attachments.

@@ -237,7 +237,46 @@ static void edgeTest(){
     gpu.expanded.ensureReady();require(cpu.expanded.readyRgb==gpu.expanded.readyRgb&&a==b,"GPU paired edge fill restore differs");
     std::cout<<"PASS: GPU row fills and paired scissor edge restore without working readback\n";
 }
+static void solidAndField(){
+    setenv("MICHAEL64_CART_RESIDENT","1",1);
+    setenv("MICHAEL64_CART_DEFERRED","1",1);
+    setenv("MICHAEL64_CART_NATIVE","1",1);
+    setenv("MICHAEL64_CART_MIN_FRAGMENTS","64",1);
+    ComputeRdp gl;require(gl.start("gles"),"Need GLES");
+    for(bool shadow:{false,true}){
+        Pipeline cpu,gpu;Memory a(2<<20,0xff),b=a;
+        cpu.color={0,2,320,0x1000};cpu.zBase=0x90000;cpu.zSet=true;
+        cpu.scissor={0,0,320,240};cpu.scissorField=shadow?0:3;
+        cpu.expandedActive=shadow;cpu.expanded.begin(cpu.color.base,320,240);
+        cpu.primitive=0xfa1020ff;cpu.primitiveDepth=8000;cpu.modes=0x34;
+        gpu=cpu;
+        const U64 rect=(U64(0x3608040c)<<32)|0x00040004u;
+        const auto before=gl.cartridgeGpuBatches();
+        cpu.execute(a,0x36,&rect);
+        require(gl.submit(gpu,b,0x36,&rect),"Solid rectangle still on software path");
+        gl.flush(gpu,b);
+        require(gl.cartridgeGpuBatches()==before+1,"Small solid / native field batch fell back");
+        if(!shadow){
+            for(auto* r:{&cpu,&gpu}){r->scissorField=0;r->modes=U64(3)<<52;r->fill=0x7c01f800;}
+            const U64 raw=(U64(0x3601501c)<<32)|0x00005004u;
+            const auto before=gl.cartridgeMetrics().nativeGpuRects;
+            cpu.execute(a,0x36,&raw);
+            require(gl.submit(gpu,b,0x36,&raw)&&gl.cartridgeMetrics().nativeGpuRects==before+1,
+                "Partial alternating raw fill did not stay on GPU");
+        }
+        gl.finishCartridge(gpu,b);gpu.expanded.ensureWorking();
+        require(a==b,"Solid/field native pixels or depth differ");
+        for(unsigned i=cpu.color.base;i<cpu.color.base+320*240*2;i+=2)
+            require(cpu.hidden.get(i)==gpu.hidden.get(i),"Solid native hidden mismatch");
+        require(cpu.expanded.rgb==gpu.expanded.rgb&&cpu.expanded.coverage==gpu.expanded.coverage&&
+            cpu.expanded.depth==gpu.expanded.depth&&cpu.expanded.fieldMask==gpu.expanded.fieldMask,
+            "Solid expanded viewport mismatch");
+    }
+    std::cout<<"PASS: small untextured fill rectangles and native-only field draw remain GPU-resident\n";
+}
 int main(){
+    solidAndField();
+    unsetenv("MICHAEL64_CART_MIN_FRAGMENTS");
     test(2,false);test(3,true);test(2,false,false);
     deferredTest(2,false);deferredTest(3,true);
     nativeOwnershipTest(2);nativeOwnershipTest(3);edgeTest();

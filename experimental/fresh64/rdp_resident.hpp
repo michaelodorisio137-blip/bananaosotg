@@ -156,6 +156,14 @@ void main(){
         pixel[pos]=(pixel[pos]&~uvec2(p[6],p[8]))|uvec2(p[7],p[9]);
         return;
     }
+    if(op==20u){
+        uint width=p[6],height=p[7];
+        if(i>=width*height)return;
+        uint pos=(p[5]+i/width)*w+p[4]+i%width;
+        uint value=(pos&1u)!=0u?p[8]&65535u:p[8]>>16u;
+        pixel[pos]=uvec2(value,(pixel[pos].y&65535u)|((value&1u)!=0u?196608u:0u));
+        return;
+    }
     if(op==18u){
         if(i<n)pixel[i].y=(pixel[i].y&0xffff0000u)|(delta[i*2u+1u]&65535u);
         return;
@@ -490,6 +498,11 @@ public:
     void fillNativeRows(unsigned first,unsigned amount,U32 mask0,U32 value0,U32 mask1,U32 value1){
         if(format>=4||!amount||amount%32||first>count||amount>count-first)throw std::runtime_error("Invalid native row fill");
         header(19);packet.insert(packet.end(),{first,amount,mask0,value0,mask1,value1});dispatch(amount);
+    }
+    void fillNativeRect(unsigned x,unsigned y,unsigned w,unsigned h,U32 fill){
+        if(format!=2||!w||!h||x>=width||w>width-x||y>=height||h>height-y)
+            throw std::runtime_error("Invalid native raw rectangle");
+        header(20);packet.insert(packet.end(),{x,y,w,h,fill});dispatch(w*h);
     }
     void copyNativeDepth(unsigned source){
         if(format>=4)throw std::runtime_error("Cannot share native Z with shadow");

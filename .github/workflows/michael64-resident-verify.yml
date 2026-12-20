@@ -25,6 +25,8 @@ jobs:
           flags=(-std=c++17 -O2 -frounding-math -Wall -Wextra -Werror -DFRESH64_RGDS)
           aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 test_arm64_blocks.cpp -ldl -o arm-block-guard
           qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm-block-guard
+          aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 rsp_core_test.cpp -o arm-rsp
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./arm-rsp
           g++ "${flags[@]}" fresh64.cpp -ldl -o host
           ./host host.ppm
           aarch64-linux-gnu-g++ "${flags[@]}" -mcpu=cortex-a55 fresh64.cpp -ldl -o arm

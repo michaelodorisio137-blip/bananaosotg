@@ -96,6 +96,11 @@ class RspCore {
         return value;
     }
     static void store(Sp& sp,U a,unsigned n,U value){
+#if !defined(FRESH64_REFERENCE_SP) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        const unsigned offset=a&0xfff;
+        if(n==4&&offset<=4092){const U v=__builtin_bswap32(value);std::memcpy(sp.dmem.data()+offset,&v,4);return;}
+        if(n==2&&offset<=4094){const H v=__builtin_bswap16(H(value));std::memcpy(sp.dmem.data()+offset,&v,2);return;}
+#endif
         for(unsigned i=0;i<n;++i)sp.dmem[(a+i)&0xfff]=uint8_t(value>>(8*(n-1-i)));
     }
     void vectorMem(Sp& sp,U op,bool writing){
@@ -117,11 +122,21 @@ class RspCore {
             if((n==16||n==8)&&!(first&1)&&first+n<=16&&off+n<=4096){
                 auto* data=sp.dmem.data()+off;
                 auto* lanes=vr_[vt].data()+first/2;
+#if defined(FRESH64_RSP_SIMD) && defined(__aarch64__)
+                if(n==16){
+                    if(writing)vst1q_u8(data,vrev16q_u8(vreinterpretq_u8_u16(vld1q_u16(lanes))));
+                    else vst1q_u16(lanes,vreinterpretq_u16_u8(vrev16q_u8(vld1q_u8(data))));
+                }else{
+                    if(writing)vst1_u8(data,vrev16_u8(vreinterpret_u8_u16(vld1_u16(lanes))));
+                    else vst1_u16(lanes,vreinterpret_u16_u8(vrev16_u8(vld1_u8(data))));
+                }
+#else
                 if(writing){
                     for(unsigned i=0;i<n/2;++i){data[i*2]=uint8_t(lanes[i]>>8);data[i*2+1]=uint8_t(lanes[i]);}
                 }else{
                     for(unsigned i=0;i<n/2;++i)lanes[i]=H((U(data[i*2])<<8)|data[i*2+1]);
                 }
+#endif
                 return;
             }
 #endif

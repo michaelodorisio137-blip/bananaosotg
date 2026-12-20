@@ -114,6 +114,14 @@ static void testNativeMemoryAndBranch(){
     const auto notTaken=prepare({0x3c01a000,0x34216000,0x8c220000,0x00421825,0x14430002});
     demand(dispatch(notTaken)==notTaken&&m.delaySlot&&m.pc==pc+20&&m.next==pc+24,
         "ARM64 uncached alias and not-taken branch must retain delay slot");
+    const auto jal=prepare({0x24210001,0x24020002,0xbc000000,0x0c001810,0x27e30000});
+    demand(dispatch(jal)==4&&m.delaySlot&&m.pc==pc+16&&m.next==0x80006040u&&
+        m.r[31]==0xffffffff80005014ull,"ARM64 JAL must expose link before its delay slot");
+    m.step();demand(m.r[3]==m.r[31]&&m.pc==0x80006040u,"JAL delay slot lost link");
+    const auto regimm=prepare({0x2401ffff,0x24020002,0xbc000000,0x04200002,0});
+    demand(dispatch(regimm)==4&&m.delaySlot&&m.next==pc+24,"ARM64 BLTZ signed branch");
+    const auto regimm2=prepare({0x2401ffff,0x24020002,0xbc000000,0x04210002,0});
+    demand(dispatch(regimm2)==4&&m.delaySlot&&m.next==pc+20,"ARM64 BGEZ signed branch");
     const auto sw=prepare({0x3c018000,0x34216000,0x3c021234,0x34425678,0xac220000,0x2403aaaa});
     demand(dispatch(sw)==5&&word(m.ram,0x6000)==0x12345678u&&m.pc==pc+20&&m.r[3]==0,
         "ARM64 big-endian store must be terminal");
