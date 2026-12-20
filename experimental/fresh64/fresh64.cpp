@@ -208,8 +208,10 @@ struct Machine{
             const auto spOps=rsp.independentPrefix(sp,std::min(16u,(rspClockPhase+2*window)/3));
             window=std::min(window,(3*spOps+2-rspClockPhase)/2);
         }
-        const auto count=static_cast<unsigned>(std::min<u64>({fresh64::arm64::maxOps,window,
-            (4096-(at&4095u))/4}));
+        const bool chainStores=armChain&&bootStage==fresh64::dd::Stage::DiskIplApplication&&
+            nativeDiskBoot&&!ddDrive.inserted;
+        const auto count=static_cast<unsigned>(std::min<u64>({chainStores?fresh64::arm64::maxOps:fresh64::arm64::normalOps,
+            window,(4096-(at&4095u))/4}));
         if(count<fresh64::arm64::minOps)return 0;
         const bool allowRam=!llBit; // existing reservation is handled by ordinary stores
         unsigned protectedStart=0,protectedBytes=0;
@@ -228,8 +230,6 @@ struct Machine{
         }
 #endif
         const auto originalPc=pc;
-        const bool chainStores=armChain&&bootStage==fresh64::dd::Stage::DiskIplApplication&&
-            nativeDiskBoot&&!ddDrive.inserted;
         const auto result=blocks.run(pc,ram.data()+at,count,r.data(),ram.data(),allowRam,window,armChain,
                                      protectedStart,protectedBytes,chainStores);
         const auto n=result&255u;

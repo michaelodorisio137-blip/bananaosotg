@@ -185,3 +185,19 @@ digests through the authentic Start gate. A separate O3 run measured
 produced a new Super Mario 64 frame at precisely +252092434 cycles.
 The spread is host timing variability, not an ARM64 handheld benchmark.
 Full speed is not established; the target remains 5.546 seconds.
+
+The final field and event-window implementation (9eafdb2) passed the full
+host/AArch64/GLES workflow (93 PASS log entries, including QEMU native
+CPU/RSP overlap) and reproduced the first-frame cycle counts for all five
+cartridges in the previous table. A paired O3 diagnostic run measured
+10.733 seconds with llvmpipe GLES vs 9.773 seconds with software raster
+reference; this confirms that the remaining host runtime is not solely GPU
+transfer latency. The GLES path remains the configured default.
+
+For the next ARM64 CPU trace improvement, empty-drive IPL blocks can have
+up to 31 instructions instead of 24 and continue through untaken forward
+conditional branches with register-only delay slots. Taken branches return
+the correct target and precise retired prefix even when the trace already
+completed earlier loop iterations. This permits the frequent forward-exit,
+back-edge IPL loop shape to remain native. Cartridge block limits and
+conservative store, live-code, graphics and device guards remain unchanged.

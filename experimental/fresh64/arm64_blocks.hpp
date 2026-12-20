@@ -13,7 +13,7 @@
 namespace fresh64::arm64 {
 using W=std::uint32_t;
 using D=std::uint64_t;
-constexpr unsigned minOps=4,maxOps=24,maxWindow=240;
+constexpr unsigned minOps=4,normalOps=24,maxOps=31,maxWindow=240;
 inline W guestWord(const std::uint8_t* p){
     return (W(p[0])<<24)|(W(p[1])<<16)|(W(p[2])<<8)|p[3];
 }
@@ -25,7 +25,7 @@ class Emit {
     static constexpr unsigned a=8,b=9,out=10,zr=31;
     std::vector<W>& code;
     unsigned previous=0;
-    std::vector<std::pair<unsigned,unsigned>> bailouts;
+    std::vector<std::pair<unsigned,unsigned>> bailouts,forwardExits;
     bool ended=false;
     bool protectedRam=false,linkedLoop=false,chainStores=false;
     unsigned codePage=0;
@@ -213,6 +213,23 @@ public:
         if(sign32)sxtw();
         store(rt);return true;
     }
+    // Empty-drive IPL loops often have an early forward exit followed
+    // by a back edge. Keep the untaken path in native code, including
+    // the architected delay slot. A taken branch exits with its original
+    // PC and the exact retired prefix, even after earlier iterations.
+    bool forwardGuard(W op,W delay,unsigned index){
+        const unsigned kind=op>>26;
+        if(!chainStores||kind<4||kind>7||!(op&65535u)||(op&0x8000u))return false;
+        const auto before=code.size();
+        const auto x=fetch((op>>21)&31,a),y=kind<=5?fetch((op>>16)&31,b):zr;
+        w(0xeb00001fu|(y<<16)|(x<<5));
+        const unsigned cond=kind==4?0:kind==5?1:kind==6?13:12;
+        w(0x1a9f07efu|((cond^1u)<<12)); // CSET W15
+        if(!instruction(delay,index+1,false,false)){code.resize(before);return false;}
+        forwardExits.emplace_back(unsigned(code.size()),(index<<11)|0x700u|(index+2));
+        w(0x3500000fu); // CBNZ W15, taken exit patched in finish()
+        return true;
+    }
     // Fuse a register-only delay slot into the branch. Link a known
     // self-loop back to its already emitted body, within the host budget.
     bool hotBranch(W op,W delay,unsigned index,unsigned pc){
@@ -278,6 +295,12 @@ public:
                 w(0xd65f03c0u);
             }else result(f.second);
         }
+        for(const auto& f:forwardExits){
+            code[f.first]|=(W(code.size())-f.first)<<5;
+            w(0x52800000u|(f.second<<5)); // exact delay-retired branch exit
+            if(linkedLoop)w(0x0b110000u); // include complete earlier iterations
+            w(0xd65f03c0u);
+        }
     }
 };
 
@@ -286,10 +309,13 @@ inline unsigned translate(const std::uint8_t* bytes,unsigned limit,std::vector<W
                           bool protectedRam=false,bool chainStores=false){
     Emit emit(code,protectedRam,chainStores,pc);
     unsigned n=0;
-    const auto available=std::min(limit,maxOps);
+    const auto available=std::min(limit,chainStores?maxOps:normalOps);
     if(chain)code.push_back(0x52800011u); // MOV W17,#0, before any linked loop
     while(n<available){
         const auto op=guestWord(bytes+4*n);
+        if(branches&&chain&&n+1<available&&emit.forwardGuard(op,guestWord(bytes+4*(n+1)),n)){
+            n+=2;continue;
+        }
         if(branches&&chain&&n+1<available&&emit.hotBranch(op,guestWord(bytes+4*(n+1)),n,pc)){
             n+=2;break;
         }

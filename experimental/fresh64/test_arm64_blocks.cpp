@@ -296,6 +296,41 @@ static void testConcurrentNativeDd(){
     demand(!fast.runArmBlock(24),"Native CPU block crossed RSP control write");
     std::cout<<"PASS: ARM64 CPU loops execute alongside private RSP work and stop before control writes\n";
 }
+static void testDdForwardExitLoop(){
+    Machine fast,ref;
+    fast.setArmBlocks(true);
+    if(!fast.armBlocksEnabled())return;
+    constexpr u32 pc=0x80005000,at=0x5000;
+    std::array<u32,30> ops{};
+    ops[0]=0x24210001; // increment
+    ops[1]=0x10220020; // BEQ r1,r2, PC+136
+    ops[2]=0x24a50001; // exit delay slot always executes
+    ops[3]=0xacc10000; // SW r1,0(r6), different code page
+    for(unsigned i=4;i<28;++i)ops[i]=0x24630002;
+    ops[28]=0x1424ffe3; // BNE r1,r4, loop start
+    ops[29]=0x24e70001;
+    const auto reset=[&](Machine& m,unsigned exit){
+        m.bootStage=fresh64::dd::Stage::DiskIplApplication;m.nativeDiskBoot=true;
+        m.ddDrive.attached=true;m.pc=pc;m.next=pc+4;m.delaySlot=false;
+        m.r={};m.r[2]=exit;m.r[4]=100;m.r[6]=0x80006000;
+        m.guestSteps=128;m.quietThrough=300;m.rspClockPhase=0;
+        put(m.ram,0x6000,0,4);
+        for(unsigned i=0;i<ops.size();++i)put(m.ram,at+4*i,ops[i],4);
+    };
+    const auto compare=[&](unsigned expected,unsigned cycles){
+        unsigned ran=0;for(unsigned i=0;i<33&&!ran;++i)ran=fast.runArmBlock(cycles);
+        for(unsigned i=0;i<ran;++i)ref.step();
+        demand(ran==expected&&ref.r==fast.r&&ref.pc==fast.pc&&ref.next==fast.next&&
+            !fast.delaySlot&&ref.guestSteps==fast.guestSteps&&ref.rspClockPhase==fast.rspClockPhase&&
+            word(ref.ram,0x6000)==word(fast.ram,0x6000),"64DD guarded forward exit or long linked loop diverged");
+    };
+    reset(fast,3);reset(ref,3);compare(63,90);
+    demand(fast.pc==pc+136&&fast.r[5]==3&&fast.r[7]==2,"Early exit missed its guest delay slot");
+    reset(fast,1);reset(ref,1);compare(3,90);
+    reset(fast,99);reset(ref,99);compare(60,74);
+    demand(fast.pc==pc,"Long loop crossed the bounded native budget");
+    std::cout<<"PASS: 64DD ARM64 long loops keep forward exit guards and exact delay slots\n";
+}
 int main(int argc,char** argv){
     using namespace fresh64::arm64;
     constexpr u32 at=0x3000, start=0x80003000;
@@ -353,6 +388,6 @@ int main(int argc,char** argv){
     put(m.ram,at,0x8c220000u,4); // ordinary memory op: interpreter until supported
     demand(!translate(m.ram.data()+at,24,code),"Compiled a load that can touch a device");
     if(m.armBlocksEnabled())demand(nativeRuns==2048&&m.recompiledOps(),"No ARM64 native runs");
-    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();testWideMemory();testLinkedLoadGuard();testDdStoreLoop();testConcurrentNativeDd();}
+    if(!vectors){testCacheConflicts();test64DdIntro();testNativeMemoryAndBranch();testNativeLoop();testLiveRdpGuard();testWideMemory();testLinkedLoadGuard();testDdStoreLoop();testConcurrentNativeDd();testDdForwardExitLoop();}
     if(!vectors)std::cout<<"PASS: 2048 block boundaries, "<<nativeRuns<<" native blocks compared\n";
 }
