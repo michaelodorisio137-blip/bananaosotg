@@ -72,6 +72,36 @@ class Diagnostics(unittest.TestCase):
         p.symlink_to(d.VERSION)
         self.assertEqual(d.metrics("n64-standalone",{}),{})
 
+    def test_michael64_split_is_numeric_and_bound_to_one_interval(self):
+        p = d.LOGROOT/"n64-experimental.log"
+        old = "[profile ms/interval] frames=3 wall=1000 emu_pct=12.2"
+        split = "[cpu/rsp ms/interval] frames=3 cpu_io_ms=421.5 rsp_est_ms=120.4 rsp_samples=47 rsp_eligible=6016"
+        p.write_text(old + " cpu_io_ms=456\n" + split + "\n")
+        result = d.metrics("n64-standalone", {})
+        self.assertEqual({key: result[key] for key in d.SPLIT_METRICS},
+                         dict(cpu_io_ms=421.5, rsp_est_ms=120.4, rsp_samples=47, rsp_eligible=6016))
+        self.assertTrue(d.sane_report(dict(self.doc,metrics=result)))
+        for tail in (
+            old + "\n",
+            old + "\n" + split.replace("frames=3","frames=4") + "\n",
+            old + "\n" + split + " path=/data/private\n",
+            old + "\n" + split.replace("rsp_samples=47","rsp_samples=9999") + "\n",
+            old + "\nOTHER\n" + split + "\n",
+        ):
+            with self.subTest(tail=tail):
+                p.write_text(old + "\n" + split + "\n" + tail)
+                self.assertFalse(d.metrics("n64-standalone", {}).keys() & d.SPLIT_METRICS)
+        p.write_text(old + "\n" + split + "\n" + old + "\n"
+                     "[cpu/rsp ms/interval] frames=3 cpu_io_ms=-1 rsp_est_ms=-1 rsp_samples=1 rsp_eligible=39\n")
+        result = d.metrics("n64-standalone", {})
+        self.assertEqual(result["rsp_samples"], 1)
+        self.assertEqual(result["rsp_eligible"], 39)
+        self.assertNotIn("cpu_io_ms", result)
+        self.assertNotIn("rsp_est_ms", result)
+        newer = d.LOGROOT/"n64-64dd.log"
+        newer.write_text(old + "\n" + split + "\n")
+        self.assertEqual(d.metrics("64dd-library", {})["rsp_samples"], 47)
+
     def test_ds_gba_clocks_do_not_copy_file_paths_or_core_names(self):
         text = ("system=nds\ncore=/private/file/player_name\n"
                 "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq=1416000\n"
@@ -106,6 +136,11 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(d.status()["pending"],3)
 
     def test_receiver(self):
+        p = d.LOGROOT/"n64-experimental.log"
+        p.write_text("[profile ms/interval] frames=3 wall=1023 emu_pct=12.2\n"
+                     "[cpu/rsp ms/interval] frames=3 cpu_io_ms=425.5 rsp_est_ms=120.4 rsp_samples=47 rsp_eligible=6016\n")
+        self.doc["metrics"] = d.metrics("n64-standalone", {})
+        self.assertEqual(self.doc["metrics"]["rsp_est_ms"], 120.4)
         ready = threading.Event()
         port = []
         server = []

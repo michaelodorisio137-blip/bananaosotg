@@ -27,7 +27,9 @@ MAX_REPORTS = 64
 MAX_AGE = 7 * 86400
 MAX_BODY = 4096
 APPS = frozenset("64dd-library activity azdesktop bananads bananafront bank cartridge dodakvarter drastic gameman gw mac68k mgba-vulkan n64-standalone nds our-appstore pico8 port ps1 retroarch store store-app t2mgba".split())
-METRICS = frozenset("frames wall guest_other rsp_idle_batches gl resolve gl_overlap display audio_queue audio_wait pace other emu_pct fields_per_second cpu_steps_per_second rsp_steps_per_second lcd_fps cpu_peak_khz gpu_clock_hz".split())
+SPLIT_METRICS = frozenset(("cpu_io_ms", "rsp_est_ms", "rsp_samples", "rsp_eligible"))
+PROFILE_METRICS = frozenset("frames wall guest_other rsp_idle_batches gl resolve gl_overlap display audio_queue audio_wait pace other emu_pct fields_per_second cpu_steps_per_second rsp_steps_per_second lcd_fps cpu_peak_khz gpu_clock_hz".split())
+METRICS = PROFILE_METRICS | SPLIT_METRICS
 STATUS = frozenset("queued sent retry pairing_required off storage_unavailable".split())
 LOGS = {"n64-standalone": ("n64-experimental.log", "n64-64dd.log"),
         "64dd-library": ("n64-64dd.log", "n64-experimental.log"),
@@ -43,6 +45,9 @@ def log_names(app):
     return LOGS.get(app, ())
 NUM = r"[0-9]{1,12}(?:\.[0-9]{1,6})?"
 PROFILE = re.compile(r"^\[profile ms/interval\] (.*)$")
+SPLIT_PROFILE = re.compile(
+    r"^\[cpu/rsp ms/interval\] frames=([0-9]{1,12}) cpu_io_ms=(" + NUM + r"|-1)"
+    r" rsp_est_ms=(" + NUM + r"|-1) rsp_samples=([0-9]{1,12}) rsp_eligible=([0-9]{1,12})$")
 STATS = re.compile(r"^LCD (" + NUM + r") FPS.*? VI (" + NUM + r") fields/s CPU (" + NUM + r") steps/s RSP (" + NUM + r") inst/s(?: |$)")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32,120}\Z")
 REPORT_ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -159,6 +164,11 @@ def metrics(app, before):
                 data = f.read(32768).decode("ascii", errors="replace")
         except OSError:
             continue
+        is_console_profile = name in ("n64-experimental.log", "n64-64dd.log")
+        if is_console_profile:
+            for key in SPLIT_METRICS:
+                out.pop(key, None)
+        pending_frames = None
         for ln in data.splitlines():
             if name in ("nds-performance.log","gba-performance.log"):
                 if m := CPU_CLOCK.fullmatch(ln):
@@ -166,13 +176,28 @@ def metrics(app, before):
                 if m := GPU_CLOCK.fullmatch(ln):
                     out["gpu_clock_hz"] = int(m[1])
                 continue
+            prev_frames, pending_frames = pending_frames, None
             if m := STATS.match(ln):
+                for key in SPLIT_METRICS:
+                    out.pop(key, None)
                 out.update(zip(("lcd_fps","fields_per_second","cpu_steps_per_second","rsp_steps_per_second"),map(float,m.groups())))
             elif m := PROFILE.fullmatch(ln):
+                for key in SPLIT_METRICS:
+                    out.pop(key, None)
                 for pair in m[1].split():
                     key, sep, val = pair.partition("=")
-                    if sep and key in METRICS and re.fullmatch(NUM,val):
+                    if sep and key in PROFILE_METRICS and re.fullmatch(NUM,val):
                         out[key] = float(val)
+                    if key == "frames" and re.fullmatch(r"[0-9]{1,12}", val):
+                        pending_frames = int(val)
+            elif is_console_profile and prev_frames is not None and (m := SPLIT_PROFILE.fullmatch(ln)):
+                frames, samples, eligible = int(m[1]), int(m[4]), int(m[5])
+                if frames != prev_frames or samples > eligible:
+                    continue
+                out.update(rsp_samples=samples, rsp_eligible=eligible)
+                # -1 means the estimator did not have enough data, not zero work.
+                if m[2] != "-1" and m[3] != "-1":
+                    out.update(cpu_io_ms=float(m[2]), rsp_est_ms=float(m[3]))
     return out
 
 def add_report(d, pair):
