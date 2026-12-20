@@ -426,7 +426,10 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
     const char* profileEnv=std::getenv("MICHAEL64_PROFILE");
     const bool profile=profileEnv&&std::strcmp(profileEnv,"1")==0;
     audio.setQueueTiming(profile?&profileMs.audioQueue:nullptr);
+    const char* splitEnv=std::getenv("MICHAEL64_PROFILE_SPLIT");
+    const bool split=profile&&splitEnv&&std::strcmp(splitEnv,"1")==0;
     m.profileRspBursts=profile;
+    if(split)m.rspTiming.enable();
     const auto message=fixture?"Isolated NDD handoff test":"Authentic 64DD IPL test";
     if(fixture)d.show(card(message,"Waiting for first complete frame"));
     struct Context{Machine* machine;Audio* audio;} context{&m,&audio};
@@ -613,21 +616,33 @@ static int run(const char* rom,const char* ipl,const char* disk,const char* save
                 if(!shown&&fixture)d.show(card(message,"Waiting for first complete frame",fps));
                 if(profile){
                     // These scopes are nested in the guest-loop wall time.
-                    const double guest=std::max(0.0,profileMs.guest+overlapMs-glMs-resolveMs-profileMs.display-profileMs.audioQueue-m.rspBurstMs);
+                    const double guest=std::max(0.0,profileMs.guest+overlapMs-glMs-resolveMs-profileMs.display-profileMs.audioQueue-m.rspTiming.idleMs);
                     const double other=std::max(0.0,1000*secs-profileMs.guest-profileMs.audioWait-profileMs.pacing);
+                    const bool rspKnown=split&&m.rspTiming.estimateAvailable();
+                    const auto rspSampled=m.rspTiming.estimatedMs()-m.rspTiming.idleMs;
+                    const auto cpuDevices=std::max(0.0,guest-rspSampled);
                     const auto frames=shown-prevShown;
                     const auto emuPct=(m.guestSteps-prevSteps)/secs/937500.0;
                     std::ostringstream brief;
                     brief<<std::fixed<<std::setprecision(0)<<"EMU "<<emuPct<<"%";
-                    if(frames)brief<<" GUEST "<<guest/frames<<" LCD "<<profileMs.display/frames
-                                   <<" WAIT "<<(profileMs.audioWait+profileMs.pacing)/frames;
+                    if(frames&&rspKnown)brief<<" CPU IO "<<cpuDevices/frames
+                                            <<" RSP EST "<<m.rspTiming.estimatedMs()/frames<<" MS/F";
+                    else if(frames&&split)brief<<" RSP SAMPLING";
+                    else if(frames)brief<<" GUEST "<<guest/frames<<" LCD "<<profileMs.display/frames
+                                        <<" WAIT "<<(profileMs.audioWait+profileMs.pacing)/frames;
                     profileDetail=brief.str();
                     std::cerr<<"[profile ms/interval] frames="<<frames<<" wall="<<1000*secs
-                             <<" guest_other="<<guest<<" rsp_idle_batches="<<m.rspBurstMs<<" gl="<<glMs<<" resolve="<<resolveMs
+                             <<" guest_other="<<guest<<" rsp_idle_batches="<<m.rspTiming.idleMs<<" gl="<<glMs<<" resolve="<<resolveMs
                              <<" gl_overlap="<<overlapMs<<" display="<<profileMs.display<<" audio_queue="<<profileMs.audioQueue
                              <<" audio_wait="<<profileMs.audioWait<<" pace="<<profileMs.pacing
                              <<" other="<<other<<" emu_pct="<<emuPct<<'\n';
-                    profileMs={};m.rspBurstMs=0;
+                    if(split)
+                        std::cerr<<"[cpu/rsp ms/interval] frames="<<frames
+                                 <<" cpu_io_ms="<<(rspKnown?cpuDevices:-1)
+                                 <<" rsp_est_ms="<<(rspKnown?m.rspTiming.estimatedMs():-1)
+                                 <<" rsp_samples="<<m.rspTiming.samples
+                                 <<" rsp_eligible="<<m.rspTiming.eligible<<'\n';
+                    profileMs={};m.rspTiming.resetInterval();
                 }
                 prevBatches=batches;prevRsp=m.rsp.instructions;
                 last=now;prevFields=m.viFields;prevShown=shown;prevSteps=m.guestSteps;

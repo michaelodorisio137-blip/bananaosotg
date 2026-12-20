@@ -23,6 +23,7 @@ int main(int argc,char** argv){
     }
     m.joybus.ports[0].connected=true;
     m.setArmBlocks(true);
+    if(std::getenv("MICHAEL64_PROFILE_SPLIT"))m.rspTiming.enable();
     OutputDigest image,pcm,memory,cpu;
     m.audioContext=&pcm;
     m.audioSink=[](michael64::AiPcmFrame f,void* p){
@@ -66,6 +67,15 @@ int main(int argc,char** argv){
 #ifdef FRESH64_COMPUTE
     if(m.compute)gpu.report();
 #endif
+    const auto reportRsp=[&](const char* stage,double wallMs){
+        if(!m.rspTiming.enabled)return;
+        std::cout<<"[rsp probe] stage="<<stage<<" wall_ms="<<wallMs
+                 <<" rsp_est_ms="<<(m.rspTiming.estimateAvailable()?m.rspTiming.estimatedMs():-1)
+                 <<" idle_rsp_ms="<<m.rspTiming.idleMs<<" samples="<<m.rspTiming.samples
+                 <<" eligible="<<m.rspTiming.eligible<<" clock_ns="<<m.rspTiming.clockMs*1e6<<'\n';
+        m.rspTiming.resetInterval();
+    };
+    reportRsp("64dd_boot",sec*1000);
     if(!m.canLaunchFromDdMenu())return 2;
     if(argc==3){
         const auto generation=m.lcdFrame.generation();
@@ -81,6 +91,7 @@ int main(int argc,char** argv){
         }
 #endif
         const auto launch=m.guestSteps;
+        const auto launchTime=Clock::now();
         // Some retail games perform lengthy startup work before emitting
         // their first nonblack frame (e.g. Conker). Use the same long
         // cycle bound as the retail regression, not a short menu budget.
@@ -97,6 +108,39 @@ int main(int argc,char** argv){
         }
         std::cout<<"PASS: authentic empty-drive IPL waits for Start, retains completed image across reset,"
                     " and produces a new cartridge frame at +"<<m.guestSteps-launch<<" guest cycles\n";
+        reportRsp("first_cartridge_frame",RspSplitTiming::elapsed(launchTime));
+        // Optional deterministic title replay: start at the first visible
+        // cartridge frame and advance a fixed count of further guest ticks.
+        if(std::getenv("MICHAEL64_PROFILE_TITLE")){
+            constexpr u64 ticks=180000000;
+            const auto end=m.guestSteps+ticks;
+            const auto began=Clock::now();
+            const auto from=m.lcdFrame.generation();
+            auto frame=from;
+            OutputDigest titleImage,titlePcm,titleRam;
+            m.audioContext=&titlePcm;
+            Clock::duration digestTime{};
+            while(m.guestSteps<end){
+                const unsigned budget=unsigned(std::min<u64>(8192,end-m.guestSteps));
+                if(m.delaySlot&&m.next+4==m.pc&&m.skipIdle(budget))continue;
+                if(m.runArmBlock(budget))continue;
+                m.stepScheduled();
+                if(m.lcdFrame.generation()!=frame){
+                    const auto before=Clock::now();
+                    frame=m.lcdFrame.generation();
+                    titleImage.add(m.guestSteps);titleImage.bytes(*m.lcdFrame.current());
+                    digestTime+=Clock::now()-before;
+                }
+            }
+            m.retireRdp();
+            const auto titleElapsed=std::chrono::duration<double,std::milli>(Clock::now()-began-digestTime).count();
+            titleRam.bytes(m.ram);
+            std::cout<<"title_steps="<<ticks<<" title_frames="<<frame-from<<std::hex
+                     <<" image="<<titleImage.value<<" audio="<<titlePcm.value
+                     <<" ram="<<titleRam.value<<std::dec<<'\n';
+            reportRsp("cartridge_title",titleElapsed);
+            if(frame==from)return 5;
+        }
     }
     return 0;
 }

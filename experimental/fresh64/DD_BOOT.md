@@ -201,3 +201,21 @@ the correct target and precise retired prefix even when the trace already
 completed earlier loop iterations. This permits the frequent forward-exit,
 back-edge IPL loop shape to remain native. Cartridge block limits and
 conservative store, live-code, graphics and device guards remain unchanged.
+
+### CPU versus RSP diagnostic (not an OTA)
+Set both `MICHAEL64_PROFILE=1` and `MICHAEL64_PROFILE_SPLIT=1` in an
+instrumented local RG DS build. The pause screen shows per-presented-frame
+CPU/device remainder and estimated RSP time. Existing total guest, display,
+GPU and audio fields are unchanged in the launch log. New split fields are
+interval totals in host milliseconds and use -1 when insufficient samples
+were collected. CPU/device remainder is not a pure CPU instruction timer:
+it includes scheduler, DMA, and renderer preparation not measured elsewhere.
+Synchronous DPC writes are never charged to sampled RSP execution.
+Idle-window RSP bursts are fully timed; the other RSP paths time one
+randomly chosen instruction per 128, subtracting calibrated timer overhead.
+
+Build and run `bench_dd_boot.cpp` with `-DFRESH64_RGDS -ldl -Wl,--wrap=time`.
+Run with `MICHAEL64_PROFILE_TITLE=1`, a private user-supplied IPL and cartridge,
+then toggle `MICHAEL64_PROFILE_SPLIT=1` for a paired run. Compare the boot and
+cartridge window video/PCM/RAM digests and authentic Start handoff cycle.
+Host results are not a measurement of handheld/full-speed performance.

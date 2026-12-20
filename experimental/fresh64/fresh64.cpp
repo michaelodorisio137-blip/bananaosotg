@@ -22,6 +22,7 @@
 #include "vi_geometry.hpp"
 #include "rsp_sp.hpp"
 #include "rsp_core.hpp"
+#include "rsp_split_timing.hpp"
 #include "arm64_blocks.hpp"
 #include <cstdlib>
 #include <chrono>
@@ -238,8 +239,7 @@ struct Machine{
             if(quietRspActive){
                 concurrentArmOps+=n;
                 for(unsigned i=0;i<phase/3;++i)
-                    rsp.stepFetched(sp,sp.instruction(),[this](unsigned j){return readDp(j);},
-                        [this](unsigned j,u32 v){writeDp(j,v);});
+                    runRspInstruction(sp.instruction());
             }
             guestSteps+=n;rspClockPhase=phase%3;pc+=4*n;next=pc+4;
             if(result&0x10000u){
@@ -1337,7 +1337,20 @@ struct Machine{
     // Every event boundary still goes through step() in the original order.
     u64 idleSteps=0;
     bool profileRspBursts=false;
-    double rspBurstMs=0;
+    RspSplitTiming rspTiming;
+    void runRspInstruction(u32 op){
+        const auto read=[this](unsigned i){return readDp(i);};
+        const auto write=[this](unsigned i,u32 v){writeDp(i,v);};
+        // A DPC write can synchronously run the renderer. Leave that
+        // instruction in host/device time, not in the RSP estimate.
+        if(!rspTiming.enabled||((op>>21)==0x204u&&((op>>11)&31u)>=8)||!rspTiming.select()){
+            rsp.stepFetched(sp,op,read,write);return;
+        }
+        const auto start=RspSplitTiming::Clock::now();
+        rsp.stepFetched(sp,op,read,write);
+        rspTiming.sampledMs+=RspSplitTiming::elapsed(start);
+        ++rspTiming.samples;
+    }
     unsigned skipIdle(unsigned budget){
 #ifdef FRESH64_REFERENCE_IDLE
         (void)budget;return 0;
@@ -1373,8 +1386,7 @@ struct Machine{
             delta=unsigned(span)&~1u;
             rspClockPhase=(rspClockPhase+2*delta)%3;
         }else{
-            using Clock=std::chrono::steady_clock;
-            const auto profileStart=profileRspBursts?Clock::now():Clock::time_point{};
+            const auto profileStart=(profileRspBursts||rspTiming.enabled)?RspSplitTiming::Clock::now():RspSplitTiming::Clock::time_point{};
             const auto runRsp=[this]{
                 const u32 op=sp.instruction();
                 if((op>>21)==0x204u||(op&0xfc00003fu)==13)return false;
@@ -1400,8 +1412,7 @@ struct Machine{
                 }
             }
             rspClockPhase=phase;
-            if(profileRspBursts)
-                rspBurstMs+=std::chrono::duration<double,std::milli>(Clock::now()-profileStart).count();
+            if(profileRspBursts||rspTiming.enabled)rspTiming.idleMs+=RspSplitTiming::elapsed(profileStart);
         }
         if(delta&1){pc=next;next+=4;delaySlot=false;}
         guestSteps+=delta;idleSteps+=delta;
@@ -1457,8 +1468,7 @@ struct Machine{
         rspClockPhase+=2;
         if(rspClockPhase>=3){
             rspClockPhase-=3;
-            if(!sp.halted())rsp.step(sp,[this](unsigned i){return readDp(i);},
-                                         [this](unsigned i,u32 v){writeDp(i,v);});
+            if(!sp.halted())runRspInstruction(sp.instruction());
         }
         #ifdef FRESH64_REFERENCE_AI_POLL
         if((guestSteps&63u)==0)syncAudio();
@@ -1501,8 +1511,7 @@ struct Machine{
                 const bool issued=rspClockPhase!=0;
                 rspClockPhase=issued?rspClockPhase-1:2;
                 if(quietRspActive&&issued)
-                    rsp.stepFetched(sp,rspOp,[this](unsigned i){return readDp(i);},
-                                           [this](unsigned i,u32 v){writeDp(i,v);});
+                    runRspInstruction(rspOp);
             }else{
                 quietThrough=0;quietRspActive=false;
 #ifdef FRESH64_COMPUTE
@@ -1659,8 +1668,7 @@ struct Machine{
             else ++phaseDebt;
             try{
                 if constexpr(RspLive){
-                    if(issue)rsp.stepFetched(sp,rspOp,[this](unsigned i){return readDp(i);},
-                        [this](unsigned i,u32 v){writeDp(i,v);});
+                    if(issue)runRspInstruction(rspOp);
                 }
                 if(!executeQuietBootFast()){flushPhase();executeCpu();}
             }catch(const TlbFault& f){flushPhase();quietThrough=0;tlbException(f,here,inDelay);}
@@ -2333,6 +2341,29 @@ static void testDdConcurrentRsp(bool batched=false){
         "64DD concurrent SP events did not execute");
     std::cout<<"PASS: 64DD concurrent CPU/RSP "<<(batched?"batch":"single-step")<<" preserves DMA, phase and BREAK\n";
 }
+static void testRspSplitObserver(){
+    Machine off,on;
+    on.rspTiming.enable();
+    for(auto* m:{&off,&on})m->sp.writeReg(4,1);
+    constexpr unsigned count=RspSplitTiming::stride*32;
+    for(unsigned i=0;i<count;++i){
+        // The DPC start write is executed but must never be sampled.
+        for(auto* m:{&off,&on}){
+            m->runRspInstruction(0x24210001u); // ADDIU r1,r1,1
+            m->runRspInstruction(0x40814000u); // MTC0 r1,DPC_START
+        }
+    }
+    demand(off.rsp.instructions==on.rsp.instructions&&off.rsp.reg(1)==on.rsp.reg(1)&&
+        off.sp.readPc()==on.sp.readPc()&&off.readDp(0)==on.readDp(0),
+        "RSP observer changed machine state");
+    demand(on.rspTiming.eligible==count&&on.rspTiming.samples==32&&
+        on.rspTiming.estimateAvailable()&&off.rspTiming.samples==0,
+        "RSP sample count or DPC exclusion was incorrect");
+    on.rspTiming.resetInterval();
+    demand(on.rspTiming.enabled&&on.rspTiming.eligible==0&&on.rspTiming.samples==0,
+        "RSP observer did not reset its counters");
+    std::cout<<"PASS: RSP split observer excludes DPC writes and preserves exact execution\n";
+}
 static void testDdRspSingleStep(){
     Machine ref,fast;
     for(auto* m:{&ref,&fast}){
@@ -2950,7 +2981,7 @@ int main(int argc,char**argv){
         testExpansionPak();
         testDocumentedExceptions();
         testX105Challenge();
-        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testDdBootInterruptWindow();testDdConcurrentRsp();testDdConcurrentRsp(true);testDdRspSingleStep();testDdFastOpcodes();testAudioBatchDeadline();testIdle();
+        testPageTranslations();testScheduledCpu();testScheduledCpu(true);testDdBootInterruptWindow();testDdConcurrentRsp();testDdConcurrentRsp(true);testDdRspSingleStep();testRspSplitObserver();testDdFastOpcodes();testAudioBatchDeadline();testIdle();
         testExpandedMachine();
         testPresentationModeIdentity();
         testNoBlackLcdTransitions();
