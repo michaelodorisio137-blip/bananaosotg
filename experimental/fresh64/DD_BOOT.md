@@ -219,3 +219,11 @@ Run with `MICHAEL64_PROFILE_TITLE=1`, a private user-supplied IPL and cartridge,
 then toggle `MICHAEL64_PROFILE_SPLIT=1` for a paired run. Compare the boot and
 cartridge window video/PCM/RAM digests and authentic Start handoff cycle.
 Host results are not a measurement of handheld/full-speed performance.
+
+The paired host replay kept all 298 authentic IPL frames and the first 57
+cartridge frames after Start identical, including PCM, memory and the Start
+handoff's cycle count, on both the RDP software reference and Mesa GLES.
+With profiling enabled, the software-reference run attributed about 16% of
+IPL host wall time and 41% of the fixed post-Start window to the RSP;
+Mesa GLES attributed about 13% and 41%. Both were on x86, not Mali or ARM64
+dynarec. The result guides profiling, not a claim of hardware speed.
