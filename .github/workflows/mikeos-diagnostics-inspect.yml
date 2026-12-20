@@ -1,0 +1,30 @@
+name: Inspect released RG DS diagnostics integration
+on:
+  push:
+    branches: [mikeos-diagnostics-inspect]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.23/banana-rgds-3.0.23.update.tar" -o baseline.tar
+          echo '6f3e32a146121782e85fcb57bdc0233d79aced7352114da11268999aade2c306  baseline.tar' | sha256sum -c -
+          mkdir original
+          tar -xf baseline.tar -C original
+          sudo unsquashfs -no-progress -d rootfs "$(find original -name rootfs.squashfs)"
+          echo "::group::Session startup"
+          cat rootfs/usr/bin/banana-ui-session
+          echo "::endgroup::"
+          echo "::group::Systems config"
+          cat rootfs/etc/banana/systems.conf
+          echo "::endgroup::"
+          echo "::group::Log writers and program paths"
+          grep -RInE 'launch-logs|/var/log/|log_file|LOG=' rootfs/usr/libexec/banana | cut -c1-240 | head -200 || :
+          echo "::endgroup::"
+          ls -l rootfs/sbin/init rootfs/usr/bin/python* rootfs/usr/bin/curl rootfs/usr/bin/openssl rootfs/usr/bin/dialog rootfs/usr/bin/zenity rootfs/usr/bin/banana* || :
+          ls -l rootfs/etc/init.d/ rootfs/etc/systemd/system/ rootfs/usr/lib/systemd/system/ || :
+          ls -l rootfs/etc/ssl/certs/ca-certificates.crt || :
+          find rootfs/usr/lib -name 'libSDL2*'
