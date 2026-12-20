@@ -29,7 +29,15 @@ for label in 'Send diagnostics' 'Check for updates' 'Beta channel' 'Michael64 Ex
     grep -Fq "$label" /tmp/diagnostics-ui-markers
 done
 needed() { readelf -d "$1" | sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p' | sort; }
-diff -u <(needed original-root/usr/bin/banana-ui) <(needed "$menu")
+# Older link recipes can also list the already-active ELF interpreter as
+# DT_NEEDED. Require the same absolute interpreter and real library set.
+interpreter() { readelf -lW "$1" | sed -n 's/.*Requesting program interpreter: \([^]]*\)].*/\1/p'; }
+original_interp=$(interpreter original-root/usr/bin/banana-ui)
+test "$original_interp" = /lib/ld-linux-aarch64.so.1
+test "$(interpreter "$menu")" = "$original_interp"
+loader=${original_interp##*/}
+runtime_needed() { needed "$1" | awk -v loader="$loader" '$0 != loader'; }
+diff -u <(runtime_needed original-root/usr/bin/banana-ui) <(runtime_needed "$menu")
 sudo install -m755 "$menu" rootfs/usr/bin/banana-ui
 # A CI artifact, deliberately not an installable/signed release.
 sudo mksquashfs rootfs staged/rootfs.squashfs -comp xz -b 131072 -noappend -processors 4 -no-progress
