@@ -33,7 +33,7 @@ def analyze(path):
     im = Image.open(path).convert("RGB")
     out = []
     for color in [(255, 203, 46), (233, 54, 77)]:
-        ys = {i//im.width for i,p in enumerate(im.getdata()) if p == color and 35 <= i%im.width <= 65}
+        ys = {i//im.width for i,p in enumerate(im.getdata()) if p == color and 78 <= i%im.width < 88}
         out.append({y for y in ys if y-1 not in ys})
     return out
 unplayed, played = analyze(argv[1])
