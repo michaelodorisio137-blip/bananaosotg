@@ -140,7 +140,7 @@ edit('main.cpp',[
                         }'''),
 ('if (pidFd >= 0) ::close(pidFd);\n\t\tif (gbaHost)', 'stopMirror();\n\t\tif (pidFd >= 0) ::close(pidFd);\n\t\tif (gbaHost)'),
 ('pid_t pid = fork();\n\t\t// The parent lets go', '''MirrorLink mirrorLink;
-        if (!disp.mirrorCookie && MirrorLink::approved(panel,sd.id,sd.run.substr(0,sd.run.find(' ')))) mirrorLink.open();
+        if (!disp.mirrorCookie && MirrorLink::approved(panel,sd.id,sd.run)) mirrorLink.open();
         pid_t pid = fork();
         if (pid!=0) mirrorLink.parent();
         // The parent lets go'''),
