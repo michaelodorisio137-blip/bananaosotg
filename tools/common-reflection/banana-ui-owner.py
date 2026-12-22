@@ -16,7 +16,7 @@ def edit(path, replacements):
         source = source.replace(old,new,1)
     (root/path).write_text(source)
 
-for name in ('launch-link.h','frame-transport.h','ui-lifecycle.h',
+for name in ('launch-link.h','frame-transport.h','ui-lifecycle.h','mirror-hud.h',
              'native-session.c','kms-output.c','egl-import.c'):
     shutil.copyfile(here/name,root/name)
 
@@ -44,6 +44,12 @@ source = source.replace('if(s->flip_cookie)return','if(*s->flip_cookie)return')
 source = source.replace('s->loan=pkt;','s->loan=pkt; s->last_source=ms;')
 source = source.replace('if(hud_pixels)glTexImage2D','if(hud_pixels){s->hud_dirty=false;glTexImage2D').replace('GL_UNSIGNED_BYTE,hud_pixels);','GL_UNSIGNED_BYTE,hud_pixels);}')
 source += """
+static uint32_t rf_hud_rgba(uint32_t xrgb){
+    uint32_t v=xrgb&0xffffffu;
+    if(v==0xff00ff)return 0;
+    uint32_t a=v==0xfffffe?255:v==0x163f73||v==0x2468ac?168:v==0x05060d?160:v==0x0b1020?224:200;
+    return (a<<24)|((v&255u)<<16)|(v&0xff00u)|((v>>16)&255u);
+}
 struct rf_session* rf_session_make(int drm,int socket,uint32_t crtc,uint32_t w,uint32_t h,
                                     uint64_t ms,const char* fragment,int* cookie){
     struct rf_session* s=calloc(1,sizeof *s);
@@ -62,7 +68,7 @@ int rf_session_frame(struct rf_session* s,uint64_t ms,bool busy,bool dirty,const
         for(size_t i=0,n=(size_t)s->w*s->h;i<n;++i){
             uint32_t v=pixels[i];
             // XRGB CPU menu only. Preserve controls; no gameplay readback.
-            s->hud_staging[((s->h-1)-(i/s->w))*s->w+i%s->w]=0xb0000000u|((v&255u)<<16)|(v&0xff00u)|((v>>16)&255u);
+            s->hud_staging[((s->h-1)-(i/s->w))*s->w+i%s->w]=rf_hud_rgba(v);
         }
         s->hud_dirty=true;
     }
@@ -118,7 +124,7 @@ edit('main.cpp',[
             rf_session_free(mirror);
             mirror=nullptr; mirrorActive=false; be.invalidate(); want=true;
         };'''),
-(present_anchor, "if (mirror)\n                {\n                    const bool changed = want;\n                    if (changed) settingsView.gameRender();\n                    int state = rf_session_frame(mirror,t,disp.flipPending(),changed,be.pixels(panelScreen));\n                    if (state<0 || (state==0 && t-lastMirrorStart>1000)) stopMirror();\n                    else mirrorActive = state>0;\n                    if (mirrorActive) want=false;\n                }\n" + render_prefix),
+(present_anchor, "if (mirror)\n                {\n                    const bool changed = want;\n                    if (changed) { settingsView.mirrorHudStyle=true; settingsView.gameRender(); settingsView.mirrorHudStyle=false; }\n                    int state = rf_session_frame(mirror,t,disp.flipPending(),changed,be.pixels(panelScreen));\n                    if (state<0 || (state==0 && t-lastMirrorStart>1000)) stopMirror();\n                    else mirrorActive = state>0;\n                    if (mirrorActive) want=false;\n                }\n" + render_prefix),
 (poll_anchor,'poll(fds, nf, mirror ? 2 : ('+poll_anchor.removeprefix('poll(fds, nf, ') + ')'),
 ('if (ev.screen != panelScreen) return;\t// touch only on the panel', '''if (ev.screen != panelScreen) return; // touch only on the panel
                         if (mirrorActive && (ev.type==InputEvent::TOUCH_DOWN||ev.type==InputEvent::TOUCH_MOVE||ev.type==InputEvent::TOUCH_UP))
@@ -136,3 +142,43 @@ edit('main.cpp',[
 ('gamePanel(pid, status, gameScreen, cmdFd, outFd, lib.gameAt(game).title, sd.name);',
  'gamePanel(pid, status, gameScreen, cmdFd, outFd, lib.gameAt(game).title, sd.name, mirrorLink.takeOwner());')
 ])
+
+edit('settings.h',[('\t\tvoid gameRender();', '''\t\tbool mirrorHudStyle = false; // true only within the isolated HUD draw
+\t\tvoid gameRender();''')])
+edit('settings.cpp',[
+    ('void Settings::box(const std::string& kind, bool on, float x, float y, float w, float h)\n\t{', '''void Settings::box(const std::string& kind, bool on, float x, float y, float w, float h)
+    {
+        if (mirrorHudStyle) {
+            auto fill=[&](int xx,int yy,int ww,int hh,unsigned rgb){
+                if(ww>0&&hh>0) be->fill(xx,yy,ww,hh,Color::hex(rgb));
+            };
+            int xx=std::lround(X(x)), yy=std::lround(X(y));
+            int ww=std::lround(X(w)), hh=std::lround(X(h));
+            if(kind=="screen")fill(xx,yy,ww,hh,banana_mirror_hud::transparent);
+            else banana_mirror_hud::panel(fill,xx,yy,ww,hh,on||kind=="pick");
+            return;
+        }'''),
+    ('if (t.empty()) return 0;\n\t\trnds::TextStyle st;', '''if (t.empty()) return 0;
+        if (mirrorHudStyle && t.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:-/")==std::string::npos) {
+            const int px=std::max(1,(int)std::floor(X(size<17?1:2)));
+            if(!measureOnly){
+                auto paint=[&](int xx,int yy,int ww,int hh,unsigned rgb){ be->fill(xx,yy,ww,hh,Color::hex(rgb)); };
+                banana_mirror_hud::label(paint,t,std::lround(X(x)),std::lround(X(top)),px);
+            }
+            return t.size()*6*px/s;
+        }
+        rnds::TextStyle st;''')
+])
+p=root/'settings.cpp'
+p.write_text('#include "mirror-hud.h"\n'+p.read_text())
+edit('settings_gamepanel.cpp',[
+    ('\t\t\tfor (int r = 0; r < 12; r++)\n\t\t\t\tfor (int c = 0; c < 12; c++)', '''            if (mirrorHudStyle) {
+                auto paint=[&](int xx,int yy,int ww,int hh,unsigned rgb){ be->fill(xx,yy,ww,hh,Color::hex(rgb)); };
+                for(int pass=0;pass<3;++pass)for(int rr=0;rr<12;++rr)for(int cc=0;cc<12;++cc)
+                    if(GTILES[i].icon[rr][cc]=='#') banana_mirror_hud::block(paint,ix+cc*k,iy+rr*k,k,pass,0xe4efff);
+            } else
+            for (int r = 0; r < 12; r++)
+                for (int c = 0; c < 12; c++)''')
+])
+p=root/'settings_gamepanel.cpp'
+p.write_text('#include "mirror-hud.h"\n'+p.read_text())
