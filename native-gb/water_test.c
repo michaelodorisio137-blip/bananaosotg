@@ -17,6 +17,7 @@ static void upload_mode(int mode){
  glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,w.frame);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,wi,he,0,GL_RGBA,GL_UNSIGNED_BYTE,rgb);
 }
 int main(void){
+ struct gb_layers layers=layers_default();
  assert(SDL_Init(SDL_INIT_VIDEO)==0);create_top();
  GLuint bottom=water_program(water_bottom_fs),vao=0;assert(bottom);glGenVertexArrays(1,&vao);
  uint8_t top[4],near[4],far[4],button[4],again[4],under[4];
@@ -27,23 +28,23 @@ int main(void){
  }
  assert(water_slots_open(&w));upload_mode(240);water_top_draw(&w,240);
  /* Exercise the real top publish path. Worker not started yet: mark available for deterministic snapshot fixture. */
- SDL_AtomicSet(&w.running,1);w.shown=false;water_publish(&w,240,0);assert(w.published==1);assert(SDL_AtomicGet(&w.slots[0].state)==WATER_READY);
+ SDL_AtomicSet(&w.running,1);w.shown=false;water_publish(&w,240,0,layers);assert(w.published==1);assert(SDL_AtomicGet(&w.slots[0].state)==WATER_READY);
  struct water_slot*s=&w.slots[0];glFinish();water_bottom_draw(bottom,vao,s);
  pixel(320,479,near);pixel(320,0,far);
  assert(near[1]>190&&near[0]<65&&near[2]>160);assert(far[0]<2&&far[1]<2&&far[2]<2); /* exact mirror & black bottom */
  pixel(320,239,far);assert(far[0]>20&&far[1]>20); /* bilinear softness at boundary */
- pixel(200,370,under);w.shown=true;w.last_activity=0;water_top_draw(&w,240);water_publish(&w,240,1);assert(w.published==2);s=&w.slots[1];glFinish();
+ pixel(200,370,under);w.shown=true;w.last_activity=0;water_top_draw(&w,240);water_publish(&w,240,1,layers);assert(w.published==2);s=&w.slots[1];glFinish();
  water_bottom_draw(bottom,vao,s);pixel(200,370,button);assert(button[2]>button[0]&&button[0]<under[0]&&memcmp(button,under,4)!=0);
  water_bottom_draw(bottom,vao,s);pixel(200,370,again);assert(memcmp(button,again,4)==0);
  assert(w.ui[(16*640+16)*4+3]==0);assert(w.ui[((16+26)*640+30)*4+3]>0);
- water_top_draw(&w,240);water_publish(&w,240,2);assert(w.published==3);
+ water_top_draw(&w,240);water_publish(&w,240,2,layers);assert(w.published==3);
  /* No slot free: no capture or waiting, regardless of bottom delay. */
- Uint64 before=SDL_GetTicks64();for(int i=0;i<1000;i++)water_publish(&w,240,3);
+ Uint64 before=SDL_GetTicks64();for(int i=0;i<1000;i++)water_publish(&w,240,3,layers);
  assert(w.skipped==1000&&w.published==3&&SDL_GetTicks64()-before<100);
  for(int i=0;i<WATER_SLOTS;i++){glDeleteSync(w.slots[i].fence);w.slots[i].fence=NULL;SDL_AtomicSet(&w.slots[i].state,WATER_FREE);}
  for(int i=0;i<26;i++)assert(memcmp(lower_glyphs[i],glyphs[i],7)!=0);
  w.shown=true;w.last_activity=100;assert(water_visible(&w,10099));assert(!water_visible(&w,10100));
- w.bottom=(SDL_Window*)1;int mode=240;bool run=true;water_touch(&w,50,100,11000,&mode,&run);assert(!w.shown);water_touch(&w,50,100,11100,&mode,&run);assert(w.shown);water_touch(&w,50,100,11200,&mode,&run);assert(mode==144);water_touch(&w,450,180,11300,&mode,&run);assert(!run);w.bottom=NULL;
+ w.bottom=(SDL_Window*)1;int mode=240;bool run=true;water_touch(&w,50,100,11000,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,11100,&mode,&run,&layers);assert(w.shown);water_touch(&w,50,100,11200,&mode,&run,&layers);assert(mode==144);water_touch(&w,50,250,11250,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_OFF);assert(layers.state[LAYER_WIN]==LAYER_EXTEND);water_touch(&w,450,180,11300,&mode,&run,&layers);assert(!run);w.bottom=NULL;
  glDeleteProgram(bottom);glDeleteVertexArrays(1,&vao);
  SDL_AtomicSet(&w.running,0);
  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,1);
@@ -52,8 +53,9 @@ int main(void){
  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);assert(!SDL_GL_MakeCurrent(w.top,w.topctx));
  w.thread=SDL_CreateThread(water_worker,"worker fixture",&w);assert(w.thread);
  before=SDL_GetTicks64();while(!SDL_AtomicGet(&w.running)&&SDL_GetTicks64()-before<2000)SDL_Delay(1);assert(SDL_AtomicGet(&w.running));
- w.width=0;for(int i=0;i<12;i++){assert(water_present(&w,rgb,320,240,240));SDL_Delay(10);}
+ w.width=0;for(int i=0;i<12;i++){assert(water_present(&w,rgb,320,240,240,layers));SDL_Delay(10);}
  before=SDL_GetTicks64();while(SDL_AtomicGet(&w.presented)==0&&SDL_GetTicks64()-before<2000)SDL_Delay(1);
  assert(SDL_AtomicGet(&w.presented)>0&&!SDL_AtomicGet(&w.failed));
  water_close(&w);SDL_Quit();puts("PASS: sharp original modes, GPU snapshot/cadence, black fade, static HUD, touch/timer, nonblocking occupied slots, real shared-context worker");return 0;
 }
+

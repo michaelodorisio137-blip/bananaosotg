@@ -2,6 +2,7 @@
 #ifndef GAMEMAN_WATER_H
 #define GAMEMAN_WATER_H
 #include <GLES3/gl3.h>
+#include "layers.h"
 #include <math.h>
 #include <SDL2/SDL.h>
 #include <stdint.h>
@@ -84,16 +85,23 @@ static void water_button(struct water_ctx*w,int x,int y,int a,const char* text,b
  water_round(w,x+2,y+3,a,52,9,0,0,0,115);water_round(w,x,y,a,52,9,6,15,29,235);
  water_round(w,x+2,y+2,a-4,48,7,active?38:22,active?92:57,active?148:100,active?175:143);
  water_label(w,x+10,y+19,text);}
-static void water_menu(struct water_ctx*w,int mode){memset(w->ui,0,sizeof(w->ui));water_button(w,16,16,608,"MichaelGB Controls",false);
+static void water_menu(struct water_ctx*w,int mode,struct gb_layers layers){memset(w->ui,0,sizeof(w->ui));water_button(w,16,16,608,"MichaelGB Controls",false);
  water_button(w,16,86,196,"144p",mode==144);water_button(w,222,86,196,"240p",mode==240);water_button(w,428,86,196,"480p",mode==480);
- water_button(w,16,158,298,"Close menu",false);water_button(w,326,158,298,"Save and exit",false);}
+ water_button(w,16,158,298,"Close menu",false);water_button(w,326,158,298,"Save and exit",false);
+ static const char *names[]={"BG","Window","OBJ"};
+ static const char *states[]={"Off","On","Extend"};
+ for(int i=0;i<3;i++){int x=16+206*i;water_round(w,x+2,237,196,76,9,0,0,0,115);water_round(w,x,234,196,76,9,6,15,29,235);
+   water_round(w,x+2,236,192,72,7,layers.state[i]?38:22,layers.state[i]?92:57,layers.state[i]?148:100,layers.state[i]?175:143);
+   water_label(w,x+10,243,names[i]);water_label(w,x+10,277,states[layers.state[i]]);}
+ water_label(w,26,326,"Per game layers");}
 static uint64_t water_ms(void){return SDL_GetTicks64();}
 static bool water_visible(struct water_ctx*w,uint64_t now){if(w->shown&&now-w->last_activity>=10000)w->shown=false;return w->shown;}
-static void water_touch(struct water_ctx*w,int x,int y,uint64_t now,int*mode,bool*run){
+static void water_touch(struct water_ctx*w,int x,int y,uint64_t now,int*mode,bool*run,struct gb_layers*layers){
  if(!w->bottom)return;struct water_wave* v=&w->waves[w->wave_idx++%4];*v=(struct water_wave){(float)x,(float)y,now,true};
  if(!water_visible(w,now)){if(w->tapped&&now-w->last_tap<=350){w->shown=true;w->last_activity=now;w->tapped=false;}else{w->last_tap=now;w->tapped=true;}return;}
  w->last_activity=now;if(y>=86&&y<138){if(x>=16&&x<212)*mode=144;else if(x>=222&&x<418)*mode=240;else if(x>=428&&x<624)*mode=480;}
- if(y>=158&&y<210){if(x>=16&&x<314)w->shown=false;else if(x>=326&&x<624)*run=false;}}
+ if(y>=158&&y<210){if(x>=16&&x<314)w->shown=false;else if(x>=326&&x<624)*run=false;}
+ if(y>=234&&y<310){for(int i=0;i<3;i++)if(x>=16+206*i&&x<212+206*i)layers_cycle(layers,i);}}
 static void water_texture(GLuint* t,GLint filter){glGenTextures(1,t);glBindTexture(GL_TEXTURE_2D,*t);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,filter);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,filter);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}
 static void water_top_draw(struct water_ctx*w,int mode){
  glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,640,480);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);
@@ -183,26 +191,27 @@ static bool water_open(struct water_ctx*w,int display){
 }
 /* No wait, readback, bottom swap, or second guest upload on the top path.
  * Copy the composed screen into a tiny GPU-only snapshot if a slot is free. */
-static void water_publish(struct water_ctx*w,int mode,uint64_t now){
+static void water_publish(struct water_ctx*w,int mode,uint64_t now,struct gb_layers layers){
  if(!SDL_AtomicGet(&w->running))return;
  struct water_slot*s=NULL;for(int i=0;i<WATER_SLOTS;i++)if(SDL_AtomicCAS(&w->slots[i].state,WATER_FREE,WATER_WRITING)){s=&w->slots[i];break;}
  if(!s){w->skipped++;return;}
  glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,w->fbo);glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s->frame,0);
  glBlitFramebuffer(0,0,640,480,0,0,WATER_W,WATER_H,GL_COLOR_BUFFER_BIT,GL_LINEAR);glBindFramebuffer(GL_FRAMEBUFFER,0);
  s->overlay=water_visible(w,now);
- if(s->overlay&&s->hudmode!=mode){
-   if(w->mode!=mode){water_menu(w,mode);w->mode=mode;}
-   glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,s->hud);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,w->ui);s->hudmode=mode;
+ int hudkey=mode|(layers_signature(layers)<<10);
+ if(s->overlay&&s->hudmode!=hudkey){
+   if(w->mode!=hudkey){water_menu(w,mode,layers);w->mode=hudkey;}
+   glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,s->hud);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,w->ui);s->hudmode=hudkey;
  }
  s->ripple[2]=-1.f;if(w->wave_idx){struct water_wave*v=&w->waves[(w->wave_idx-1)%4];float age=(now-v->when)/1000.f;if(v->active&&age<.75){s->ripple[0]=v->x/640.f;s->ripple[1]=v->y/480.f;s->ripple[2]=age;}}
  s->fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);if(!s->fence){SDL_AtomicSet(&w->stop,1);SDL_AtomicSet(&s->state,WATER_FREE);return;}
  glFlush();s->serial=++w->serial;w->published++;SDL_AtomicSet(&s->state,WATER_READY);SDL_SemPost(w->signal);
 }
-static bool water_present(struct water_ctx*w,const uint32_t*data,int width,int height,int mode){
+static bool water_present(struct water_ctx*w,const uint32_t*data,int width,int height,int mode,struct gb_layers layers){
  glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,w->frame);
  if(w->width!=width||w->height!=height){glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,data);w->width=width;w->height=height;}
  else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,data);
- water_top_draw(w,mode);water_publish(w,mode,water_ms());SDL_GL_SwapWindow(w->top);
+ water_top_draw(w,mode);water_publish(w,mode,water_ms(),layers);SDL_GL_SwapWindow(w->top);
  /* The old SDL path remains available on startup failure. Runtime bottom
   * failure must not masquerade as successful reflection or break gameplay. */
  if(SDL_AtomicGet(&w->failed)&&w->bottom){fprintf(stderr,"GameMan bottom worker failed; top gameplay remains independent\n");
@@ -212,3 +221,4 @@ static bool water_present(struct water_ctx*w,const uint32_t*data,int width,int h
  return true;
 }
 #endif
+

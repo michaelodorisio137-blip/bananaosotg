@@ -8,13 +8,16 @@
 #include <string.h>
 #include "Core/gb.h"
 #include "water.h"
+#include "exterior.h"
+#include "layer_profile.h"
+unsigned azgb_hide_flags;
+static struct gb_layers layers;
 static struct water_ctx water;
 
 enum { NW=160, NH=144, CW=320, CH=240, PW=640, PH=480, IX=80, IY=48 };
 static uint32_t lcd[NW*NH], scene[CW*CH], panel[PW*PH];
-static uint32_t edges[NH][96], backdrop[NH];
+static uint32_t exterior[CH][CW], backdrop[NH];
 static bool valid[NH];
-static uint32_t cap_top[IY][256], cap_bottom[IY][256];
 static bool top_valid,bottom_valid;
 static uint8_t first_scy,last_scy,first_scx,last_scx,first_lcdc,last_lcdc;
 static SDL_AudioDeviceID audio;
@@ -82,51 +85,24 @@ static void boot(GB_gameboy_t *gb,GB_boot_rom_t type) {
         fprintf(stderr,"Cannot load boot ROM: %s\n",name); boot_failed=true;
     }
 }
-static uint32_t bgpixel(GB_gameboy_t *gb,int sx,int sy) {
-    const uint8_t ctrl=gb->io_registers[GB_IO_LCDC];
-    uint8_t x=(uint8_t)(sx+gb->io_registers[GB_IO_SCX]);
-    uint8_t y=(uint8_t)(sy+gb->io_registers[GB_IO_SCY]);
-    unsigned pal=gb->cgb_mode?0:gb->io_registers[GB_IO_BGP]&3;
-    if(!(ctrl&GB_LCDC_ENABLE) || gb->background_disabled ||
-       (!gb->cgb_mode && !(ctrl&GB_LCDC_BG_EN))) return gb->background_palettes_rgb[pal];
-    unsigned map=(ctrl&GB_LCDC_BG_MAP)?0x1c00:0x1800;
-    unsigned i=map+(y>>3)*32+(x>>3);
-    uint8_t tile=gb->vram[i], attr=GB_is_cgb(gb)?gb->vram[0x2000+i]:0;
-    unsigned addr=(ctrl&GB_LCDC_TILE_SEL)?tile*16:0x1000+(int8_t)tile*16;
-    if(attr&8) addr+=0x2000;
-    addr+=2*((y&7)^((attr&0x40)?7:0));
-    unsigned bit=(x&7)^((attr&0x20)?0:7);
-    unsigned n=((gb->vram[addr]>>bit)&1)|(((gb->vram[addr+1]>>bit)&1)<<1);
-    if(!gb->cgb_mode) n=(gb->io_registers[GB_IO_BGP]>>(n*2))&3;
-    return gb->background_palettes_rgb[n+4*(attr&7)];
-}
-/* Mode-3 entry hook inserted into SameBoy's PPU. Read-only: no extra CPU
- * cycles or mapper accesses. Only 256 distinct background columns exist.
- * Unknown outer pixels use backdrop, never repeated map/HUD data by design.
- * This is an initial live-background sampler, not a complete world decoder. */
+/* Boundary snapshot is read-only. The native LCD is always the core's
+ * exact framebuffer; extended rows are drawn solely from live VRAM/OAM. */
 void azgb_capture_line(GB_gameboy_t *gb,unsigned y) {
     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) return;
-    backdrop[y]=gb->background_palettes_rgb[gb->cgb_mode?0:gb->io_registers[GB_IO_BGP]&3];
-    for(int i=0;i<48;i++) {
-        edges[y][i]=bgpixel(gb,i-48,y);
-        edges[y][48+i]=bgpixel(gb,NW+i,y);
-    }
+    backdrop[y]=azgb_backdrop(gb).rgb;
+    azgb_exterior_row(gb,layers,y,y,exterior[IY+y]);
     valid[y]=true;
-    /* Capture vertical extension at the corresponding boundary, not VBlank.
-     * Guard against changing scroll/map state; game profiles can supply more. */
     if(y==0) {
         first_scx=gb->io_registers[GB_IO_SCX]; first_scy=gb->io_registers[GB_IO_SCY];
         first_lcdc=gb->io_registers[GB_IO_LCDC];
         top_valid=true;
-        for(int yy=0;yy<IY;yy++) for(int x=0;x<256;x++)
-            cap_top[yy][x]=bgpixel(gb,x-48,yy-IY);
+        for(int yy=0;yy<IY;yy++) azgb_exterior_row(gb,layers,yy-IY,0,exterior[yy]);
     }
     if(y==NH-1) {
         last_scx=gb->io_registers[GB_IO_SCX]; last_scy=gb->io_registers[GB_IO_SCY];
         last_lcdc=gb->io_registers[GB_IO_LCDC];
         bottom_valid=true;
-        for(int yy=0;yy<IY;yy++) for(int x=0;x<256;x++)
-            cap_bottom[yy][x]=bgpixel(gb,x-48,NH+yy);
+        for(int yy=0;yy<IY;yy++) azgb_exterior_row(gb,layers,NH+yy,NH-1,exterior[IY+NH+yy]);
     }
 }
 static void compose(void) {
@@ -134,16 +110,16 @@ static void compose(void) {
     for(int y=0;y<CH;y++) {
         int ly=y-IY, sy=ly<0?0:ly>=NH?NH-1:ly;
         uint32_t fill=valid[sy]?backdrop[sy]:0xff000000;
-        for(int x=0;x<CW;x++) scene[y*CW+x]=fill;
         if(ly>=0&&ly<NH) {
             if(valid[ly]) {
-                memcpy(scene+y*CW+IX-48,edges[ly],48*sizeof(uint32_t));
-                memcpy(scene+y*CW+IX+NW,edges[ly]+48,48*sizeof(uint32_t));
+                memcpy(scene+y*CW,exterior[y],IX*sizeof(uint32_t));
+                memcpy(scene+y*CW+IX+NW,exterior[y]+IX+NW,IX*sizeof(uint32_t));
+            } else {
+                for(int x=0;x<IX;x++)scene[y*CW+x]=scene[y*CW+IX+NW+x]=fill;
             }
             memcpy(scene+y*CW+IX,lcd+ly*NW,NW*sizeof(uint32_t));
-        } else if(vertical) {
-            memcpy(scene+y*CW+IX-48,ly<0?cap_top[y]:cap_bottom[ly-NH],256*sizeof(uint32_t));
-        }
+        } else if(vertical) memcpy(scene+y*CW,exterior[y],CW*sizeof(uint32_t));
+        else for(int x=0;x<CW;x++)scene[y*CW+x]=fill;
     }
 }
 static void draw480(void) {
@@ -166,13 +142,18 @@ int main(int argc,char **argv) {
     if(mode!=144&&mode!=240&&mode!=480) return 2;
     FILE *f=fopen(argv[1],"rb"); if(!f) {perror(argv[1]);return 1;}
     if(fseek(f,0x143,SEEK_SET)) {fclose(f);return 1;}
-    int flag=fgetc(f); fclose(f); if(flag==EOF)return 1;
+    int flag=fgetc(f); if(flag==EOF){fclose(f);return 1;}
+    char layer_key[128];bool keyed=profile_key(f,layer_key);fclose(f);
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMECONTROLLER)) {fprintf(stderr,"%s\n",SDL_GetError());return 1;}
     char *base=SDL_GetBasePath();
     bootdir=argc>3?argv[3]:(base?base:".");
     char save[4096];
     if(argc>4) {if(snprintf(save,sizeof save,"%s",argv[4])>=(int)sizeof save)return 1;}
     else if(snprintf(save,sizeof save,"%s.azgb.sav",argv[1])>=(int)sizeof save)return 1;
+    layers=layers_default();
+    char layer_path[4096];bool profile=keyed&&profile_path(save,layer_key,layer_path);
+    if(profile)profile_load(layer_path,&layers);
+    azgb_hide_flags=layers_hidden(layers);
     GB_gameboy_t gb;
     GB_init(&gb,(flag&0x80)?GB_MODEL_CGB_E:GB_MODEL_DMG_B);
     GB_set_boot_rom_load_callback(&gb,boot);
@@ -221,24 +202,31 @@ int main(int argc,char **argv) {
     bool run=true; uint64_t freq=SDL_GetPerformanceFrequency();
     double next=SDL_GetPerformanceCounter(), step=freq/GB_get_usual_frame_rate(&gb);
     while(run) {
+        unsigned old_layers=layers_signature(layers);
         SDL_Event e; while(SDL_PollEvent(&e)) {
             if(e.type==SDL_QUIT)run=false;
             if(use_water&&water.bottom){
                 Uint32 wid=SDL_GetWindowID(water.bottom);
                 if(e.type==SDL_FINGERDOWN&&(e.tfinger.windowID==wid||(!e.tfinger.windowID&&SDL_GetMouseFocus()==water.bottom)))
-                    water_touch(&water,(int)(e.tfinger.x*640),(int)(e.tfinger.y*480),water_ms(),&mode,&run);
+                    water_touch(&water,(int)(e.tfinger.x*640),(int)(e.tfinger.y*480),water_ms(),&mode,&run,&layers);
                 if(e.type==SDL_MOUSEBUTTONDOWN&&e.button.which!=SDL_TOUCH_MOUSEID&&e.button.windowID==wid&&e.button.button==SDL_BUTTON_LEFT)
-                    water_touch(&water,e.button.x,e.button.y,water_ms(),&mode,&run);
+                    water_touch(&water,e.button.x,e.button.y,water_ms(),&mode,&run,&layers);
             }
             if(e.type==SDL_KEYDOWN&&!e.key.repeat) {
                 if(e.key.keysym.sym==SDLK_ESCAPE)run=false;
                 if(e.key.keysym.sym==SDLK_F1)mode=144;
                 if(e.key.keysym.sym==SDLK_F2)mode=240;
                 if(e.key.keysym.sym==SDLK_F3)mode=480;
+                if(e.key.keysym.sym>=SDLK_F4&&e.key.keysym.sym<=SDLK_F6)
+                    layers_cycle(&layers,e.key.keysym.sym-SDLK_F4);
             }
             if(e.type==SDL_CONTROLLERBUTTONDOWN&&pad&&SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_START)&&SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_BACK))run=false;
             if(e.type==SDL_CONTROLLERBUTTONDOWN&&e.cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSTICK)
                 mode=mode==144?240:mode==240?480:144;
+        }
+        if(old_layers!=layers_signature(layers)){
+            azgb_hide_flags=layers_hidden(layers);
+            if(!profile||!profile_save(layer_path,layers))fprintf(stderr,"MichaelGB layer profile could not be saved\n");
         }
         if(!run)break;
         keys(&gb,pad); memset(valid,0,sizeof valid);top_valid=bottom_valid=false; nsamples=0;
@@ -252,7 +240,7 @@ int main(int argc,char **argv) {
         if(use_water){
             const uint32_t *pixels=lcd;int width=NW,height=NH;
             if(mode!=144){compose();pixels=scene;width=CW;height=CH;if(mode==480){draw480();pixels=panel;width=PW;height=PH;}}
-            if(!water_present(&water,pixels,width,height,mode)){fprintf(stderr,"GameMan top GLES context lost\n");run=false;break;}
+            if(!water_present(&water,pixels,width,height,mode,layers)){fprintf(stderr,"GameMan top GLES context lost\n");run=false;break;}
         }else{
         SDL_SetRenderDrawColor(r,0,0,0,255);SDL_RenderClear(r);
         if(mode==144) {
@@ -276,3 +264,4 @@ int main(int argc,char **argv) {
     if(use_water)water_close(&water);else{SDL_DestroyTexture(t144);SDL_DestroyTexture(t240);SDL_DestroyTexture(t480);SDL_DestroyRenderer(r);SDL_DestroyWindow(w);}
     GB_free(&gb);SDL_free(base);SDL_Quit();return exit_code;
 }
+
