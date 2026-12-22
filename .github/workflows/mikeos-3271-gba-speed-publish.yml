@@ -1,0 +1,123 @@
+name: Publish MikeOS 3.0.27.1 GBA speed hotfix
+on:
+  push:
+    branches: [mikeos-3.0.27.1-gba-speed-publish]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.27.1
+concurrency:
+  group: mikeos-normal-rgds-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch exact checksum-verified hotfix package
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.27
+          checked=
+          for i in $(seq 1 80); do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51160772901")
+            jq -e '.head_sha=="021defb7884f962210b547b342927941d53373c3"' <<< "$status"
+            if [ "$(jq -r .status <<< "$status")" = completed ]; then
+              jq -e '.conclusion=="success"' <<< "$status"; checked=yes; break
+            fi
+            sleep 15
+          done
+          test "$checked" = yes
+          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51160772901/artifacts" | jq -ce '[.artifacts[] | select(.name=="mikeos-3271-gba-speed-candidate" and .expired==false)] | if length==1 then .[0] else error("expected exactly one candidate artifact") end')
+          id=$(jq -r .id <<< "$meta"); digest=$(jq -r .digest <<< "$meta")
+          [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > ota.zip
+          printf '%s  ota.zip\n' "${digest#sha256:}" | sha256sum -c -
+          unzip -q ota.zip -d ota
+          (cd ota; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir unpacked
+          tar -xf "ota/banana-rgds-$OTA_VERSION.update.tar" -C unpacked
+          root=$(find unpacked -name rootfs.squashfs -type f -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = "$OTA_VERSION"
+          test "$(cat "$(dirname "$root")/board")" = rgds
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+
+      - name: Verify upload and publish to normal OTA
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/mikeos-3.0.27.1-gba-speed-publish" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name')
+          test "$current" = v3.0.27
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.27
+          cd ota
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sums=SHA256SUMS-rgds.txt
+          tag=v$OTA_VERSION
+          sha256sum -c "$sums"
+          source=gliden64-corresponding-source.tar.gz
+          test -s "$source"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 5
+          input_source=mupen64plus-input-sdl-corresponding-source.tar.gz
+          test -s "$input_source"
+          renderer_source=gliden64-test-corresponding-source.tar.gz
+          test -s "$renderer_source"
+          test "$(stat -c %s "$asset")" -le 268435456
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" "$source" "$input_source" "$renderer_source" \
+              --target "$GITHUB_SHA" --draft --latest=false \
+              --title "MikeOS RG DS $OTA_VERSION: MichaelAdvance reflection performance hotfix" \
+              --notes 'GBA-only hotfix: move bottom-screen rendering onto its own worker, use bounded tiny GPU snapshots, filter softly, retain touch-only ripple and static readable overlay, and fade completely to black. Scoped private SDL event-dispatch fix prevents the shared KMS page-flip race; stock system SDL and other emulators remain unchanged. Rewind remains off by default and existing saves, controls and mods are unchanged. Host worker tests, ARM64 runtime/ABI and firmware checks passed; physical handheld speed remains to be measured.'
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums" "$source" "$input_source" "$renderer_source"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.27
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+
+      - name: Verify the live RG DS update feed, download and board checksums
+        run: |
+          set -euo pipefail
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          tag=v$OTA_VERSION
+          for attempt in {1..12}; do
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" > feed.json
+            current=$(jq -r '[.[] | select(.draft == false and .prerelease == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name' feed.json)
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [ "$current" = "$tag" ] && [ "$latest" = "$tag" ]; then break; fi
+            sleep 10
+          done
+          test "$current" = "$tag"
+          test "$latest" = "$tag"
+          echo "RG DS update feed $current, latest $latest"
+          mkdir live
+          cd live
+          for file in "$asset" SHA256SUMS-rgds.txt; do
+            url=$(jq -er --arg tag "$tag" --arg f "$file" '.[] | select(.tag_name==$tag) | .assets[] | select(.name==$f) | .browser_download_url' ../feed.json)
+            curl -fsSL --retry 6 --retry-all-errors "$url" -o "$file"
+            cmp "$file" "../ota/$file"
+          done
+          cat SHA256SUMS-rgds.txt
+          sha256sum -c SHA256SUMS-rgds.txt
+          mkdir unpacked
+          tar -xf "$asset" -C unpacked
+          mapfile -t roots < <(find unpacked -name rootfs.squashfs -type f)
+          test "${#roots[@]}" = 1
+          cd "$(dirname "${roots[0]}")"
+          test "$(cat VERSION)" = "$OTA_VERSION"
+          test "$(cat board)" = rgds
+          sha256sum -c sha256sums
+          echo "Verified live board $(cat board) version $(cat VERSION)"
