@@ -48,10 +48,10 @@ jobs:
             unzip -q "$out.zip" -d "$out"
             if [ -f "$out/SHA256SUMS" ]; then (cd "$out"; sha256sum -c SHA256SUMS); fi
           }
-          shared=f71eab29b2110692e1bf9b1cbee4236fd56fbf61
-          wait_pass 51171205904 "$shared"
-          wait_pass 51171205989 "$shared"
-          download 51171205894 "$shared" rgds-ota27-combined-fast-reflection-not-ota shared dynamic
+          shared=98fe834bd44841e9c1d191add1e175c0413996e8
+          wait_pass 51171880291 "$shared"
+          wait_pass 51171880371 "$shared"
+          download 51171880352 "$shared" rgds-ota27-combined-fast-reflection-not-ota shared dynamic
           download 51157000885 8732046faedeeed1ed4f6172107a324159e081d0 mikeos-ota28-gameman gb 9b6562cb9b5c31331a1bfd28548b48a03d3c804fff0cbcb8354dd600c75175e0
           download 51158781231 7c9d3ed646de3e84a84a1001aab5ec9b4a327fa6 ota28-gameman-standalone-launch-scope scope e59453b2a95bf0e73d7793b3fd46b8b4c211130a2aa21bea410567d748345637
           download 51129928834 1a8bf2c2a9573228f9fa79c7204594ca9318230d mikeos-28-ds-menu-style ds aa6f90226cf7c2afd0a4cd922b8c1ebb03d5514186184c225f7d32a2f3fc2554
