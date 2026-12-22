@@ -74,16 +74,16 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17599387185/zip" > shipped-native.zip
           printf '%s  %s\n' 6382e92dbb0f099ea7d3ebd80591209288c15e8d92db73af171fc4dd02f586af shipped-native.zip | sha256sum -c -
           unzip -q shipped-native.zip -d shipped-native
-          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.6"
-          curl -fsSL --retry 3 "$release/banana-rgds-3.0.28.6.update.tar" -o baseline.tar
-          printf '%s  baseline.tar\n' 01a9ee0e26b8a629ae8f74ecb448b60a6616821fefad7d9b0d59cafa0e184b44 | sha256sum -c -
+          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.7"
+          curl -fsSL --retry 3 "$release/banana-rgds-3.0.28.7.update.tar" -o baseline.tar
+          printf '%s  baseline.tar\n' b550111400b2838cd326e2c714a636e8ea8bc3462d67fc34dc42729c54dc8b27 | sha256sum -c -
           mkdir baseline board-links
           tar -xf baseline.tar -C baseline
           mapfile -t roots < <(find baseline -type f -name rootfs.squashfs)
           test "${#roots[@]}" -eq 1
           boarddir="$(dirname "${roots[0]}")"
           test "$(cat "$boarddir/board")" = rgds
-          test "$(cat "$boarddir/VERSION")" = 3.0.28.6
+          test "$(cat "$boarddir/VERSION")" = 3.0.28.7
           (cd "$boarddir"; sha256sum -c sha256sums)
           sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
           board="$PWD/rootfs"
@@ -96,8 +96,8 @@ jobs:
           unzip -q routes-28.7.zip -d routes-28.7
           (cd routes-28.7; sha256sum -c SHA256SUMS)
           printf '%s  %s\n' 7ddabc9653db72eac318f39f3cdedefbac70d555b4edeb9566448bec736b5b13 routes-28.7/usr/libexec/banana/run-retroarch | sha256sum -c -
-          sudo install -m755 routes-28.7/usr/libexec/banana/run-retroarch "$board/usr/libexec/banana/run-retroarch"
-          (cd "$board"; sha256sum usr/bin/banana-ui usr/libexec/banana/run-retroarch usr/libexec/banana/run-bananafront) > BASE-SHA256SUMS
+          cmp routes-28.7/usr/libexec/banana/run-retroarch "$board/usr/libexec/banana/run-retroarch"
+          (cd "$board"; sha256sum usr/bin/banana-ui usr/libexec/banana/run-retroarch usr/libexec/banana/run-bananafront etc/banana/systems.conf) > BASE-SHA256SUMS
           for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
             name=${pair%:*}; so=${pair#*:}
             p=$(find "$board/usr/lib" -name "$so" -print -quit)
@@ -119,6 +119,14 @@ jobs:
           qemu-aarch64 -L "$board" /tmp/arm-mod-native
           python3 layer-src/tools/classic-layers/test-session.py
           bash layer-src/tools/classic-layers/test-panel.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
+          mkdir -p staging/etc/banana
+          cp "$board/etc/banana/systems.conf" staging/etc/banana/
+          chmod u+w staging/etc/banana/systems.conf
+          python3 layer-src/tools/classic-layers/systems.py staging/etc/banana/systems.conf
+          mkdir -p /tmp/sega8/{data,roms/mastersystem,roms/gamegear}
+          python3 layer-src/tools/classic-layers/test.py sms ignored /tmp/sega8/roms/mastersystem/fixture.sms
+          python3 layer-src/tools/classic-layers/test.py gg ignored /tmp/sega8/roms/gamegear/fixture.gg
+          qemu-aarch64 -L "$board" "$ui/banana-ui" --headless /tmp/sega8/shelf- --assets "$ui/assets/rnds" --theme "$(realpath rgds-ds-classic.json)" --roms /tmp/sega8/roms --data /tmp/sega8/data --systems staging/etc/banana/systems.conf --script "homeid mastersystem; shot sms; homeid gamegear; shot gg"
           mkdir -p staging/usr/libexec/banana
           cp "$board/usr/libexec/banana/run-retroarch" "$board/usr/libexec/banana/run-bananafront" staging/usr/libexec/banana/
           chmod u+w staging/usr/libexec/banana/run-retroarch staging/usr/libexec/banana/run-bananafront
@@ -133,7 +141,10 @@ jobs:
               b=Path('staging/usr/libexec/banana',name).read_text()
               start=b.index('# Classic layer session:')
               end=b.index('export HOME=/data/retroarch' if name=='run-retroarch' else '# the panel without a lease:',start)
-              assert b[:start]+b[end:]==a,name
+              restored=b[:start]+b[end:]
+              if name=='run-retroarch':
+                  restored=restored.replace(' mastersystem gamegear"','"',1)
+              assert restored==a,name
               assert '"$CORE"' in b[start:end]
               assert ('"$2"' if name=='run-retroarch' else '"$ROM"') in b[start:end]
           print('PASS exact released launchers preserved outside layer setup')
@@ -141,7 +152,7 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
           printf '%s\n' 8c6005906b880959b5044c45408ef61d9418d69d > staging/OWNER-COMMIT
           cp BASE-SHA256SUMS staging/
-          (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+          (cd staging; find usr etc -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: mikeos-classic-layer-ui-launchers-not-ota
