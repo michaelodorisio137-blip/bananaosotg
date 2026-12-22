@@ -34,3 +34,32 @@ The native path requires the existing top DRM lease, one-plane linear PRIME
 import/export, renderable XRGB8888 GBM scanout, surfaceless GLES3, and native sync
 fences. GB/GBC default GameMan, other direct engines and RetroArch are not covered
 by this experiment.
+
+## Exact stock routes and physical speed test
+
+OTA27 route audit: GitHub Actions 51131377440, board archive SHA256
+a60dc573da54f92733a9c4a15bf4f00a5a9c728c81315611b0e926c7d45fc87c.
+
+| System | Shipped launch route | Candidate status |
+|---|---|---|
+| NES | run-retroarch banananes | Only if existing wrapper actually selects patched BananaFront, shaders off; hardware pending |
+| Genesis | run-retroarch picodrive | Only if existing wrapper actually selects patched BananaFront, shaders off; hardware pending |
+| GB | run-gameman gambatte | Unsupported by this candidate |
+| GBC | run-gameman gambatte | Unsupported by this candidate |
+| Saturn | run-retroarch yabasanshiro | Unsupported by this candidate |
+
+Both NES/Genesis keep normal behavior on actual RetroArch and when the requested
+image includes a shader. Mode is not proved by configured emulator alone: require
+both actual BananaFront producer and bottom owner's first fenced flip log.
+
+For each supported physical route, run the same reproducible 30-second scene at
+least three times with the experiment unset and three times set. Keep the same
+core, shaders off, sound device, game and settings. Forward
+BANANAFRONT_STATS to the same launched menu process with a different writable
+test-log filename each run; the shipped wrapper converts it to `--stats`.
+Compare reported FPS, vblank Hz, avg/p50/p99 frame time, missed/late frames,
+input age, and audio underruns/dropped samples across matching measured intervals.
+Use the front and back camera/video capture together to check the paired frames
+and no extra duplicated frames or visibly delayed interaction. Reject an
+increase in underruns/drops or consistent p99/input-age regression; keep the
+feature disabled unless visual, input, throttle and restore checks also pass.
