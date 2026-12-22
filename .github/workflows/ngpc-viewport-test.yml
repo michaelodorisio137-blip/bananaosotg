@@ -1,0 +1,45 @@
+name: Test Neo Geo Pocket native tilemap viewport with synthetic cartridge
+on:
+  push:
+    branches: [mikeos-ngpc-native-viewport-test]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user gcc-aarch64-linux-gnu
+          v=3.0.28.1
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$v"
+          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o sums
+          curl -fsSL --retry 3 "$url/banana-rgds-$v.update.tar" -o "banana-rgds-$v.update.tar"
+          grep "  banana-rgds-$v.update.tar$" sums | sha256sum -c -
+          tar -xf "banana-rgds-$v.update.tar"
+          board=$(dirname "$(find . -name rootfs.squashfs -print -quit)")
+          (cd "$board"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d root "$board/rootfs.squashfs"
+          python3 tools/common-reflection/ngpc-viewport-rom.py
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror tools/common-reflection/classic-viewport-test.c -ldl -o /tmp/test-ngpc
+          core="$PWD/root/usr/lib/libretro/mednafen_ngp_libretro.so"
+          for mode in native expanded; do
+            if [ "$mode" = native ]; then
+              NES_TEST_FRAME="/tmp/ngpc.$mode" env -u AZEEZ_EXPANDED_VIEWPORT timeout 60 qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-ngpc "$core" /tmp/test.ngc
+            else
+              NES_TEST_FRAME="/tmp/ngpc.$mode" AZEEZ_EXPANDED_VIEWPORT=1 timeout 60 qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-ngpc "$core" /tmp/test.ngc
+            fi
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          a=Path('/tmp/ngpc.native').read_bytes();b=Path('/tmp/ngpc.expanded').read_bytes()
+          k=len(a)//(160*152)
+          assert k in (2,4) and len(a)==160*152*k and len(b)==320*240*k
+          center=b''.join(b[((y+44)*320+80)*k:((y+44)*320+240)*k] for y in range(152))
+          edges=b''.join(b[(y*320)*k:(y*320+80)*k] for y in range(240))
+          print('NGPC identical centered native pixels',sum(a[i:i+k]==center[i:i+k] for i in range(0,len(a),k)),'/',160*152,'distinct edge pixels',len(set(edges[i:i+k] for i in range(0,len(edges),k))))
+          assert a==center and len(set(edges[i:i+k] for i in range(0,len(edges),k)))>1
+          PY
