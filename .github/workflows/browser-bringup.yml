@@ -1,7 +1,7 @@
 name: RG DS dual-screen browser prototype
 on:
   push:
-    branches: [mikeos-325-browser-native]
+    branches: [mikeos-325-browser-functional]
     paths: ['tools/rgds-browser/**', '.github/workflows/browser-bringup.yml']
 permissions:
   contents: read

@@ -243,7 +243,10 @@ static bool http(const char* uri){
 static void navigate(struct ui* u,const char* entry){
     g_autofree char* trim=g_strdup(entry?entry:"");
     g_strstrip(trim);
-    g_autofree char* qualified=strstr(trim,"://")?g_strdup(trim):g_strconcat("https://",trim,NULL);
+    g_autofree char* search=NULL;
+    if(!strstr(trim,"://") && (strchr(trim,' ') || (!strchr(trim,'.') && !strchr(trim,'/'))))
+        search=g_uri_escape_string(trim,NULL,FALSE);
+    g_autofree char* qualified=search?g_strconcat("https://www.google.com/search?q=",search,NULL):strstr(trim,"://")?g_strdup(trim):g_strconcat("https://",trim,NULL);
     if(!*trim||!http(qualified)){say(u,"Enter an HTTP or HTTPS address.");return;}
     say(u,"Loading...");
     webkit_web_view_load_uri(u->web,qualified);
@@ -254,6 +257,12 @@ static gboolean policy(WebKitWebView* v,WebKitPolicyDecision* decision,WebKitPol
     WebKitNavigationAction* a=webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
     const char* u=webkit_uri_request_get_uri(webkit_navigation_action_get_request(a));
     if(http(u)&&kind==WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION)return FALSE;
+    if(http(u)&&kind==WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION&&webkit_navigation_action_is_user_gesture(a)){
+        g_autofree char* link=g_strdup(u);
+        webkit_policy_decision_ignore(decision);
+        webkit_web_view_load_uri(v,link);
+        return TRUE;
+    }
     webkit_policy_decision_ignore(decision);
     say(ctx,kind==WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION?"New window blocked":"Only HTTP and HTTPS pages are supported");
     return TRUE;
@@ -443,7 +452,7 @@ int main(int argc,char** argv){
     for(int i=0;i<SDL_NumJoysticks()&&!u.pad;++i)
         if(SDL_IsGameController(i))u.pad=SDL_GameControllerOpen(i);
     signal(SIGINT,halt);signal(SIGTERM,halt);
-    if(smoke)navigate(&u,argv[2]);else if(argc>1)navigate(&u,argv[1]);else {say(&u,"Tap URL to browse");field(&u,ADDRESS);}
+    if(smoke)navigate(&u,argv[2]);else if(argc>1)navigate(&u,argv[1]);else navigate(&u,"https://www.google.com/");
     const Uint32 started=SDL_GetTicks();
     while(!stopping&&!u.quit){
         if(smoke){

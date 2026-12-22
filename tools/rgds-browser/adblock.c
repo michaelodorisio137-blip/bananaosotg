@@ -28,7 +28,7 @@ static GBytes* rules(const char* fixture,GError** error){
             if(*p=='.')g_string_append(json,"\\\\.");
             else g_string_append_c(json,*p);
         }
-        g_string_append(json,"([/:]|$)\"},\"action\":{\"type\":\"block\"}}");
+        g_string_append(json,"[/:]\"},\"action\":{\"type\":\"block\"}}");
     }
     g_string_append_c(json,']');
     gsize size=json->len;
