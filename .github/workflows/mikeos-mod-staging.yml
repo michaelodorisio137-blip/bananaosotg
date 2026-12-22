@@ -72,8 +72,57 @@ jobs:
           bash tools/played-dot/test.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json
           mkdir -p result
           install -m755 "$ui/banana-ui" result/banana-ui-host
+      - name: Verify exact OTA24 board sysroot and run ARM64 fixtures
+        run: |
+          set -euo pipefail
+          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.24"
+          curl -fsSL --retry 3 "$release/SHA256SUMS-rgds.txt" -o board-sums.txt
+          curl -fsSL --retry 3 "$release/banana-rgds-3.0.24.update.tar" -o banana-rgds-3.0.24.update.tar
+          expected=$(awk '$2=="banana-rgds-3.0.24.update.tar"{print $1}' board-sums.txt)
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  banana-rgds-3.0.24.update.tar\n' "$expected" | sha256sum -c -
+          mkdir baseline board-links
+          tar -xf banana-rgds-3.0.24.update.tar -C baseline
+          mapfile -t roots < <(find baseline -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          boarddir=$(dirname "${roots[0]}")
+          test "$(cat "$boarddir/board")" = rgds
+          test "$(cat "$boarddir/VERSION")" = 3.0.24
+          (cd "$boarddir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          ui="$PWD/ui-recipes/BananaLinux/ui"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            p=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$p"
+            real=$(realpath "$p")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          rm -rf "$ui/rc-obj" "$ui/banana-ui"
+          make -C "$ui" banana-ui -j4 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ CXXFLAGS="-O2 -mcpu=cortex-a55 -idirafter /usr/include" LDFLAGS="$flags"
+          install -m755 "$ui/banana-ui" result/banana-ui-arm64
+          readelf -h result/banana-ui-arm64 | grep 'Machine:.*AArch64'
+          bash tools/played-dot/test.sh result/banana-ui-arm64 "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
+          for t in patch_test install_test session_test ups_test decode; do
+            aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror $flags "tools/mods/$t.cpp" -lz -o "/tmp/arm-$t"
+            if [ "$t" != decode ]; then qemu-aarch64 -L "$board" "/tmp/arm-$t"; fi
+          done
+          aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ui/src" $flags tools/mods/native_test.cpp "$ui/src/json.cpp" -pthread -o /tmp/arm-mod-native
+          qemu-aarch64 -L "$board" /tmp/arm-mod-native
+          printf '#!/bin/sh\nexec qemu-aarch64 -L "%s" /tmp/arm-decode "$@"\n' "$board" > /tmp/run-arm-decode
+          chmod 755 /tmp/run-arm-decode
+          python3 tools/mods/launch_test.py /tmp/run-arm-decode
+          install -m755 /tmp/arm-decode result/decode-rom-patch-arm64
+          install -Dm755 tools/mods/plaza_cli.py result/plaza/plaza_cli.py
+          install -m644 tools/mods/{plaza,launch,xdelta}.py result/plaza/
+          cp board-sums.txt result/OTA24-base-sha256.txt
+          (cd result; sha256sum banana-ui-* decode-rom-patch-arm64 plaza/*.py > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: mikeos-mods-verification-only
-          path: result/banana-ui-host
+          path: result/
           if-no-files-found: error
