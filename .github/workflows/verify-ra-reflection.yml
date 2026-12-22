@@ -1,0 +1,37 @@
+name: Verify isolated RetroArch KMS GPU reflection producer
+on:
+  push:
+    branches: [mikeos-28-retroarch-reflection]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: libretro/RetroArch
+          ref: v1.22.2
+          path: retroarch
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu libegl-dev libgles-dev libgbm-dev libdrm-dev libasound2-dev libudev-dev libfreetype-dev zlib1g-dev liblzma-dev pkg-config
+          for p in BananaLinux/buildroot/patches/retroarch/*.patch; do patch -d retroarch -p1 --batch < "$p"; done
+          python3 tools/ra-reflection/patch-retroarch.py retroarch
+          with="-Itools/common-reflection -Itools/ra-reflection"
+          cc -std=gnu11 -Wall -Wextra -Werror $with tools/ra-reflection/test-ra-reflection.c -lEGL -lGLESv2 -lgbm -o /tmp/test-ra
+          /tmp/test-ra
+          aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -idirafter /usr/include $with -c tools/ra-reflection/ra-reflection.c -o /tmp/ra-reflection-arm64.o
+          readelf -h /tmp/ra-reflection-arm64.o | grep AArch64
+          cd retroarch
+          ./configure --disable-x11 --disable-wayland --disable-pulse --disable-oss --disable-jack --disable-qt --disable-vulkan --disable-ffmpeg --disable-sdl --disable-sdl2 --disable-systemd --disable-discord --disable-cdrom --disable-materialui --disable-xmb --enable-ozone --enable-rgui --enable-kms --enable-egl --enable-opengles --enable-opengles3 --enable-alsa --enable-udev --enable-freetype --enable-networking --enable-threads --enable-zlib
+          make -j2 gfx/drivers_context/drm_ctx.o gfx/drivers_context/ra-reflection.o

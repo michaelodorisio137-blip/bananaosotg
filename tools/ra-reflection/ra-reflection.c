@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#define _GNU_SOURCE
+#include "ra-reflection.h"
+#include "frame-transport.h"
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
+#include <gbm.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <limits.h>
+#include <sys/un.h>
+
+/* Reflection owns exactly one independent BO. It never pins, reads back,
+ * or changes the top panel's GBM swapchain. If receiver stalls, skip frames.
+ * Only the final already-rendered default framebuffer is blitted. */
+struct ra_reflection {
+    int socket, dma, fence;
+    bool stopped;
+    uint64_t serial, pending;
+    struct gbm_bo *bo;
+    EGLDisplay display;
+    EGLContext context;
+    EGLImageKHR image;
+    GLuint rb, fbo;
+    unsigned w,h;
+};
+#define PROC(t,n) t n=(t)eglGetProcAddress(#n)
+
+static int endpoint(void) {
+    const char *s=getenv("BANANA_REFLECTION_FD");
+    if(!s||!*s)return -1;
+    char *end;
+    errno=0;
+    long fd=strtol(s,&end,10);
+    if(errno||*end||fd<3||fd>INT_MAX)return -1;
+    int type=0; socklen_t n=sizeof type;
+    struct sockaddr_un addr; socklen_t an=sizeof addr;
+    if(getsockopt((int)fd,SOL_SOCKET,SO_TYPE,&type,&n)||type!=SOCK_SEQPACKET||
+       getpeername((int)fd,(struct sockaddr*)&addr,&an)||addr.sun_family!=AF_UNIX)return -1;
+    int copy=fcntl((int)fd,F_DUPFD_CLOEXEC,3);
+    if(copy>=0)close((int)fd); /* inherited endpoint belongs to producer */
+    return copy;
+}
+static void stop(struct ra_reflection *s) {
+    s->stopped=true;
+    if(s->socket>=0){close(s->socket);s->socket=-1;}
+}
+static bool idle(struct ra_reflection *s) {
+    struct rf_packet p; int fd[2];
+    for(unsigned i=0;i<4;i++){
+        int n=rf_receive(s->socket,&p,fd);
+        if(!n)break;
+        if(n<0){stop(s);return false;}
+        if(fd[0]>=0)close(fd[0]);
+        if(fd[1]>=0)close(fd[1]);
+        if(p.kind==RF_RELEASE&&p.slot==0&&p.serial==s->pending)s->pending=0;
+    }
+    if(s->pending)return false;
+    if(s->fence>=0){
+        struct pollfd pfd={s->fence,POLLIN,0};
+        int n=poll(&pfd,1,0);
+        if(n<0&&errno!=EINTR){stop(s);return false;}
+        if(n<=0)return false;
+        if(!(pfd.revents&POLLIN)){stop(s);return false;}
+        close(s->fence);s->fence=-1;
+    }
+    return true;
+}
+static bool setup(struct ra_reflection *s,struct gbm_device *gbm,unsigned w,unsigned h){
+    PROC(PFNEGLCREATEIMAGEKHRPROC,eglCreateImageKHR);
+    PROC(PFNGLEGLIMAGETARGETRENDERBUFFERSTORAGEOESPROC,glEGLImageTargetRenderbufferStorageOES);
+    s->display=eglGetCurrentDisplay();s->context=eglGetCurrentContext();
+    EGLint version=0,actual_w=0,actual_h=0;
+    EGLSurface surf=eglGetCurrentSurface(EGL_DRAW);
+    if(s->display==EGL_NO_DISPLAY||s->context==EGL_NO_CONTEXT||surf==EGL_NO_SURFACE||
+       eglQueryAPI()!=EGL_OPENGL_ES_API||
+       !eglQueryContext(s->display,s->context,EGL_CONTEXT_CLIENT_VERSION,&version)||version<3||
+       !eglQuerySurface(s->display,surf,EGL_WIDTH,&actual_w)||
+       !eglQuerySurface(s->display,surf,EGL_HEIGHT,&actual_h)||
+       actual_w!=(EGLint)w||actual_h!=(EGLint)h||!w||!h||w>4096||h>4096||
+       !eglCreateImageKHR||!glEGLImageTargetRenderbufferStorageOES)return false;
+    const char *ext=eglQueryString(s->display,EGL_EXTENSIONS);
+    if(!ext||!strstr(ext,"EGL_EXT_image_dma_buf_import")||
+       !strstr(ext,"EGL_ANDROID_native_fence_sync"))return false;
+    s->bo=gbm_bo_create(gbm,w,h,GBM_FORMAT_XRGB8888,GBM_BO_USE_LINEAR|GBM_BO_USE_RENDERING);
+    if(!s->bo||gbm_bo_get_plane_count(s->bo)!=1||gbm_bo_get_modifier(s->bo)!=0)return false;
+    s->dma=gbm_bo_get_fd(s->bo);
+    if(s->dma<0)return false;
+    EGLint attrs[]={EGL_WIDTH,(EGLint)w,EGL_HEIGHT,(EGLint)h,
+        EGL_LINUX_DRM_FOURCC_EXT,RF_XRGB8888,EGL_DMA_BUF_PLANE0_FD_EXT,s->dma,
+        EGL_DMA_BUF_PLANE0_PITCH_EXT,(EGLint)gbm_bo_get_stride(s->bo),
+        EGL_DMA_BUF_PLANE0_OFFSET_EXT,(EGLint)gbm_bo_get_offset(s->bo,0),EGL_NONE};
+    s->image=eglCreateImageKHR(s->display,EGL_NO_CONTEXT,EGL_LINUX_DMA_BUF_EXT,0,attrs);
+    if(s->image==EGL_NO_IMAGE_KHR)return false;
+    GLint oldrb, olddraw;
+    glGetIntegerv(GL_RENDERBUFFER_BINDING,&oldrb);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&olddraw);
+    glGenRenderbuffers(1,&s->rb);glBindRenderbuffer(GL_RENDERBUFFER,s->rb);
+    glEGLImageTargetRenderbufferStorageOES(GL_RENDERBUFFER,(GLeglImageOES)s->image);
+    glGenFramebuffers(1,&s->fbo);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,s->fbo);
+    glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,s->rb);
+    bool ok=s->rb&&s->fbo&&glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,(GLuint)olddraw);
+    glBindRenderbuffer(GL_RENDERBUFFER,(GLuint)oldrb);
+    s->w=w;s->h=h;return ok;
+}
+
+void ra_reflection_capture(struct ra_reflection **state,struct gbm_device *gbm,unsigned w,unsigned h){
+    if(!*state){
+        /* Fast path when disabled: only getenv, no allocation/GL/external IO. */
+        if(!getenv("BANANA_REFLECTION_FD"))return;
+        struct ra_reflection *s=calloc(1,sizeof *s);
+        if(!s)return;
+        *state=s;s->socket=endpoint();s->dma=s->fence=-1;
+        s->image=EGL_NO_IMAGE_KHR;
+        if(s->socket<0||!setup(s,gbm,w,h)){stop(s);return;}
+    }
+    struct ra_reflection *s=*state;
+    if(s->stopped||!idle(s))return;
+    if(s->context!=eglGetCurrentContext()||s->display!=eglGetCurrentDisplay()||s->w!=w||s->h!=h||
+       s->serial==UINT64_MAX){stop(s);return;}
+    PROC(PFNEGLCREATESYNCKHRPROC,eglCreateSyncKHR);
+    PROC(PFNEGLDESTROYSYNCKHRPROC,eglDestroySyncKHR);
+    PROC(PFNEGLDUPNATIVEFENCEFDANDROIDPROC,eglDupNativeFenceFDANDROID);
+    if(!eglCreateSyncKHR||!eglDestroySyncKHR||!eglDupNativeFenceFDANDROID){stop(s);return;}
+
+    GLint read,draw,readbuf,samples;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
+    GLboolean scissor=glIsEnabled(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
+    glGetIntegerv(GL_READ_BUFFER,&readbuf);
+    glGetIntegerv(GL_SAMPLES,&samples);
+    if(readbuf!=GL_BACK||samples){
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,(GLuint)read);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,(GLuint)draw);
+        stop(s);return;
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,s->fbo);
+    if(scissor)glDisable(GL_SCISSOR_TEST);
+    glBlitFramebuffer(0,0,(GLint)w,(GLint)h,0,0,(GLint)w,(GLint)h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+    if(scissor)glEnable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,(GLuint)read);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,(GLuint)draw);
+    const EGLint attrs[]={EGL_NONE};
+    EGLSyncKHR sync=eglCreateSyncKHR(s->display,EGL_SYNC_NATIVE_FENCE_ANDROID,attrs);
+    if(sync==EGL_NO_SYNC_KHR){stop(s);return;}
+    glFlush();
+    s->fence=eglDupNativeFenceFDANDROID(s->display,sync);
+    eglDestroySyncKHR(s->display,sync);
+    if(s->fence<0){stop(s);return;}
+    struct rf_packet p={.magic=RF_MAGIC,.kind=RF_FRAME,.slot=0,.width=w,.height=h,
+      .stride=gbm_bo_get_stride(s->bo),.offset=gbm_bo_get_offset(s->bo,0),.fourcc=RF_XRGB8888,
+      .serial=++s->serial,.modifier=0};
+    int sent=rf_send(s->socket,&p,s->dma,s->fence);
+    if(sent==1)s->pending=p.serial;
+    else if(sent<0)stop(s);
+}
+
+void ra_reflection_destroy(struct ra_reflection **state){
+    struct ra_reflection *s=*state;if(!s)return;*state=NULL;
+    unsetenv("BANANA_REFLECTION_FD");
+    /* No writes after teardown; receiver's duplicated DMA-BUF keeps its
+     * allocation alive until its own import and GPU commands finish. */
+    if(s->socket>=0)close(s->socket);
+    if(s->fence>=0)close(s->fence);
+    if(s->context==eglGetCurrentContext()&&s->context!=EGL_NO_CONTEXT){
+        if(s->fbo)glDeleteFramebuffers(1,&s->fbo);
+        if(s->rb)glDeleteRenderbuffers(1,&s->rb);
+    }
+    PROC(PFNEGLDESTROYIMAGEKHRPROC,eglDestroyImageKHR);
+    if(s->image!=EGL_NO_IMAGE_KHR&&eglDestroyImageKHR)eglDestroyImageKHR(s->display,s->image);
+    if(s->dma>=0)close(s->dma);
+    if(s->bo)gbm_bo_destroy(s->bo);
+    free(s);
+}
