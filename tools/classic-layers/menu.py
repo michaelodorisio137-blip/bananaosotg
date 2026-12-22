@@ -31,7 +31,7 @@ edit('main.cpp','else if (op == "gtouch")','''else if (op == "classicpanel")
             settings.gameOpen("Classic layer test","Classic",1,true);
             settings.classicOpen(dir);
             settings.gameUpdate(now);
-            logf("classicpanel: ready %d %s",settings.classicReady(),settings.gamePanelView().c_str());
+            logf("classicpanel: ready %d status %s view %s",settings.classicReady(),settings.classicStatus(),settings.gamePanelView().c_str());
         }
         else if (op == "gtouch")''')
 p=r/'settings.h';p.write_text('#include "classic-layer-session.h"\n'+p.read_text())
@@ -40,6 +40,7 @@ edit('settings.h','\t\tvoid gameRender();', '''        classic_layer::Panel clas
         int classicDown=-1;
         void classicOpen(const std::string& dir) { classicPage=false; classicDown=-1; classicLayers.begin(dir,data+"/classic-layers"); classicLayers.poll(now); }
         bool classicReady() const { return classicLayers.ready(); }
+        const char* classicStatus() const { return classicLayers.status(); }
         void classicFrame(const SPal& p);
         int classicHit(float lx,float ly) const;
         void gameRender();''')
