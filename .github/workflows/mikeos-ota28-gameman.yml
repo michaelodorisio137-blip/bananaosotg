@@ -1,0 +1,98 @@
+name: Verify standalone GameMan water reflection
+on:
+  push:
+    branches: [mikeos-ota28-gameman]
+    paths: ['native-gb/**','.github/workflows/mikeos-ota28-gameman.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y libsdl2-dev libgles-dev libegl-dev libgl1-mesa-dri
+      - name: Compile and test genuine GLES compositing
+        run: |
+          cc -O2 -Wall -Wextra native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2) -lm -o /tmp/water_test
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 /tmp/water_test
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y clang libsdl2-dev libgles-dev pkg-config squashfs-tools
+      - name: Build pinned SameBoy and standalone GameMan
+        run: |
+          set -euo pipefail
+          git clone https://github.com/LIJI32/SameBoy.git /tmp/sameboy
+          git -C /tmp/sameboy checkout ea667ad79aa28409f034b1fd6da7304e1844750d
+          python3 native-gb/patch.py /tmp/sameboy
+          mkdir -p out
+          clang -O3 -DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"' -I/tmp/sameboy native-gb/main.c /tmp/sameboy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2) -lm -o out/gameman
+          readelf -h out/gameman | grep AArch64
+          set +e
+          out/gameman
+          code=$?
+          set -e
+          test "$code" = 2
+      - name: Verify current firmware and exact original GameMan provenance
+        run: |
+          set -euo pipefail
+          mkdir -p baseline original
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.26"
+          curl -fsSL --retry 3 "$base/banana-rgds-3.0.26.update.tar" -o baseline.tar
+          echo 'f4892461c8b241274cb0d76c52673b09fae1b4200b883f3e947329e8ebbe8130  baseline.tar' | sha256sum -c -
+          tar -xf baseline.tar -C baseline
+          root=$(find baseline -name rootfs.squashfs -type f -print -quit)
+          test "$(cat "$(dirname "$root")/board")" = rgds
+          unsquashfs -cat "$root" usr/bin/gameman > original/gameman
+          unsquashfs -cat "$root" usr/libexec/banana/run-gameman > original/run-gameman
+          (cd original; sha256sum -c - <<'EOF'
+          cc053e2f7128f106fce0d69e1766877294ada04b9e638bcf599db43e81b6e0a8  gameman
+          9c451a0003423a51ba291c797ec2850f7e64df32a9969312d49ee29e4b5d2ab5  run-gameman
+          EOF
+          )
+          old="https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-dev.46552370026"
+          (cd original; curl -fsSL --retry 3 "$old/banana-rgds-2.0.0-dev.46552370026.update.tar" -o banana-rgds-2.0.0-dev.46552370026.update.tar; curl -fsSL --retry 3 "$old/SHA256SUMS-rgds.txt" -o sums; grep ' banana-rgds-2.0.0-dev.46552370026.update.tar
+          while IFS= read -r needed; do
+            find rootfs/lib rootfs/usr/lib -name "$needed" -print -quit | grep -q .
+          done < <(readelf -d out/gameman | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+          libc=$(find rootfs/lib rootfs/usr/lib -type f -name libc.so.6 -print -quit)
+          test -n "$libc"
+          readelf -V "$libc" > /tmp/board-versions
+          readelf -V out/gameman | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u > /tmp/needed
+          while read -r name; do grep -wFq "$name" /tmp/board-versions; done < /tmp/needed
+          printf '%s\n' 'usr/bin/gameman' > out/INSTALL-MANIFEST
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          printf '%s\n' 'Source: GameMan original v2.0.0-dev.46552370026, 9b3ff12891d62675e90fee76c0096c683f6af4a0; SameBoy ea667ad79aa28409f034b1fd6da7304e1844750d.' > out/PROVENANCE
+          (cd out; sha256sum gameman > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-ota28-gameman
+          path: out/
+          if-no-files-found: error
+ sums | sha256sum -c -; mkdir -p release; tar -xf banana-rgds-2.0.0-dev.46552370026.update.tar -C release)
+          oldroot=$(find original/release -name rootfs.squashfs -type f -print -quit)
+          unsquashfs -cat "$oldroot" usr/bin/gameman | cmp original/gameman -
+          unsquashfs -no-progress -d rootfs "$root" lib usr/lib
+          while IFS= read -r needed; do
+            find rootfs/lib rootfs/usr/lib -name "$needed" -print -quit | grep -q .
+          done < <(readelf -d out/gameman | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+          libc=$(find rootfs/lib rootfs/usr/lib -type f -name libc.so.6 -print -quit)
+          test -n "$libc"
+          readelf -V "$libc" > /tmp/board-versions
+          readelf -V out/gameman | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u > /tmp/needed
+          while read -r name; do grep -wFq "$name" /tmp/board-versions; done < /tmp/needed
+          printf '%s\n' 'usr/bin/gameman' > out/INSTALL-MANIFEST
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          printf '%s\n' 'Source: GameMan original v2.0.0-dev.46552370026, 9b3ff12891d62675e90fee76c0096c683f6af4a0; SameBoy ea667ad79aa28409f034b1fd6da7304e1844750d.' > out/PROVENANCE
+          (cd out; sha256sum gameman > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-ota28-gameman
+          path: out/
+          if-no-files-found: error
