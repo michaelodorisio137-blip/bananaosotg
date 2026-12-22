@@ -91,9 +91,51 @@ inline Bytes bps(const Bytes& source,const Bytes& p){
     if(i!=end||le32(p,end+4)!=crc(out,out.size()))throw std::runtime_error("BPS output CRC mismatch");
     return out;
 }
+inline Bytes ups(const Bytes& source,const Bytes& p){
+    if(!starts(p,"UPS1",4)||p.size()<18||source.size()>Limit||p.size()>Limit)
+        throw std::runtime_error("invalid UPS");
+    const size_t end=p.size()-12;
+    if(le32(p,end)!=crc(source,source.size())||le32(p,end+8)!=crc(p,p.size()-4))
+        throw std::runtime_error("UPS source or patch CRC mismatch");
+    size_t i=4;
+    auto number=[&](){
+        uint64_t x=0,shift=1;
+        for(unsigned k=0;k<5;++k){
+            if(i>=end)throw std::runtime_error("truncated UPS number");
+            const auto v=p[i++];
+            x+=uint64_t(v&127)*shift;
+            if(v&128)return x;
+            shift*=128;x+=shift;
+        }
+        throw std::runtime_error("oversized UPS number");
+    };
+    const auto sn=number(),tn=number();
+    if(sn!=source.size()||tn>Limit)throw std::runtime_error("UPS size mismatch");
+    Bytes out=source;out.resize(size_t(tn));
+    const auto extent=std::max(sn,tn);
+    uint64_t pos=0;
+    while(i<end){
+        const auto skip=number();
+        if(pos>extent||skip>=extent-pos)throw std::runtime_error("UPS offset overflow");
+        pos+=skip;
+        bool haveData=false;
+        while(i<end&&p[i]){
+            if(pos>=extent)throw std::runtime_error("UPS record overflow");
+            if(pos<tn)out[size_t(pos)]^=p[i];
+            else if(pos<sn && p[i]!=source[size_t(pos)])
+                throw std::runtime_error("UPS truncated data mismatch");
+            ++pos;++i;haveData=true;
+        }
+        if(!haveData||i==end)throw std::runtime_error("UPS unterminated/empty record");
+        ++i;++pos;
+    }
+    if(le32(p,end+4)!=crc(out,out.size()))throw std::runtime_error("UPS output CRC mismatch");
+    return out;
+}
 inline Bytes apply(const Bytes& source,const Bytes& patch){
     if(starts(patch,"PATCH",5))return ips(source,patch);
     if(starts(patch,"BPS1",4))return bps(source,patch);
+    if(starts(patch,"UPS1",4))return ups(source,patch);
     throw std::runtime_error("unsupported patch format");
 }
 }
