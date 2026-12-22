@@ -5,7 +5,7 @@ import os,subprocess,sys,tempfile
 PAIRS={
     'nes':'banananes','megadrive':'picodrive','snes':'snes9x','c64':'vice_x64sc',
     'zxspectrum':'fuse','virtualboy':'mednafen_vb','pcengine':'mednafen_pce_fast',
-    'ngpc':'mednafen_ngp','saturn':'yabasanshiro','psp':'ppsspp_azeez','psx':'pcsx_rearmed'
+    'ngpc':'mednafen_ngp','pico-8':'fake08','saturn':'yabasanshiro','psp':'ppsspp_azeez','psx':'pcsx_rearmed'
 }
 STOCK='exec /usr/bin/azeez-vulkan run /usr/libexec/banana/retroarch-vulkan-bin "$@"'
 EXPERIMENT='/usr/libexec/banana/retroarch-reflection-bin'
