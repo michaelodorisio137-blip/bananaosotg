@@ -197,7 +197,7 @@ jobs:
           PYFAST
           glslangValidator /tmp/fast.vert /tmp/fast.frag
           cc -std=c11 -Wall -Wextra "$GITHUB_WORKSPACE/tools/gba-bottom/test-perf-gl.c" -o /tmp/fast-water-test -lEGL -lGLESv2
-          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/fast-water-test
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1 /tmp/fast-water-test
 
           mgba="$GITHUB_WORKSPACE/mgba-host"
           python3 tools/mgba-gles-preview.py "$mgba"
