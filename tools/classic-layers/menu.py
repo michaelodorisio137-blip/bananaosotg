@@ -71,15 +71,14 @@ edit('settings_gamepanel.cpp','int hit = -1;\n\t\t// the on-screen keyboard','''
         // the on-screen keyboard''')
 edit('settings_gamepanel.cpp','if (gKeysOpen) { gameKeysFrame(p); be->endScreen(); return; }',
      'if (classicPage) { classicFrame(p); be->endScreen(); return; }\n        if (gKeysOpen) { gameKeysFrame(p); be->endScreen(); return; }')
-edit('settings_gamepanel.cpp','std::string hint = gTouch ? "Tap a tile, or hold F with the button under it" : "Hold F with the button under each tile";\n\t\tfloat hw = text(hint, false, 15, 0, 0, p.muted, false, 0, true);\n\t\ttext(hint, false, 15, 320 - hw / 2, 438, p.muted);', '''if(classicLayers.ready() && gTouch) {
+edit('settings_gamepanel.cpp','if (compOn()) compIcon();\n\t\tbe->endScreen();','''if(classicLayers.ready() && gTouch) {
+            box("slot",false,18,428,604,44);
             text(fit("Tap a tile or hold F",false,15,430),false,15,24,438,p.muted);
             box("pick",true,470,428,152,44);
             text("Layers",true,19,505,439,p.onPickAccent);
-        } else {
-            std::string hint = gTouch ? "Tap a tile, or hold F with the button under it" : "Hold F with the button under each tile";
-            float hw = text(hint, false, 15, 0, 0, p.muted, false, 0, true);
-            text(hint, false, 15, 320 - hw / 2, 438, p.muted);
-        }''')
+        }
+        if (compOn()) compIcon();
+        be->endScreen();''')
 p=r/'settings_gamepanel.cpp';s=p.read_text()
 anchor='\n\tvoid Settings::gameRender()'
 new='''
