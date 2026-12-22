@@ -20,7 +20,7 @@ jobs:
           tar -xf rgds.tar -C ota
           root="$(find ota -name rootfs.squashfs -print -quit)"
           (cd "$(dirname "$root")"; sha256sum -c sha256sums)
-          unsquashfs -no-progress -d ota27 "$root" '*/systems.conf' '*/run-bananafront' '*/run-gameman' '*/run-retroarch' '*/run-azeezos*'
+          unsquashfs -no-progress -d ota27 "$root" etc/banana/systems.conf usr/libexec/banana/run-bananafront usr/libexec/banana/run-gameman usr/libexec/banana/run-retroarch 'usr/libexec/banana/run-azeezos*'
           python3 - <<'PY'
           from pathlib import Path
           import re
