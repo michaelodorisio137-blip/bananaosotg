@@ -1,6 +1,7 @@
 name: Publish MikeOS 3.0.27 MichaelAdvance water reflection
 on:
-  workflow_dispatch:
+  push:
+    branches: [mikeos-3.0.27-gba-water]
 permissions:
   contents: read
   actions: read
@@ -24,8 +25,8 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.26
           checked=
           for i in $(seq 1 65); do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51124699570")
-            jq -e '.head_sha=="dda7b9378f5f12877932f2bca353793f34c61717"' <<< "$status"
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51125495648")
+            jq -e '.head_sha=="8a86d78452d1ac6cd6361225afd6ba20ce3d9a48"' <<< "$status"
             if [ "$(jq -r .status <<< "$status")" = completed ]; then
               jq -e '.conclusion=="success"' <<< "$status"
               checked=yes
@@ -34,9 +35,9 @@ jobs:
             sleep 30
           done
           test "$checked" = yes
-          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51124699570/jobs")
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51125495648/jobs")
           jq -e '([.jobs[] | select(.name=="host" and .conclusion=="success")] | length)==1 and ([.jobs[] | select(.name=="gba" and .conclusion=="success")] | length)==1' <<< "$jobs"
-          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51124699570/artifacts" | jq -ce '[.artifacts[] | select(.name=="mikeos-gba-water-fade" and .expired==false)] | if length==1 then .[0] else error("expected one binary artifact") end')
+          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51125495648/artifacts" | jq -ce '[.artifacts[] | select(.name=="mikeos-gba-water-optional-rewind" and .expired==false)] | if length==1 then .[0] else error("expected one binary artifact") end')
           id=$(jq -r .id <<< "$meta")
           digest=$(jq -r .digest <<< "$meta")
           [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -139,7 +140,7 @@ jobs:
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" "$source" "$input_source" "$renderer_source" \
               --target "$GITHUB_SHA" --draft --latest=false \
               --title "MikeOS RG DS $OTA_VERSION: MichaelAdvance reflection and menu" \
-              --notes 'MichaelAdvance keeps its bottom menu open for ten seconds after touch. The real-time reflection is slightly softer, with darker shading away from the hinge and a subtle cool tint. Rainbow lettering is static, while water ripples remain live. No other emulator or launcher changes. Host and ARM64 checks passed; physical handheld performance has not been measured.'
+              --notes 'MichaelAdvance keeps its bottom menu open for ten seconds after touch. The real-time reflection is slightly softer, with darker shading away from the hinge and a subtle cool tint. Rainbow lettering is static, while water ripples remain live. Rewind is off by default and can be enabled per game under Controls; turning it off frees the rewind cache without touching manual saves. No other emulator or launcher changes. Host and ARM64 checks passed; physical handheld performance has not been measured.'
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
           fi
           test "$id" -gt 0
