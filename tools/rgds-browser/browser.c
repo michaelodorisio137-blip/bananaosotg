@@ -30,6 +30,9 @@ struct ui {
     enum field field;
     bool dirty,quit,caps,press,scope_drag,changed_pixels;
     int fw,fh,drag_y,drag_x,drag_panel;
+    char marks[7][2048],filename[128],source[512];
+    WebKitDownload* download;
+    bool library,prompt,download_failed;
     char input[2048],notice[180];
 };
 static volatile sig_atomic_t stopping;
@@ -163,6 +166,99 @@ static void scope_point(struct ui* u,int x,int y){
     webkit_web_view_evaluate_javascript(u->web,script,-1,"ds-native",NULL,u->snapshot,seek_result,pending(u));
 }
 static const char* const keys[]={"1234567890","qwertyuiop","asdfghjkl.","zxcvbnm/-:"};
+static bool http(const char* uri);
+
+#define SLOTS 7
+static const char* saved_root(void){
+    const char* path=g_getenv("RGDS_BROWSER_SAVED");
+    return path&&*path?path:g_get_home_dir();
+}
+static char* marks_path(void){
+    return g_build_filename(saved_root(),"bookmarks.txt",NULL);
+}
+static void marks_read(struct ui* u){
+    g_autofree char* path=marks_path();
+    g_autofree char* data=NULL;
+    if(!g_file_get_contents(path,&data,NULL,NULL))return;
+    g_auto(GStrv) lines=g_strsplit(data,"\n",SLOTS+1);
+    for(int i=0;i<SLOTS&&lines[i];i++)
+        if(http(lines[i])&&strlen(lines[i])<sizeof u->marks[i])
+            g_strlcpy(u->marks[i],lines[i],sizeof u->marks[i]);
+}
+static bool mark_change(struct ui* u,int slot,const char* uri){
+    if(slot<0||slot>=SLOTS||(*uri&&(!http(uri)||strpbrk(uri,"\r\n")||strlen(uri)>=sizeof u->marks[0])))return false;
+    g_autofree char* path=marks_path();
+    g_autoptr(GString) buf=g_string_new(NULL);
+    for(int i=0;i<SLOTS;i++)g_string_append_printf(buf,"%s\n",i==slot?uri:u->marks[i]);
+    if(!g_file_set_contents(path,buf->str,buf->len,NULL))return false;
+    g_strlcpy(u->marks[slot],uri,sizeof u->marks[slot]);
+    return true;
+}
+static void download_done(WebKitDownload* d,gpointer ctx){
+    struct ui* u=ctx;
+    if(u->download!=d)return;
+    if(!u->download_failed)say(u,"Saved in Downloads");
+    u->prompt=false;
+    g_clear_object(&u->download);
+}
+static void download_error(WebKitDownload* d,GError* error,gpointer ctx){
+    (void)d;(void)error;
+    struct ui* u=ctx;
+    u->download_failed=true;
+    say(u,"Download stopped");
+}
+static gboolean destination(WebKitDownload* d,const char* suggested,gpointer ctx){
+    struct ui* u=ctx;
+    WebKitURIResponse* response=webkit_download_get_response(d);
+    const char* url=response?webkit_uri_response_get_uri(response):NULL;
+    if(!http(url)){webkit_download_cancel(d);return TRUE;}
+    g_autofree char* base=g_path_get_basename(suggested&&*suggested?suggested:"download");
+    for(char* p=base;*p;p++)if(!g_ascii_isalnum(*p)&&!strchr(".-_",*p))*p='_';
+    g_snprintf(u->filename,sizeof u->filename,"%08x-%.96s",g_random_int(),base);
+    g_strlcpy(u->source,url,sizeof u->source);
+    u->prompt=true;u->dirty=true;u->press=false;
+    return TRUE;
+}
+static void start_download(WebKitNetworkSession* session,WebKitDownload* d,gpointer ctx){
+    (void)session;
+    struct ui* u=ctx;
+    if(u->download){webkit_download_cancel(d);return;}
+    u->download=g_object_ref(d);
+    u->download_failed=false;
+    g_signal_connect(d,"failed",G_CALLBACK(download_error),u);
+    g_signal_connect(d,"finished",G_CALLBACK(download_done),u);
+    g_signal_connect(d,"decide-destination",G_CALLBACK(destination),u);
+}
+static void approve(struct ui* u,bool save){
+    u->prompt=false;
+    g_autofree char* dir=g_build_filename(saved_root(),"Downloads",NULL);
+    if(!save||g_mkdir_with_parents(dir,0700)||g_file_test(dir,G_FILE_TEST_IS_SYMLINK)){
+        webkit_download_cancel(u->download);return;
+    }
+    g_autofree char* path=g_build_filename(dir,u->filename,NULL);
+    say(u,"Downloading...");
+    webkit_download_set_allow_overwrite(u->download,FALSE);
+    webkit_download_set_destination(u->download,path);
+}
+static void panel(struct ui* u){
+    area(u->renderer[1],(SDL_Rect){0,0,640,436},0xcbd2db);
+    if(u->prompt){
+        text(u,1,(SDL_Rect){12,50,614,28},"Save this file to Downloads?",0x203044);
+        text(u,1,(SDL_Rect){12,90,614,28},u->filename,0x203044);
+        text(u,1,(SDL_Rect){12,130,614,28},u->source,0x203044);
+        tile(u,(SDL_Rect){10,230,300,46},"Cancel",false);
+        tile(u,(SDL_Rect){330,230,300,46},"Save",true);
+        return;
+    }
+    tile(u,(SDL_Rect){10,8,464,42},"Bookmark this page",true);
+    tile(u,(SDL_Rect){480,8,150,42},"Close",false);
+    for(int i=0;i<SLOTS;i++){
+        tile(u,(SDL_Rect){10,58+i*46,528,42},*u->marks[i]?u->marks[i]:"Empty",false);
+        if(*u->marks[i])tile(u,(SDL_Rect){542,58+i*46,88,42},"Remove",false);
+    }
+    tile(u,(SDL_Rect){10,384,620,42},u->download?"Cancel download":"No active download",false);
+}
+
 static void draw(struct ui* u){
     const char* uri=webkit_web_view_get_uri(u->web);
     for(int p=0;p<2;++p){
@@ -203,9 +299,12 @@ static void draw(struct ui* u){
                 tile(u,(SDL_Rect){424,380,100,38},"Enter",false);
                 tile(u,(SDL_Rect){528,380,102,38},"Close",false);
             }
+            if(u->library||u->prompt)panel(u);
             area(r,(SDL_Rect){0,436,640,44},0xb5bbc5);
             /* Keep the origin in trusted chrome rather than letting pages draw their own address bar. */
-            text(u,1,(SDL_Rect){6,437,628,16},u->notice[0]?u->notice:(uri?uri:""),0x282b31);
+            text(u,1,(SDL_Rect){6,437,548,16},u->notice[0]?u->notice:(uri?uri:""),0x282b31);
+            area(r,(SDL_Rect){556,436,82,18},0xe6e7ea);
+            text(u,1,(SDL_Rect){572,436,64,18},"Saved",0x203044);
             for(int n=0;n<10;++n)tile(u,(SDL_Rect){1+n*64,454,62,24},toolbar[n],
                 (n==4&&u->layout.mode==DS_OVERVIEW)||(n==5&&u->layout.mode==DS_SMALL_SCREEN)||(n==8&&u->adblock));
         }
@@ -252,7 +351,13 @@ static void navigate(struct ui* u,const char* entry){
     webkit_web_view_load_uri(u->web,qualified);
 }
 static gboolean policy(WebKitWebView* v,WebKitPolicyDecision* decision,WebKitPolicyDecisionType kind,gpointer ctx){
-    (void)v;
+    if(kind==WEBKIT_POLICY_DECISION_TYPE_RESPONSE){
+        WebKitResponsePolicyDecision* response=WEBKIT_RESPONSE_POLICY_DECISION(decision);
+        if(webkit_response_policy_decision_is_main_frame_main_resource(response)&&
+           !webkit_response_policy_decision_is_mime_type_supported(response)){
+            webkit_policy_decision_download(decision);return TRUE;
+        }
+    }
     if(kind!=WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION&&kind!=WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION)return FALSE;
     WebKitNavigationAction* a=webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
     const char* u=webkit_uri_request_get_uri(webkit_navigation_action_get_request(a));
@@ -380,6 +485,33 @@ static void tap(struct ui* u,int panel,int x,int y){
 }
 static void pointer(struct ui* u,int p,int phase,int x,int y){
     if(phase==0){
+        u->press=false;
+        if(u->prompt){
+            if(p==1&&y>=230&&y<276&&((x>=10&&x<310)||(x>=330&&x<630)))approve(u,x>=330);
+            return;
+        }
+        if(p==1&&y>=436&&y<454&&x>=556){field(u,NONE);u->library=!u->library;return;}
+        if(u->library){
+            if(p!=1)return;
+            u->dirty=true;
+            if(y>=8&&y<50&&x>=480)u->library=false;
+            else if(y>=8&&y<50&&x>=10&&x<474){
+                const char* uri=webkit_web_view_get_uri(u->web);
+                int slot=-1;
+                for(int i=0;i<SLOTS;i++){
+                    if(uri&&!strcmp(uri,u->marks[i])){say(u,"Already saved");return;}
+                    if(!*u->marks[i]&&slot<0)slot=i;
+                }
+                if(slot<0)say(u,"Remove a bookmark to free a slot");
+                else say(u,uri&&*uri&&mark_change(u,slot,uri)?"Bookmark saved":"Cannot save page");
+            }else if(y>=58&&y<380&&(y-58)%46<42){
+                int i=(y-58)/46;
+                if(!*u->marks[i])return;
+                if(x>=542&&x<630)say(u,mark_change(u,i,"")?"Removed":"Cannot remove bookmark");
+                else if(x>=10&&x<538){u->library=false;navigate(u,u->marks[i]);}
+            }else if(y>=384&&y<426&&u->download)webkit_download_cancel(u->download);
+            return;
+        }
         if(p==1&&y>=454){toolbar_action(u,x/64);return;}
         if(p==1&&y>=436)return;
         if(p==1&&keyboard_touch(u,x,y))return;
@@ -433,6 +565,12 @@ int main(int argc,char** argv){
         g_clear_error(&error);g_object_unref(display);goto setup_error;
     }
     u.web=g_object_new(WEBKIT_TYPE_WEB_VIEW,"display",display,NULL);
+    if(g_mkdir_with_parents(saved_root(),0700)||g_file_test(saved_root(),G_FILE_TEST_IS_SYMLINK)){
+        fprintf(stderr,"Browser storage unavailable\n");g_object_unref(u.web);g_object_unref(display);goto setup_error;
+    }
+    marks_read(&u);
+    WebKitNetworkSession* session=webkit_web_view_get_network_session(u.web);
+    g_signal_connect(session,"download-started",G_CALLBACK(start_download),&u);
     u.filter=rgds_adblock_compile(smoke?g_getenv("RGDS_BROWSER_FILTER_FIXTURE"):NULL,&error);
     if(!u.filter){
         fprintf(stderr,"Ad blocking failed: %s\n",error?error->message:"filter unavailable");
@@ -453,19 +591,38 @@ int main(int argc,char** argv){
         if(SDL_IsGameController(i))u.pad=SDL_GameControllerOpen(i);
     signal(SIGINT,halt);signal(SIGTERM,halt);
     if(smoke)navigate(&u,argv[2]);else if(argc>1)navigate(&u,argv[1]);else navigate(&u,"https://www.google.com/");
+    bool testing=false;
     const Uint32 started=SDL_GetTicks();
     while(!stopping&&!u.quit){
         if(smoke){
             const char* t=webkit_web_view_get_title(u.web);
             const char* expected=g_getenv("RGDS_BROWSER_EXPECT_TITLE");
-            if(u.changed_pixels&&u.overview_map[1]&&t&&*t&&(!expected||!strcmp(t,expected))&&!webkit_web_view_is_loading(u.web)&&!u.notice[0]){
+            if(u.changed_pixels&&u.overview_map[1]&&t&&*t&&(!expected||!strcmp(t,expected))&&!webkit_web_view_is_loading(u.web)&&(!u.notice[0]||testing)){
                 printf("WebKit rendered a nonuniform page: %s (%dx%d)\n",t,u.fw,u.fh);
+                if(g_getenv("RGDS_TEST_HOME")&&!strcmp(g_get_home_dir(),g_getenv("RGDS_TEST_HOME"))&&g_getenv("RGDS_BROWSER_HOST")&&g_getenv("RGDS_BROWSER_FILTER_FIXTURE")&&g_str_has_prefix(argv[2],"http://127.0.0.1:")){
+                    if(!testing){
+                        pointer(&u,1,0,600,444);pointer(&u,1,0,100,30);
+                        memset(u.marks,0,sizeof u.marks);marks_read(&u);
+                        if(strcmp(u.marks[0],argv[2]))break;
+                        pointer(&u,1,0,575,70);pointer(&u,1,0,560,30);
+                        if(*u.marks[0])break;
+                        testing=true;
+                        g_autofree char* url=g_strconcat(argv[2],"download",NULL);
+                        g_autoptr(WebKitDownload) test=webkit_web_view_download_uri(u.web,url);
+                        if(!test)break;
+                    }
+                    if(u.prompt)pointer(&u,1,0,400,250);
+                    if(u.download||!*u.filename)goto pump;
+                    if(u.download_failed)break;
+                    puts("PASS: bookmarks and confirmed download");
+                }
                 smoke_result=0;break;
             }
             if(SDL_GetTicks()-started>85000u){
                 fprintf(stderr,"WebKit smoke timeout: title=%s pixels=%d overview=%d loading=%d notice=%s\n",t?t:"(none)",u.changed_pixels,u.overview_map[1]!=NULL,webkit_web_view_is_loading(u.web),u.notice);break;
             }
         }
+pump:
         for(int i=0;i<12&&g_main_context_iteration(NULL,FALSE);++i){}
         SDL_Event e;
         while(SDL_PollEvent(&e)){
@@ -511,6 +668,12 @@ int main(int argc,char** argv){
         }
         if(u.dirty)draw(&u);
         SDL_Delay(8);
+    }
+    g_signal_handlers_disconnect_by_data(session,&u);
+    if(u.download){
+        g_signal_handlers_disconnect_by_data(u.download,&u);
+        webkit_download_cancel(u.download);
+        g_clear_object(&u.download);
     }
     clear_map(&u);
     g_object_unref(u.web);webkit_user_content_filter_unref(u.filter);g_object_unref(display);

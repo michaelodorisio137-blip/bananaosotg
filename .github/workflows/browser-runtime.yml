@@ -6,10 +6,14 @@ on:
     paths: ['.github/workflows/browser-runtime.yml', 'tools/rgds-browser/**']
 permissions:
   contents: read
+  actions: read
 jobs:
   rgds:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 210
+    outputs:
+      artifact_id: ${{ steps.payload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.payload.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,6 +66,7 @@ jobs:
           done
           make -C BananaLinux sdl2_ttf-rgds glib-networking-rgds dejavu-rgds bubblewrap-rgds xdg-dbus-proxy-rgds dbus-rgds util-linux-rgds ca-certificates-rgds
           make -C BananaLinux wpewebkit-rgds
+          tar -C BananaLinux/output/rgds -cf - host target | zstd -T2 -3 -o "$RUNNER_TEMP/browser-sdk.tar.zst"
           host="$PWD/BananaLinux/output/rgds/host"
           cc=$(find "$host/bin" -maxdepth 1 -name 'aarch64*-gcc' ! -name '*-gcc-*' -print -quit)
           test -n "$cc"
@@ -98,16 +103,101 @@ jobs:
               print('Needs a separate signed on-demand runtime component; no menu stub or oversized OTA.')
               sys.exit(1)
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rgds-browser-sdk
+          retention-days: 2
+          compression-level: 0
+          path: ${{ runner.temp }}/browser-sdk.tar.zst
       - uses: actions/cache/save@v4
         if: always()
         with:
           path: dl
           key: rgds-dl-browser-wpe-2.54.5
       - uses: actions/upload-artifact@v4
+        id: payload
         if: always()
         with:
           name: rgds-browser-runtime-staging
           path: |
-            browser-runtime/
+            browser-runtime/*.tar.xz
+            browser-runtime/*.txt
+            browser-runtime/*.sha256
             ${{ runner.temp }}/rgds-browser-build.log
+          if-no-files-found: error
+
+  stage:
+    needs: rgds
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUNTIME_ARTIFACT: ${{ needs.rgds.outputs.artifact_id }}
+      RUNTIME_DIGEST: ${{ needs.rgds.outputs.artifact_digest }}
+      RUNTIME_RUN: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check pinned inputs and stage integration without modifying live firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools lz4 kmod
+          fetch_artifact() {
+            local id="$1" digest="$2" run="$3" out="$4"
+            [[ $id =~ ^[0-9]+$ && $run =~ ^[0-9]+$ && $digest =~ ^[a-f0-9]{64}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" \
+                | jq -e --arg digest "sha256:$digest" --argjson run "$run" \
+                  '.digest == $digest and .workflow_run.id == $run and .expired == false'
+            if [[ "$run" != "$GITHUB_RUN_ID" ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion' | grep -Fx success
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$out.zip"
+            echo "$digest  $out.zip" | sha256sum -c -
+            mkdir "$out"
+            unzip -q "$out.zip" -d "$out"
+          }
+          fetch_artifact "$RUNTIME_ARTIFACT" "${RUNTIME_DIGEST#sha256:}" "$RUNTIME_RUN" runtime
+          fetch_artifact 17542993027 09a9bdb9b2cfa02c18ad9a17da05c6fc5b98b56004d666fbf638ebe7917fa3b1 51047533521 kernel
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51057780425" --jq '.head_sha' | grep -Fx 87d35e65c7fb634dc9d4f25156e05a18ccf1abca
+          fetch_artifact 17546082648 cc9287d3aea845c43365c95ff2ff350e9a6a612890302c83b43a9a03be55aeb6 51057780425 gba-mods
+          config=$(find kernel -name kernel.config -type f -print -quit)
+          overlay=$(find runtime -name browser-runtime-additions.tar.xz -type f -print -quit)
+          test -n "$config" && test -n "$overlay"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.24"
+          curl -fsSL --retry 3 "$url/banana-rgds-3.0.24.update.tar" -o banana-rgds-3.0.24.update.tar
+          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o ota24.sums
+          sha256sum -c ota24.sums
+          mkdir board
+          tar --wildcards -xf banana-rgds-3.0.24.update.tar -C board
+          mapfile -t files < <(find board -name rootfs.squashfs -type f)
+          test "${#files[@]}" -eq 1
+          sudo unsquashfs -no-progress -d rootfs "${files[0]}"
+          sudo python3 - "$overlay" <<'PY'
+          from pathlib import Path
+          import sys,tarfile
+          stage=Path('rootfs').resolve()
+          with tarfile.open(sys.argv[1]) as bundle:
+              for member in bundle.getmembers():
+                  if member.isdir(): continue
+                  path=stage / member.name
+                  assert member.isfile() and path.resolve().is_relative_to(stage), member.name
+                  assert not path.exists() and not path.is_symlink(), f"would replace {member.name}"
+                  assert not member.mode & 0o6000, member.name
+                  bundle.extract(member,stage,filter='data')
+          PY
+          sudo python3 tools/rgds-browser/integrate-board.py rootfs "$config"
+          sudo python3 tools/rgds-browser/combine-audit.py rootfs gba-mods "$overlay" "${files[0]}" report kernel
+          grep -Fx 'run = /usr/libexec/banana/run-rgds-browser' rootfs/etc/banana/systems.conf
+          grep -E '^mikeweb:[^:]+:[1-9][0-9]*:[1-9][0-9]*:' rootfs/etc/passwd
+          test -x rootfs/usr/libexec/banana/run-rgds-browser
+          sudo chown -R "$(id -u):$(id -g)" report
+          cp rootfs/etc/banana/systems.conf report/systems-staged.conf
+          printf 'Browser app launch path staged successfully; paired kernel/modules and exact archive format checked; no physical launch/KMS/input or OTA publishing was performed.\n' | tee report/staging.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-board-integration-verification-only
+          path: report/
           if-no-files-found: error

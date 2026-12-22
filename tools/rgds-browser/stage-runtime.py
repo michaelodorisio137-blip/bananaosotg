@@ -68,7 +68,19 @@ def pick(name, dirs=("usr/bin","usr/libexec","usr/lib")):
 
 executables = [pick("rgds-browser")]
 executables += [pick(n) for n in ("bwrap","xdg-dbus-proxy","dbus-run-session",
-                                  "dbus-daemon","setpriv","unshare")]
+                                  "dbus-daemon")]
+for name in ("setpriv","unshare"):
+    src = next((inroot(built,d+"/"+name) for d in ("usr/bin","bin","usr/sbin","sbin")
+                if inroot(built,d+"/"+name).is_file() and inroot(built,d+"/"+name).name == name),None)
+    if not src:
+        raise RuntimeError(f"Missing util-linux {name}")
+    rel = Path("usr/libexec/banana/mikeweb-"+name)
+    add(rel,src)
+    executables.append(rel)
+add("usr/share/dbus-1/session.conf")
+add("etc/fonts/fonts.conf")
+add("usr/libexec/banana/mikeweb-launch.py",tools/"mikeweb-launch.py")
+
 processes = {p.relative_to(built) for p in built.glob("usr/**/WPE*Process") if p.is_file()}
 if not any("WebProcess" in p.name for p in processes) or not any("NetworkProcess" in p.name for p in processes):
     raise RuntimeError("Missing WebKit web or network subprocess")
@@ -85,7 +97,10 @@ for p in tls:
     executables.append(rel)
 add("etc/ssl/certs/ca-certificates.crt")
 add("usr/share/fonts/dejavu/DejaVuSans.ttf")
-add("usr/libexec/banana/run-rgds-browser", tools / "run-rgds-browser")
+launcher = "usr/libexec/banana/run-rgds-browser"
+add(launcher, tools / "run-rgds-browser")
+for root in (base,overlay):
+    inroot(root,launcher).chmod(0o755)
 
 # Never overwrite the target's existing GIO cache. Refuse stale cache if it would omit TLS.
 cache = inroot(base, "usr/lib/gio/modules/giomodule.cache")

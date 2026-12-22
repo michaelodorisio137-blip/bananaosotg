@@ -36,7 +36,10 @@ with TemporaryDirectory() as tmp:
     url=f"http://127.0.0.1:{server.server_port}/"
     filt=Path(tmp)/'filter.json'
     filt.write_text(json.dumps([{"trigger":{"url-filter":"^http://127\\.0\\.0\\.1:[0-9]+/ads-fixture\\.gif$"},"action":{"type":"block"}}]))
-    proc=subprocess.run([sys.argv[1],"--smoke",url],env={**os.environ,"RGDS_BROWSER_FILTER_FIXTURE":str(filt),"RGDS_BROWSER_EXPECT_TITLE":"Verified WebKit AdBlock"},timeout=110)
+    proc=subprocess.run([sys.argv[1],"--smoke",url],env={**os.environ,"HOME":tmp,"RGDS_TEST_HOME":tmp,"RGDS_BROWSER_FILTER_FIXTURE":str(filt),"RGDS_BROWSER_EXPECT_TITLE":"Verified WebKit AdBlock"},timeout=110)
     server.shutdown()
+    saved=list((Path(tmp)/"Downloads").glob("*"))
+    assert len(saved)==1 and saved[0].read_bytes()==pixel and "/download" in hits,(saved,hits)
+    assert not (Path(tmp)/"bookmarks.txt").read_text().strip()
     assert proc.returncode==0 and '/allowed.gif' in hits and '/ads-fixture.gif' not in hits,(proc.returncode,hits)
     print("PASS: WebKit itself blocked the ad image before any request; the allowed image loaded.")
