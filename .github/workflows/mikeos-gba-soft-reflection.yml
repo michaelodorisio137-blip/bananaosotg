@@ -1,0 +1,188 @@
+name: Verify MichaelAdvance soft reflection and styled HUD
+on:
+  push:
+    branches: [mikeos-gba-soft-reflection]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mikeos-gba-soft-reflection
+  cancel-in-progress: true
+env:
+  OTA_VERSION: 3.0.3
+jobs:
+  gba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 57ed4dfbeedfc34277dcc31ae486c9bc8689c3d5
+          path: gba-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: gba-recipes/BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-display-mask-gba-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Build standalone T2mGBA with motion and display effects
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake
+          cd gba-recipes
+          git apply "$GITHUB_WORKSPACE/tools/display-mask/gba-controls.patch"
+          bash "$GITHUB_WORKSPACE/tools/t2mgba-update/apply.sh" "$GITHUB_WORKSPACE"
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad-gba-cheats/gba-fix.py" frontend "$PWD"
+          python3 "$GITHUB_WORKSPACE/tools/gba-bottom/integrate.py" "$PWD"
+          sh -n tools/run-t2mgba
+          cp "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py" tools/mgba-gles-preview.py
+          python3 tools/tests/gba-motion-iio.py
+          pkg=BananaLinux/buildroot/package/libretro-mgba
+          cp tools/mgba-gles-preview.py tools/mgba-polygon-trace.py tools/t2mgba.c tools/t2mgba-integrate.py tools/t2mgba-polygon-raster.h "$pkg/"
+          cp "$GITHUB_WORKSPACE/tools/t2mgba-update/layers.py" "$pkg/layers.py"
+          cp "$GITHUB_WORKSPACE/tools/ds-cpad-gba-cheats/gba-fix.py" "$pkg/gba-fix.py"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/libretro-mgba/libretro-mgba.mk")
+          s=p.read_text()
+          a="$(eval $(cmake-package))"
+          assert s.count(a)==1
+          hook=["LIBRETRO_MGBA_DEPENDENCIES += libegl libgles sdl2","define LIBRETRO_MGBA_GLES_PREVIEW"]
+          for cmd in ("mgba-gles-preview.py", "mgba-polygon-trace.py", "layers.py render", "gba-fix.py core", "t2mgba-integrate.py build"):
+              hook.append("\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/libretro-mgba/"+cmd+" $(@D)")
+          hook+=["endef","LIBRETRO_MGBA_POST_PATCH_HOOKS += LIBRETRO_MGBA_GLES_PREVIEW"]
+          p.write_text(s.replace(a,"\n".join(hook)+"\n"+a))
+          PY
+          make -C BananaLinux libretro-mgba-rgds
+          native=$(find BananaLinux/output/rgds/build -type f -name t2mgba -print -quit)
+          test -n "$native"
+          install -Dm755 "$native" "$GITHUB_WORKSPACE/native-gba/t2mgba"
+          install -m755 tools/run-t2mgba "$GITHUB_WORKSPACE/native-gba/run-t2mgba"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-gba-soft-reflection
+          path: native-gba/
+          if-no-files-found: error
+
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 57ed4dfbeedfc34277dcc31ae486c9bc8689c3d5
+          path: gba-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: libretro/mgba
+          ref: 7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6
+          path: mgba-host
+          persist-credentials: false
+      - name: Compile native host and exercise controls and settings
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential cmake libgles-dev libegl-dev libsdl2-dev zlib1g-dev glslang-tools libgl1-mesa-dri libegl-mesa0
+          cd gba-recipes
+          git apply "$GITHUB_WORKSPACE/tools/display-mask/gba-controls.patch"
+          bash "$GITHUB_WORKSPACE/tools/t2mgba-update/apply.sh" "$GITHUB_WORKSPACE"
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad-gba-cheats/gba-fix.py" frontend "$PWD"
+          python3 "$GITHUB_WORKSPACE/tools/gba-bottom/integrate.py" "$PWD"
+          sh -n tools/run-t2mgba
+          cp "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py" tools/mgba-gles-preview.py
+          python3 tools/tests/gba-motion-iio.py
+          python3 -c 'import ast; from pathlib import Path; t=ast.parse(Path("tools/mgba-gles-preview.py").read_text()); Path("/tmp/exterior.frag").write_text(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="fragment"))'
+          glslangValidator -S frag /tmp/exterior.frag
+          python3 - <<'PY'
+          import re,ast
+          from pathlib import Path
+          s=Path("tools/t2mgba.c").read_text().split("static int scanout_init")[1]
+          for n,ext in (("vs","vert"),("fs","frag")):
+              shader=ast.literal_eval(re.search(r'const char\* '+n+r'=("(?:[^"\\]|\\.)*");',s)[1])
+              Path("/tmp/scanout."+ext).write_text(shader)
+          PY
+          glslangValidator /tmp/scanout.vert /tmp/scanout.frag
+          cat >/tmp/scanout-test.c <<'EOF'
+          #include <assert.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <EGL/egl.h>
+          #include <GLES3/gl3.h>
+          static GLuint shader(GLenum kind,const char *path){
+            char buf[8192]; FILE* f=fopen(path,"r");assert(f);
+            size_t n=fread(buf,1,sizeof(buf)-1,f);fclose(f);buf[n]=0; const char* text=buf;
+            GLuint sh=glCreateShader(kind);glShaderSource(sh,1,&text,0);glCompileShader(sh);
+            int ok;glGetShaderiv(sh,GL_COMPILE_STATUS,&ok);assert(ok);return sh;
+          }
+          static GLuint p;
+          static void seti(const char *n,int v){glUniform1i(glGetUniformLocation(p,n),v);}
+          static void pixel(int mirror,int hud,float t,int x,int y,unsigned char out[4]){
+            seti("reflection",mirror);seti("overlay",hud);glUniform1f(glGetUniformLocation(p,"waterTime"),t);
+            glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(x,y,1,1,GL_RGBA,GL_UNSIGNED_BYTE,out);
+            assert(glGetError()==GL_NO_ERROR);
+          }
+          int main(void){
+            EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);assert(eglInitialize(d,NULL,NULL));assert(eglBindAPI(EGL_OPENGL_ES_API));
+            EGLint a[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,0x40,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_NONE};
+            EGLConfig cfg; EGLint n;assert(eglChooseConfig(d,a,&cfg,1,&n)&&n);
+            EGLint b[]={EGL_WIDTH,640,EGL_HEIGHT,480,EGL_NONE};
+            EGLSurface surf=eglCreatePbufferSurface(d,cfg,b);assert(surf);
+            EGLint v[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
+            EGLContext ctx=eglCreateContext(d,cfg,EGL_NO_CONTEXT,v);assert(ctx);assert(eglMakeCurrent(d,surf,surf,ctx));
+            p=glCreateProgram();glAttachShader(p,shader(GL_VERTEX_SHADER,"/tmp/scanout.vert"));glAttachShader(p,shader(GL_FRAGMENT_SHADER,"/tmp/scanout.frag"));
+            glLinkProgram(p);int ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);assert(ok);glUseProgram(p);
+            GLuint tex[2];glGenTextures(2,tex);
+            static unsigned char scene[240][320][4],hud[480][640][4];
+            for(int y=0;y<240;++y)for(int x=0;x<320;++x){scene[y][x][y<120?0:1]=240;scene[y][x][3]=255;}
+            hud[75][80][3]=255;hud[75][81][3]=245;hud[76][82][3]=122;
+            for(int i=0;i<2;++i){
+              glActiveTexture(GL_TEXTURE0+2*i);glBindTexture(GL_TEXTURE_2D,tex[i]);
+              glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+              glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,i?640:320,i?480:240,0,GL_RGBA,GL_UNSIGNED_BYTE,i?(void*)hud:(void*)scene);
+            }
+            seti("lcd",0);seti("controls",2);seti("rasterScale",1);glViewport(0,0,640,480);
+            float w[16]={0};for(int i=0;i<4;++i)w[4*i+2]=2;glUniform4fv(glGetUniformLocation(p,"waves[0]"),4,w);
+            unsigned char q[4],r[4];pixel(0,0,0,300,80,q);assert(q[0]==0&&q[1]==240);
+            pixel(0,0,0,300,239,q);assert(q[0]==0||q[1]==0);
+            pixel(0,0,0,300,240,q);assert(q[0]==0||q[1]==0);
+            pixel(1,0,0,300,80,q);assert(q[0]==216&&q[1]==0);
+            pixel(1,0,0,300,239,q);assert(q[0]>20&&q[1]>20&&abs(q[0]+q[1]-216)<=2);
+            pixel(1,1,0,80,75,q);pixel(1,1,2,80,75,r);assert(q[0]!=r[0]&&q[2]>80&&r[2]>80);
+            pixel(1,1,0,81,75,q);assert(q[0]<15&&q[1]==0&&q[2]==0);
+            pixel(1,1,0,82,76,q);assert(q[0]>90&&q[0]<130&&q[2]==0);
+            pixel(1,1,0,79,75,q);assert(q[0]==216&&q[2]==0);
+            puts("PASS: sharp top, softened reflection, hue animation, sharp outline and offset shadow");
+            return 0;
+          }
+          EOF
+          cc -std=c11 -Wall -Wextra -o /tmp/scanout-test /tmp/scanout-test.c -lEGL -lGLESv2
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/scanout-test
+          mgba="$GITHUB_WORKSPACE/mgba-host"
+          python3 tools/mgba-gles-preview.py "$mgba"
+          python3 tools/mgba-polygon-trace.py "$mgba"
+          python3 "$GITHUB_WORKSPACE/tools/t2mgba-update/layers.py" render "$mgba"
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad-gba-cheats/gba-fix.py" core "$mgba"
+          python3 tools/t2mgba-integrate.py build "$mgba"
+          cmake -S "$mgba" -B "$mgba/build" -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$mgba/build" --target t2mgba --parallel 4
+          "$mgba/build/t2mgba" --version
+          "$mgba/build/t2mgba" --polygon-selftest
+          "$mgba/build/t2mgba" --layers-selftest
+          ! readelf -Ws "$mgba/build/t2mgba" | grep -E ' retro_(run|init|load_game)$'
+
+
