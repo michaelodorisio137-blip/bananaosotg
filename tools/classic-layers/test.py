@@ -70,20 +70,24 @@ def smsrom(gg=False):
  for r,v in [(0,4),(1,0),(2,0xe),(5,0x7e),(6,0),(7,0),(8,0),(9,0)]:reg(r,v)
  addr(0,True)
  for i in range(32):
-  if gg:out(0xbe,0x0f if i==1 else 0);out(0xbe,0)
-  else:out(0xbe,3 if i==1 else 0)
+  if gg:out(0xbe,0x0f if i==1 else 0xf0 if i==17 else 0);out(0xbe,0)
+  else:out(0xbe,3 if i==1 else 12 if i==17 else 0)
  addr(0)
  for n in range(8):
   for v in (255,0,0,0):out(0xbe,v)
+ for n in range(8):
+  for v in (255,0,0,0):out(0xbe,v)
  addr(0x3f00)
- for v in (0xd0,):out(0xbe,v)
+ for v in (63,0xd0):out(0xbe,v)
+ addr(0x3f80)
+ for v in (230 if gg else 252,1):out(0xbe,v)
  reg(1,0x40);p.extend((0x18,0xfe))
  p.extend(bytes(0x8000-len(p)));p[0x7ff0:0x7ff8]=b'TMR SEGA';p[0x7fff]=0x6c if gg else 0x4c
  return bytes(p)
 class Info(C.Structure):
  _fields_=[('path',C.c_char_p),('data',C.c_void_p),('size',C.c_size_t),('meta',C.c_char_p)]
 def run(kind,so,fixture_only=None):
- ident={'nes':(1,'nes',nrom,0xa),'gxwide':(3,'md',mdrom,0xaa),'snes':(2,'sfc',snesrom,0x2aa),'sms':(4,'sms',smsrom,0x5),'gg':(5,'gg',lambda:smsrom(True),0x5)}
+ ident={'nes':(1,'nes',nrom,0xa),'gxwide':(3,'md',mdrom,0xaa),'snes':(2,'sfc',snesrom,0x2aa),'sms':(4,'sms',smsrom,0xa),'gg':(5,'gg',lambda:smsrom(True),0xa)}
  k,ext,generate,defaults=ident[kind]
  if fixture_only:Path(fixture_only).write_bytes(generate());return
  d=tempfile.TemporaryDirectory();folder=Path(d.name);rom=folder/f'layer-fixture.{ext}';rom.write_bytes(generate())
@@ -144,7 +148,13 @@ def run(kind,so,fixture_only=None):
   assert alls(100,100)!=none(100,100) and alls(0,100)!=none(0,100)
   assert alls(100,100)==native(100,100) and native(0,100)==none(0,100)
  else:
+  assert (w,h)==(320,240),(w,h)
+  _,_,native=getmode(0x5);_,_,bgonly=getmode(0x2);_,_,objonly=getmode(0x8)
   assert alls(w//2,h//2)!=none(w//2,h//2)
+  assert native(w//2,h//2)==alls(w//2,h//2)
+  assert alls(0,100)!=native(0,100) and native(0,100)==none(0,100)
+  edge=262 if kind=='gg' else 289
+  assert alls(edge,88)!=bgonly(edge,88) and alls(edge,88)==objonly(edge,88)
  lib.retro_unload_game();lib.retro_deinit();m.close();d.cleanup()
  print('PASS actual libretro renderer',kind)
 if __name__=='__main__':run(sys.argv[1],sys.argv[2],sys.argv[3] if len(sys.argv)>3 else None)
