@@ -20,6 +20,12 @@ for system, core in [('psx','pcsx_rearmed'),('saturn','yabasanshiro'),('n64','mu
         put('etc/banana/retroarch.cfg',(board/'etc/banana/retroarch.cfg').read_text())
         put('data/retroarch/retroarch.cfg',(board/'etc/banana/retroarch.cfg').read_text())
         put('run/banana/.keep')
+        if system=='saturn':
+            # Synthetic zero bytes only exercise size/path acceptance in the
+            # launch wrapper. Mock executable never emulates this non-BIOS.
+            for directory in ('data/bios','data/retroarch/system','data/roms/bios'):
+                for name in ('saturn_bios.bin','sega_101.bin','mpr-17933.bin','saturn.bin','bios.bin'):
+                    f=put(directory+'/'+name);f.write_bytes(bytes(512*1024))
         rom=put('data/roms/'+system+'/fixture.cue')
         result=p/'result.json'
         mock='''#!/usr/bin/env python3
@@ -38,7 +44,7 @@ pathlib.Path(%r).write_text(json.dumps({'argv':args,'files':files,'expanded':os.
         if system=='psx':args=[str(p/'usr/libexec/banana/run-ps1'),str(rom)]
         q=subprocess.run(['sh',*args],env=env,text=True,capture_output=True,timeout=20)
         if not result.exists():
-            print(system,'FAIL entry did not reach mock',q.returncode,q.stdout[-2000:],q.stderr[-3000:]);continue
+            print(system,'FAIL entry did not reach mock',q.returncode,q.stdout[-2000:],q.stderr[-3000:]);raise SystemExit(1)
         got=json.loads(result.read_text())
         print(system,'argv',got['argv'],'expanded',got['expanded'])
         conf={}
