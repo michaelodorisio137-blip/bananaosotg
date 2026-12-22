@@ -18,55 +18,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: Bananalinux/BananaLinux
-          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
-          path: BananaLinux
-          persist-credentials: false
-      - uses: actions/cache/restore@v4
-        with:
-          path: dl
-          key: rgds-dl-browser-wpe-2.54.5
-          restore-keys: |
-            rgds-dl-cpad-
-            rgds-dl-v2-
-      - name: Cross-build WPE with the RG DS toolchain, sandbox and TLS
+      - name: Restore the pinned RG DS toolchain and native WPE libraries
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          log="$RUNNER_TEMP/rgds-browser-build.log"
-          touch "$log"
-          exec 3>&1
-          trap 'result=$?; tail -120 "$log" >&3; exit "$result"' EXIT
-          exec >"$log" 2>&1
           sudo apt-get update -qq
-          sudo apt-get install -y build-essential git bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake gperf libncurses-dev ninja-build squashfs-tools qemu-user
-          git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot.git BananaLinux/.buildroot
-          # WPE 2.54 defaults to optional automatic hyphenation; the RG DS SDK has no libhyphen.
-          sed -i 's/-DENABLE_GAMEPAD=OFF/-DUSE_LIBHYPHEN=OFF -DENABLE_SPELLCHECK=OFF -DUSE_GSTREAMER=OFF -DENABLE_GAMEPAD=OFF/' tools/rgds-browser/prepare-buildroot.py
-          python3 tools/rgds-browser/prepare-buildroot.py BananaLinux
-          export BR2_DL_DIR="$PWD/dl"
-          mkdir -p "$BR2_DL_DIR"
-          mesa="$BR2_DL_DIR/mesa3d-panfrost/mesa-25.0.7.tar.xz"
-          mkdir -p "$(dirname "$mesa")"
-          mesa_hash=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
-          if ! printf '%s  %s\n' "$mesa_hash" "$mesa" | sha256sum -c -; then
-            curl -fsSL --retry 3 --connect-timeout 15 https://deb.debian.org/debian/pool/main/m/mesa/mesa_25.0.7.orig.tar.xz -o "$mesa.tmp"
-            printf '%s  %s\n' "$mesa_hash" "$mesa.tmp" | sha256sum -c -
-            mv "$mesa.tmp" "$mesa"
-          fi
-          # Validate package names on the pinned tree before expensive compilation.
-          for pkg in sdl2_ttf glib-networking dejavu bubblewrap xdg-dbus-proxy dbus util-linux ca-certificates wpewebkit; do
-            test -f "BananaLinux/.buildroot/package/$pkg/$pkg.mk"
-          done
-          cfg=BananaLinux/buildroot/configs/banana_rgds_defconfig
-          for symbol in BR2_PACKAGE_UTIL_LINUX BR2_PACKAGE_UTIL_LINUX_SETPRIV BR2_PACKAGE_UTIL_LINUX_UNSHARE; do
-            sed -i "/^$symbol=/d; /^# $symbol is not set$/d" "$cfg"
-            printf '%s=y\n' "$symbol" >> "$cfg"
-          done
-          make -C BananaLinux sdl2_ttf-rgds glib-networking-rgds dejavu-rgds bubblewrap-rgds xdg-dbus-proxy-rgds dbus-rgds util-linux-rgds ca-certificates-rgds
-          make -C BananaLinux wpewebkit-rgds
-          tar -C BananaLinux/output/rgds -cf - host target | zstd -T2 -3 -o "$RUNNER_TEMP/browser-sdk.tar.zst"
+          sudo apt-get install -y build-essential file squashfs-tools qemu-user zstd
+          run=51076234013
+          repo="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$repo/runs/$run" --jq '.head_sha' | grep -Fx 6d6d60a07cbf5eeddde3a875114cb09e721c935c
+          gh api "$repo/runs/$run/artifacts" --jq '.artifacts[] | select(.name=="rgds-browser-sdk" and .expired==false) | [.id,.digest] | @tsv' > sdk.txt
+          read -r id digest < sdk.txt
+          [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh api "$repo/artifacts/$id/zip" > sdk.zip
+          echo "${digest#sha256:}  sdk.zip" | sha256sum -c -
+          mkdir -p BananaLinux/output/rgds
+          unzip -p sdk.zip browser-sdk.tar.zst | tar --zstd -xf - -C BananaLinux/output/rgds
+      - name: Build and verify browser on the restored SDK
+        run: |
+          set -euo pipefail
+          exec > >(tee "$RUNNER_TEMP/rgds-browser-build.log") 2>&1
+          find BananaLinux/output/rgds/target -name "*gio*.so*" -o -name "libssl.so*"
           host="$PWD/BananaLinux/output/rgds/host"
           cc=$(find "$host/bin" -maxdepth 1 -name 'aarch64*-gcc' ! -name '*-gcc-*' -print -quit)
           test -n "$cc"
@@ -103,18 +76,6 @@ jobs:
               print('Needs a separate signed on-demand runtime component; no menu stub or oversized OTA.')
               sys.exit(1)
           PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rgds-browser-sdk
-          retention-days: 2
-          compression-level: 0
-          path: ${{ runner.temp }}/browser-sdk.tar.zst
-      - uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: dl
-          key: rgds-dl-browser-wpe-2.54.5
       - uses: actions/upload-artifact@v4
         id: payload
         if: always()

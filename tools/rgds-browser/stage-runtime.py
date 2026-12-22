@@ -88,9 +88,10 @@ for p in sorted(processes):
     add(p)
     executables.append(p)
 
-tls = sorted(built.glob("usr/lib/gio/modules/libgiognutls.so"))
+tls = [built / "usr/lib/gio/modules" / n for n in ("libgioopenssl.so","libgiognutls.so")
+       if (built / "usr/lib/gio/modules" / n).is_file()]
 if not tls:
-    raise RuntimeError("Missing GLib TLS module")
+    raise RuntimeError("Missing OpenSSL or GnuTLS GIO module")
 for p in tls:
     rel = p.relative_to(built)
     add(rel)
@@ -104,7 +105,7 @@ for root in (base,overlay):
 
 # Never overwrite the target's existing GIO cache. Refuse stale cache if it would omit TLS.
 cache = inroot(base, "usr/lib/gio/modules/giomodule.cache")
-if cache.exists() and "libgiognutls.so" not in cache.read_text(errors="replace"):
+if cache.exists() and not any(p.name in cache.read_text(errors="replace") for p in tls):
     raise RuntimeError("Existing OTA GIO cache omits TLS; needs separate validated module-cache integration")
 
 pending = list(executables)
