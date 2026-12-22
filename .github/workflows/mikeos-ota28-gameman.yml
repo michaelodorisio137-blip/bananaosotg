@@ -14,8 +14,19 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y libsdl2-dev libgles-dev libegl-dev libgl1-mesa-dri
-      - name: Compile and test genuine GLES compositing
+      - name: Verify nonblocking snapshot producer and real GLES worker
         run: |
+          python3 - <<'PYTEST'
+          from pathlib import Path
+          s=Path("native-gb/water.h").read_text()
+          publish=s.split("static void water_publish(",1)[1].split("static bool water_present(",1)[0]
+          for token in ("glClientWaitSync","glWaitSync","SDL_GL_SwapWindow","SDL_WaitThread","glFinish","glReadPixels"):
+              assert token not in publish, token
+          assert "glBlitFramebuffer" in publish and "WATER_W=160,WATER_H=120" in s
+          assert "if(!s){w->skipped++;return;}" in publish
+          assert "SDL_GL_SwapWindow(w->bottom)" in s.split("static int water_worker(",1)[1].split("static bool water_slots_open(",1)[0]
+          print("PASS: producer is bounded and never explicitly waits for bottom GPU or swaps")
+          PYTEST
           cc -O2 -Wall -Wextra native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2) -lm -o /tmp/water_test
           SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 /tmp/water_test
   arm64:
@@ -24,7 +35,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y clang libsdl2-dev libgles-dev pkg-config squashfs-tools
+      - run: sudo apt-get update -qq && sudo apt-get install -y clang libsdl2-dev libgles-dev libegl-dev libgl1-mesa-dri pkg-config squashfs-tools
+      - name: Execute ARM64 GLES snapshot and worker fixture
+        run: |
+          clang -O2 native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2) -lm -o /tmp/water_test_arm
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 /tmp/water_test_arm
       - name: Build pinned SameBoy and standalone GameMan
         run: |
           set -euo pipefail

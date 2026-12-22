@@ -51,22 +51,27 @@ static const unsigned char lower_glyphs[26][7]={
 };
 static const char* water_vs="#version 300 es\n"
 "void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.-1.,0,1);}";
+/* The top's mode-specific sampling remains exactly integer, without touching the bottom. */
 static const char* water_fs="#version 300 es\n"
-"precision highp float;precision highp int;uniform sampler2D frame,hud;uniform int mode,mirror,overlay;uniform float tm;uniform vec4 waves[4];out vec4 color;\n"
-"vec3 sourceAt(vec2 p){if(any(lessThan(p,vec2(0)))||any(greaterThanEqual(p,vec2(640,480))))return vec3(0);"
-"ivec2 q;if(mode==144){if(p.x<80.||p.x>=560.||p.y<24.||p.y>=456.)return vec3(0);q=ivec2(floor((p-vec2(80,24))/3.));}"
-"else if(mode==240)q=ivec2(floor(p/2.));else q=ivec2(floor(p));return texelFetch(frame,q,0).bgr;}\n"
-"void main(){vec2 top=vec2(gl_FragCoord.x,480.-gl_FragCoord.y);vec2 p=top;"
-"if(mirror!=0){p.x+=sin(p.y*.024+tm)*1.2;for(int i=0;i<4;i++){vec2 d=p-waves[i].xy;float r=length(d),t=waves[i].z;if(t>=0.&&t<1.2){float a=r-235.*t;p+=d/max(r,1.)*sin(a*.19)*exp(-abs(a)*.035)*(1.2-t)*8.;}}"
-"p=clamp(vec2(p.x,480.-p.y),vec2(.5),vec2(639.5,479.5));"
-"vec3 c=sourceAt(p)*.40+(sourceAt(clamp(p+vec2(6,0),vec2(.5),vec2(639.5,479.5)))+sourceAt(clamp(p+vec2(-6,0),vec2(.5),vec2(639.5,479.5)))+sourceAt(clamp(p+vec2(0,6),vec2(.5),vec2(639.5,479.5)))+sourceAt(clamp(p+vec2(0,-6),vec2(.5),vec2(639.5,479.5))))*.15;"
-"c*=mix(.74,.96,smoothstep(0.,1.,gl_FragCoord.y/480.))*vec3(.96,.995,1.02);"
-"if(overlay!=0){vec4 o=texelFetch(hud,ivec2(top),0);c=mix(c,o.rgb,o.a);}color=vec4(c,1);}"
-"else color=vec4(sourceAt(top),1);}";
+"precision highp float;precision highp int;uniform sampler2D frame;uniform int mode;out vec4 color;\n"
+"void main(){vec2 p=vec2(gl_FragCoord.x,480.-gl_FragCoord.y);ivec2 q;"
+"if(mode==144){if(p.x<80.||p.x>=560.||p.y<24.||p.y>=456.){color=vec4(0,0,0,1);return;}q=ivec2(floor((p-vec2(80,24))/3.));}"
+"else if(mode==240)q=ivec2(floor(p/2.));else q=ivec2(floor(p));color=vec4(texelFetch(frame,q,0).bgr,1);}";
+/* One filtered reflection sample, static depth gradient, one touch-only wave. */
+static const char* water_bottom_fs="#version 300 es\n"
+"precision highp float;precision highp int;uniform sampler2D frame,hud;uniform int overlay;uniform vec3 ripple;out vec4 color;\n"
+"void main(){vec2 uv=gl_FragCoord.xy/vec2(640.,480.);vec2 p=vec2(uv.x,1.-uv.y);"
+"if(ripple.z>=0.&&ripple.z<.75){float radius=length(vec2(uv.x,1.-uv.y)-ripple.xy);float ring=radius-ripple.z*.50;"
+"p.x+=sin(ring*60.)*max(0.,1.-abs(ring)*24.)*(.75-ripple.z)*.012;}"
+"vec3 c=texture(frame,clamp(p,vec2(0),vec2(1))).rgb*smoothstep(0.,.92,uv.y)*vec3(.84,.92,.98);"
+"if(overlay!=0){vec4 o=texelFetch(hud,ivec2(gl_FragCoord.x,480.-gl_FragCoord.y),0);c=mix(c,o.rgb,o.a);}color=vec4(c,1);}";
+enum { WATER_FREE,WATER_WRITING,WATER_READY,WATER_READING };
+enum { WATER_SLOTS=3,WATER_W=160,WATER_H=120 };
 struct water_wave{float x,y;uint64_t when;bool active;};
-struct water_ctx{SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,hud,topvao,bottomvao;GLsync bottom_done;int width,height,mode;bool shown;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx;struct water_wave waves[4];uint8_t ui[640*480*4];};
+struct water_slot{SDL_atomic_t state;GLuint frame,hud;GLsync fence;unsigned serial;int hudmode,overlay;float ripple[3];};
+struct water_ctx{SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height,mode;bool shown;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
 static GLuint water_compile(GLenum type,const char* src){GLuint s=glCreateShader(type);glShaderSource(s,1,&src,NULL);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){char buf[2048];glGetShaderInfoLog(s,sizeof(buf),NULL,buf);fprintf(stderr,"GameMan shader %s\n",buf);glDeleteShader(s);return 0;}return s;}
-static GLuint water_program(void){GLuint v=water_compile(GL_VERTEX_SHADER,water_vs),f=water_compile(GL_FRAGMENT_SHADER,water_fs);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}GLuint p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);GLint ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(p);return 0;}return p;}
+static GLuint water_program(const char* source){GLuint v=water_compile(GL_VERTEX_SHADER,water_vs),f=water_compile(GL_FRAGMENT_SHADER,source);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}GLuint p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);GLint ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(p);return 0;}return p;}
 static void water_rect(struct water_ctx *w,int x,int y,int a,int b,uint8_t r,uint8_t g,uint8_t blue,uint8_t alpha){
  for(int yy=y;yy<y+b;yy++)for(int xx=x;xx<x+a;xx++)if(xx>=0&&xx<640&&yy>=0&&yy<480){uint8_t* p=w->ui+4*(yy*640+xx);p[0]=r;p[1]=g;p[2]=blue;p[3]=alpha;}}
 static void water_round(struct water_ctx*w,int x,int y,int a,int b,int rad,uint8_t r,uint8_t g,uint8_t blue,uint8_t alpha){
@@ -89,35 +94,121 @@ static void water_touch(struct water_ctx*w,int x,int y,uint64_t now,int*mode,boo
  if(!water_visible(w,now)){if(w->tapped&&now-w->last_tap<=350){w->shown=true;w->last_activity=now;w->tapped=false;}else{w->last_tap=now;w->tapped=true;}return;}
  w->last_activity=now;if(y>=86&&y<138){if(x>=16&&x<212)*mode=144;else if(x>=222&&x<418)*mode=240;else if(x>=428&&x<624)*mode=480;}
  if(y>=158&&y<210){if(x>=16&&x<314)w->shown=false;else if(x>=326&&x<624)*run=false;}}
-static void water_texture(GLuint* t){glGenTextures(1,t);glBindTexture(GL_TEXTURE_2D,*t);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}
-static void water_drop_bottom(struct water_ctx*w){if(w->bottomctx){SDL_GL_DeleteContext(w->bottomctx);w->bottomctx=NULL;}if(w->bottom){SDL_DestroyWindow(w->bottom);w->bottom=NULL;}w->shown=false;if(w->topctx)SDL_GL_MakeCurrent(w->top,w->topctx);}
-static void water_close(struct water_ctx*w){if(w->topctx){SDL_GL_MakeCurrent(w->top,w->topctx);if(w->bottom_done)glDeleteSync(w->bottom_done);if(w->frame)glDeleteTextures(1,&w->frame);if(w->hud)glDeleteTextures(1,&w->hud);if(w->topvao)glDeleteVertexArrays(1,&w->topvao);if(w->program)glDeleteProgram(w->program);}water_drop_bottom(w);if(w->topctx)SDL_GL_DeleteContext(w->topctx);if(w->top)SDL_DestroyWindow(w->top);memset(w,0,sizeof(*w));}
+static void water_texture(GLuint* t,GLint filter){glGenTextures(1,t);glBindTexture(GL_TEXTURE_2D,*t);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,filter);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,filter);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}
+static void water_top_draw(struct water_ctx*w,int mode){
+ glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,640,480);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);
+ glUseProgram(w->program);glBindVertexArray(w->topvao);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,w->frame);
+ glUniform1i(glGetUniformLocation(w->program,"frame"),0);glUniform1i(glGetUniformLocation(w->program,"mode"),mode);glDrawArrays(GL_TRIANGLES,0,3);
+}
+static void water_bottom_draw(GLuint program,GLuint vao,struct water_slot*slot){
+ glViewport(0,0,640,480);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);
+ glUseProgram(program);glBindVertexArray(vao);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,slot->frame);
+ glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,slot->hud);glUniform1i(glGetUniformLocation(program,"frame"),0);
+ glUniform1i(glGetUniformLocation(program,"hud"),1);glUniform1i(glGetUniformLocation(program,"overlay"),slot->overlay);
+ glUniform3fv(glGetUniformLocation(program,"ripple"),1,slot->ripple);glDrawArrays(GL_TRIANGLES,0,3);
+}
+/* Only the worker touches the bottom window and its context after startup.
+ * A slot isn't FREE until the bottom GPU has finished sampling it. */
+static int water_worker(void* opaque){
+ struct water_ctx*w=opaque;
+ if(SDL_GL_MakeCurrent(w->bottom,w->bottomctx)){SDL_AtomicSet(&w->failed,1);return 1;}
+ GLuint program=water_program(water_bottom_fs),vao=0;
+ if(!program){SDL_GL_MakeCurrent(w->bottom,NULL);SDL_AtomicSet(&w->failed,1);return 1;}
+ glGenVertexArrays(1,&vao);SDL_GL_SetSwapInterval(0);SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+ SDL_AtomicSet(&w->running,1);
+ while(!SDL_AtomicGet(&w->stop)){
+   int best=-1;
+   for(int i=0;i<WATER_SLOTS;i++)if(SDL_AtomicGet(&w->slots[i].state)==WATER_READY&&(best<0||w->slots[i].serial>w->slots[best].serial))best=i;
+   if(best<0){SDL_SemWaitTimeout(w->signal,8);continue;}
+   SDL_SemTryWait(w->signal);
+   struct water_slot*s=&w->slots[best];
+   if(!SDL_AtomicCAS(&s->state,WATER_READY,WATER_READING))continue;
+   /* A discarded producer's writes still execute in order in the top context. */
+   for(int i=0;i<WATER_SLOTS;i++)if(i!=best&&SDL_AtomicGet(&w->slots[i].state)==WATER_READY&&w->slots[i].serial<s->serial&&SDL_AtomicCAS(&w->slots[i].state,WATER_READY,WATER_READING)){
+     glDeleteSync(w->slots[i].fence);w->slots[i].fence=NULL;SDL_AtomicSet(&w->slots[i].state,WATER_FREE);
+   }
+   GLenum ready;do{ready=glClientWaitSync(s->fence,0,0);if(ready==GL_TIMEOUT_EXPIRED)SDL_Delay(1);}while(ready==GL_TIMEOUT_EXPIRED&&!SDL_AtomicGet(&w->stop));
+   glDeleteSync(s->fence);s->fence=NULL;
+   if(SDL_AtomicGet(&w->stop)||ready==GL_WAIT_FAILED){SDL_AtomicSet(&s->state,WATER_FREE);break;}
+   water_bottom_draw(program,vao,s);
+   GLsync done=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);glFlush();
+   SDL_GL_SwapWindow(w->bottom);
+   GLenum completed=GL_WAIT_FAILED;
+   if(done){do{completed=glClientWaitSync(done,0,0);if(completed==GL_TIMEOUT_EXPIRED)SDL_Delay(1);}while(completed==GL_TIMEOUT_EXPIRED&&!SDL_AtomicGet(&w->stop));glDeleteSync(done);}
+   if(completed==GL_WAIT_FAILED||completed==GL_TIMEOUT_EXPIRED){glFinish();SDL_AtomicSet(&w->stop,1);}
+   SDL_AtomicSet(&s->state,WATER_FREE);SDL_AtomicIncRef(&w->presented);
+ }
+ SDL_AtomicSet(&w->running,0);glFinish();glDeleteVertexArrays(1,&vao);glDeleteProgram(program);SDL_GL_MakeCurrent(w->bottom,NULL);SDL_AtomicSet(&w->failed,1);return 0;
+}
+static bool water_slots_open(struct water_ctx*w){
+ w->signal=SDL_CreateSemaphore(0);if(!w->signal)return false;
+ glGenFramebuffers(1,&w->fbo);
+ for(int i=0;i<WATER_SLOTS;i++){struct water_slot*s=&w->slots[i];water_texture(&s->frame,GL_LINEAR);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,WATER_W,WATER_H,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+ glBindFramebuffer(GL_FRAMEBUFFER,w->fbo);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s->frame,0);
+ if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){glBindFramebuffer(GL_FRAMEBUFFER,0);return false;}
+ water_texture(&s->hud,GL_NEAREST);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,640,480,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);}
+ glBindFramebuffer(GL_FRAMEBUFFER,0);glFlush();return true;
+}
+static void water_close(struct water_ctx*w){
+ SDL_AtomicSet(&w->stop,1);if(w->signal)SDL_SemPost(w->signal);
+ if(w->thread){SDL_WaitThread(w->thread,NULL);w->thread=NULL;}
+ if(w->topctx&&SDL_GL_MakeCurrent(w->top,w->topctx)==0){
+   for(int i=0;i<WATER_SLOTS;i++){struct water_slot*s=&w->slots[i];if(s->fence)glDeleteSync(s->fence);if(s->frame)glDeleteTextures(1,&s->frame);if(s->hud)glDeleteTextures(1,&s->hud);}
+   if(w->fbo)glDeleteFramebuffers(1,&w->fbo);if(w->frame)glDeleteTextures(1,&w->frame);if(w->topvao)glDeleteVertexArrays(1,&w->topvao);if(w->program)glDeleteProgram(w->program);
+ }
+ if(w->signal)SDL_DestroySemaphore(w->signal);if(w->bottomctx)SDL_GL_DeleteContext(w->bottomctx);if(w->bottom)SDL_DestroyWindow(w->bottom);
+ if(w->topctx)SDL_GL_DeleteContext(w->topctx);if(w->top)SDL_DestroyWindow(w->top);
+ fprintf(stderr,"GameMan bottom snapshots published=%u skipped_busy=%u shown=%d\n",w->published,w->skipped,SDL_AtomicGet(&w->presented));memset(w,0,sizeof(*w));
+}
 static bool water_open(struct water_ctx*w,int display){
  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_ES);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,0);
  SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,0);SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE,0);SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);
  w->top=SDL_CreateWindow("GameMan",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
  if(!w->top||!(w->topctx=SDL_GL_CreateContext(w->top)))goto fail;int x,y;SDL_GL_GetDrawableSize(w->top,&x,&y);if(x!=640||y!=480)goto fail;SDL_GL_SetSwapInterval(0);
- if(!(w->program=water_program()))goto fail;water_texture(&w->frame);water_texture(&w->hud);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,640,480,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);glGenVertexArrays(1,&w->topvao);
- if(SDL_GetNumVideoDisplays()>1){int other=display==0?1:0;SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,1);
+ if(!(w->program=water_program(water_fs)))goto fail;water_texture(&w->frame,GL_NEAREST);glGenVertexArrays(1,&w->topvao);
+ if(SDL_GetNumVideoDisplays()<2)goto fail;
+ int other=display==0?1:0;SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,1);
  w->bottom=SDL_CreateWindow("GameMan Controls",SDL_WINDOWPOS_CENTERED_DISPLAY(other),SDL_WINDOWPOS_CENTERED_DISPLAY(other),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
- if(w->bottom)w->bottomctx=SDL_GL_CreateContext(w->bottom);if(w->bottomctx){SDL_GL_GetDrawableSize(w->bottom,&x,&y);if(x!=640||y!=480)water_drop_bottom(w);else{SDL_GL_SetSwapInterval(0);glGenVertexArrays(1,&w->bottomvao);w->shown=true;w->last_activity=water_ms();}}
- else water_drop_bottom(w);SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);if(SDL_GL_MakeCurrent(w->top,w->topctx))goto fail;}
- if(!w->bottom||!w->bottomctx)goto fail;
- return true;
- fail:water_close(w);return false;}
-static void water_draw(struct water_ctx*w,bool mirror,bool overlay,int mode,uint64_t now){glViewport(0,0,640,480);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);glUseProgram(w->program);glBindVertexArray(mirror?w->bottomvao:w->topvao);
- glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,w->frame);glUniform1i(glGetUniformLocation(w->program,"frame"),0);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,w->hud);glUniform1i(glGetUniformLocation(w->program,"hud"),1);
- glUniform1i(glGetUniformLocation(w->program,"mode"),mode);glUniform1i(glGetUniformLocation(w->program,"mirror"),mirror);glUniform1i(glGetUniformLocation(w->program,"overlay"),overlay);
- if(mirror){float a[16];for(unsigned i=0;i<4;i++){struct water_wave*v=&w->waves[i];a[4*i]=v->x;a[4*i+1]=v->y;a[4*i+2]=v->active?(now-v->when)/1000.f:-1;a[4*i+3]=0;}glUniform4fv(glGetUniformLocation(w->program,"waves"),4,a);glUniform1f(glGetUniformLocation(w->program,"tm"),(float)fmod(now*.0017,6.283185307));}
- glDrawArrays(GL_TRIANGLES,0,3);}
+ if(w->bottom)w->bottomctx=SDL_GL_CreateContext(w->bottom);
+ SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);
+ if(!w->bottomctx)goto fail;SDL_GL_GetDrawableSize(w->bottom,&x,&y);if(x!=640||y!=480)goto fail;
+ if(SDL_GL_MakeCurrent(w->top,w->topctx))goto fail;
+ if(!water_slots_open(w))goto fail;
+ w->thread=SDL_CreateThread(water_worker,"GameMan water",w);if(!w->thread)goto fail;
+ /* One-time startup qualification; no frame waits on the bottom worker. */
+ uint64_t start=water_ms();while(!SDL_AtomicGet(&w->running)&&!SDL_AtomicGet(&w->failed)&&water_ms()-start<2000)SDL_Delay(1);
+ if(!SDL_AtomicGet(&w->running))goto fail;
+ w->shown=true;w->last_activity=water_ms();return true;
+ fail:SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);water_close(w);return false;
+}
+/* No wait, readback, bottom swap, or second guest upload on the top path.
+ * Copy the composed screen into a tiny GPU-only snapshot if a slot is free. */
+static void water_publish(struct water_ctx*w,int mode,uint64_t now){
+ if(!SDL_AtomicGet(&w->running))return;
+ struct water_slot*s=NULL;for(int i=0;i<WATER_SLOTS;i++)if(SDL_AtomicCAS(&w->slots[i].state,WATER_FREE,WATER_WRITING)){s=&w->slots[i];break;}
+ if(!s){w->skipped++;return;}
+ glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,w->fbo);glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s->frame,0);
+ glBlitFramebuffer(0,0,640,480,0,0,WATER_W,WATER_H,GL_COLOR_BUFFER_BIT,GL_LINEAR);glBindFramebuffer(GL_FRAMEBUFFER,0);
+ s->overlay=water_visible(w,now);
+ if(s->overlay&&s->hudmode!=mode){
+   if(w->mode!=mode){water_menu(w,mode);w->mode=mode;}
+   glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,s->hud);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,w->ui);s->hudmode=mode;
+ }
+ s->ripple[2]=-1.f;if(w->wave_idx){struct water_wave*v=&w->waves[(w->wave_idx-1)%4];float age=(now-v->when)/1000.f;if(v->active&&age<.75){s->ripple[0]=v->x/640.f;s->ripple[1]=v->y/480.f;s->ripple[2]=age;}}
+ s->fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);if(!s->fence){SDL_AtomicSet(&w->stop,1);SDL_AtomicSet(&s->state,WATER_FREE);return;}
+ glFlush();s->serial=++w->serial;w->published++;SDL_AtomicSet(&s->state,WATER_READY);SDL_SemPost(w->signal);
+}
 static bool water_present(struct water_ctx*w,const uint32_t*data,int width,int height,int mode){
- uint64_t now=water_ms();if(w->bottom_done){glWaitSync(w->bottom_done,0,GL_TIMEOUT_IGNORED);glDeleteSync(w->bottom_done);w->bottom_done=NULL;}
  glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,w->frame);
  if(w->width!=width||w->height!=height){glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,data);w->width=width;w->height=height;}
  else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,data);
- if(w->bottom&&w->mode!=mode){water_menu(w,mode);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,w->hud);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,w->ui);w->mode=mode;}
- water_draw(w,false,false,mode,now);GLsync top_ready=NULL;if(w->bottom){top_ready=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);glFlush();}
- SDL_GL_SwapWindow(w->top);if(w->bottom&&!top_ready)water_drop_bottom(w);if(w->bottom){if(SDL_GL_MakeCurrent(w->bottom,w->bottomctx)){if(top_ready)glDeleteSync(top_ready);water_drop_bottom(w);}
- else{glWaitSync(top_ready,0,GL_TIMEOUT_IGNORED);glDeleteSync(top_ready);water_draw(w,true,water_visible(w,now),mode,now);w->bottom_done=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);glFlush();SDL_GL_SwapWindow(w->bottom);if(!w->bottom_done){glFinish();water_drop_bottom(w);}if(SDL_GL_MakeCurrent(w->top,w->topctx))return false;}}
- return true;}
+ water_top_draw(w,mode);water_publish(w,mode,water_ms());SDL_GL_SwapWindow(w->top);
+ /* The old SDL path remains available on startup failure. Runtime bottom
+  * failure must not masquerade as successful reflection or break gameplay. */
+ if(SDL_AtomicGet(&w->failed)&&w->bottom){fprintf(stderr,"GameMan bottom worker failed; top gameplay remains independent\n");
+ if(w->thread){SDL_WaitThread(w->thread,NULL);w->thread=NULL;}
+ SDL_GL_DeleteContext(w->bottomctx);w->bottomctx=NULL;SDL_DestroyWindow(w->bottom);w->bottom=NULL;w->shown=false;
+ if(SDL_GL_MakeCurrent(w->top,w->topctx))return false;}
+ return true;
+}
 #endif
