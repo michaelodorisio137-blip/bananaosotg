@@ -120,7 +120,9 @@ sub("main.cpp","case Settings::SEARCH:\n\t\t{\n\t\t\t// the Search",'''case Sett
         {
             // the Search''')
 sub("main.cpp",'const double letGo = nowMs();\n\t\tlogf("starting','if (!modLaunch.empty()) { cmd=std::move(modLaunch); modLaunch.clear(); }\n\t\tconst double letGo = nowMs();\n\t\tlogf("starting')
-sub("main.cpp","\n\t\tint g = lib.pendingLaunch();\n",'''        if(modTask){
+sub("main.cpp","while (!quit)\n\t{",'''while (!quit)
+    {
+        if(modTask){
             auto job=modTask;
             std::lock_guard<std::mutex> l(job->mutex);
             if(job->done){
@@ -153,7 +155,6 @@ sub("main.cpp","\n\t\tint g = lib.pendingLaunch();\n",'''        if(modTask){
                 dirty=true;
             }
         }
-        int g = lib.pendingLaunch();
 ''')
 sub("main.cpp","\t\t\trunGame(g);\n\t\t\tcontinue;",'''            const std::string path = lib.gameAt(g).path;
             const auto& id = lib.systemOf(g).id;
