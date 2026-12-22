@@ -1,4 +1,4 @@
-name: OTA25 browser runtime on ARM64 with simulated panels
+name: OTA26 browser runtime on ARM64 with simulated panels
 on:
   push:
     branches: [mikeos-325-browser-qemu]
@@ -38,15 +38,15 @@ jobs:
           sudo umount -R "$root/dev"
           sudo umount "$root/proc"
           trap - EXIT
-      - name: Verify the OTA25 payload and prepare virtual panels
+      - name: Verify the OTA26 payload and prepare virtual panels
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/browser-root"
           board="$root/board"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17572449082/zip" > board.zip
-          echo "43d9d446c3bb363eece39e9dfea2bb972ff8cab797ff13fa14645150eb409b68  board.zip" | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17573807356/zip" > board.zip
+          echo "5793236e01aede9a7a570f82c97e89389151527daa07d7d86ce100f907a6f41c  board.zip" | sha256sum -c -
           unzip -q board.zip -d candidate
           (cd candidate && sha256sum -c SHA256SUMS)
           sudo unsquashfs -no-progress -d "$board" candidate/combined-rootfs-verification-only.squashfs
