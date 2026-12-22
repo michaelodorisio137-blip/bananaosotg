@@ -52,7 +52,7 @@ jobs:
             --disable-hidapi-libusb --disable-joystick-virtual --disable-render-d3d \
             --disable-libudev --disable-sse --disable-3dnow --disable-video-x11 --without-x \
             --disable-video-wayland --disable-video-opengl --enable-video-opengles \
-            --enable-video-opengles1 --enable-video-opengles2 --enable-alsa --enable-alsa-shared \
+            --disable-video-opengles1 --enable-video-opengles2 --enable-alsa --enable-alsa-shared \
             --enable-video-kmsdrm --enable-kmsdrm-shared --enable-video-dummy --enable-video-offscreen \
             --disable-pipewire --disable-jack --disable-sndio --disable-nas
           make -j"$(nproc)"
