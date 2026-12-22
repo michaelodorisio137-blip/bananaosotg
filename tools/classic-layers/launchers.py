@@ -20,3 +20,13 @@ fi
  subprocess.run(['sh','-n',str(p)],check=True)
 add('run-bananafront','# the panel without a lease:', '$ROM')
 add('run-retroarch','export HOME=/data/retroarch XDG_CONFIG_HOME=/data/retroarch','$2')
+
+p=root/'run-retroarch';s=p.read_text()
+import re
+pat=r'(?m)^BF_SYSTEMS="([^"]+)"'
+m=re.search(pat,s)
+if not m:raise RuntimeError('missing native default routing allowlist')
+if not all(x in m.group(1).split() for x in ('mastersystem','gamegear')):
+ s=s[:m.end(1)]+' mastersystem gamegear'+s[m.end(1):]
+ p.write_text(s)
+subprocess.run(['sh','-n',str(p)],check=True)
