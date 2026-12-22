@@ -1,13 +1,13 @@
-name: Verify Mupen exact leased GLES route with upright HUD
+name: Verify shared reflection fade direction
 on:
   push:
-    branches: [mikeos-mupen-live-reflection]
+    branches: [mikeos-shared-hinge-fade]
     paths: [tools/common-reflection/**, .github/workflows/arm64-rainbow-menu.yml]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: mupen-gles-owner-arm64
+  group: shared-hinge-fade-arm64
   cancel-in-progress: false
 jobs:
   candidate:
@@ -117,6 +117,6 @@ jobs:
           (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: rgds-mupen-gles-reflection-owner-only-not-ota
+          name: rgds-shared-hinge-fade-ui-only-not-ota
           path: staging/
           if-no-files-found: error

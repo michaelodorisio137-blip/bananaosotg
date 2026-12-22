@@ -16,7 +16,8 @@ void main(){
     }
     // The small, independent GPU snapshot is filtered once at native scanout.
     vec3 scene=texture(game,clamp(p,vec2(0.0),vec2(1.0))).rgb;
-    scene*=smoothstep(0.0,.92,uv.y)*vec3(.84,.92,.98);
+    // Linear DRM scanout row zero is the physical hinge.
+    scene*=smoothstep(0.0,.92,1.0-uv.y)*vec3(.84,.92,.98);
     if(show_hud){
         // HUD is native resolution, with static rainbow already baked on dirty.
         vec4 overlay=texelFetch(hud,ivec2(pos),0);

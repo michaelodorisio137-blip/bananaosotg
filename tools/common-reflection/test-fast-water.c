@@ -41,7 +41,7 @@ int main(int argc,char **argv){
     size_t bottom=rf_hud_scanout_index(476*640+111)*4;
     scanout[top]=255;scanout[top+1]=180;scanout[top+2]=90;scanout[top+3]=255;
     scanout[bottom]=19;scanout[bottom+1]=201;scanout[bottom+2]=240;scanout[bottom+3]=255;
-    hud[3][112][0]=22;hud[3][112][1]=64;hud[3][112][2]=115;hud[3][112][3]=168;
+    hud[476][112][0]=22;hud[476][112][1]=64;hud[476][112][2]=115;hud[476][112][3]=168;
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,s.game);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,640,480,0,GL_RGBA,GL_UNSIGNED_BYTE,image);
     assert(rf_snapshot_init(&s));assert(rf_snapshot_draw(&s,0));
@@ -57,17 +57,18 @@ int main(int argc,char **argv){
     glUniform3f(glGetUniformLocation(s.program,"ripple"),0,0,-1);
     glDrawArrays(GL_TRIANGLES,0,3);
     unsigned char a[4],b[4],c[4];pixel(300,0,a);pixel(300,80,b);pixel(300,479,c);
-    assert(a[0]<2&&a[1]<2&&a[2]<2);
-    assert(b[1]>0&&b[1]<40&&b[0]==0);
-    assert(c[0]>195&&c[0]<210&&c[1]==0);
+    assert(a[0]==0&&a[1]>210&&a[1]<225);
+    assert(b[0]==0&&b[1]>190&&b[1]<a[1]);
+    assert(c[0]<2&&c[1]<2&&c[2]<2);
+    pixel(300,400,a);assert(a[0]>10&&a[0]<35&&a[1]==0);
     pixel(300,239,a);pixel(300,240,b);
     assert(a[0]>15&&a[1]>15&&b[0]>15&&b[1]>15);
     glUniform1i(glGetUniformLocation(s.program,"show_hud"),1);
     glDrawArrays(GL_TRIANGLES,0,3);
     pixel(111,3,a);assert(a[0]==255&&a[1]==180&&a[2]==90);
     pixel(111,476,a);assert(a[0]==19&&a[1]==201&&a[2]==240);
-    pixel(112,3,a);assert(a[0]>=13&&a[0]<=16&&a[1]>=40&&a[1]<=44&&a[2]>=74&&a[2]<=78);
-    pixel(110,3,a);assert(a[0]<2&&a[1]<2&&a[2]<2);
+    pixel(112,476,a);assert(a[0]>=13&&a[0]<=16&&a[1]>=40&&a[1]<=44&&a[2]>=74&&a[2]<=78);
+    pixel(110,476,a);assert(a[0]<2&&a[1]<2&&a[2]<2);
     glDrawArrays(GL_TRIANGLES,0,3);pixel(111,3,a);assert(a[0]==255&&a[1]==180&&a[2]==90);
     // Drop the dedicated GL context; no scanout/DRM hardware was involved.
     glDeleteFramebuffers(1,&s.snapshot_fbo);glDeleteTextures(1,&s.snapshot);
@@ -75,6 +76,6 @@ int main(int argc,char **argv){
     glDeleteVertexArrays(1,&s.vao);glDeleteProgram(s.program);glDeleteProgram(s.snapshot_program);
     eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
     eglDestroyContext(d,ctx);eglDestroySurface(d,surf);eglTerminate(d);
-    puts("PASS: actual 160x120 GPU snapshot and one bilinear reflection sampler, flipped image, black fade, native crisp static HUD, top-down DRM header/footer");
+    puts("PASS: actual 160x120 GPU snapshot and one bilinear reflection sampler, flipped image, bright hinge/black bottom fade, native crisp static HUD, top-down DRM header/footer");
     return 0;
 }
