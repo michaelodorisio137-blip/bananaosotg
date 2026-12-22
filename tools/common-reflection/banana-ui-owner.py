@@ -4,7 +4,7 @@ Apply after existing menu overlays; do not apply to a release image.
 Link native-session.c, kms-output.c and egl-import.c with EGL, GLESv2 and GBM.
 """
 from pathlib import Path
-import shutil, sys
+import re, shutil, sys
 root = Path(sys.argv[1])
 here = Path(__file__).resolve().parent
 
@@ -98,6 +98,11 @@ edit('kms.cpp',[('void Display::restore()', '''bool Display::mirrorRestore(int s
     }
     void Display::restore()''')])
 main = (root/'main.cpp').read_text()
+decl = re.findall(r'auto gamePanel = \[&\]\([^\n]*\)',main)
+call = re.findall(r'(?m)^\s*gamePanel\(pid, [^\n]*\);',main)
+if len(decl)!=1 or len(call)!=1:
+    raise RuntimeError(f"Unrecognized game launch/menu signature: {decl!r}, {call!r}")
+decl,call=decl[0],call[0]
 legacy='const bool azIdle=azReflectionEnabled' in main
 if legacy:
     # Legacy battery logic stays intact; the legacy renderer is suspended only
@@ -112,7 +117,7 @@ else:
     poll_anchor='poll(fds, nf, compLink.waiting() ? 10 : 100)'
 edit('main.cpp',[
 ('#include "kms.h"', '#include "kms.h"\n#include "launch-link.h"\n#include "reflection-owner.h"\n#include "water-source.h"'),
-('int outFd, const std::string& title, const std::string& sysName)', 'int outFd, const std::string& title, const std::string& sysName, int mirrorFd)'),
+(decl, decl[:-1]+', int mirrorFd)'),
 ('bool linkSeen = false, pipeWarned = false;', '''bool linkSeen = false, pipeWarned = false;
         rf_session* mirror = mirrorFd>=0 ? rf_session_make(disp.pollFd(),mirrorFd,disp.mirrorCrtc(panelScreen),
             disp.width(),disp.height(),nowMs(),mirrorWater,&disp.mirrorCookie) : nullptr;
@@ -140,8 +145,7 @@ edit('main.cpp',[
         if (pid!=0) mirrorLink.parent();
         // The parent lets go'''),
 ('setsid();\n\t\t\tsignal(SIGPIPE, SIG_DFL);','mirrorLink.execChild();\n\t\t\tsetsid();\n\t\t\tsignal(SIGPIPE, SIG_DFL);'),
-('gamePanel(pid, status, gameScreen, cmdFd, outFd, lib.gameAt(game).title, sd.name);',
- 'gamePanel(pid, status, gameScreen, cmdFd, outFd, lib.gameAt(game).title, sd.name, mirrorLink.takeOwner());')
+(call, call[:-2]+', mirrorLink.takeOwner());')
 ])
 
 edit('settings.h',[('\t\tvoid gameRender();', '''\t\tbool mirrorHudStyle = false; // true only within the isolated HUD draw
