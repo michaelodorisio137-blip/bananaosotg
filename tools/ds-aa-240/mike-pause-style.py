@@ -14,8 +14,10 @@ static uint32_t mike_rainbow(int x, int width) {
     unsigned q=(unsigned)(x<0?0:x)*1536u/(unsigned)(width>0?width:1);
     if(q>=1536) q=1535;
     unsigned k=q>>8,f=q&255,z=0;
-    for(unsigned sh=0;sh<=16;sh+=8)
-       z|=((((rgb[k]>>sh&255)*(256-f)+(rgb[k+1]>>sh&255)*f+128)>>8)<<sh;
+    for(unsigned sh=0;sh<=16;sh+=8) {
+       unsigned a=(rgb[k]>>sh)&255u, b=(rgb[k+1]>>sh)&255u;
+       z|=((a*(256-f)+b*f+128)>>8)<<sh;
+    }
     return z;
 }
 static uint32_t mike_plate(uint32_t c) {
