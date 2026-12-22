@@ -18,10 +18,10 @@ fi
 set -- "$1" "$2"
 '''
     s=change(s,"#!/bin/sh\n","#!/bin/sh\n"+flag)
-    board='case "$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in'
+    board='case "$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in\nn64:*|psx:*|saturn:*|psp:*|virtualboy:*|:*|gba:1:*|*:*:1) ;;'
     shipped=board in s
     if shipped:
-        s=change(s,board,'case "$mod_save:$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in\n[!:]*:*) ;;').replace('\nn64:*|psx:*|saturn:*|psp:*|virtualboy:*|:*|gba:1:*|*:*:1) ;;','\n:n64:*|:psx:*|:saturn:*|:psp:*|:virtualboy:*|::*|:gba:1:*|:*:*:1) ;;')
+        s=change(s,board,'case "$mod_save:$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in\n[!:]*:*) ;;\n:n64:*|:psx:*|:saturn:*|:psp:*|:virtualboy:*|::*|:gba:1:*|:*:*:1) ;;')
         marker='[ -f "$CORE" ] || { echo "no core $1" >&2; exit 1; }'
         s=change(s,marker,'[ -z "$mod_save" ] || CORE=/usr/lib/libretro/$1_libretro.so\n'+marker)
     else:
