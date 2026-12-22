@@ -1,0 +1,233 @@
+name: Package and publish MikeOS 3.0.28.5 Mupen GLES reflection
+on:
+  push:
+    branches: [mikeos-3.0.28.5-mupen-reflection]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.28.5
+concurrency:
+  group: mikeos-normal-rgds-release
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify existing Mupen GLES menu owner and launch gate artifacts
+        run: |
+          set -euo pipefail
+          wait_pass() {
+            local run=$1 sha=$2 deadline=$((SECONDS+2700)) state
+            while true; do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+              jq -e --arg sha "$sha" '.head_sha==$sha' <<< "$state" >/dev/null
+              if [ "$(jq -r .status <<< "$state")" = completed ]; then
+                test "$(jq -r .conclusion <<< "$state")" = success
+                break
+              fi
+              test "$SECONDS" -lt "$deadline"
+              sleep 20
+            done
+          }
+          download() {
+            local run=$1 sha=$2 name=$3 out=$4 pin=$5 id digest
+            wait_pass "$run" "$sha"
+            read -r id digest < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" | jq -er --arg name "$name" '[.artifacts[] | select(.name==$name and .expired==false)] | if length==1 then .[0] | [.id,.digest] | @tsv else error("unexpected artifacts") end')
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            if [ "$pin" != dynamic ]; then test "$digest" = "sha256:$pin"; fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$out.zip"
+            printf '%s  %s.zip\n' "${digest#sha256:}" "$out" | sha256sum -c -
+            unzip -q "$out.zip" -d "$out"
+            if [ -f "$out/SHA256SUMS" ]; then (cd "$out"; sha256sum -c SHA256SUMS); fi
+          }
+          wait_pass 51184490305 ef47e68dddbe5d2c1954e2037a607afafaeb6b6b
+          wait_pass 51181749993 8c6005906b880959b5044c45408ef61d9418d69d
+          download 51181750039 8c6005906b880959b5044c45408ef61d9418d69d rgds-mupen-gles-reflection-owner-only-not-ota owner 6382e92dbb0f099ea7d3ebd80591209288c15e8d92db73af171fc4dd02f586af
+          download 51181750165 8c6005906b880959b5044c45408ef61d9418d69d rgds-mupen-gles-reflection-wrapper-only-not-ota wrapper b103212a1086cd8bbab920d0b65e51a0f7c98c1211cb9604e2e3e4cee92ee2f5
+          download 51178067132 e9a54acc8342b9e7058f2f56b438dd643d999b94 rgds-upright-hud-ui-only-not-ota oldowner ddfe36982f263fef63310cbbc0f82013a8e84de6ecb45b12b2dd72f25dbff4d7
+          download 51180099142 de76ab8a23c3882459afe2aeab91987f449b5eff rgds-nes-expanded-launch-restore-only-not-ota oldwrapper 8bd03853d98cfddc410e84991f8ff40ecbd51a8f1fa7198e5937b2d562860686
+          printf '%s\n' usr/bin/banana-ui | cmp - <(find owner/usr -type f | sed 's#^owner/##' | sort)
+          printf '%s\n' usr/bin/retroarch | cmp - <(find wrapper/usr -type f | sed 's#^wrapper/##' | sort)
+          readelf -h owner/usr/bin/banana-ui | grep 'Machine:.*AArch64'
+          sh -n wrapper/usr/bin/retroarch
+          wait_pass 51183119893 4e2b483e399478f6b585d9a822eba5210acc507a
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.4
+      - name: Package only Mupen reflection gate and UI on exact live firmware
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.4"
+          mkdir ota original
+          curl -fsSL --retry 4 "$url/banana-rgds-3.0.28.4.update.tar" -o baseline.tar
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v3.0.28.4" --jq '.assets[] | select(.name=="banana-rgds-3.0.28.4.update.tar") | .digest')
+          test "$digest" = sha256:19d91ca4a033ea7f1c5164ee881ce4f253472c61b4e23d596f0c8aa69fbf4899
+          printf '%s  baseline.tar\n' "${digest#sha256:}" | sha256sum -c -
+          for f in gliden64-corresponding-source.tar.gz gliden64-test-corresponding-source.tar.gz mupen64plus-input-sdl-corresponding-source.tar.gz; do
+            curl -fsSL --retry 4 "$url/$f" -o "ota/$f"
+          done
+          sha256sum -c - <<'SUMS'
+          46944b37ad01f7dc84fc61ca9c2dc974f4fbc078515f6a7332f7e888b86bc4c3  ota/gliden64-corresponding-source.tar.gz
+          31f97e48711dc2825aa53c70d8e148888ea92c3a7aa2e10f66540fe61f4a6c49  ota/gliden64-test-corresponding-source.tar.gz
+          5f23b93d14f7840c0a2d30ef47b3d50fade62d5f511622186d3f80436b904d41  ota/mupen64plus-input-sdl-corresponding-source.tar.gz
+          SUMS
+          sudo tar --numeric-owner -xf baseline.tar -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.4
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          cmp rootfs/usr/bin/banana-ui oldowner/usr/bin/banana-ui
+          cmp rootfs/usr/bin/retroarch oldwrapper/usr/bin/retroarch
+          sha256sum -c - <<'SUMS'
+          3aae4bbe05e3665716826fa03046c6f0f1b4eb5ad909d75ad19e3bca00925037  rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          02ffd3d8648335e00728f918a4f4f1fb3571a6cc55e6be8e98006e3f75a6c66f  rootfs/usr/libexec/banana/retroarch-reflection-bin
+          86ae1128051c7cbbc0ce52ff07f0d1960553b38f8a6f6669339f01b57cb114e4  rootfs/usr/libexec/banana/retroarch-vulkan-bin
+          SUMS
+          for f in usr/bin/banana-ui usr/bin/retroarch; do test -f "rootfs/$f" && test ! -L "rootfs/$f"; done
+          sudo sh -c 'cat "$1" > "$2"' sh owner/usr/bin/banana-ui rootfs/usr/bin/banana-ui
+          sudo sh -c 'cat "$1" > "$2"' sh wrapper/usr/bin/retroarch rootfs/usr/bin/retroarch
+          cmp owner/usr/bin/banana-ui rootfs/usr/bin/banana-ui
+          cmp wrapper/usr/bin/retroarch rootfs/usr/bin/retroarch
+          sh -n rootfs/usr/bin/retroarch
+          qemu-aarch64 -L "$PWD/rootfs" rootfs/usr/libexec/banana/retroarch-reflection-bin --features > /tmp/candidate-features
+          qemu-aarch64 -L "$PWD/rootfs" rootfs/usr/libexec/banana/retroarch-vulkan-bin --features > /tmp/stock-features
+          cmp /tmp/candidate-features /tmp/stock-features
+          printf '%s\n' "$OTA_VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          assert changed=={"etc/banana/version","usr/bin/banana-ui","usr/bin/retroarch"}, changed
+          for p in changed:
+              assert a[p][:3]==b[p][:3],(p,a[p],b[p])
+          print("PASS: only native UI, scoped RetroArch wrapper and version changed; owners and modes preserved")
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sudo tar --numeric-owner -cf "ota/$asset" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$asset"
+          test "$(stat -c %s "ota/$asset")" -le 268435456
+          (cd ota; sha256sum "$asset" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-3285-mupen-reflection-candidate
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch exact checksum-verified Mupen reflection package
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.4
+          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" | jq -ce '[.artifacts[] | select(.name=="mikeos-3285-mupen-reflection-candidate" and .expired==false)] | if length==1 then .[0] else error("expected exactly one candidate artifact") end')
+          id=$(jq -r .id <<< "$meta"); digest=$(jq -r .digest <<< "$meta")
+          [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > ota.zip
+          printf '%s  ota.zip\n' "${digest#sha256:}" | sha256sum -c -
+          unzip -q ota.zip -d ota
+          (cd ota; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir unpacked
+          tar -xf "ota/banana-rgds-$OTA_VERSION.update.tar" -C unpacked
+          root=$(find unpacked -name rootfs.squashfs -type f -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = "$OTA_VERSION"
+          test "$(cat "$(dirname "$root")/board")" = rgds
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+
+      - name: Verify upload and publish to normal OTA
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/mikeos-3.0.28.5-mupen-reflection" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name')
+          test "$current" = v3.0.28.4
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.4
+          cd ota
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sums=SHA256SUMS-rgds.txt
+          tag=v$OTA_VERSION
+          sha256sum -c "$sums"
+          source=gliden64-corresponding-source.tar.gz
+          test -s "$source"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 5
+          input_source=mupen64plus-input-sdl-corresponding-source.tar.gz
+          test -s "$input_source"
+          renderer_source=gliden64-test-corresponding-source.tar.gz
+          test -s "$renderer_source"
+          test "$(stat -c %s "$asset")" -le 268435456
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" "$source" "$input_source" "$renderer_source" \
+              --target "$GITHUB_SHA" --draft --latest=false \
+              --title "MikeOS RG DS $OTA_VERSION: Live reflection for existing Mupen GLES route" \
+              --notes 'Enables the already shipped nonblocking GLES top-frame reflection producer for the exact existing Mupen64Plus-Next route. Preserves stock core, expansion/renderer settings, original NES route, upright HUD, rainbow UI and current GBA/GB controls. Actual stock GLES launcher checks and ARM64 owner/route tests passed; explicit Vulkan and unsupported routes retain safe static controls. Physical handheld reflection and speed still require confirmation.'
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums" "$source" "$input_source" "$renderer_source"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.4
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+
+      - name: Verify the live RG DS update feed, download and board checksums
+        run: |
+          set -euo pipefail
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          tag=v$OTA_VERSION
+          for attempt in {1..12}; do
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" > feed.json
+            current=$(jq -r '[.[] | select(.draft == false and .prerelease == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name' feed.json)
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [ "$current" = "$tag" ] && [ "$latest" = "$tag" ]; then break; fi
+            sleep 10
+          done
+          test "$current" = "$tag"
+          test "$latest" = "$tag"
+          echo "RG DS update feed $current, latest $latest"
+          mkdir live
+          cd live
+          for file in "$asset" SHA256SUMS-rgds.txt; do
+            url=$(jq -er --arg tag "$tag" --arg f "$file" '.[] | select(.tag_name==$tag) | .assets[] | select(.name==$f) | .browser_download_url' ../feed.json)
+            curl -fsSL --retry 6 --retry-all-errors "$url" -o "$file"
+            cmp "$file" "../ota/$file"
+          done
+          cat SHA256SUMS-rgds.txt
+          sha256sum -c SHA256SUMS-rgds.txt
+          mkdir unpacked
+          tar -xf "$asset" -C unpacked
+          mapfile -t roots < <(find unpacked -name rootfs.squashfs -type f)
+          test "${#roots[@]}" = 1
+          cd "$(dirname "${roots[0]}")"
+          test "$(cat VERSION)" = "$OTA_VERSION"
+          test "$(cat board)" = rgds
+          sha256sum -c sha256sums
+          echo "Verified live board $(cat board) version $(cat VERSION)"
