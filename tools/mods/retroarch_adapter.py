@@ -18,8 +18,14 @@ fi
 set -- "$1" "$2"
 '''
     s=change(s,"#!/bin/sh\n","#!/bin/sh\n"+flag)
-    s=change(s,"case $BANANA_SYSTEM in\nn64|psx|\"\") ;;","case \"$mod_save:$BANANA_SYSTEM\" in\n?*:*|:n64|:psx|:) ;;")
-    s=change(s,'if [ -n "$BANANA_SYSTEM" ]; then','if [ -z "$mod_save" ] && [ -n "$BANANA_SYSTEM" ]; then')
+    board='case "$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in'
+    if board in s:
+        s=change(s,board,'case "$mod_save:$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in\n?*:*) ;;').replace('\nn64:*|psx:*|saturn:*|psp:*|virtualboy:*|:*|gba:1:*|*:*:1) ;;','\n:n64:*|:psx:*|:saturn:*|:psp:*|:virtualboy:*|::*|:gba:1:*|:*:*:1) ;;')
+        marker='[ -f "$CORE" ] || { echo "no core $1" >&2; exit 1; }'
+        s=change(s,marker,'[ -z "$mod_save" ] || CORE=/usr/lib/libretro/$1_libretro.so\n'+marker)
+    else:
+        s=change(s,"case $BANANA_SYSTEM in\nn64|psx|\"\") ;;","case \"$mod_save:$BANANA_SYSTEM\" in\n?*:*|:n64|:psx|:) ;;")
+        s=change(s,'if [ -n "$BANANA_SYSTEM" ]; then','if [ -z "$mod_save" ] && [ -n "$BANANA_SYSTEM" ]; then')
     s=change(s,'[ -x /usr/libexec/banana/saves-flat ] &&','[ -z "$mod_save" ] && [ -x /usr/libexec/banana/saves-flat ] &&')
     s=change(s,'[ -f /run/banana/resume-once ] &&','[ -z "$mod_save" ] && [ -f /run/banana/resume-once ] &&')
     # Tail config is deliberate: previous option files must not win for mod sessions.
@@ -34,9 +40,12 @@ set -- "$1" "$2"
     fi
 '''
     s=s.replace(anchor,setup+anchor)
-    assert s.count('--appendconfig "$L|$RA$BA$RBA"')==2
-    s=s.replace('--appendconfig "$L|$RA$BA$RBA"','--appendconfig "$mod_cfg"')
-    assert s.count('-L "$CORE" "$2"')==2
+    launch_cfg='$L|$RA$RBA$BA|$AZ_FAST' if board in text else '$L|$RA$BA$RBA'
+    if board in text:
+        s=s.replace('$RA$BA$RBA|$L','$RA$RBA$BA|$AZ_FAST|$L').replace('$L|$RA$BA$RBA',launch_cfg)
+    assert s.count('--appendconfig "'+launch_cfg+'"') in (2,3)
+    s=s.replace('--appendconfig "'+launch_cfg+'"','--appendconfig "$mod_cfg"')
+    assert s.count('-L "$CORE" "$2"') in (2,3)
     # Do not append any empty parameters in the normal route; expansion is
     # field-split only for the fixed opt names; validated save paths lack spaces.
     return s.replace('-L "$CORE" "$2"', '-L "$CORE" "$2" ${mod_save:+--save $mod_save --savestate $mod_save}')
