@@ -1,0 +1,62 @@
+name: RG DS verified browser sandbox kernel candidate
+on:
+  push:
+    branches: [mikeos-325-browser-kernel]
+    paths: ['.github/workflows/browser-sandbox-kernel.yml']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-browser-kernel-7.2.7
+          restore-keys: |
+            rgds-dl-v2-
+      - name: Build a sandbox-capable kernel and matching modules without publishing
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential git bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig cmake libgnutls28-dev lz4
+          git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot.git BananaLinux/.buildroot
+          config=BananaLinux/buildroot/board/rgds/linux-rocknix.config
+          grep -Fx '# CONFIG_USER_NS is not set' "$config"
+          cp "$config" /tmp/baseline-kconfig
+          sed -i 's/^# CONFIG_USER_NS is not set$/CONFIG_USER_NS=y/' "$config"
+          diff -u /tmp/baseline-kconfig "$config" || test "$?" = 1
+          export BR2_DL_DIR="$PWD/dl"
+          make -C BananaLinux linux-rgds
+          kdir=$(find BananaLinux/output/rgds/build -maxdepth 1 -type d -name 'linux-[0-9]*' -print -quit)
+          test -n "$kdir"
+          grep -Fx CONFIG_USER_NS=y "$kdir/.config"
+          grep -Fx CONFIG_SECCOMP_FILTER=y "$kdir/.config"
+          grep -Fx CONFIG_PID_NS=y "$kdir/.config"
+          grep -Fx CONFIG_NET_NS=y "$kdir/.config"
+          mkdir sandbox-kernel
+          cp "$kdir/.config" sandbox-kernel/kernel.config
+          cp BananaLinux/output/rgds/images/Image sandbox-kernel/Image
+          find BananaLinux/output/rgds/target/lib/modules -name '*.ko*' -print > sandbox-kernel/module-list.txt
+          tar -C BananaLinux/output/rgds/target -czf sandbox-kernel/modules.tar.gz lib/modules
+          (cd sandbox-kernel; sha256sum Image modules.tar.gz > SHA256SUMS)
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: dl
+          key: rgds-dl-browser-kernel-7.2.7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgds-browser-sandbox-kernel-candidate
+          path: sandbox-kernel/
+          if-no-files-found: error
