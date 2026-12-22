@@ -47,6 +47,11 @@ jobs:
               assert(MirrorLink::approved(true,"genesis","run-bananafront"));
               assert(!MirrorLink::approved(true,"nds","run-bananafront"));
               assert(!MirrorLink::approved(true,"nes","run-retroarch"));
+              assert(MirrorLink::approved(true,"nes","/usr/libexec/banana/run-retroarch banananes %ROM%"));
+              assert(MirrorLink::approved(true,"megadrive","/usr/libexec/banana/run-retroarch picodrive %ROM%"));
+              assert(!MirrorLink::approved(true,"nes","/usr/libexec/banana/run-retroarch picodrive %ROM%"));
+              assert(!MirrorLink::approved(true,"saturn","/usr/libexec/banana/run-retroarch yabasanshiro %ROM%"));
+              assert(!MirrorLink::approved(true,"gb","/usr/libexec/banana/run-gameman gambatte %ROM%"));
               assert(!MirrorLink::approved(false,"nes","run-bananafront"));
               MirrorLink link;
               assert(link.open());
