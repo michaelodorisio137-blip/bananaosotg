@@ -1,0 +1,61 @@
+name: Audit actual pixel-perfect single-screen routes in OTA27.1 and 28.1
+on:
+  push:
+    branches: [mikeos-wide-route-audit]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Extract exact two released board images
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          for v in 3.0.27.1 3.0.28.1; do
+            mkdir "$v"
+            cd "$v"
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$v"
+            curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o sums
+            curl -fsSL --retry 3 "$url/banana-rgds-$v.update.tar" -o "banana-rgds-$v.update.tar"
+            grep "  banana-rgds-$v.update.tar$" sums | sha256sum -c -
+            tar -xf "banana-rgds-$v.update.tar"
+            board=$(dirname "$(find . -name rootfs.squashfs -print -quit)")
+            test "$(cat "$board/board")" = rgds
+            test "$(cat "$board/VERSION")" = "$v"
+            (cd "$board"; sha256sum -c sha256sums)
+            sudo unsquashfs -no-progress -d root "$board/rootfs.squashfs"
+            cd ..
+          done
+      - name: Compare actual shipped launch routes and viewport flags
+        run: |
+          set -euo pipefail
+          for v in 3.0.27.1 3.0.28.1; do
+            echo "===== $v ====="
+            cd "$v/root"
+            python3 - <<'PY'
+          from pathlib import Path
+          import re
+          text=Path('etc/banana/systems.conf').read_text()
+          for section in re.split(r'(?m)(?=^\[)',text):
+              if not section.strip(): continue
+              lines=section.splitlines()
+              if re.search(r'(?i)^\[(?:n64|64dd|nds)\]',lines[0]):continue
+              print(lines[0])
+              for l in lines:
+                  if l.startswith(('run =','name =','id =','extensions =')):print(l)
+          PY
+            grep -nE '^ra_|^core\.|^frontend\.|^azeez_native_integer|^gba|^gbc|^gb_' etc/banana/settings.conf | head -150
+            for f in usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch usr/libexec/banana/run-ps1 usr/libexec/banana/run-pico8; do
+              echo "--- $f"; sha256sum "$f"
+              grep -nEi 'AZEEZ_EXPANDED_VIEWPORT|AZEEZ_NATIVE_INTEGER|AZ_INT|AZ_.*FIXED|BANANAFRONT_PLANE_SCALE|--scale integer|VCORE=|BANANAFRONT_BIN|^BF_SYSTEMS|run-bananafront|640|320x240' "$f" || :
+            done
+            find usr/lib/libretro -maxdepth 1 -type f ! -iname '*mupen*' ! -iname '*parallel*' -print | sort | while read -r f; do
+              sha256sum "$f"
+              strings "$f" | grep -E '^AZEEZ_EXPANDED_VIEWPORT$|^AZEEZ_SATURN_EXPANDED_RASTER|^az_snes_canvas$|^azeez_nes_sides$|^h40_extra_columns$|^AZEEZ_PSP' | sort -u || :
+            done
+            find usr/bin usr/libexec/banana -maxdepth 1 -type f \( -name 'gameman' -o -name 'bananafront' -o -name '*mgba*' -o -name '*michaeladvance*' -o -name 'retroarch*' \) -exec sha256sum {} +
+            cd ../..
+          done
