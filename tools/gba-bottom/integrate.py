@@ -19,7 +19,7 @@ rep('static GLuint scanout_program,scanout_vao,control_program,control_vao;',
 '''static GLuint scanout_program,scanout_vao,control_program,control_vao,control_fbo,control_tex;''')
 rep('uniform int maskOnly;out vec4 color;', 'uniform int maskOnly;uniform int reflection;uniform int overlay;uniform float waterTime;uniform sampler2D controls;uniform vec4 waves[4];out vec4 color;')
 rep('ivec2 p=ivec2(gl_FragCoord.xy)/(3-rasterScale);', 'vec2 v=gl_FragCoord.xy;if(reflection!=0){v.x+=sin(v.y*0.024+waterTime)*1.2;for(int i=0;i<4;i++){vec2 d=v-waves[i].xy;float r=length(d),t=waves[i].z;if(t>=0.0&&t<1.2){float a=r-235.0*t;v+=d/max(r,1.0)*sin(a*0.19)*exp(-abs(a)*0.035)*(1.2-t)*8.0;}}v=clamp(vec2(v.x,480.0-v.y),vec2(0),vec2(639,479));}ivec2 p=ivec2(v)/(3-rasterScale);')
-rep('color.rgb*=gain;}', 'color.rgb*=gain;if(reflection!=0){color.rgb*=0.9;if(overlay!=0){vec4 hud=texelFetch(controls,q,0);color.rgb=mix(color.rgb,hud.rgb,hud.a);}}}')
+rep('color.rgb*=gain;}', 'color.rgb*=gain;if(reflection!=0){color.rgb*=0.9;if(overlay!=0){vec4 hud=texelFetch(controls,q,0);if(hud.a>0.99){float phase=waterTime*0.59+float(q.x)*0.014;hud.rgb=0.70+0.30*cos(phase+vec3(0.0,2.0944,4.1888));}color.rgb=mix(color.rgb,hud.rgb,hud.a);}}}')
 rep('static void present(GLuint tex,SDL_Window* w,GLuint vao,int panel){',
 '''static void present(GLuint tex,SDL_Window* w,GLuint vao,int mirror){''')
 rep('glUniform1i(glGetUniformLocation(scanout_program,"panelIndex"),panel);',
@@ -205,6 +205,23 @@ main=s[a+len('out vec4 color;'):b]
 s=s[:a]+lookup+main+('color=sceneAt(v);if(reflection!=0){'
     'color=color*0.40+(sceneAt(v+vec2(4.0,0.0))+sceneAt(v-vec2(4.0,0.0))'
     '+sceneAt(v+vec2(0.0,4.0))+sceneAt(v-vec2(0.0,4.0)))*0.15;}')+s[c:]
+# Opaque pixels in the cached HUD encode the glyph mask; decorations use fixed alpha.
+rep('(rgb==0x243447||rgb==0x285b88)?0.71f:1.0f', '(rgb==0x243447||rgb==0x285b88)?0.71f:rgb==0x05060d?0.48f:rgb==0x0b1020?0.96f:1.0f')
+rep('static void label(int x,int y,int scale,const char* str,unsigned rgb){', '''static void glyph_rect(int x,int y,int w,int h,unsigned rgb,int phase){
+    if(phase==0)rect(x+2,y+3,w+2,h+2,0x05060d);
+    else if(phase==1)rect(x-1,y-1,w+2,h+2,0x0b1020);
+    else rect(x,y,w,h,rgb);
+}
+static void label_pass(int x,int y,int scale,const char* str,unsigned rgb,int phase){''')
+a=s.index('static void label_pass')
+b=s.index('static void tile(',a)
+s=s[:a]+s[a:b].replace('rect(','glyph_rect(').replace(',rgb);',',rgb,phase);')+'''static void label(int x,int y,int scale,const char* str,unsigned rgb){
+    for(int phase=0;phase<3;phase++)label_pass(x,y,scale,str,rgb,phase);
+}
+'''+s[b:]
+rep('    rect(x,y,w,h,active?0x285b88:0x243447);','''    rect(x+2,y+3,w,h,0x05060d);
+    rect(x-1,y-1,w+2,h+2,0x0b1020);
+    rect(x,y,w,h,active?0x285b88:0x243447);''')
 p.write_text(s)
 launcher=Path(sys.argv[1])/'tools/run-t2mgba'
 l=launcher.read_text()
