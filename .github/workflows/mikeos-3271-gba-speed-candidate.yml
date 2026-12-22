@@ -49,8 +49,8 @@ jobs:
           # The threaded renderer must use the exact patched SDL event dispatcher.
           checked=
           for i in $(seq 1 160); do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51156713319")
-            jq -e '.head_sha=="0e5f57c54ec018066c5b538f29b3bb6ac169f292"' <<< "$status"
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51160387859")
+            jq -e '.head_sha=="1a06f8c32e4204172f9d608e98623a2ef1bd7d09"' <<< "$status"
             if [ "$(jq -r .status <<< "$status")" = completed ]; then
               jq -e '.conclusion=="success"' <<< "$status"
               checked=yes
@@ -59,13 +59,14 @@ jobs:
             sleep 30
           done
           test "$checked" = yes
-          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51156713319/artifacts" | jq -ce '[.artifacts[] | select(.name=="private-dual-display-sdl-arm64" and .expired==false)] | if length==1 then .[0] else error("expected one private SDL artifact") end')
+          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51160387859/artifacts" | jq -ce '[.artifacts[] | select(.name=="private-dual-display-sdl-native-arm64" and .expired==false)] | if length==1 then .[0] else error("expected one private SDL artifact") end')
           id=$(jq -r .id <<< "$meta"); digest=$(jq -r .digest <<< "$meta")
           [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > private-sdl.zip
           printf '%s  private-sdl.zip\n' "${digest#sha256:}" | sha256sum -c -
           unzip -q private-sdl.zip -d private-sdl
-          test "$(cat private-sdl/SOURCE-COMMIT)" = 0e5f57c54ec018066c5b538f29b3bb6ac169f292
+          test "$digest" = sha256:49543de27b265461afd8f7ceba2b7a447c5b74ee399c90c60c90504a2e25967d
+          test "$(cat private-sdl/SOURCE-COMMIT)" = 1a06f8c32e4204172f9d608e98623a2ef1bd7d09
           test "$(cat private-sdl/INSTALL-MANIFEST)" = usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0
           (cd private-sdl; sha256sum -c SHA256SUMS)
           private=usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0
