@@ -67,10 +67,10 @@ jobs:
           cmp expected after
           echo "PASS: real ARM xdelta on OTA24 sysroot decodes ordinary VCDIFF patch"
           install -m755 rootfs/usr/libexec/banana/run-retroarch staging/run-mod-retroarch
-          python3 tools/mods/retroarch_adapter.py staging/run-mod-retroarch
+          python3 tools/mods/retroarch_adapter.py staging/run-mod-retroarch || { nl -ba staging/run-mod-retroarch | sed -n '1,115p'; grep -nE 'appendconfig|resume-once|saves-flat|GBASAVE' staging/run-mod-retroarch; exit 1; }
           sh -n staging/run-mod-retroarch
           install -m755 rootfs/usr/libexec/banana/run-bananafront staging/run-mod-bananafront
-          python3 tools/mods/bananafront_adapter.py staging/run-mod-bananafront
+          python3 tools/mods/bananafront_adapter.py staging/run-mod-bananafront || { nl -ba staging/run-mod-bananafront | sed -n '1,120p'; exit 1; }
           sh -n staging/run-mod-bananafront
           grep -- '--save-dir "$mod_save" --states "$mod_save"' staging/run-mod-bananafront
           cp upstream/xdelta.tar.gz staging/xdelta-upstream-archive.tar.gz
