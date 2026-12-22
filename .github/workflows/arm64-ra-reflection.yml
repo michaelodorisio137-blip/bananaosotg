@@ -153,25 +153,7 @@ jobs:
           diff -u /tmp/stock-features /tmp/new-features
           install -Dm755 "$target" staging/usr/libexec/banana/retroarch-reflection-bin
           mkdir -p staging/usr/bin
-          python3 - "$board" <<'PY'
-          from pathlib import Path
-          import sys
-          stock=Path(sys.argv[1])/'usr/bin/retroarch'
-          s=stock.read_text()
-          anchor='exec /usr/bin/azeez-vulkan run /usr/libexec/banana/retroarch-vulkan-bin "$@"'
-          assert s.count(anchor)==1
-          # Explicit temporary test route only: inherited lease, producer channel and flag.
-          # No changes to core, renderer, shaders, controls or default command.
-          insert='''if [ "${MIKEOS_EXPERIMENTAL_WATER:-}" = 1 ] && [ -n "${BANANA_REFLECTION_FD:-}" ] && [ -n "${BANANA_DRM_LEASE_FD:-}" ] && [ -x /usr/libexec/banana/retroarch-reflection-bin ]; then
-              case "${BANANA_SYSTEM:-}" in
-                  nes|megadrive|genesis|md|saturn)
-                      exec /usr/bin/azeez-vulkan run /usr/libexec/banana/retroarch-reflection-bin "$@" ;;
-              esac
-          fi
-          '''
-          Path('staging/usr/bin/retroarch').write_text(s.replace(anchor,insert+anchor))
-          PY
-          chmod 755 staging/usr/bin/retroarch
+          python3 tools/ra-reflection/wrapper.py "$board/usr/bin/retroarch" staging/usr/bin/retroarch
           sh -n staging/usr/bin/retroarch
           cp /tmp/new-features staging/FEATURES.txt
           printf 'OTA27 original dual-backend ELF and wrapper preserved by separate experimental executable. Physical RG DS test required. Not a release.\n' > staging/README.txt

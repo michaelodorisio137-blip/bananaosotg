@@ -24,8 +24,9 @@ struct ra_reflection {
     EGLDisplay display;
     EGLContext context;
     EGLImageKHR image;
-    GLuint rb, fbo;
+    GLuint rb, fbo, texture;
     unsigned w,h;
+    EGLint gles;
 };
 #define PROC(t,n) t n=(t)eglGetProcAddress(#n)
 
@@ -77,11 +78,12 @@ static bool setup(struct ra_reflection *s,struct gbm_device *gbm,unsigned w,unsi
     EGLSurface surf=eglGetCurrentSurface(EGL_DRAW);
     if(s->display==EGL_NO_DISPLAY||s->context==EGL_NO_CONTEXT||surf==EGL_NO_SURFACE||
        eglQueryAPI()!=EGL_OPENGL_ES_API||
-       !eglQueryContext(s->display,s->context,EGL_CONTEXT_CLIENT_VERSION,&version)||version<3||
+       !eglQueryContext(s->display,s->context,EGL_CONTEXT_CLIENT_VERSION,&version)||version<2||
        !eglQuerySurface(s->display,surf,EGL_WIDTH,&actual_w)||
        !eglQuerySurface(s->display,surf,EGL_HEIGHT,&actual_h)||
        actual_w!=(EGLint)w||actual_h!=(EGLint)h||!w||!h||w>4096||h>4096||
-       !eglCreateImageKHR||!glEGLImageTargetRenderbufferStorageOES)return false;
+       !eglCreateImageKHR)return false;
+    s->gles=version;
     const char *ext=eglQueryString(s->display,EGL_EXTENSIONS);
     if(!ext||!strstr(ext,"EGL_EXT_image_dma_buf_import")||
        !strstr(ext,"EGL_ANDROID_native_fence_sync"))return false;
@@ -95,6 +97,28 @@ static bool setup(struct ra_reflection *s,struct gbm_device *gbm,unsigned w,unsi
         EGL_DMA_BUF_PLANE0_OFFSET_EXT,(EGLint)gbm_bo_get_offset(s->bo,0),EGL_NONE};
     s->image=eglCreateImageKHR(s->display,EGL_NO_CONTEXT,EGL_LINUX_DMA_BUF_EXT,0,attrs);
     if(s->image==EGL_NO_IMAGE_KHR)return false;
+    if(version==2){
+        PROC(PFNGLEGLIMAGETARGETTEXTURE2DOESPROC,glEGLImageTargetTexture2DOES);
+        if(!glEGLImageTargetTexture2DOES)return false;
+        GLint oldtex,oldfbo;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&oldtex);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING,&oldfbo);
+        glGenTextures(1,&s->texture);
+        glBindTexture(GL_TEXTURE_2D,s->texture);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glEGLImageTargetTexture2DOES(GL_TEXTURE_2D,(GLeglImageOES)s->image);
+        glGenFramebuffers(1,&s->fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER,s->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s->texture,0);
+        bool ok=s->texture&&s->fbo&&glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+        glBindFramebuffer(GL_FRAMEBUFFER,(GLuint)oldfbo);
+        glBindTexture(GL_TEXTURE_2D,(GLuint)oldtex);
+        s->w=w;s->h=h;return ok;
+    }
+    if(!glEGLImageTargetRenderbufferStorageOES)return false;
     GLint oldrb, olddraw;
     glGetIntegerv(GL_RENDERBUFFER_BINDING,&oldrb);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&olddraw);
@@ -106,6 +130,25 @@ static bool setup(struct ra_reflection *s,struct gbm_device *gbm,unsigned w,unsi
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,(GLuint)olddraw);
     glBindRenderbuffer(GL_RENDERBUFFER,(GLuint)oldrb);
     s->w=w;s->h=h;return ok;
+}
+
+/* GLES2 can copy the completed GPU framebuffer directly into the existing
+ * EGLImage texture; no map, CPU readback, texture allocation per frame or
+ * context change. Preserve the active unit, binding and bound framebuffer. */
+static bool copy_gles2(GLuint tex,unsigned w,unsigned h){
+    GLint oldfbo,oldtex,samples;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING,&oldfbo);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D,&oldtex);
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glGetIntegerv(GL_SAMPLES,&samples);
+    bool ok=!samples&&glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+    if(ok){
+        glBindTexture(GL_TEXTURE_2D,tex);
+        glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,(GLsizei)w,(GLsizei)h);
+        glBindTexture(GL_TEXTURE_2D,(GLuint)oldtex);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER,(GLuint)oldfbo);
+    return ok;
 }
 
 void ra_reflection_capture(struct ra_reflection **state,struct gbm_device *gbm,unsigned w,unsigned h){
@@ -127,25 +170,29 @@ void ra_reflection_capture(struct ra_reflection **state,struct gbm_device *gbm,u
     PROC(PFNEGLDUPNATIVEFENCEFDANDROIDPROC,eglDupNativeFenceFDANDROID);
     if(!eglCreateSyncKHR||!eglDestroySyncKHR||!eglDupNativeFenceFDANDROID){stop(s);return;}
 
-    GLint read,draw,readbuf,samples;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
-    GLboolean scissor=glIsEnabled(GL_SCISSOR_TEST);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
-    glGetIntegerv(GL_READ_BUFFER,&readbuf);
-    glGetIntegerv(GL_SAMPLES,&samples);
-    if(readbuf!=GL_BACK||samples){
+    if(s->gles==2){
+        if(!copy_gles2(s->texture,w,h)){stop(s);return;}
+    }else{
+        GLint read,draw,readbuf,samples;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
+        GLboolean scissor=glIsEnabled(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
+        glGetIntegerv(GL_READ_BUFFER,&readbuf);
+        glGetIntegerv(GL_SAMPLES,&samples);
+        if(readbuf!=GL_BACK||samples){
+            glBindFramebuffer(GL_READ_FRAMEBUFFER,(GLuint)read);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,(GLuint)draw);
+            stop(s);return;
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,s->fbo);
+        if(scissor)glDisable(GL_SCISSOR_TEST);
+        glBlitFramebuffer(0,0,(GLint)w,(GLint)h,0,0,(GLint)w,(GLint)h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        if(scissor)glEnable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_READ_FRAMEBUFFER,(GLuint)read);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,(GLuint)draw);
-        stop(s);return;
     }
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,s->fbo);
-    if(scissor)glDisable(GL_SCISSOR_TEST);
-    glBlitFramebuffer(0,0,(GLint)w,(GLint)h,0,0,(GLint)w,(GLint)h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
-    if(scissor)glEnable(GL_SCISSOR_TEST);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,(GLuint)read);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,(GLuint)draw);
     const EGLint attrs[]={EGL_NONE};
     EGLSyncKHR sync=eglCreateSyncKHR(s->display,EGL_SYNC_NATIVE_FENCE_ANDROID,attrs);
     if(sync==EGL_NO_SYNC_KHR){stop(s);return;}
@@ -171,6 +218,7 @@ void ra_reflection_destroy(struct ra_reflection **state){
     if(s->context==eglGetCurrentContext()&&s->context!=EGL_NO_CONTEXT){
         if(s->fbo)glDeleteFramebuffers(1,&s->fbo);
         if(s->rb)glDeleteRenderbuffers(1,&s->rb);
+        if(s->texture)glDeleteTextures(1,&s->texture);
     }
     PROC(PFNEGLDESTROYIMAGEKHRPROC,eglDestroyImageKHR);
     if(s->image!=EGL_NO_IMAGE_KHR&&eglDestroyImageKHR)eglDestroyImageKHR(s->display,s->image);

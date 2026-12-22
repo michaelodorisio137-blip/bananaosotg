@@ -24,12 +24,15 @@ jobs:
       - run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-aarch64-linux-gnu libegl-dev libgles-dev libgbm-dev libdrm-dev libasound2-dev libudev-dev libfreetype-dev zlib1g-dev liblzma-dev pkg-config
+          sudo apt-get install -y gcc-aarch64-linux-gnu libegl-dev libgles-dev libgbm-dev libegl-mesa0 libgl1-mesa-dri libdrm-dev libasound2-dev libudev-dev libfreetype-dev zlib1g-dev liblzma-dev pkg-config
           for p in BananaLinux/buildroot/patches/retroarch/*.patch; do patch -d retroarch -p1 --batch < "$p"; done
           python3 tools/ra-reflection/patch-retroarch.py retroarch
           with="-Itools/common-reflection -Itools/ra-reflection"
           cc -std=gnu11 -Wall -Wextra -Werror $with tools/ra-reflection/test-ra-reflection.c -lEGL -lGLESv2 -lgbm -o /tmp/test-ra
           /tmp/test-ra
+          cc -std=gnu11 -Wall -Wextra -Werror $with tools/ra-reflection/test-gles2-copy.c -lEGL -lGLESv2 -lgbm -o /tmp/test-ra-gles2
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 MESA_GLES_VERSION_OVERRIDE=2.0 /tmp/test-ra-gles2
+          python3 tools/ra-reflection/wrapper.py --selftest
           aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -idirafter /usr/include $with -c tools/ra-reflection/ra-reflection.c -o /tmp/ra-reflection-arm64.o
           readelf -h /tmp/ra-reflection-arm64.o | grep AArch64
           cd retroarch
