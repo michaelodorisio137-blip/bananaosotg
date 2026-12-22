@@ -29,7 +29,7 @@ jobs:
           test "$(cat "$(dirname "$root")/board")" = rgds
           test "$(cat "$(dirname "$root")/VERSION")" = 3.0.27
           (cd "$(dirname "$root")"; sha256sum -c sha256sums)
-          unsquashfs -ln "$root" | grep -E 'usr/libexec/banana/run-gameman$|usr/share/azeez-cart/cartridge.py$' > /tmp/modes
+          unsquashfs -lln "$root" | grep -E 'usr/libexec/banana/run-gameman$|usr/share/azeez-cart/cartridge.py$' > /tmp/modes
           cat /tmp/modes
           grep -E '^-rwxr-xr-x ' /tmp/modes | grep -q 'usr/libexec/banana/run-gameman$'
           grep -E '^-rw-r--r-- ' /tmp/modes | grep -q 'usr/share/azeez-cart/cartridge.py$'
