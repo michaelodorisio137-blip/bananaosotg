@@ -1,0 +1,84 @@
+name: Verify Browser staging against exact OTA24
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_artifact_id:
+        type: string
+        required: true
+      runtime_artifact_digest:
+        type: string
+        required: true
+      runtime_run_id:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUNTIME_ARTIFACT: ${{ inputs.runtime_artifact_id }}
+      RUNTIME_DIGEST: ${{ inputs.runtime_artifact_digest }}
+      RUNTIME_RUN: ${{ inputs.runtime_run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check pinned inputs and stage integration without modifying live firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          fetch_artifact() {
+            local id="$1" digest="$2" run="$3" out="$4"
+            [[ $id =~ ^[0-9]+$ && $run =~ ^[0-9]+$ && $digest =~ ^[a-f0-9]{64}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" \
+                | jq -e --arg digest "sha256:$digest" --argjson run "$run" \
+                  '.digest == $digest and .workflow_run.id == $run and .expired == false'
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion' | grep -Fx success
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$out.zip"
+            echo "$digest  $out.zip" | sha256sum -c -
+            mkdir "$out"
+            unzip -q "$out.zip" -d "$out"
+          }
+          fetch_artifact "$RUNTIME_ARTIFACT" "${RUNTIME_DIGEST#sha256:}" "$RUNTIME_RUN" runtime
+          fetch_artifact 17542993027 09a9bdb9b2cfa02c18ad9a17da05c6fc5b98b56004d666fbf638ebe7917fa3b1 51047533521 kernel
+          config=$(find kernel -name kernel.config -type f -print -quit)
+          overlay=$(find runtime -name browser-runtime-additions.tar.xz -type f -print -quit)
+          test -n "$config" && test -n "$overlay"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.24"
+          curl -fsSL --retry 3 "$url/banana-rgds-3.0.24.update.tar" -o banana-rgds-3.0.24.update.tar
+          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o ota24.sums
+          sha256sum -c ota24.sums
+          mkdir board
+          tar --wildcards -xf banana-rgds-3.0.24.update.tar -C board '*/rootfs.squashfs'
+          mapfile -t files < <(find board -name rootfs.squashfs -type f)
+          test "${#files[@]}" -eq 1
+          sudo unsquashfs -no-progress -d rootfs "${files[0]}"
+          sudo python3 - "$overlay" <<'PY'
+          from pathlib import Path
+          import sys,tarfile
+          stage=Path('rootfs').resolve()
+          with tarfile.open(sys.argv[1]) as bundle:
+              for member in bundle.getmembers():
+                  if member.isdir(): continue
+                  path=stage / member.name
+                  assert member.isfile() and path.resolve().is_relative_to(stage), member.name
+                  assert not path.exists() and not path.is_symlink(), f"would replace {member.name}"
+                  assert not member.mode & 0o6000, member.name
+                  bundle.extract(member,stage,filter='data')
+          PY
+          sudo python3 tools/rgds-browser/integrate-board.py rootfs "$config"
+          grep -Fx 'run = /usr/libexec/banana/run-rgds-browser' rootfs/etc/banana/systems.conf
+          grep -E '^mikeweb:[^:]+:[1-9][0-9]*:[1-9][0-9]*:' rootfs/etc/passwd
+          test -x rootfs/usr/libexec/banana/run-rgds-browser
+          mkdir report
+          cp rootfs/etc/banana/systems.conf report/systems-staged.conf
+          printf 'Browser app launch path staged successfully; no physical launch/KMS/input, kernel replacement, or OTA publishing was performed.\n' | tee report/staging.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-board-integration-verification-only
+          path: report/
