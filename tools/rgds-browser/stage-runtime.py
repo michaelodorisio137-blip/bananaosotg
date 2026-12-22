@@ -91,6 +91,11 @@ for p in sorted(processes):
     add(p)
     executables.append(p)
 
+# Loaded by WebProcess through dlopen, so DT_NEEDED alone does not find it.
+bundle = Path("usr/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so")
+add(bundle)
+executables.append(bundle)
+
 tls = [built / "usr/lib/gio/modules" / n for n in ("libgioopenssl.so","libgiognutls.so")
        if (built / "usr/lib/gio/modules" / n).is_file()]
 if not tls:

@@ -10,7 +10,7 @@ permissions:
 jobs:
   rgds:
     runs-on: ubuntu-24.04
-    timeout-minutes: 210
+    timeout-minutes: 345
     outputs:
       artifact_id: ${{ steps.payload.outputs.artifact-id }}
       artifact_digest: ${{ steps.payload.outputs.artifact-digest }}
@@ -29,12 +29,45 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY/actions"
           gh api "$repo/runs/$run" --jq '.head_sha' | grep -Fx 6d6d60a07cbf5eeddde3a875114cb09e721c935c
           gh api "$repo/runs/$run/artifacts" --jq '.artifacts[] | select(.name=="rgds-browser-sdk" and .expired==false) | [.id,.digest] | @tsv' > sdk.txt
-          read -r id digest < sdk.txt
-          [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          gh api "$repo/artifacts/$id/zip" > sdk.zip
-          echo "${digest#sha256:}  sdk.zip" | sha256sum -c -
-          mkdir -p BananaLinux/output/rgds
-          unzip -p sdk.zip browser-sdk.tar.zst | tar --zstd -xf - -C BananaLinux/output/rgds
+          if [ -s sdk.txt ]; then
+            read -r id digest < sdk.txt
+            [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            gh api "$repo/artifacts/$id/zip" > sdk.zip
+            echo "${digest#sha256:}  sdk.zip" | sha256sum -c -
+            mkdir -p BananaLinux/output/rgds
+            unzip -p sdk.zip browser-sdk.tar.zst | tar --zstd -xf - -C BananaLinux/output/rgds
+          else
+            sudo apt-get install -y build-essential git bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake gperf libncurses-dev ninja-build squashfs-tools qemu-user
+            git init BananaLinux
+            git -C BananaLinux fetch --depth=1 https://github.com/Bananalinux/BananaLinux.git 54123092f4cb8195d01b82ad12c880d35de059d0
+            git -C BananaLinux checkout --detach FETCH_HEAD
+            git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot.git BananaLinux/.buildroot
+            # WPE 2.54 defaults to optional automatic hyphenation; the RG DS SDK has no libhyphen.
+            sed -i 's/-DENABLE_GAMEPAD=OFF/-DUSE_LIBHYPHEN=OFF -DENABLE_SPELLCHECK=OFF -DUSE_GSTREAMER=OFF -DENABLE_GAMEPAD=OFF/' tools/rgds-browser/prepare-buildroot.py
+            python3 tools/rgds-browser/prepare-buildroot.py BananaLinux
+            export BR2_DL_DIR="$PWD/dl"
+            mkdir -p "$BR2_DL_DIR"
+            mesa="$BR2_DL_DIR/mesa3d-panfrost/mesa-25.0.7.tar.xz"
+            mkdir -p "$(dirname "$mesa")"
+            mesa_hash=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
+            if ! printf '%s  %s\n' "$mesa_hash" "$mesa" | sha256sum -c -; then
+              curl -fsSL --retry 3 --connect-timeout 15 https://deb.debian.org/debian/pool/main/m/mesa/mesa_25.0.7.orig.tar.xz -o "$mesa.tmp"
+              printf '%s  %s\n' "$mesa_hash" "$mesa.tmp" | sha256sum -c -
+              mv "$mesa.tmp" "$mesa"
+            fi
+            # Validate package names on the pinned tree before expensive compilation.
+            for pkg in sdl2_ttf glib-networking dejavu bubblewrap xdg-dbus-proxy dbus util-linux ca-certificates wpewebkit; do
+              test -f "BananaLinux/.buildroot/package/$pkg/$pkg.mk"
+            done
+            cfg=BananaLinux/buildroot/configs/banana_rgds_defconfig
+            for symbol in BR2_PACKAGE_UTIL_LINUX BR2_PACKAGE_UTIL_LINUX_SETPRIV BR2_PACKAGE_UTIL_LINUX_UNSHARE; do
+              sed -i "/^$symbol=/d; /^# $symbol is not set$/d" "$cfg"
+              printf '%s=y\n' "$symbol" >> "$cfg"
+            done
+            make -C BananaLinux sdl2_ttf-rgds glib-networking-rgds dejavu-rgds bubblewrap-rgds xdg-dbus-proxy-rgds dbus-rgds util-linux-rgds ca-certificates-rgds
+            make -C BananaLinux wpewebkit-rgds
+  
+          fi
       - name: Build and verify browser on the restored SDK
         run: |
           set -euo pipefail
