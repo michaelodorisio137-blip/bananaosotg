@@ -45,19 +45,12 @@ jobs:
           set -euo pipefail
           root="$RUNNER_TEMP/browser-root"
           board="$root/board"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17569060409/zip" > runtime.zip
-          echo "4607b3d7421758d77612a35b288f0044eaffe009188760fa2fb8c222574a5a50  runtime.zip" | sha256sum -c -
-          unzip -q runtime.zip -d runtime
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.25"
-          for f in SHA256SUMS-rgds.txt banana-rgds-3.0.25.update.tar; do curl -fsSL --retry 3 "$url/$f" -o "$f"; done
-          sha256sum -c SHA256SUMS-rgds.txt
-          mkdir base
-          tar xf banana-rgds-3.0.25.update.tar -C base
-          sudo unsquashfs -no-progress -d "$board" "$(find base -name rootfs.squashfs)"
-          sudo tar xJf "$(find runtime -name browser-runtime-additions.tar.xz)" -C "$board"
-          sudo sh -c 'cd "$1"; sha256sum -c "$2"' sh "$board" "$(realpath "$(find runtime -name files.sha256)")"
-          sudo chroot "$root" /bin/sh -c 'cat /boot/config-*' > vm.config
-          sudo python3 tools/rgds-browser/integrate-board.py "$board" vm.config
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17572449082/zip" > board.zip
+          echo "43d9d446c3bb363eece39e9dfea2bb972ff8cab797ff13fa14645150eb409b68  board.zip" | sha256sum -c -
+          unzip -q board.zip -d candidate
+          (cd candidate && sha256sum -c SHA256SUMS)
+          sudo unsquashfs -no-progress -d "$board" candidate/combined-rootfs-verification-only.squashfs
+          sudo test -r "$board/usr/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so"
           curl -fsSL --retry 3 https://www.libsdl.org/release/SDL2-2.32.10.tar.gz -o SDL.tar.gz
           echo "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165  SDL.tar.gz" | sha256sum -c -
           tar xf SDL.tar.gz
@@ -149,6 +142,7 @@ jobs:
             -netdev user,id=net0 -device virtio-net-pci,netdev=net0 2>&1 | tee "$RUNNER_TEMP/browser-vm.log"
           tr -d '\r' < "$RUNNER_TEMP/browser-vm.log" | grep -Fx BROWSER_VM_ALL_TESTS_PASSED
           tr -d '\r' < "$RUNNER_TEMP/browser-vm.log" | grep -Fx BROWSER_VM_EXIT=0
+          if grep -F "Error loading the injected bundle" "$RUNNER_TEMP/browser-vm.log"; then exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
