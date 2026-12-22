@@ -1,0 +1,151 @@
+name: Verify private SDL dual-display event dispatcher
+on:
+  push:
+    branches: [mikeos-private-dual-display-sdl]
+    paths: ['tools/dual-display-sdl/**','.github/workflows/verify-private-dual-display-sdl.yml']
+permissions:
+  contents: read
+concurrency:
+  group: private-dual-display-sdl
+  cancel-in-progress: true
+jobs:
+  event-race:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y libsdl2-dev
+      - name: Apply pinned upstream and shipped Banana patches; test real private event helper
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz -o /tmp/sdl.tgz
+          mkdir /tmp/sdl; tar xf /tmp/sdl.tgz --strip-components=1 -C /tmp/sdl
+          for p in "$GITHUB_WORKSPACE/BananaLinux"/buildroot/patches/sdl2/*.patch; do patch -d /tmp/sdl -p1 < "$p"; done
+          git -C /tmp/sdl init -q
+          git -C /tmp/sdl add src/video/kmsdrm
+          git -C /tmp/sdl -c user.name=fixture -c user.email=fixture@example.com commit -qm banana
+          python3 tools/dual-display-sdl/generate.py /tmp/sdl
+          git -C /tmp/sdl add -N src/video/kmsdrm/SDL_kmsdrmflip.h
+          mkdir -p patch-out
+          git -C /tmp/sdl diff -- src/video/kmsdrm > patch-out/0003-mikeos-dual-display-events.patch
+          test -s patch-out/0003-mikeos-dual-display-events.patch
+          cc -O2 -Wall -Wextra -I/tmp/sdl/src/video/kmsdrm tools/dual-display-sdl/event-race-test.c $(pkg-config --cflags --libs sdl2) -o /tmp/event-race
+          timeout 15s /tmp/event-race
+          python3 - <<'PY'
+          from pathlib import Path
+          src=Path('/tmp/sdl/src/video/kmsdrm/SDL_kmsdrmopengles.c').read_text()
+          i=src.index('SDL_AtomicSet(&windata->flip->pending,1);')
+          j=src.index('ret = KMSDRM_drmModePageFlip',i)
+          assert i<j and 'waiting_for_flip' not in src
+          assert 'KMSDRM_FlipComplete(windata->flip)' in src[j:]
+          print('PASS: pending set before actual ioctl; no post-success resurrected pending bit')
+          PY
+          (cd patch-out; sha256sum 0003-mikeos-dual-display-events.patch > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-private-sdl-patch
+          path: patch-out/
+          if-no-files-found: error
+  arm64:
+    needs: event-race
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-private-sdl-patch
+          path: patch-out
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-private-sdl-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Rebuild production Buildroot SDL package with tested private patch
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake squashfs-tools qemu-user
+          (cd patch-out; sha256sum -c SHA256SUMS)
+          cp patch-out/0003-mikeos-dual-display-events.patch BananaLinux/buildroot/patches/sdl2/
+          make -C BananaLinux sdl2-rgds
+          native=BananaLinux/output/rgds/target/usr/lib/libSDL2-2.0.so.0.3200.10
+          test -f "$native"
+          mkdir -p out/usr/libexec/banana/dual-display-sdl
+          cp -L "$native" out/usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0
+          strings out/usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0 > /tmp/sdl-strings
+          grep -q MIKEOS_KMSDRM_EVENT_DISPATCH_V1 /tmp/sdl-strings
+      - name: Prove exact OTA27 source ABI and load private library with shipped runtime
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.27/banana-rgds-3.0.27.update.tar" -o /tmp/ota27.tar
+          echo 'a60dc573da54f92733a9c4a15bf4f00a5a9c728c81315611b0e926c7d45fc87c  /tmp/ota27.tar' | sha256sum -c -
+          mkdir /tmp/ota27; tar xf /tmp/ota27.tar -C /tmp/ota27
+          root=$(find /tmp/ota27 -name rootfs.squashfs -print -quit)
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          unsquashfs -cat "$root" usr/lib/libSDL2-2.0.so.0.3200.10 >/tmp/sdl-stock.so
+          echo '9f03421561f120eaa464c32fc44f82006571907e931bd4ce881d63d9b121f334  /tmp/sdl-stock.so' | sha256sum -c -
+          src=out/usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0
+          readelf -h "$src" | grep AArch64
+          for f in /tmp/sdl-stock.so "$src"; do
+            readelf -d "$f" | grep -E 'NEEDED|SONAME' | sed 's/^.*\[\(.*\)\].*$/\1/' | sort > "$f.deps"
+            readelf --dyn-syms --wide "$f" | awk '$7 != "UND" && ($5 == "GLOBAL" || $5 == "WEAK") && $8 ~ /^SDL_/ {print $8}' | sort -u > "$f.exports"
+          done
+          cmp /tmp/sdl-stock.so.deps "$src.deps"
+          cmp /tmp/sdl-stock.so.exports "$src.exports"
+          rm "$src.deps" "$src.exports"
+          unsquashfs -no-progress -d /tmp/ota27-root "$root" lib usr/lib
+          libc=$(find /tmp/ota27-root/lib /tmp/ota27-root/usr/lib -type f -name libc.so.6 -print -quit)
+          readelf -V "$libc" > /tmp/ota27-glibc
+          readelf -V "$src" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u > /tmp/sdl-required
+          while read -r name; do grep -wFq "$name" /tmp/ota27-glibc; done < /tmp/sdl-required
+          privdir="$(realpath "$(dirname "$src")")"
+          cat >/tmp/sdl-version.c <<'C'
+          #include <stdio.h>
+          #include <strings.h>
+          typedef struct {unsigned char major,minor,patch;} SDL_version;
+          extern void SDL_GetVersion(SDL_version*);
+          extern int SDL_GetNumVideoDrivers(void);
+          extern const char* SDL_GetVideoDriver(int);
+          int main(void){
+            SDL_version v={0};SDL_GetVersion(&v);
+            int kms=0;for(int i=0;i<SDL_GetNumVideoDrivers();i++)if(!strcasecmp(SDL_GetVideoDriver(i),"kmsdrm"))kms=1;
+            printf("SDL %u.%u.%u KMSDRM=%d\n",v.major,v.minor,v.patch,kms);
+            return !(v.major==2&&v.minor==32&&v.patch==10&&kms);
+          }
+          C
+          cc=$(find BananaLinux/output/rgds/host/bin -name 'aarch64*-gcc' -print -quit)
+          test -n "$cc"
+          "$cc" /tmp/sdl-version.c -L"$privdir" -Wl,-l:libSDL2-2.0.so.0 -o /tmp/sdl-version
+          qemu-aarch64 -L /tmp/ota27-root -E "LD_LIBRARY_PATH=$privdir" -E LD_DEBUG=libs /tmp/sdl-version >/tmp/qemu-log 2>&1
+          cat /tmp/qemu-log
+          grep -F "calling init: $privdir/libSDL2-2.0.so.0" /tmp/qemu-log
+          grep -F 'SDL 2.32.10 KMSDRM=1' /tmp/qemu-log
+          printf '%s\n' 'usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0' > out/INSTALL-MANIFEST
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          cp patch-out/SHA256SUMS out/PATCH-SHA256SUMS
+          (cd out; sha256sum usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0 > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-dual-display-sdl-arm64
+          path: out/
+          if-no-files-found: error
