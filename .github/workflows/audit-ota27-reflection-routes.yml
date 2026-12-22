@@ -20,12 +20,13 @@ jobs:
           tar -xf rgds.tar -C ota
           root="$(find ota -name rootfs.squashfs -print -quit)"
           (cd "$(dirname "$root")"; sha256sum -c sha256sums)
-          unsquashfs -no-progress -d ota27 "$root" etc/banana/systems.conf usr/libexec/banana/run-bananafront usr/libexec/banana/run-gameman usr/libexec/banana/run-retroarch 'usr/libexec/banana/run-azeezos*' usr/libexec/banana/run-ps1 usr/libexec/banana/run-psp usr/bin/azeez-vulkan
+          unsquashfs -no-progress -d ota27 "$root" etc/banana/systems.conf usr/libexec/banana/run-bananafront usr/libexec/banana/run-gameman usr/libexec/banana/run-retroarch 'usr/libexec/banana/run-azeezos*' usr/libexec/banana/run-ps1 usr/libexec/banana/run-psp usr/libexec/banana/run-pico8 usr/bin/azeez-vulkan
+          unsquashfs -ls "$root" | grep -E "/(fake08_libretro|fceumm_libretro|pcsx_rearmed_libretro)\\.so$" || true
           python3 - <<'PY'
           from pathlib import Path
           import re
           def relevant(name):
-              return name.lower() not in {"nds","ds","n64","n64dd","64dd","files","apps","system"}
+              return name.lower() not in {"nds","ds","n64","n64dd","64dd","michael64dd","files","apps","system"}
           print("### OTA27 stock cartridge aliases and route") 
           for p in Path("ota27").rglob("systems.conf"):
               print(f"Source: {p}")
@@ -40,6 +41,6 @@ jobs:
           for p in Path("ota27/usr/libexec/banana").glob("run-*"):
               print(p)
               for line in p.read_text().splitlines():
-                  if "bananafront" in line or "gambatte" in line or "exec \"$" in line or "BANANA_DRM_LEASE_FD" in line or "BF_SYSTEMS" in line or "cheevos_hardcore_mode_enable" in line or "frontend" in line:
+                  if "bananafront" in line or "gambatte" in line or "exec \"$" in line or "BANANA_DRM_LEASE_FD" in line or "BF_SYSTEMS" in line or "cheevos_hardcore_mode_enable" in line or "frontend" in line or "fake08" in line or "pico8_64" in line or "pcsx_rearmed" in line:
                       print(line)
           PY
