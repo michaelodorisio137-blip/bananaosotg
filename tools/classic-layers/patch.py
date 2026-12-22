@@ -153,7 +153,12 @@ elif kind=='pico':
  header(p)
  rep(p,'   PicoFrame();','''   unsigned ml_kind = (PicoIn.AHW & PAHW_GG) ? ML_GG :
                          (PicoIn.AHW & PAHW_SMS) ? ML_SMS : ML_GENESIS;
-   unsigned ml_state=ml_modes(ml_kind,ml_kind==ML_GENESIS?4:2,0x55);
+   unsigned ml_state=ml_modes(ml_kind,ml_kind==ML_GENESIS?4:2,ml_kind==ML_GENESIS?0x55:0xA);
+   extern unsigned mikeos_sms_layers, mikeos_sms_ext;
+   unsigned next_ext=(ml_kind!=ML_GENESIS && ml_control!=0);
+   if (mikeos_sms_ext!=next_ext) libretro_update_geometry=true;
+   mikeos_sms_ext=next_ext;
+   mikeos_sms_layers=ml_state;
    extern unsigned mikeos_pico_kill;
    mikeos_pico_kill=0;
    if (ml_kind==ML_GENESIS) {
@@ -193,6 +198,149 @@ elif kind=='pico':
  s=re.sub(r'(?m)^(\s*)(DrawLayerFull\(0,.*;)$',r'\1if (!(mikeos_pico_kill & PVD_KILL_A)) { \2 }',s)
  s=s.replace('if (HighCache2A[0]) DrawTilesFromCacheF','if (!(mikeos_pico_kill & PVD_KILL_A) && HighCache2A[0]) DrawTilesFromCacheF')
  f.write_text(s)
+
+ p='platform/libretro/libretro.c'
+ rep(p,'   ml_close();','   ml_close();\n   mikeos_sms_ext=0;')
+ rep(p,'void retro_get_system_av_info(struct retro_system_av_info *info)\n{','''extern unsigned mikeos_sms_ext;
+extern unsigned short mikeos_sms_canvas[320*240];
+void retro_get_system_av_info(struct retro_system_av_info *info)
+{''')
+ rep(p,'   info->geometry.aspect_ratio = common_width / vout_height;','''   info->geometry.aspect_ratio = common_width / vout_height;
+   if (mikeos_sms_ext) {
+       info->geometry.base_width=info->geometry.max_width=320;
+       info->geometry.base_height=info->geometry.max_height=240;
+       info->geometry.aspect_ratio=4.0f/3.0f;
+   }''')
+ rep(p,'      video_cb(NULL, vout_width, vout_height, vout_width * 2);','''      if (mikeos_sms_ext) video_cb(NULL,320,240,640);
+      else video_cb(NULL, vout_width, vout_height, vout_width * 2);''')
+ rep(p,'   video_cb((short *)buff, vout_width, vout_height, vout_width * 2);','''   if (mikeos_sms_ext && vout_width<=320 && vout_height<=240) {
+       unsigned y;
+       /* Keep original native raster, masks, palette and LCD ghosting exactly.
+        * Exterior pixels were captured scanline-by-scanline from VDP data. */
+       for(y=0;y<vout_height;y++)
+           memcpy(mikeos_sms_canvas+((240-vout_height)/2+y)*320+(320-vout_width)/2,
+                  (unsigned short *)buff+y*vout_width,vout_width*2);
+       video_cb(mikeos_sms_canvas,320,240,640);
+   } else video_cb((short *)buff, vout_width, vout_height, vout_width * 2);''')
+ p='pico/mode4.c'
+ rep(p,'/* TMS Modes */','''/* MikeOS exterior presentation. Real VDP cells and SAT data only.
+ * No changes to VRAM, scroll, sprite collision/overflow or emulation clocks. */
+unsigned mikeos_sms_layers=0xA, mikeos_sms_ext;
+unsigned short mikeos_sms_canvas[320*240];
+static inline unsigned ms_pixel(unsigned pack,int px)
+{
+    return (((pack>>(7-px))&0x01010101u)*0x10204080u)>>28;
+}
+static inline unsigned short ms_rgb(unsigned pen)
+{
+    unsigned t=PicoMem.cram[pen&31];
+#if defined(USE_BGR555)
+    t=((t&15)<<1)|((t&0xf0)<<2)|((t&0xf00)<<3);
+    t|=(t>>4)&0x0421;
+#elif defined(USE_BGR565)
+    t=((t&15)<<1)|((t&0xf0)<<3)|((t&0xf00)<<4);
+    t|=(t>>4)&0x0861;
+#else
+    t=((t&15)<<12)|((t&0xf0)<<3)|((t&0xf00)>>7);
+    t|=(t>>4)&0x0861;
+#endif
+    return t;
+}
+static void ms_outer(int y,int raster)
+{
+    struct PicoVideo *pv=&Pico.video;
+    int gg=!!(Pico.m.hardware&PMS_HW_LCD), cy=y+screen_offset;
+    int left=gg?80:32,right=gg?240:288,top=gg?48:screen_offset;
+    int bottom=gg?192:240-screen_offset;
+    unsigned bg=mikeos_sms_layers&3, obj=(mikeos_sms_layers>>2)&3;
+    unsigned backdrop=(pv->reg[7]&15)|16;
+    unsigned char line[320];
+    int x;
+    if(cy<0||cy>=240) return;
+    if(!(pv->reg[0]&4)) return; /* TMS has no mode-4 exterior. */
+    if(!(pv->reg[1]&0x40)) return;
+    memset(line,backdrop,sizeof line);
+    if(bg==2 && !(pv->debug_p&PVD_KILL_B)) {
+        int wide=((pv->reg[0]&6)==6 && (pv->reg[1]&0x18));
+        int wrap=wide?256:224, base=wide?((pv->reg[2]&0x0c)<<9)+(0x700>>1):(pv->reg[2]&0x0e)<<9;
+        int scroll=(y<16&&(pv->reg[0]&0x40))?0:xscroll;
+        int sy=(pv->reg[9]+y)%wrap, sy2=y%wrap;
+        int last=-1,lastsy=-1; unsigned code=0,pack=0;
+        if(sy<0)sy+=wrap; if(sy2<0)sy2+=wrap;
+        /* Native center is copied at presentation; avoid extra decode there. */
+        for(x=0;x<320;x++) {
+            int sx=x-32, tx=(sx-scroll)&255;
+            int yy=(!gg && (pv->reg[0]&0x80) && sx>=192 && sx<256)?sy2:sy;
+            if(cy>=top&&cy<bottom&&x>=left&&x<right)continue;
+            if((tx>>3)!=last||yy!=lastsy) {
+                last=tx>>3;lastsy=yy;
+                code=PicoMem.vram[(base+((yy>>3)<<5)+last)&0x1fff];
+                unsigned a=((code&0x1ff)<<4)+((yy&7)<<1);
+                if(code&0x400)a^=0xe;
+                pack=CPU_LE2(*(u32 *)(PicoMem.vram+a));
+            }
+            int px=tx&7;if(code&0x200)px=7-px;
+            line[x]=((code>>7)&0x30)|ms_pixel(pack,px);
+        }
+    }
+    /* Outside the physical framebuffer only use representable hardware sprites,
+     * respecting hardware evaluation order, zoom, transparency and BG priority.
+     * Never alter the emulated sprite status/collision latch. */
+    if(raster && obj==2 && !(pv->debug_p&PVD_KILL_S_LO)) {
+        const u8 *sat=(const u8 *)PicoMem.vram+((pv->reg[5]&0x7e)<<7);
+        int zoom=sprites_zoom&1, size=(sprites_zoom&2)?16:8;
+        int mask=(sprites_zoom&2)?0xfe:0xff;
+        int tilebase=(pv->reg[6]&4)<<(13-2-1);
+        int count=0, limit=(PicoIn.opt&POPT_DIS_SPRITE_LIM)?32:8;
+        unsigned char occupied[320]={0};
+        for(int i=0;i<64;i++) {
+            int yy=sat[MEM_LE2(i)];
+            if(yy==0xd0 && !((pv->reg[0]&6)==6&&(pv->reg[1]&0x18)))break;
+            if(yy>=0xe0)yy-=256; yy&=~zoom;
+            if(y<yy||y>=yy+(size<<zoom))continue;
+            if(count++>=limit)break;
+            int sx=32+sat[MEM_LE2(0x80+i*2)]-((pv->reg[0]&8)?8:0);
+            unsigned a=tilebase+((sat[MEM_LE2(0x81+i*2)]&mask)<<4)+(((y-yy)>>zoom)<<1);
+            unsigned pack=CPU_LE2(*(u32 *)(PicoMem.vram+a));
+            for(int px=0;px<(8<<zoom);px++) {
+                x=sx+px;
+                if(x<0||x>=320||(cy>=top&&cy<bottom&&x>=left&&x<right))continue;
+                unsigned pen=ms_pixel(pack,px>>zoom);
+                if(pen&&!occupied[x]) {
+                    occupied[x]=1;
+                    if((line[x]&0x2f)<=0x20)line[x]=16|pen;
+                }
+            }
+        }
+    }
+    unsigned short *dst=mikeos_sms_canvas+cy*320;
+    unsigned short pal[32];
+    for(x=0;x<32;x++)pal[x]=ms_rgb(x);
+    for(x=0;x<320;x++)
+        if(cy<top||cy>=bottom||x<left||x>=right)dst[x]=pal[line[x]&31];
+}
+static void ms_outer_scanline(int line)
+{
+    if(!mikeos_sms_ext)return;
+    /* Use valid nametable rows in overscan without inventing sprite state. */
+    if(line==0) {
+        memset(mikeos_sms_canvas,0,sizeof mikeos_sms_canvas);
+        int extra=screen_offset>16?16:screen_offset;
+        for(int y=-extra;y<0;y++)ms_outer(y,0);
+    }
+    ms_outer(line,1);
+    if(line==239-2*screen_offset) {
+        int extra=screen_offset>16?16:screen_offset;
+        for(int y=line+1;y<=line+extra;y++)ms_outer(y,0);
+    }
+}
+
+/* TMS Modes */''')
+ rep(p,'  // GG LCD, render only visible part of screen','''  /* Capture actual Mode 4 exterior even when LCD skips the native row. */
+  ms_outer_scanline(line);
+
+  // GG LCD, render only visible part of screen''')
+
 elif kind=='gxwide':
  p='libretro/libretro.c'
  header(p)
