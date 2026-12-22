@@ -19,7 +19,7 @@ rep('static GLuint scanout_program,scanout_vao,control_program,control_vao;',
 '''static GLuint scanout_program,scanout_vao,control_program,control_vao,control_fbo,control_tex;''')
 rep('uniform int maskOnly;out vec4 color;', 'uniform int maskOnly;uniform int reflection;uniform int overlay;uniform float waterTime;uniform sampler2D controls;uniform vec4 waves[4];out vec4 color;')
 rep('ivec2 p=ivec2(gl_FragCoord.xy)/(3-rasterScale);', 'vec2 v=gl_FragCoord.xy;if(reflection!=0){v.x+=sin(v.y*0.024+waterTime)*1.2;for(int i=0;i<4;i++){vec2 d=v-waves[i].xy;float r=length(d),t=waves[i].z;if(t>=0.0&&t<1.2){float a=r-235.0*t;v+=d/max(r,1.0)*sin(a*0.19)*exp(-abs(a)*0.035)*(1.2-t)*8.0;}}v=clamp(vec2(v.x,480.0-v.y),vec2(0),vec2(639,479));}ivec2 p=ivec2(v)/(3-rasterScale);')
-rep('color.rgb*=gain;}', 'color.rgb*=gain;if(reflection!=0){float edge=smoothstep(0.0,1.0,gl_FragCoord.y/480.0);color.rgb*=mix(0.74,0.96,edge)*vec3(0.96,0.995,1.02);if(overlay!=0){vec4 hud=texelFetch(controls,q,0);if(hud.a>0.99){float phase=waterTime*0.59+float(q.x)*0.014;hud.rgb=0.70+0.30*cos(phase+vec3(0.0,2.0944,4.1888));}color.rgb=mix(color.rgb,hud.rgb,hud.a);}}}')
+rep('color.rgb*=gain;}', 'color.rgb*=gain;if(reflection!=0){float edge=smoothstep(0.0,1.0,gl_FragCoord.y/480.0);color.rgb*=mix(0.74,0.96,edge)*vec3(0.96,0.995,1.02);if(overlay!=0){vec4 hud=texelFetch(controls,q,0);if(hud.a>0.99){float phase=float(q.x)*0.014;hud.rgb=0.70+0.30*cos(phase+vec3(0.0,2.0944,4.1888));}color.rgb=mix(color.rgb,hud.rgb,hud.a);}}}')
 rep('static void present(GLuint tex,SDL_Window* w,GLuint vao,int panel){',
 '''static void present(GLuint tex,SDL_Window* w,GLuint vao,int mirror){''')
 rep('glUniform1i(glGetUniformLocation(scanout_program,"panelIndex"),panel);',
