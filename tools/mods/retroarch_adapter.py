@@ -19,6 +19,7 @@ set -- "$1" "$2"
 '''
     s=change(s,"#!/bin/sh\n","#!/bin/sh\n"+flag)
     s=change(s,"case $BANANA_SYSTEM in\nn64|psx|\"\") ;;","case \"$mod_save:$BANANA_SYSTEM\" in\n?*:*|:n64|:psx|:) ;;")
+    s=change(s,'if [ -n "$BANANA_SYSTEM" ]; then','if [ -z "$mod_save" ] && [ -n "$BANANA_SYSTEM" ]; then')
     s=change(s,'[ -x /usr/libexec/banana/saves-flat ] &&','[ -z "$mod_save" ] && [ -x /usr/libexec/banana/saves-flat ] &&')
     s=change(s,'[ -f /run/banana/resume-once ] &&','[ -z "$mod_save" ] && [ -f /run/banana/resume-once ] &&')
     # Tail config is deliberate: previous option files must not win for mod sessions.

@@ -3,6 +3,17 @@
 #include <fstream>
 #include <filesystem>
 int main(){
+    using banana::modnative::retroarchCore;
+    const std::string cmd="/usr/libexec/banana/run-retroarch picodrive %ROM%";
+    assert(retroarchCore("megadrive",".md",cmd,"retroarch","")=="picodrive");
+    assert(retroarchCore("megadrive",".gen",cmd,"retroarch","genesis_plus_gx")=="genesis_plus_gx");
+    assert(retroarchCore("megadrive",".md",cmd,"retroarch","custom_unverified").empty());
+    assert(retroarchCore("megadrive",".md",cmd,"auto","").empty());
+    assert(retroarchCore("megadrive",".md",cmd,"bananafront","").empty());
+    assert(retroarchCore("megadrive",".zip",cmd,"retroarch","").empty());
+    assert(retroarchCore("megadrive",".md",cmd+" ;", "retroarch","").empty());
+    assert(retroarchCore("megadrive",".md","/usr/libexec/banana/run-bananafront picodrive %ROM%","retroarch","").empty());
+    assert(retroarchCore("n64",".md",cmd,"retroarch","").empty());
     char tmp[]="/tmp/mikeos-native-mod-XXXXXX";
     assert(mkdtemp(tmp));
     const std::string state=std::string(tmp)+"/rom-mods";

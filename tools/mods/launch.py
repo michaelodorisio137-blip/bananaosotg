@@ -1,5 +1,6 @@
 """Scoped launch transaction for a launcher that can isolate modded saves."""
 import os
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -7,7 +8,7 @@ from plaza import cached_verified, identity, request, ROM_LIMIT
 from xdelta import decode
 
 def launch(original, title, key_fn, entry, uuid, state_dir, runtime, emulator,
-           make_invocation, request_fn=request, decoder="/usr/libexec/banana/decode-rom-patch"):
+           make_invocation, request_fn=request, decoder="/usr/libexec/banana/decode-rom-patch", profile=""):
     original=Path(original)
     identity_before=identity(original)
     with tempfile.TemporaryDirectory(dir=runtime,prefix="mikeos-mod-") as run:
@@ -36,7 +37,8 @@ def launch(original, title, key_fn, entry, uuid, state_dir, runtime, emulator,
             delta_path=run/("patch"+ext)
             delta_path.write_bytes(delta)
             subprocess.run([decoder,str(src),str(delta_path),str(dst)],check=True,timeout=20)
-        saves=state_dir/"saves"/f"{identity_before}-{entry}-{uuid}"
+        suffix="-"+hashlib.sha256(profile.encode("ascii")).hexdigest()[:12] if profile.startswith("ra:") else ""
+        saves=state_dir/"saves"/f"{identity_before}-{entry}-{uuid}{suffix}"
         saves.mkdir(mode=0o700,parents=True,exist_ok=True)
         args=make_invocation(emulator,dst,saves)
         if not isinstance(args,(list,tuple)) or not args or args[0]!=emulator or str(dst) not in args or str(saves) not in args:

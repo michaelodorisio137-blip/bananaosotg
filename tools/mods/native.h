@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <sstream>
 #include <thread>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -17,6 +18,28 @@ inline std::string quote(const std::string& v){
     std::string s="'";
     for(char c:v)s+=c=='\''?"'\"'\"'":std::string(1,c);
     return s+"'";
+}
+// Only uncompressed cartridge formats and explicitly selected, audited cores.
+inline std::string retroarchCore(const std::string& system,const std::string& ext,
+        const std::string& run,const std::string& frontend,const std::string& overrideCore){
+    if(frontend!="retroarch")return {};
+    std::istringstream cmd(run);
+    std::string program,core,arg,extra;
+    if(!(cmd>>program>>core>>arg)||cmd>>extra||
+       program!="/usr/libexec/banana/run-retroarch"||arg!="%ROM%")return {};
+    if(!overrideCore.empty())core=overrideCore;
+    if(system=="gb" && ext==".gb" && (core=="gambatte"||core=="sameboy"))return core;
+    if(system=="gbc" && ext==".gbc" && (core=="gambatte"||core=="sameboy"))return core;
+    if(system=="nes" && ext==".nes" && (core=="fceumm"||core=="nestopia"||core=="banananes"))return core;
+    if(system=="snes" && (ext==".sfc"||ext==".smc") &&
+        (core=="snes9x"||core=="snes9x2005_plus"||core=="snes9x2010"))return core;
+    if((system=="megadrive"||system=="genesis")&&(ext==".md"||ext==".gen"||ext==".bin") &&
+        (core=="picodrive"||core=="genesis_plus_gx"||core=="genesis_plus_gx_wide"))return core;
+    if(system=="mastersystem" && ext==".sms" && (core=="picodrive"||core=="genesis_plus_gx"))return core;
+    if(system=="gamegear" && ext==".gg" && core=="genesis_plus_gx")return core;
+    if((system=="ngp"||system=="ngpc")&&(ext==".ngp"||ext==".ngc"||ext==".ngpc")&&core=="mednafen_ngp")return core;
+    if(system=="pce" && ext==".pce" && core=="mednafen_pce_fast")return core;
+    return {};
 }
 inline bool saveKey(const std::string& state,const std::string& key){
     if(key.empty()||key.size()>1024||

@@ -1,7 +1,7 @@
 name: Verify MikeOS mod picker staging
 on:
   push:
-    branches: [mikeos-ota25-mods-staging]
+    branches: [mikeos-ota25-mods-staging, mikeos-ota25-mods-extra]
 permissions:
   contents: read
   actions: read
@@ -9,7 +9,7 @@ env:
   OTA_VERSION: 3.0.24
 concurrency:
   group: mikeos-ota25-mods-ci
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   package:
     runs-on: ubuntu-24.04

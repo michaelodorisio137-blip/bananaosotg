@@ -3,6 +3,8 @@
 import argparse
 import getpass
 import json
+import os
+import re
 from pathlib import Path
 import sys
 import warnings
@@ -24,7 +26,7 @@ def main(argv=None):
     run.add_argument("rom")
     run.add_argument("entry",type=int)
     run.add_argument("uuid")
-    run.add_argument("route",choices=["gba","nds"])
+    run.add_argument("route")
     args=parser.parse_args(argv)
     state=Path(args.state)
     key_path=state/"plaza.key"
@@ -37,10 +39,20 @@ def main(argv=None):
         return 0
     if args.action=="launch":
         routes={"gba":"/usr/libexec/banana/run-t2mgba","nds":"/usr/libexec/banana/run-bananads"}
+        core=""
+        if args.route in routes:
+            exe=routes[args.route]
+        elif re.fullmatch(r"ra:[a-z0-9_]{1,48}", args.route):
+            core=args.route[3:]
+            if not os.path.isfile("/usr/lib/libretro/"+core+"_libretro.so"):
+                raise ValueError("Selected RetroArch core unavailable")
+            exe="/usr/libexec/banana/run-mod-retroarch"
+        else:
+            raise ValueError("Unsupported game patch launch route")
         def invocation(exe, image, save):
-            return [exe,str(image),"--isolated-mod-saves",str(save)]
+            return [exe,*([core] if core else []),str(image),"--isolated-mod-saves",str(save)]
         return launch(args.rom,"",lambda:read_key(key_path),args.entry,args.uuid,state,
-                      "/run/banana",routes[args.route],invocation)
+                      "/run/banana",exe,invocation,profile=args.route)
     key=read_key(key_path)
     digest=identity(args.rom)
     rows=matches(key,args.title,digest) if args.action=="search" else files(key,args.entry,digest)

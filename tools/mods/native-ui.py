@@ -163,9 +163,13 @@ sub("main.cpp","\t\t\trunGame(g);\n\t\t\tcontinue;",'''            const std::st
             std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return std::tolower(c);});
             if(g!=modBypass || path!=modBypassRom){
                 modLaunch.clear();
-                if(access(modTool.c_str(),R_OK)==0 && ((id=="gba"&&ext==".gba") || (id=="nds"&&ext==".nds"))){
+                const auto raCore=modnative::retroarchCore(id,ext,lib.systemOf(g).run,
+                    settings["ra_frontend"],settings["core."+id]);
+                const bool raReady=!raCore.empty()&&access(("/usr/lib/libretro/"+raCore+"_libretro.so").c_str(),R_OK)==0&&
+                    access("/usr/libexec/banana/run-mod-retroarch",X_OK)==0;
+                if(access(modTool.c_str(),R_OK)==0 && (((id=="gba"&&ext==".gba") || (id=="nds"&&ext==".nds"))||raReady)){
                     std::lock_guard<std::mutex> lock(worker.uiLock);
-                    modRom=path;modTitle=lib.gameAt(g).title;modRoute=id;
+                    modRom=path;modTitle=lib.gameAt(g).title;modRoute=raReady?"ra:"+raCore:id;
                     ui->setLibrary(lib.currentShelf(),g);
                     chooseMods();dirty=true;continue;
                 }
