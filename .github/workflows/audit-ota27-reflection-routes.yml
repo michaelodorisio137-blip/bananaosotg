@@ -40,6 +40,6 @@ jobs:
           for p in Path("ota27/usr/libexec/banana").glob("run-*"):
               print(p)
               for line in p.read_text().splitlines():
-                  if "bananafront" in line or "gambatte" in line or "exec \"$" in line or "BANANA_DRM_LEASE_FD" in line:
+                  if "bananafront" in line or "gambatte" in line or "exec \"$" in line or "BANANA_DRM_LEASE_FD" in line or "BF_SYSTEMS" in line or "cheevos_hardcore_mode_enable" in line or "frontend" in line:
                       print(line)
           PY
