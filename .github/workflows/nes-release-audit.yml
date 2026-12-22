@@ -1,0 +1,56 @@
+name: Compare exact shipped NES expanded route between OTA27.1 and OTA28.1
+on:
+  push:
+    branches: [mikeos-nes-route-audit]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Extract exact two released board images
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          for v in 3.0.27.1 3.0.28.1; do
+            mkdir "$v"
+            cd "$v"
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$v"
+            curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o sums
+            curl -fsSL --retry 3 "$url/banana-rgds-$v.update.tar" -o "banana-rgds-$v.update.tar"
+            grep "  banana-rgds-$v.update.tar$" sums | sha256sum -c -
+            tar -xf "banana-rgds-$v.update.tar"
+            board=$(dirname "$(find . -name rootfs.squashfs -print -quit)")
+            test "$(cat "$board/board")" = rgds
+            test "$(cat "$board/VERSION")" = "$v"
+            (cd "$board"; sha256sum -c sha256sums)
+            sudo unsquashfs -no-progress -d root "$board/rootfs.squashfs"
+            cd ..
+          done
+      - name: Show actual NES selection, flags, viewport payload and frontend differences
+        run: |
+          set -euo pipefail
+          for v in 3.0.27.1 3.0.28.1; do
+            echo "===== $v ====="
+            cd "$v/root"
+            for f in usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch usr/bin/retroarch etc/banana/settings.conf; do
+              echo "---- $f"
+              sha256sum "$f"
+              grep -nEi 'AZEEZ_EXPANDED|azeez_native_integer|fceumm|banananes|frontend|scale integer|core\.nes|MIKEOS_EXPERIMENTAL_WATER|BANANA_REFLECTION_FD|NES|run-bananafront' "$f" || :
+            done
+            find etc usr/share/banana -type f \( -name '*systems*' -o -name '*.conf' -o -name '*.cfg' \) -print | head -200 > /tmp/config-list
+            while IFS= read -r f; do
+              grep -HnE 'fceumm|banananes|azeez_native_integer|core\.nes|frontend\.nes|run-bananafront (fceumm|banananes)' "$f" || :
+            done </tmp/config-list
+            for f in usr/lib/libretro/{fceumm,banananes}_libretro.so usr/bin/bananafront usr/libexec/banana/retroarch-{vulkan,reflection}-bin; do
+              if [ ! -f "$f" ]; then echo "MISSING $f"; continue; fi
+              sha256sum "$f"
+              strings "$f" | grep -Ei 'AZEEZ_EXPANDED_VIEWPORT|azeez_nes_side|BANANAFRONT_PLANE_SCALE|BANANAFRONT_BORDER|BANANA_REFLECTION_FD|BANANAFRONT_GBA_MIRROR|integer|BANANA_SYSTEM' | sort -u | head -70 || :
+            done
+            cd ../..
+          done
+          for f in usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch usr/bin/retroarch etc/banana/settings.conf; do
+            diff -u "3.0.27.1/root/$f" "3.0.28.1/root/$f" || :
+          done
