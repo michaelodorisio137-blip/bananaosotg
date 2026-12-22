@@ -1,0 +1,93 @@
+name: Verify combined GBA and mods on OTA24
+on:
+  push:
+    branches: [mikeos-25-gba-mods-integration]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  combine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download exact validated input artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for spec in '17539304018 76064e06f10cb0832f1d43cfd0d5957ea3e933d5dac3d617542d04d06e1653bc gba' '17544966436 42c1fc6d5d0d8884eab75a9625c28dd60a023aa080204c1ed2649dad63bd54ce native' '17543654163 c5967602fd23c0e3162701381b1d68068e1b2c08b38ac0fb2da0608beda577d0 extra'; do
+            read -r id digest name <<< "$spec"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$name.zip"
+            printf '%s  %s.zip\n' "$digest" "$name" | sha256sum -c -
+            unzip -q "$name.zip" -d "$name"
+          done
+      - name: Adapt new MichaelAdvance wrapper without affecting normal boot
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "tools/mods")
+          from adapters import change, inject
+          p=Path("gba/run-t2mgba")
+          s=inject(p.read_text())
+          s=change(s,'if [ ! -f "$save" ]; then','if [ -n "$mod_save" ]; then\n    save="$mod_save/game.srm"\nelif [ ! -f "$save" ]; then')
+          s=change(s,'if [ -n "$pinned_cheats" ]; then\n    T2MGBA_CHEAT_FILE=','if [ -n "$mod_save" ]; then\n    T2MGBA_CHEAT_FILE="$mod_save/game.cht"\n    export T2MGBA_CHEAT_FILE\nelif [ -n "$pinned_cheats" ]; then\n    T2MGBA_CHEAT_FILE=')
+          p.write_text(s)
+          PY
+          sh -n gba/run-t2mgba
+      - name: Verify and assemble a staging overlay against OTA24 rootfs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user squashfs-tools
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.24"
+          mkdir baseline
+          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o board-sums.txt
+          cmp board-sums.txt native/OTA24-base-sha256.txt
+          curl -fsSL --retry 3 "$url/banana-rgds-3.0.24.update.tar" -o banana-rgds-3.0.24.update.tar
+          grep '  banana-rgds-3.0.24.update.tar$' board-sums.txt | sha256sum -c -
+          tar -xf banana-rgds-3.0.24.update.tar -C baseline
+          mapfile -t roots < <(find baseline -name rootfs.squashfs)
+          [ "${#roots[@]}" -eq 1 ]
+          (cd "$(dirname "${roots[0]}")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
+          b=usr/libexec/banana
+          mapfile -t ui < <(find rootfs/usr -type f -name banana-ui | sed 's#^rootfs/##')
+          [ "${#ui[@]}" -eq 1 ]
+          test -x rootfs/usr/bin/python3
+          (cd native; sha256sum -c SHA256SUMS)
+          install -Dm755 native/banana-ui-arm64 "out/${ui[0]}"
+          install -Dm755 native/decode-rom-patch-arm64 "out/$b/decode-rom-patch"
+          install -Dm755 gba/t2mgba out/usr/bin/t2mgba
+          install -Dm755 gba/run-t2mgba "out/$b/run-t2mgba"
+          install -Dm755 extra/xdelta3 out/usr/bin/xdelta3
+          install -Dm755 extra/run-mod-retroarch "out/$b/run-mod-retroarch"
+          install -Dm755 extra/run-mod-bananafront "out/$b/run-mod-bananafront"
+          mkdir -p "out/$b/plaza"
+          cp native/plaza/*.py "out/$b/plaza/"
+          install -Dm755 "rootfs/$b/run-bananads" "out/$b/run-bananads"
+          python3 tools/mods/adapters.py nds "out/$b/run-bananads"
+          for f in out/$b/run-*; do sh -n "$f"; done
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0,'tools/mods')
+          sys.argv=['adapters_integration','out/usr/libexec/banana/run-t2mgba','out/usr/libexec/banana/run-bananads']
+          p=Path('tools/mods/adapters_test.py').read_text()
+          assert 'source=adapt(' in p
+          p=p.replace('source=adapt(Path(path).read_text())','source=Path(path).read_text()')
+          assert 'source=adapt(' not in p
+          exec(compile(p,'adapters_integration','exec'),{"__name__":"__main__","__file__":str(Path("tools/mods/adapters_test.py").resolve())})
+          PY
+          readelf -h out/usr/bin/t2mgba | grep 'Machine:.*AArch64'
+          qemu-aarch64 -L "$PWD/rootfs" out/usr/bin/t2mgba --layers-selftest
+          qemu-aarch64 -L "$PWD/rootfs" out/usr/bin/t2mgba --polygon-selftest
+          (cd out; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-25-gba-mods-overlay-verification-only
+          path: out/
+          if-no-files-found: error
