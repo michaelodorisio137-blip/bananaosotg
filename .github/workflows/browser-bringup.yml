@@ -8,42 +8,50 @@ permissions:
 jobs:
   arm64-abi:
     runs-on: ubuntu-22.04-arm
-    container:
-      image: debian:sid
-      # WebKit still runs with its own bubblewrap sandbox as an unprivileged
-      # user. Docker's default outer seccomp policy blocks nested namespaces.
-      options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+    timeout-minutes: 30
     steps:
-      - name: Install ARM64 build dependencies
-        run: |
-          apt-get update -qq
-          apt-get install -y --no-install-recommends ca-certificates git build-essential pkg-config util-linux python3 libwpewebkit-2.0-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core glib-networking dbus-daemon
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Link against real WPE WebKit on ARM64
+      - name: Test browser in native ARM64 Linux userspace
         run: |
-          set -eu
-          cd tools/rgds-browser
-          pkg-config --atleast-version=2.54 wpe-webkit-2.0
-          make test
-          make CFLAGS='-O2 -Werror'
-          readelf -h rgds-browser | grep 'Machine:.*AArch64'
-          readelf -d rgds-browser | grep 'libWPEWebKit'
-      - name: Load an HTTPS page with real WebKit pixels
-        run: |
-          set -eu
-          useradd --create-home --user-group browserci
-          runuser -u browserci -- unshare -Ur true
-          install -m755 tools/rgds-browser/rgds-browser /tmp/rgds-browser
-          install -d -m700 -o browserci -g browserci /tmp/browserci-runtime
-          timeout 110s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy \
-            XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
-            dbus-run-session -- /tmp/rgds-browser --smoke https://example.com/
-          install -m644 tools/rgds-browser/test_adblock.py /tmp/test_adblock.py
-          timeout 120s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy \
-            XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
-            dbus-run-session -- python3 /tmp/test_adblock.py /tmp/rgds-browser
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y debootstrap debian-archive-keyring
+          root="$RUNNER_TEMP/browser-root"
+          sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg sid "$root" https://deb.debian.org/debian
+          cleanup() {
+            sudo umount -R "$root/dev" || true
+            sudo umount "$root/proc" || true
+            sudo umount -R "$root/sys" || true
+          }
+          trap cleanup EXIT
+          sudo mount --rbind /dev "$root/dev"
+          sudo mount --make-rslave "$root/dev"
+          sudo mount -t proc proc "$root/proc"
+          sudo mount --rbind /sys "$root/sys"
+          sudo mount --make-rslave "$root/sys"
+          sudo cp -L /etc/resolv.conf "$root/etc/resolv.conf"
+          sudo chroot "$root" apt-get update -qq
+          sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates build-essential pkg-config util-linux python3 libwpewebkit-2.0-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core glib-networking dbus-daemon
+          sudo cp -a tools/rgds-browser "$root/tmp/browser-source"
+          sudo chroot "$root" /bin/sh -ec '
+            cd /tmp/browser-source
+            pkg-config --atleast-version=2.54 wpe-webkit-2.0
+            make test
+            make CFLAGS="-O2 -Werror"
+            readelf -h rgds-browser | grep "Machine:.*AArch64"
+            readelf -d rgds-browser | grep libWPEWebKit
+            useradd --create-home --user-group browserci
+            runuser -u browserci -- unshare -Ur true
+            install -m755 rgds-browser /tmp/rgds-browser
+            install -m644 test_adblock.py /tmp/test_adblock.py
+            install -d -m700 -o browserci -g browserci /tmp/browserci-runtime
+            timeout 110s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf dbus-run-session -- /tmp/rgds-browser --smoke https://example.com/
+            timeout 120s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf dbus-run-session -- python3 /tmp/test_adblock.py /tmp/rgds-browser
+          '
+          sudo cp "$root/tmp/rgds-browser" tools/rgds-browser/rgds-browser
+          sudo chown "$(id -u):$(id -g)" tools/rgds-browser/rgds-browser
       - uses: actions/upload-artifact@v4
         with:
           name: rgds-browser-arm64-debian-abi-proof
