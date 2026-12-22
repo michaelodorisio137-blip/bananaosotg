@@ -2,7 +2,8 @@ name: RG DS verification-only browser runtime closure
 on:
   workflow_dispatch:
   push:
-    tags: ['verify-browser-runtime-*']
+    branches: [mikeos-325-browser-runtime]
+    paths: ['.github/workflows/browser-runtime.yml', 'tools/rgds-browser/**']
 permissions:
   contents: read
 jobs:
