@@ -1,7 +1,6 @@
 name: Publish MikeOS 3.0.27 MichaelAdvance water reflection
 on:
-  push:
-    branches: [mikeos-3.0.27-gba-water]
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
