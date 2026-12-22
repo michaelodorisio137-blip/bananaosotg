@@ -1,0 +1,17 @@
+name: Verify physical bright-hinge fade on actual shared GLES shader
+on:
+  push:
+    branches: [mikeos-shared-hinge-fade]
+    paths: [.github/workflows/verify-shared-fade.yml, tools/common-reflection/water.frag, tools/common-reflection/test-fast-water.c]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
+          cc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections tools/common-reflection/test-fast-water.c -lEGL -lGLESv2 -o /tmp/fast-water
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/fast-water tools/common-reflection/water.frag
