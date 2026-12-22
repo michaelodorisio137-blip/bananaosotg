@@ -1,7 +1,7 @@
 import os, re, subprocess, tempfile, json, shutil, sys
 from pathlib import Path
 board=Path(sys.argv[1]).resolve()
-for system, core in [('psx','pcsx_rearmed'),('saturn','yabasanshiro'),('n64','mupen64plus_next')]:
+for system,core,mode in [('psx','pcsx_rearmed',None),('saturn','yabasanshiro',None),('saturn','yabasanshiro','480p'),('saturn','yabasanshiro','240p'),('n64','mupen64plus_next',None),('pcengine','mednafen_pce_fast',None)]:
     with tempfile.TemporaryDirectory() as td:
         p=Path(td)
         def local(s):
@@ -20,6 +20,7 @@ for system, core in [('psx','pcsx_rearmed'),('saturn','yabasanshiro'),('n64','mu
         put('etc/banana/retroarch.cfg',(board/'etc/banana/retroarch.cfg').read_text())
         put('data/retroarch/retroarch.cfg',(board/'etc/banana/retroarch.cfg').read_text())
         put('run/banana/.keep')
+        if system=='saturn' and mode:put('data/retroarch/config/YabaSanshiro/YabaSanshiro.opt',f'yabasanshiro_resolution_mode = "{mode}"\n')
         if system=='saturn':
             # Synthetic zero bytes only exercise size/path acceptance in the
             # launch wrapper. Mock executable never emulates this non-BIOS.
@@ -54,5 +55,10 @@ pathlib.Path(%r).write_text(json.dumps({'argv':args,'files':files,'expanded':os.
                     k,v=line.split('=',1);conf[k.strip()]=v.strip()
             print('CONFIG',fname)
         print('EFFECTIVE',system,{k:conf.get(k) for k in ('video_driver','video_context_driver','video_threaded','video_scale_integer','aspect_ratio_index','video_smooth','video_shader_enable','video_max_swapchain_images')})
-        if system in ('psx','n64'):assert got['expanded']=='1'
+        if system in ('psx','n64','pcengine'):assert got['expanded']=='1'
+        if system=='saturn':
+            assert conf.get('video_scale_integer')==('"false"' if mode=='480p' else '"true"'),(mode,conf)
+        if system=='pcengine':assert conf.get('video_scale_integer')=='"true"' and conf.get('video_scale_integer_scaling')=='"0"'
+        if system=='saturn' and mode!='480p':assert conf.get('video_scale_integer_scaling')=='"0"'
+        print('PASS',system,mode or 'default','native route policy')
         assert str(rom) in got['argv']
