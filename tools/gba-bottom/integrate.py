@@ -317,6 +317,76 @@ rep('(rgb==0x243447||rgb==0x285b88)?0.71f','(rgb==0x163f73||rgb==0x2468ac)?0.66f
 rep('    ok &= mixed_font;', '''    const bool corners=corner_inset(0,8)>0&&corner_inset(7,8)==0&&
         corner_inset(0,9)>corner_inset(2,9);
     ok &= mixed_font&&corners;''')
+
+# Rewind is opt-in per game, using the existing emulator settings file.
+rep('static unsigned rewind_count, rewind_next;', 'static unsigned rewind_count, rewind_next, rewind_tick;\nstatic int rewind_enabled;')
+rep('PREF_EXTEND=32','PREF_EXTEND=32, PREF_REWIND=64')
+rep('        else if(!strcmp(key,"slot")&&v>=1&&v<=9){slot=v;prefs_flags|=PREF_SLOT;}',
+    '        else if(!strcmp(key,"slot")&&v>=1&&v<=9){slot=v;prefs_flags|=PREF_SLOT;}\n'
+    '        else if(!strcmp(key,"rewind")&&v<=1){rewind_enabled=v;prefs_flags|=PREF_REWIND;}')
+rep('!strcmp(k,"extended_layers")))continue;', '!strcmp(k,"extended_layers")||!strcmp(k,"rewind")))continue;')
+rep('    if(flags&PREF_SLOT)ok &= fprintf(f,"slot = %d\\n",slot)>=0;',
+    '    if(flags&PREF_SLOT)ok &= fprintf(f,"slot = %d\\n",slot)>=0;\n'
+    '    if(flags&PREF_REWIND)ok &= fprintf(f,"rewind = %d\\n",rewind_enabled)>=0;')
+rep('static int overlay_double_tap(', '''static int configure_rewind(struct mCore* c,int enable){
+    if(!enable){
+        free(rewind_mem);rewind_mem=NULL;
+        rewind_stride=rewind_tick=rewind_count=rewind_next=rewind_held=0;rewind_enabled=0;
+        return 1;
+    }
+    if(rewind_mem)return 1;
+    const size_t size=c->stateSize(c);
+    if(!size||size>1024*1024)return 0;
+    unsigned char* ring=malloc(size*REWIND_STATES);
+    if(!ring)return 0;
+    rewind_mem=ring;rewind_stride=size;rewind_enabled=1;
+    return 1;
+}
+static int rewind_step(struct mCore* c){
+    if(!rewind_mem)return 1;
+    if(rewind_held){
+        if(!rewind_count)return 0;
+        rewind_next=(rewind_next+REWIND_STATES-1)%REWIND_STATES;
+        --rewind_count;
+        return c->loadState(c,rewind_mem+rewind_stride*rewind_next);
+    }
+    if(rewind_tick++%REWIND_PERIOD==0&&c->saveState(c,rewind_mem+rewind_stride*rewind_next)){
+        rewind_next=(rewind_next+1)%REWIND_STATES;
+        if(rewind_count<REWIND_STATES)++rewind_count;
+    }
+    return 1;
+}
+static int overlay_double_tap(''')
+rep('    if(panel_tab==0&&rewind_mem)tile(16,365,608,58,"Hold to rewind",rewind_held);', '''    if(panel_tab==0){
+        tile(16,365,298,58,rewind_enabled?"Rewind: On":"Rewind: Off",rewind_enabled);
+        if(rewind_mem)tile(326,365,298,58,"Hold to rewind",rewind_held);
+    }''')
+rep('    if(panel_tab==0&&rewind_mem&&x>=16&&x<624&&y>=365&&y<423){rewind_held=1;panel_dirty=1;return;}', '''    if(panel_tab==0&&y>=365&&y<423){
+        if(x>=16&&x<314){
+            if(!configure_rewind(c,!rewind_enabled))status("Rewind unavailable");
+            else status(!prefs_save(PREF_REWIND)?"Rewind changed - not saved":rewind_enabled?"Rewind on for this game":"Rewind off for this game");
+            panel_dirty=1;return;
+        }
+        if(x>=326&&x<624&&rewind_mem){rewind_held=1;panel_dirty=1;return;}
+    }''')
+rep('    unsigned rewind_tick=0;\n    rewind_stride=c->stateSize(c);\n    if(second&&rewind_stride>0&&rewind_stride<=1024*1024)rewind_mem=malloc(rewind_stride*REWIND_STATES);',
+    '    if(rewind_enabled&&second&&!configure_rewind(c,1)){rewind_enabled=0;status("Rewind unavailable");}\n'
+    '    if(!second)rewind_enabled=0;')
+a=s.index('double a=now();int advance=!rewind_held;')
+b=s.index('        if(advance){',a)
+s=s[:a]+'double a=now();int advance=rewind_mem?rewind_step(c):1;\n'+s[b:]
+rep('    free(state);', '''    free(state);
+    rewind_ok &= !rewind_enabled&&!rewind_mem&&rewind_step(c)&&!rewind_count&&!rewind_tick;
+    if(configure_rewind(c,1)){
+        c->busWrite16(c,0x03000000,0x5678);
+        rewind_ok &= rewind_step(c)&&rewind_count==1;
+        c->busWrite16(c,0x03000000,0xdead);
+        rewind_held=1;
+        rewind_ok &= rewind_step(c)&&c->busRead16(c,0x03000000)==0x5678&&rewind_count==0;
+    }else rewind_ok=false;
+    rewind_ok &= configure_rewind(c,0)&&!rewind_mem&&!rewind_enabled&&!rewind_count&&!rewind_tick&&!rewind_held;
+    rewind_ok &= rewind_step(c)&&!rewind_tick;
+    fprintf(stderr,"GBA rewind off, capture, playback and cache release: %s\\n",rewind_ok?"PASS":"FAIL");''')
 p.write_text(s)
 launcher=Path(sys.argv[1])/'tools/run-t2mgba'
 l=launcher.read_text()
