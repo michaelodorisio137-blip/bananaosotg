@@ -2,7 +2,7 @@ name: Verify classic hardware layer controls
 on:
   push:
     branches: [mikeos-classic-layer-controls]
-    paths: ['tools/classic-layers/**','.github/workflows/classic-layers.yml']
+    paths: ['tools/classic-layers/patch.py','tools/classic-layers/test.py','.github/workflows/classic-layers.yml']
 permissions:
   contents: read
 jobs:
