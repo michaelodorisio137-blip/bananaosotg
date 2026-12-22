@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Apply opt-in experimental native reflection to pinned banana-ui source.
-Run before legacy reflection patches; do not apply to a release image.
+Apply after existing menu overlays; do not apply to a release image.
 Link native-session.c, kms-output.c and egl-import.c with EGL, GLESv2 and GBM.
 """
 from pathlib import Path
@@ -91,6 +91,19 @@ edit('kms.cpp',[('void Display::restore()', '''void Display::mirrorRestore(int s
         drmModeSetCrtc(fd, pn.crtc, pn.buf[pn.front].fb, 0, 0, &pn.conn, 1, (drmModeModeInfo*)pn.mode);
     }
     void Display::restore()''')])
+main = (root/'main.cpp').read_text()
+legacy='const bool azIdle=azReflectionEnabled' in main
+if legacy:
+    # Legacy battery logic stays intact; the legacy renderer is suspended only
+    # while the explicitly selected native consumer is connected.
+    present_anchor='                const bool azIdle=azReflectionEnabled && t-azLastMenu>=5000;'
+    render_prefix='                const bool azIdle=!mirror && azReflectionEnabled && t-azLastMenu>=5000;'
+    poll_anchor='poll(fds, nf, compLink.waiting() ? 10 : ((azAlpha>0 && azAlpha<1) || (azAlpha>0 && nowMs()-azRippleAt<850) ? 50 : 100))'
+    edit('main.cpp',[('if (want && !disp.flipPending())\n                {','if (want && !disp.flipPending() && !mirrorActive && !disp.mirrorCookie)\n                {')])
+else:
+    present_anchor='if (want && !disp.flipPending())\n\t\t\t\t{\n\t\t\t\t\tsettingsView.gameRender();'
+    render_prefix=present_anchor.replace('!disp.flipPending()','!disp.flipPending() && !mirrorActive && !disp.mirrorCookie')
+    poll_anchor='poll(fds, nf, compLink.waiting() ? 10 : 100)'
 edit('main.cpp',[
 ('#include "kms.h"', '#include "kms.h"\n#include "launch-link.h"\n#include "reflection-owner.h"\n#include "water-source.h"'),
 ('int outFd, const std::string& title, const std::string& sysName)', 'int outFd, const std::string& title, const std::string& sysName, int mirrorFd)'),
@@ -105,19 +118,8 @@ edit('main.cpp',[
             rf_session_free(mirror);
             mirror=nullptr; mirrorActive=false; be.invalidate(); want=true;
         };'''),
-('if (want && !disp.flipPending())\n\t\t\t\t{\n\t\t\t\t\tsettingsView.gameRender();', '''if (mirror)
-                {
-                    const bool changed = want;
-                    if (changed) settingsView.gameRender();
-                    int state = rf_session_frame(mirror,t,disp.flipPending(),changed,be.pixels(panelScreen));
-                    if (state<0 || (state==0 && t-lastMirrorStart>1000)) stopMirror();
-                    else mirrorActive = state>0;
-                    if (mirrorActive) want=false;
-                }
-                if (want && !disp.flipPending() && !mirrorActive && !disp.mirrorCookie)
-                {
-                    settingsView.gameRender();'''),
-('compLink.waiting() ? 10 : 100','mirror ? 2 : (compLink.waiting() ? 10 : 100)'),
+(present_anchor, "if (mirror)\n                {\n                    const bool changed = want;\n                    if (changed) settingsView.gameRender();\n                    int state = rf_session_frame(mirror,t,disp.flipPending(),changed,be.pixels(panelScreen));\n                    if (state<0 || (state==0 && t-lastMirrorStart>1000)) stopMirror();\n                    else mirrorActive = state>0;\n                    if (mirrorActive) want=false;\n                }\n" + render_prefix),
+(poll_anchor,'poll(fds, nf, mirror ? 2 : ('+poll_anchor.removeprefix('poll(fds, nf, ') + ')'),
 ('if (ev.screen != panelScreen) return;\t// touch only on the panel', '''if (ev.screen != panelScreen) return; // touch only on the panel
                         if (mirrorActive && (ev.type==InputEvent::TOUCH_DOWN||ev.type==InputEvent::TOUCH_MOVE||ev.type==InputEvent::TOUCH_UP))
                         {
