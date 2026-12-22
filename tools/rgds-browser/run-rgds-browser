@@ -1,0 +1,48 @@
+#!/bin/sh
+# Called by the root menu after it releases both display panels. No URL or
+# command-line arguments are accepted from the menu/game library.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+die() { printf 'MikeOS browser: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die 'Must be started from the system menu'
+[ "$#" = 0 ] || die 'Unexpected launcher arguments'
+account=mikeweb
+uid=$(id -u "$account") || die 'Dedicated browser account missing'
+gid=$(id -g "$account") || die 'Dedicated browser group missing'
+[ "$uid" -gt 0 ] && [ "$gid" -gt 0 ] || die 'Invalid privileged browser account'
+command -v setpriv >/dev/null && command -v unshare >/dev/null &&
+command -v dbus-run-session >/dev/null || die 'Browser isolation tools missing'
+[ -x /usr/bin/rgds-browser ] && [ -x /usr/bin/bwrap ] ||
+    die 'Native WebKit runtime missing'
+[ -s /etc/ssl/certs/ca-certificates.crt ] || die 'CA trust bundle missing'
+[ -r /usr/share/fonts/dejavu/DejaVuSans.ttf ] || die 'Browser font missing'
+
+# /data and /run must remain owned by root and not group/world writable.
+for base in /data /run; do
+    [ -d "$base" ] && [ ! -L "$base" ] || die "Invalid storage directory: $base"
+    case "$(stat -c '%u:%a' "$base")" in
+        0:700|0:710|0:711|0:750|0:751|0:755) ;;
+        *) die "Unsafe ownership or mode: $base" ;;
+    esac
+done
+state=/data/mikeweb
+runtime=/run/mikeweb
+for dir in "$state" "$runtime"; do
+    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+        install -d -m 0700 -o "$uid" -g "$gid" "$dir"
+    fi
+    [ -d "$dir" ] && [ ! -L "$dir" ] &&
+        [ "$(stat -c '%u:%g:%a' "$dir")" = "$uid:$gid:700" ] ||
+        die "Unsafe browser directory: $dir"
+done
+drop() { setpriv --reuid "$uid" --regid "$gid" --init-groups --no-new-privs -- "$@"; }
+drop env -i PATH="$PATH" unshare --user --map-root-user true ||
+    die 'User namespace unavailable; browser will not start without its sandbox'
+cd /
+umask 077
+exec setpriv --reuid "$uid" --regid "$gid" --init-groups --no-new-privs -- \
+    env -i PATH="$PATH" HOME="$state" XDG_CACHE_HOME="$state/cache" \
+    XDG_CONFIG_HOME="$state/config" XDG_DATA_HOME="$state/share" \
+    XDG_RUNTIME_DIR="$runtime" SDL_VIDEODRIVER=KMSDRM \
+    dbus-run-session -- /usr/bin/rgds-browser
