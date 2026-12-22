@@ -38,7 +38,7 @@ jobs:
           diff -u /tmp/baseline-kconfig "$config" || test "$?" = 1
           export BR2_DL_DIR="$PWD/dl"
           make -C BananaLinux linux-rgds
-          kdir=$(find BananaLinux/output/rgds/build -maxdepth 1 -type d -name 'linux-[0-9]*' -print -quit)
+          kdir=BananaLinux/output/rgds/build/linux-custom
           test -n "$kdir"
           grep -Fx CONFIG_USER_NS=y "$kdir/.config"
           grep -Fx CONFIG_SECCOMP_FILTER=y "$kdir/.config"
@@ -46,7 +46,10 @@ jobs:
           grep -Fx CONFIG_NET_NS=y "$kdir/.config"
           mkdir sandbox-kernel
           cp "$kdir/.config" sandbox-kernel/kernel.config
-          cp BananaLinux/output/rgds/images/Image sandbox-kernel/Image
+          cp BananaLinux/output/rgds/images/Image sandbox-kernel/Image.raw
+          lz4 -f sandbox-kernel/Image.raw sandbox-kernel/Image
+          lz4 -dc sandbox-kernel/Image | cmp - sandbox-kernel/Image.raw
+          rm sandbox-kernel/Image.raw
           find BananaLinux/output/rgds/target/lib/modules -name '*.ko*' -print > sandbox-kernel/module-list.txt
           tar -C BananaLinux/output/rgds/target -czf sandbox-kernel/modules.tar.gz lib/modules
           (cd sandbox-kernel; sha256sum Image modules.tar.gz > SHA256SUMS)
