@@ -46,6 +46,8 @@ jobs:
           }
           fetch_artifact "$RUNTIME_ARTIFACT" "${RUNTIME_DIGEST#sha256:}" "$RUNTIME_RUN" runtime
           fetch_artifact 17542993027 09a9bdb9b2cfa02c18ad9a17da05c6fc5b98b56004d666fbf638ebe7917fa3b1 51047533521 kernel
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51057780425" --jq '.head_sha' | grep -Fx 87d35e65c7fb634dc9d4f25156e05a18ccf1abca
+          fetch_artifact 17546082648 cc9287d3aea845c43365c95ff2ff350e9a6a612890302c83b43a9a03be55aeb6 51057780425 gba-mods
           config=$(find kernel -name kernel.config -type f -print -quit)
           overlay=$(find runtime -name browser-runtime-additions.tar.xz -type f -print -quit)
           test -n "$config" && test -n "$overlay"
@@ -54,7 +56,7 @@ jobs:
           curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o ota24.sums
           sha256sum -c ota24.sums
           mkdir board
-          tar --wildcards -xf banana-rgds-3.0.24.update.tar -C board '*/rootfs.squashfs'
+          tar --wildcards -xf banana-rgds-3.0.24.update.tar -C board
           mapfile -t files < <(find board -name rootfs.squashfs -type f)
           test "${#files[@]}" -eq 1
           sudo unsquashfs -no-progress -d rootfs "${files[0]}"
@@ -72,13 +74,14 @@ jobs:
                   bundle.extract(member,stage,filter='data')
           PY
           sudo python3 tools/rgds-browser/integrate-board.py rootfs "$config"
+          sudo python3 tools/rgds-browser/combine-audit.py rootfs gba-mods "$overlay" "${files[0]}" report
           grep -Fx 'run = /usr/libexec/banana/run-rgds-browser' rootfs/etc/banana/systems.conf
           grep -E '^mikeweb:[^:]+:[1-9][0-9]*:[1-9][0-9]*:' rootfs/etc/passwd
           test -x rootfs/usr/libexec/banana/run-rgds-browser
-          mkdir report
           cp rootfs/etc/banana/systems.conf report/systems-staged.conf
           printf 'Browser app launch path staged successfully; no physical launch/KMS/input, kernel replacement, or OTA publishing was performed.\n' | tee report/staging.txt
       - uses: actions/upload-artifact@v4
         with:
           name: browser-board-integration-verification-only
           path: report/
+          if-no-files-found: error
