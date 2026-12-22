@@ -87,9 +87,9 @@ def run(kind,so,fixture_only=None):
  k,ext,generate,defaults=ident[kind]
  if fixture_only:Path(fixture_only).write_bytes(generate());return
  d=tempfile.TemporaryDirectory();folder=Path(d.name);rom=folder/f'layer-fixture.{ext}';rom.write_bytes(generate())
- control=folder/'layers';fd=os.open(control,os.O_CREAT|os.O_RDWR,0o600)
+ control=folder/'control';fd=os.open(control,os.O_CREAT|os.O_RDWR,0o600)
  os.write(fd,struct.pack('<4I',0x52594c4d,1,k,defaults));m=mmap.mmap(fd,16);os.close(fd)
- os.environ['MIKEOS_LAYER_CONTROL']=str(control);os.environ['AZEEZ_EXPANDED_VIEWPORT']='1'
+ os.environ['MIKEOS_LAYER_CONTROL']=str(control);os.environ['MIKEOS_LAYER_SESSION_DIR']=str(folder);os.environ['AZEEZ_EXPANDED_VIEWPORT']='1'
  lib=C.CDLL(str(Path(so).resolve()))
  ENV=C.CFUNCTYPE(C.c_bool,C.c_uint,C.c_void_p);VID=C.CFUNCTYPE(None,C.c_void_p,C.c_uint,C.c_uint,C.c_size_t)
  AUDIO=C.CFUNCTYPE(None,C.c_int16,C.c_int16);BATCH=C.CFUNCTYPE(C.c_size_t,C.c_void_p,C.c_size_t)
@@ -119,6 +119,7 @@ def run(kind,so,fixture_only=None):
  raw=C.create_string_buffer(rom.read_bytes());info=Info(os.fsencode(rom),C.cast(raw,C.c_void_p),len(raw)-1,None)
  lib.retro_load_game.restype=C.c_bool;assert lib.retro_load_game(C.byref(info))
  for _ in range(30):lib.retro_run()
+ assert (folder/'ready').read_bytes()==struct.pack('<II',0x52594c4d,k)
  def getmode(value):
   struct.pack_into('<I',m,12,value);lib.retro_run();lib.retro_run()
   w,h,pitch,data=frame[0];size=pixel_size[0]
