@@ -1,0 +1,25 @@
+name: Verify shared reflection transport and shader
+on:
+  push:
+    branches: [mikeos-28-common-reflection]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test real Unix descriptor transfer and compile shader/importer
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user glslang-tools libegl-dev libgles-dev
+          cd tools/common-reflection
+          cc -std=c11 -Wall -Wextra -Werror test-transport.c -o /tmp/transport
+          /tmp/transport
+          aarch64-linux-gnu-gcc -std=c11 -Wall -Wextra -Werror -static test-transport.c -o /tmp/transport-arm64
+          qemu-aarch64 /tmp/transport-arm64
+          cc -std=c11 -Wall -Wextra -Werror -c egl-import.c -o /tmp/import.o
+          aarch64-linux-gnu-gcc -std=c11 -Wall -Wextra -Werror -idirafter /usr/include -c egl-import.c -o /tmp/import-arm64.o
+          readelf -h /tmp/import-arm64.o | grep AArch64
+          glslangValidator -S frag water.frag
