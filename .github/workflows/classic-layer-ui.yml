@@ -1,4 +1,4 @@
-name: Verify classic layer panel and actual launchers on MikeOS 28.6
+name: Verify classic layer panel and actual launchers on MikeOS 28.7 route baseline
 on:
   push:
     branches: [mikeos-classic-layer-controls]
@@ -34,7 +34,7 @@ jobs:
           ref: 54123092f4cb8195d01b82ad12c880d35de059d0
           path: ui-recipes/BananaLinux
           persist-credentials: false
-      - name: Rebuild only native UI and launcher session on exact OTA28.6
+      - name: Rebuild only native UI and launcher session on exact OTA28.6 plus verified 28.7 route
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -91,6 +91,12 @@ jobs:
           mapfile -t menu < <(find "$board/usr" -type f -name banana-ui)
           test "${#menu[@]}" -eq 1
           cmp "${menu[0]}" shipped-native/usr/bin/banana-ui
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17602465251/zip" > routes-28.7.zip
+          printf '%s  %s\n' 040e32e1929b200985f62db3cfd91c197c6ac0b1a85197b2e80f569f316f80d9 routes-28.7.zip | sha256sum -c -
+          unzip -q routes-28.7.zip -d routes-28.7
+          (cd routes-28.7; sha256sum -c SHA256SUMS)
+          printf '%s  %s\n' 7ddabc9653db72eac318f39f3cdedefbac70d555b4edeb9566448bec736b5b13 routes-28.7/usr/libexec/banana/run-retroarch | sha256sum -c -
+          sudo install -m755 routes-28.7/usr/libexec/banana/run-retroarch "$board/usr/libexec/banana/run-retroarch"
           (cd "$board"; sha256sum usr/bin/banana-ui usr/libexec/banana/run-retroarch usr/libexec/banana/run-bananafront) > BASE-SHA256SUMS
           for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
             name=${pair%:*}; so=${pair#*:}
@@ -111,6 +117,7 @@ jobs:
           bash tools/played-dot/test.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
           aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ui/src" $flags tools/mods/native_test.cpp "$ui/src/json.cpp" -pthread -o /tmp/arm-mod-native
           qemu-aarch64 -L "$board" /tmp/arm-mod-native
+          python3 layer-src/tools/classic-layers/test-session.py
           bash layer-src/tools/classic-layers/test-panel.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
           mkdir -p staging/usr/libexec/banana
           cp "$board/usr/libexec/banana/run-retroarch" "$board/usr/libexec/banana/run-bananafront" staging/usr/libexec/banana/
