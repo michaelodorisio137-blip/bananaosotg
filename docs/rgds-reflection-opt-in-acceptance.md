@@ -46,7 +46,7 @@ a60dc573da54f92733a9c4a15bf4f00a5a9c728c81315611b0e926c7d45fc87c.
 | Genesis | run-retroarch picodrive | Only if existing wrapper actually selects patched BananaFront, shaders off; hardware pending |
 | GB | run-gameman gambatte | Unsupported by this candidate |
 | GBC | run-gameman gambatte | Unsupported by this candidate |
-| Saturn | run-retroarch yabasanshiro | Unsupported by this candidate |
+| Saturn | run-retroarch yabasanshiro | Combined artifact only; installed candidate with explicit flag and real leased GLES3 path; hardware pending |
 
 Both NES/Genesis keep normal behavior on actual RetroArch and when the requested
 image includes a shader. Mode is not proved by configured emulator alone: require
@@ -63,3 +63,27 @@ Record both panels in one high-frame-rate video to check the paired frames
 and no extra duplicated frames or visibly delayed interaction. Reject an
 increase in underruns/drops or consistent p99/input-age regression; keep the
 feature disabled unless visual, input, throttle and restore checks also pass.
+
+## Combined RetroArch overlay
+
+Do not use the earlier two-binary owner artifact for Saturn. The combined
+four-file artifact preserves the stock RetroArch executable and wraps only
+the opt-in route. The separate experimental RetroArch binary is selected
+only with a real leased screen, inherited reflection channel, explicit flag,
+and a qualifying launcher. It must reject unsupported EGL/GL, format,
+multisample or fence conditions instead of drawing a substitute image.
+
+Acceptance on the actual handheld: run Saturn on the shipped YabaSanshiro GLES
+route and confirm the bottom reflection contains the final top output (including
+any enabled top shader) while only the bottom gets the wet effect. Test explicit
+RetroArch on NES and Genesis in addition to their Auto/BananaFront paths. Run
+baseline, instrumented opt-in, and opt-in unsupported configurations, each with
+the same content and load. Compare paired frame timing, dropped/late frames, and
+audio underruns. Confirm the first fenced flip log, ten-second hide, no
+click-through on double-tap, visible native controls and unchanged input, and
+normal bottom restoration on exit. Test regular plus mod launch separately
+without changing originals or default save paths. Keep the feature off until
+measured on actual hardware. Compilation does not validate scanout or audio.
+
+Keep screen shaders on only for the RetroArch sender's post-shader acceptance
+case. BananaFront's shader route still deliberately falls back.
