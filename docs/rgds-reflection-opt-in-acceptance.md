@@ -10,7 +10,7 @@ overwrite an active release feed.
    menu, played/unplayed jewel, game launch and mod API-key chooser are unchanged.
 2. Launch the candidate banana-ui with MIKEOS_EXPERIMENTAL_WATER=1 in *its*
    environment and choose the explicitly configured BananaFront Genesis or NES
-   launch route, **not** RetroArch, with game panel on and shaders off. Run a title
+   launch route (stock Auto or explicitly BananaFront), **not** RetroArch, with game panel on and shaders off. Run a title
    with motion. Confirm the top image is unchanged and bottom shows the same
    sequence mirrored with the wet fade, no stale sampled frames.
 3. Verify the log reports lease consumer ready and first fenced bottom flip
@@ -37,7 +37,7 @@ by this experiment.
 
 ## Exact stock routes and physical speed test
 
-OTA27 route audit: GitHub Actions 51131377440, board archive SHA256
+OTA27 route audit: GitHub Actions 51131999544, board archive SHA256
 a60dc573da54f92733a9c4a15bf4f00a5a9c728c81315611b0e926c7d45fc87c.
 
 | System | Shipped launch route | Candidate status |
@@ -59,7 +59,7 @@ BANANAFRONT_STATS to the same launched menu process with a different writable
 test-log filename each run; the shipped wrapper converts it to `--stats`.
 Compare reported FPS, vblank Hz, avg/p50/p99 frame time, missed/late frames,
 input age, and audio underruns/dropped samples across matching measured intervals.
-Use the front and back camera/video capture together to check the paired frames
+Record both panels in one high-frame-rate video to check the paired frames
 and no extra duplicated frames or visibly delayed interaction. Reject an
 increase in underruns/drops or consistent p99/input-age regression; keep the
 feature disabled unless visual, input, throttle and restore checks also pass.
