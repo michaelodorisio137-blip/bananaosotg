@@ -150,6 +150,7 @@ jobs:
             static unsigned char scene[240][320][4],hud[480][640][4];
             for(int y=0;y<240;++y)for(int x=0;x<320;++x){scene[y][x][y<120?0:1]=240;scene[y][x][3]=255;}
             hud[75][80][3]=255;hud[75][81][3]=245;hud[76][82][3]=122;
+            hud[77][83][0]=0x16;hud[77][83][1]=0x3f;hud[77][83][2]=0x73;hud[77][83][3]=168;
             for(int i=0;i<2;++i){
               glActiveTexture(GL_TEXTURE0+2*i);glBindTexture(GL_TEXTURE_2D,tex[i]);
               glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
@@ -166,6 +167,7 @@ jobs:
             pixel(1,1,0,81,75,q);assert(q[0]<15&&q[1]==0&&q[2]==0);
             pixel(1,1,0,82,76,q);assert(q[0]>90&&q[0]<130&&q[2]==0);
             pixel(1,1,0,79,75,q);assert(q[0]==216&&q[2]==0);
+            pixel(1,1,0,83,77,q);assert(q[0]>83&&q[0]<94&&q[1]>37&&q[1]<45&&q[2]>72&&q[2]<80);
             puts("PASS: sharp top, softened reflection, hue animation, sharp outline and offset shadow");
             return 0;
           }
