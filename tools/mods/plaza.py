@@ -69,13 +69,16 @@ def api(key, route, request_fn=request):
 def exact_hash(details, digest):
     if not isinstance(details, dict) or not isinstance(details.get("hashes"), list):
         return False
-    for entry in details["hashes"]:
-        if not isinstance(entry, dict):
-            continue
-        value = entry.get("sha1")
-        if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{40}", value) and value.lower() == digest:
-            return True
-    return False
+    # Without file-specific source metadata, never assume which file goes
+    # with which revision in a multi-revision entry.
+    rows = details["hashes"]
+    if not rows:
+        return False
+    for entry in rows:
+        value = entry.get("sha1") if isinstance(entry, dict) else None
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", value) or value.lower() != digest:
+            return False
+    return True
 
 def matches(key, title, digest, request_fn=request):
     if not title.strip() or not re.fullmatch(r"[0-9a-f]{40}", digest):

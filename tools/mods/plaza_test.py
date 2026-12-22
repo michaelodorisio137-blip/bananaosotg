@@ -55,3 +55,5 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError("cached patch should not access network or key")
     assert cached_verified(tmp,unavailable,1,uuid,digest,unavailable)==(".ips",patch)
 print("PASS: private atomic key file and offline exact-revision patch cache")
+
+assert not exact_hash({"hashes":[{"sha1":digest},{"sha1":"0"*40}]},digest)
