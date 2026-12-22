@@ -31,14 +31,15 @@ edit('main.cpp','else if (op == "gtouch")','''else if (op == "classicpanel")
             settings.gameOpen("Classic layer test","Classic",1,true);
             settings.classicOpen(dir);
             settings.gameUpdate(now);
-            logf("classicpanel: %s",settings.gamePanelView().c_str());
+            logf("classicpanel: ready %d %s",settings.classicReady(),settings.gamePanelView().c_str());
         }
         else if (op == "gtouch")''')
 p=r/'settings.h';p.write_text('#include "classic-layer-session.h"\n'+p.read_text())
 edit('settings.h','\t\tvoid gameRender();', '''        classic_layer::Panel classicLayers;
         bool classicPage=false;
         int classicDown=-1;
-        void classicOpen(const std::string& dir) { classicPage=false; classicDown=-1; classicLayers.begin(dir,data+"/classic-layers"); }
+        void classicOpen(const std::string& dir) { classicPage=false; classicDown=-1; classicLayers.begin(dir,data+"/classic-layers"); classicLayers.poll(now); }
+        bool classicReady() const { return classicLayers.ready(); }
         void classicFrame(const SPal& p);
         int classicHit(float lx,float ly) const;
         void gameRender();''')
@@ -60,9 +61,7 @@ edit('settings_gamepanel.cpp','int hit = -1;\n\t\t// the on-screen keyboard','''
             else classicLayers.choose((unsigned)ch/3,(unsigned)ch%3);
             return G_NONE;
         }
-        const bool classicGame=!(gameComp&&gameComp->active()&&gcView!=GC_GAME);
-        if (classicLayers.ready() && gTouch && classicGame && !gKeysOpen &&
-            !gAchOpen && !gbaPanel.pagesShown() && lx>=470 && lx<622 && ly>=428 && ly<472) {
+        if (classicLayers.ready() && !gKeysOpen && !gAchOpen && lx>=470 && lx<622 && ly>=428 && ly<472) {
             if (down) classicDown=102;
             else { if (classicDown==102) { classicPage=true; gDown=gFlash=-1; } classicDown=-1; }
             return G_NONE;
