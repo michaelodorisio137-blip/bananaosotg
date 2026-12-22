@@ -7,7 +7,7 @@ for id in ('mastersystem','sms','gamegear','gg'):
 anchor='[c64]'
 if s.count(anchor)!=1:raise RuntimeError('expected route anchor')
 insert='''[mastersystem]
-name = Sega Master System
+name = MasterMichael
 maker = Sega
 folder = mastersystem
 ext = sms zip
@@ -16,7 +16,7 @@ perf = powersave
 aliases = sms, sega master system, master system
 
 [gamegear]
-name = Sega Game Gear
+name = Michaelgear
 maker = Sega
 folder = gamegear
 ext = gg zip
