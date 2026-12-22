@@ -19,7 +19,7 @@ rep('static GLuint scanout_program,scanout_vao,control_program,control_vao;',
 '''static GLuint scanout_program,scanout_vao,control_program,control_vao,control_fbo,control_tex;''')
 rep('uniform int maskOnly;out vec4 color;', 'uniform int maskOnly;uniform int reflection;uniform int overlay;uniform float waterTime;uniform sampler2D controls;uniform vec4 waves[4];out vec4 color;')
 rep('ivec2 p=ivec2(gl_FragCoord.xy)/(3-rasterScale);', 'vec2 v=gl_FragCoord.xy;if(reflection!=0){v.x+=sin(v.y*0.024+waterTime)*1.2;for(int i=0;i<4;i++){vec2 d=v-waves[i].xy;float r=length(d),t=waves[i].z;if(t>=0.0&&t<1.2){float a=r-235.0*t;v+=d/max(r,1.0)*sin(a*0.19)*exp(-abs(a)*0.035)*(1.2-t)*8.0;}}v=clamp(vec2(v.x,480.0-v.y),vec2(0),vec2(639,479));}ivec2 p=ivec2(v)/(3-rasterScale);')
-rep('color.rgb*=gain;}', 'color.rgb*=gain;if(reflection!=0){color.rgb*=0.9;if(overlay!=0){vec4 hud=texelFetch(controls,q,0);if(hud.a>0.99){float phase=waterTime*0.59+float(q.x)*0.014;hud.rgb=0.70+0.30*cos(phase+vec3(0.0,2.0944,4.1888));}color.rgb=mix(color.rgb,hud.rgb,hud.a);}}}')
+rep('color.rgb*=gain;}', 'color.rgb*=gain;if(reflection!=0){float edge=smoothstep(0.0,1.0,gl_FragCoord.y/480.0);color.rgb*=mix(0.74,0.96,edge)*vec3(0.96,0.995,1.02);if(overlay!=0){vec4 hud=texelFetch(controls,q,0);if(hud.a>0.99){float phase=waterTime*0.59+float(q.x)*0.014;hud.rgb=0.70+0.30*cos(phase+vec3(0.0,2.0944,4.1888));}color.rgb=mix(color.rgb,hud.rgb,hud.a);}}}')
 rep('static void present(GLuint tex,SDL_Window* w,GLuint vao,int panel){',
 '''static void present(GLuint tex,SDL_Window* w,GLuint vao,int mirror){''')
 rep('glUniform1i(glGetUniformLocation(scanout_program,"panelIndex"),panel);',
@@ -54,7 +54,7 @@ rep('control_menu_open^=1;', 'control_menu_open^=1;overlay_touch=now();rewind_he
 rep('static void control_touch(struct mCore* c,const char* save,int x,int y){', '''static int overlay_double_tap(double t,int x,int y){
     return last_tap>=0&&t>=last_tap&&t-last_tap<=0.35&&abs(x-tap_x)<=40&&abs(y-tap_y)<=40;
 }
-static int overlay_expired(double t){return control_menu_open&&!rewind_held&&t-overlay_touch>=5.0;}
+static int overlay_expired(double t){return control_menu_open&&!rewind_held&&t-overlay_touch>=10.0;}
 static void control_touch(struct mCore* c,const char* save,int x,int y){''')
 rep('    if(!control_menu_open){toggle_control_menu();return;}',
 '''    const double t=now();
@@ -188,8 +188,8 @@ rep('    const bool native_cheat=cheat_fixture', r"""    unsigned char header[0x
     free(state);
     last_tap=1.0;tap_x=320;tap_y=240;control_menu_open=1;overlay_touch=1.0;
     const int timers=overlay_double_tap(1.2,328,235)&&!overlay_double_tap(1.4,320,240)&&
-        !overlay_double_tap(1.1,50,50)&&!overlay_expired(5.999)&&overlay_expired(6.0);
-    rewind_held=1;ok &= timers&&!overlay_expired(6.0);
+        !overlay_double_tap(1.1,50,50)&&!overlay_expired(10.999)&&overlay_expired(11.0);
+    rewind_held=1;ok &= timers&&!overlay_expired(11.0);
     rewind_held=control_menu_open=0;ok &= keyed&&rewind_ok;
     fprintf(stderr,"GBA header+CRC identity and native rewind state round-trip: %s\n",keyed&&rewind_ok?"PASS":"FAIL");
     const bool native_cheat=cheat_fixture""")
@@ -203,8 +203,8 @@ assert sample.startswith('if(rasterScale==1)') and sample.count('color=')==4
 lookup='out vec4 color;vec4 sceneAt(vec2 v){ivec2 p=ivec2(clamp(v,vec2(0.0),vec2(639.0,479.0)))/(3-rasterScale);vec4 src;'+sample.replace('color=','src=')+'return src;}'
 main=s[a+len('out vec4 color;'):b]
 s=s[:a]+lookup+main+('color=sceneAt(v);if(reflection!=0){'
-    'color=color*0.40+(sceneAt(v+vec2(4.0,0.0))+sceneAt(v-vec2(4.0,0.0))'
-    '+sceneAt(v+vec2(0.0,4.0))+sceneAt(v-vec2(0.0,4.0)))*0.15;}')+s[c:]
+    'color=color*0.40+(sceneAt(v+vec2(6.0,0.0))+sceneAt(v-vec2(6.0,0.0))'
+    '+sceneAt(v+vec2(0.0,6.0))+sceneAt(v-vec2(0.0,6.0)))*0.15;}')+s[c:]
 # Opaque pixels in the cached HUD encode the glyph mask; decorations use fixed alpha.
 rep('(rgb==0x243447||rgb==0x285b88)?0.71f:1.0f', '(rgb==0x243447||rgb==0x285b88)?0.71f:rgb==0x05060d?0.48f:rgb==0x0b1020?0.96f:1.0f')
 rep('static void label(int x,int y,int scale,const char* str,unsigned rgb){', '''static void glyph_rect(int x,int y,int w,int h,unsigned rgb,int phase){
