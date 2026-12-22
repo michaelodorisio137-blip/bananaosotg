@@ -290,6 +290,33 @@ rep('    const bool native_cheat=cheat_fixture', '''    bool mixed_font=true;
     ok &= mixed_font;
     fprintf(stderr,"GBA mixed-case menu glyph and tile fit test: %s\\n",mixed_font?"PASS":"FAIL");
     const bool native_cheat=cheat_fixture''')
+
+rep('static void tile(int x,int y,int w,int h,const char* str,int active){', '''static int corner_inset(int row,int radius){
+    int dy=2*(radius-row)-1;
+    for(int i=0;i<radius;++i){
+        int dx=2*(radius-i)-1;
+        if(dx*dx+dy*dy<=4*radius*radius)return i;
+    }
+    return radius;
+}
+static void round_rect(int x,int y,int w,int h,int radius,unsigned rgb){
+    rect(x,y+radius,w,h-2*radius,rgb);
+    for(int i=0;i<radius;++i){
+        int inset=corner_inset(i,radius);
+        rect(x+inset,y+i,w-2*inset,1,rgb);
+        rect(x+inset,y+h-1-i,w-2*inset,1,rgb);
+    }
+}
+static void tile(int x,int y,int w,int h,const char* str,int active){''')
+rep('''    rect(x+2,y+3,w,h,0x05060d);
+    rect(x-1,y-1,w+2,h+2,0x0b1020);
+    rect(x,y,w,h,active?0x285b88:0x243447);''','''    round_rect(x+2,y+3,w,h,8,0x05060d);
+    round_rect(x-1,y-1,w+2,h+2,9,0x0b1020);
+    round_rect(x,y,w,h,8,active?0x2468ac:0x163f73);''')
+rep('(rgb==0x243447||rgb==0x285b88)?0.71f','(rgb==0x163f73||rgb==0x2468ac)?0.66f')
+rep('    ok &= mixed_font;', '''    const bool corners=corner_inset(0,8)>0&&corner_inset(7,8)==0&&
+        corner_inset(0,9)>corner_inset(2,9);
+    ok &= mixed_font&&corners;''')
 p.write_text(s)
 launcher=Path(sys.argv[1])/'tools/run-t2mgba'
 l=launcher.read_text()
