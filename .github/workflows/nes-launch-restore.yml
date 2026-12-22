@@ -1,7 +1,7 @@
-name: Restore exact shipped NES expanded library route
+name: Verify installed NES launcher actual Auto path
 on:
   push:
-    branches: [mikeos-nes-expanded-restore]
+    branches: [mikeos-nes-entrypoint-test]
 permissions:
   contents: read
 jobs:
@@ -33,9 +33,5 @@ jobs:
             diff -u "root/$f" "staging/$f" || :
           done
           python3 tools/common-reflection/test-nes-launch-restore.py root staging
+          python3 tools/common-reflection/test-nes-entrypoint.py root staging
           (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rgds-nes-expanded-launch-restore-only-not-ota
-          path: staging/
-          if-no-files-found: error
