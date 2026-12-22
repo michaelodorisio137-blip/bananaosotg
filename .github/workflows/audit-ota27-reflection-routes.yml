@@ -20,12 +20,12 @@ jobs:
           tar -xf rgds.tar -C ota
           root="$(find ota -name rootfs.squashfs -print -quit)"
           (cd "$(dirname "$root")"; sha256sum -c sha256sums)
-          unsquashfs -no-progress -d ota27 "$root" etc/banana/systems.conf usr/libexec/banana/run-bananafront usr/libexec/banana/run-gameman usr/libexec/banana/run-retroarch 'usr/libexec/banana/run-azeezos*'
+          unsquashfs -no-progress -d ota27 "$root" etc/banana/systems.conf usr/libexec/banana/run-bananafront usr/libexec/banana/run-gameman usr/libexec/banana/run-retroarch 'usr/libexec/banana/run-azeezos*' usr/libexec/banana/run-ps1 usr/libexec/banana/run-psp usr/bin/azeez-vulkan
           python3 - <<'PY'
           from pathlib import Path
           import re
           def relevant(name):
-              return name.lower() in {"nes","md","genesis","megadrive","gb","gbc","saturn"}
+              return name.lower() not in {"nds","ds","n64","n64dd","64dd","files","apps","system"}
           print("### OTA27 stock cartridge aliases and route") 
           for p in Path("ota27").rglob("systems.conf"):
               print(f"Source: {p}")
@@ -35,7 +35,7 @@ jobs:
                   if not sep or not relevant(name):continue
                   ids.add(name)
                   launch=re.search(r"(?m)^\s*run\s*=\s*(.*)$",rest)
-                  print(name,"→",launch.group(1) if launch else "configuration merge")
+                  if launch: print(name,"→",launch.group(1))
               assert {"nes","gb","gbc","saturn"} <= ids and (ids & {"md","genesis","megadrive"}),ids
           for p in Path("ota27/usr/libexec/banana").glob("run-*"):
               print(p)
