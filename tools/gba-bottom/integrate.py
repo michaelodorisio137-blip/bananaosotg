@@ -193,6 +193,18 @@ rep('    const bool native_cheat=cheat_fixture', r"""    unsigned char header[0x
     rewind_held=control_menu_open=0;ok &= keyed&&rewind_ok;
     fprintf(stderr,"GBA header+CRC identity and native rewind state round-trip: %s\n",keyed&&rewind_ok?"PASS":"FAIL");
     const bool native_cheat=cheat_fixture""")
+# Blur only reflected scene pixels. Re-use the exact native LCD/exterior source routing
+# for every tap, including across the 480p LCD/exterior boundary.
+a=s.index('out vec4 color;void main(){ivec2 q=')
+b=s.index('ivec2 p=ivec2(v)/(3-rasterScale);',a)
+c=s.index('color.rgb*=gain;',b)
+sample=s[b+len('ivec2 p=ivec2(v)/(3-rasterScale);'):c]
+assert sample.startswith('if(rasterScale==1)') and sample.count('color=')==4
+lookup='out vec4 color;vec4 sceneAt(vec2 v){ivec2 p=ivec2(clamp(v,vec2(0.0),vec2(639.0,479.0)))/(3-rasterScale);vec4 src;'+sample.replace('color=','src=')+'return src;}'
+main=s[a+len('out vec4 color;'):b]
+s=s[:a]+lookup+main+('color=sceneAt(v);if(reflection!=0){'
+    'color=color*0.40+(sceneAt(v+vec2(4.0,0.0))+sceneAt(v-vec2(4.0,0.0))'
+    '+sceneAt(v+vec2(0.0,4.0))+sceneAt(v-vec2(0.0,4.0)))*0.15;}')+s[c:]
 p.write_text(s)
 launcher=Path(sys.argv[1])/'tools/run-t2mgba'
 l=launcher.read_text()
