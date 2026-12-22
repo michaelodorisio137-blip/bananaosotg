@@ -1,0 +1,41 @@
+name: Test PSX native crop-safe viewport with synthetic GPU commands
+on:
+  push:
+    branches: [mikeos-psx-native-viewport-test]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user gcc-aarch64-linux-gnu
+          v=3.0.28.1
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$v"
+          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o sums
+          curl -fsSL --retry 3 "$url/banana-rgds-$v.update.tar" -o "banana-rgds-$v.update.tar"
+          grep "  banana-rgds-$v.update.tar$" sums | sha256sum -c -
+          tar -xf "banana-rgds-$v.update.tar"
+          board=$(dirname "$(find . -name rootfs.squashfs -print -quit)")
+          (cd "$board"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d root "$board/rootfs.squashfs"
+          python3 tools/common-reflection/psx-viewport-rom.py
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror tools/common-reflection/psx-viewport-test.c -ldl -o /tmp/test-psx
+          core="$PWD/root/usr/lib/libretro/pcsx_rearmed_libretro.so"
+          for mode in native expanded; do
+            if [ "$mode" = native ]; then
+              NES_TEST_FRAME="/tmp/psx.$mode" env -u AZEEZ_EXPANDED_VIEWPORT timeout 60 qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-psx "$core" /tmp/test.exe
+            else
+              NES_TEST_FRAME="/tmp/psx.$mode" AZEEZ_EXPANDED_VIEWPORT=1 timeout 60 qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-psx "$core" /tmp/test.exe
+            fi
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          for mode in ('native','expanded'):
+              s=Path('/tmp/psx.'+mode).read_bytes()
+              print('PSX',mode,'bytes',len(s),'distinct bytes',len(set(s)))
+          PY
