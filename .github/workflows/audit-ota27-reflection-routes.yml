@@ -1,0 +1,45 @@
+name: Audit actual RG DS OTA27 default emulator routes
+on:
+  push:
+    branches: [mikeos-28-common-reflection]
+    paths: [.github/workflows/audit-ota27-reflection-routes.yml]
+permissions:
+  contents: read
+jobs:
+  routes:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Compare exact released normal boot mappings to the experimental gate
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.27/banana-rgds-3.0.27.update.tar" -o rgds.tar
+          echo 'a60dc573da54f92733a9c4a15bf4f00a5a9c728c81315611b0e926c7d45fc87c  rgds.tar' | sha256sum -c -
+          mkdir ota
+          tar -xf rgds.tar -C ota
+          root="$(find ota -name rootfs.squashfs -print -quit)"
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          unsquashfs -no-progress -d ota27 "$root" '*/systems.conf' '*/run-bananafront' '*/run-gameman' '*/run-retroarch' '*/run-azeezos*'
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          def relevant(name):
+              return name.lower() in {"nes","md","genesis","megadrive","gb","gbc","saturn"}
+          print("### OTA27 stock cartridge aliases and route") 
+          for p in Path("ota27").rglob("systems.conf"):
+              print(f"Source: {p}")
+              ids=set()
+              for section in re.split(r"(?m)^\s*\[",p.read_text()):
+                  name,sep,rest=section.partition("]")
+                  if not sep or not relevant(name):continue
+                  ids.add(name)
+                  launch=re.search(r"(?m)^\s*run\s*=\s*(.*)$",rest)
+                  print(name,"→",launch.group(1) if launch else "configuration merge")
+              assert {"nes","gb","gbc","saturn"} <= ids and (ids & {"md","genesis","megadrive"}),ids
+          for p in Path("ota27/usr/libexec/banana").glob("run-*"):
+              print(p)
+              for line in p.read_text().splitlines():
+                  if "bananafront" in line or "gambatte" in line or "exec \"$" in line or "BANANA_DRM_LEASE_FD" in line:
+                      print(line)
+          PY
