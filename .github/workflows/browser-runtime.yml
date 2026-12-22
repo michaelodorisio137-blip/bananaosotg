@@ -24,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y build-essential file squashfs-tools qemu-user zstd
+          sudo apt-get install -y build-essential binutils-aarch64-linux-gnu file squashfs-tools qemu-user zstd
           run=51076234013
           repo="repos/$GITHUB_REPOSITORY/actions"
           gh api "$repo/runs/$run" --jq '.head_sha' | grep -Fx 6d6d60a07cbf5eeddde3a875114cb09e721c935c
@@ -51,13 +51,13 @@ jobs:
           readelf -d tools/rgds-browser/rgds-browser | grep 'libWPEWebKit'
           install -m755 tools/rgds-browser/rgds-browser "$PWD/BananaLinux/output/rgds/target/usr/bin/rgds-browser"
           mkdir browser-runtime
-          repo="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.24"
-          curl -fsSL --retry 3 "$repo/banana-rgds-3.0.24.update.tar" -o ota24.tar
-          curl -fsSL --retry 3 "$repo/SHA256SUMS-rgds.txt" -o ota24.sums
-          mv ota24.tar banana-rgds-3.0.24.update.tar
-          sha256sum -c ota24.sums
+          repo="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.25"
+          curl -fsSL --retry 3 "$repo/banana-rgds-3.0.25.update.tar" -o ota25.tar
+          curl -fsSL --retry 3 "$repo/SHA256SUMS-rgds.txt" -o ota25.sums
+          mv ota25.tar banana-rgds-3.0.25.update.tar
+          sha256sum -c ota25.sums
           mkdir board
-          tar -xf banana-rgds-3.0.24.update.tar -C board
+          tar -xf banana-rgds-3.0.25.update.tar -C board
           mapfile -t roots < <(find board -type f -name rootfs.squashfs)
           test "${#roots[@]}" -eq 1
           sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
@@ -66,9 +66,9 @@ jobs:
           python3 - "${roots[0]}" "$RUNNER_TEMP/runtime-combined.squashfs" <<'PY'
           import pathlib,sys
           base,next_root=map(lambda n:pathlib.Path(n).stat().st_size,sys.argv[1:])
-          tar=pathlib.Path('banana-rgds-3.0.24.update.tar').stat().st_size
+          tar=pathlib.Path('banana-rgds-3.0.25.update.tar').stat().st_size
           cap=268435456
-          report=(f'OTA24 baseline tar: {tar} bytes\nBrowser rootfs growth: {next_root-base} bytes\n'
+          report=(f'OTA25 baseline tar: {tar} bytes\nBrowser rootfs growth: {next_root-base} bytes\n'
                   f'Estimated same-format tar: {tar+next_root-base} bytes; cap {cap} bytes\n')
           pathlib.Path('browser-runtime/size.txt').write_text(report)
           print(report)
@@ -122,17 +122,17 @@ jobs:
           }
           fetch_artifact "$RUNTIME_ARTIFACT" "${RUNTIME_DIGEST#sha256:}" "$RUNTIME_RUN" runtime
           fetch_artifact 17542993027 09a9bdb9b2cfa02c18ad9a17da05c6fc5b98b56004d666fbf638ebe7917fa3b1 51047533521 kernel
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51057780425" --jq '.head_sha' | grep -Fx 87d35e65c7fb634dc9d4f25156e05a18ccf1abca
-          fetch_artifact 17546082648 cc9287d3aea845c43365c95ff2ff350e9a6a612890302c83b43a9a03be55aeb6 51057780425 gba-mods
+
+
           config=$(find kernel -name kernel.config -type f -print -quit)
           overlay=$(find runtime -name browser-runtime-additions.tar.xz -type f -print -quit)
           test -n "$config" && test -n "$overlay"
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.24"
-          curl -fsSL --retry 3 "$url/banana-rgds-3.0.24.update.tar" -o banana-rgds-3.0.24.update.tar
-          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o ota24.sums
-          sha256sum -c ota24.sums
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.25"
+          curl -fsSL --retry 3 "$url/banana-rgds-3.0.25.update.tar" -o banana-rgds-3.0.25.update.tar
+          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o ota25.sums
+          sha256sum -c ota25.sums
           mkdir board
-          tar --wildcards -xf banana-rgds-3.0.24.update.tar -C board
+          tar --wildcards -xf banana-rgds-3.0.25.update.tar -C board
           mapfile -t files < <(find board -name rootfs.squashfs -type f)
           test "${#files[@]}" -eq 1
           sudo unsquashfs -no-progress -d rootfs "${files[0]}"
@@ -150,7 +150,7 @@ jobs:
                   bundle.extract(member,stage,filter='data')
           PY
           sudo python3 tools/rgds-browser/integrate-board.py rootfs "$config"
-          sudo python3 tools/rgds-browser/combine-audit.py rootfs gba-mods "$overlay" "${files[0]}" report kernel
+          sudo python3 tools/rgds-browser/combine-audit.py rootfs "$overlay" "${files[0]}" report kernel
           grep -Fx 'run = /usr/libexec/banana/run-rgds-browser' rootfs/etc/banana/systems.conf
           grep -E '^mikeweb:[^:]+:[1-9][0-9]*:[1-9][0-9]*:' rootfs/etc/passwd
           test -x rootfs/usr/libexec/banana/run-rgds-browser

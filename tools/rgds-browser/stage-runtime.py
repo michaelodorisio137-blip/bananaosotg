@@ -40,7 +40,7 @@ def add(rel, src=None):
     dst = inroot(base, rel)
     if dst.exists():
         if src is not None:
-            raise RuntimeError(f"Refusing to replace OTA24 file: {rel}")
+            raise RuntimeError(f"Refusing to replace OTA25 file: {rel}")
         return
     if src is None:
         source = inroot(built, rel)
@@ -55,7 +55,10 @@ def add(rel, src=None):
     exported.parent.mkdir(parents=True, exist_ok=True)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, exported)
-    shutil.copy2(source, dst)
+    with exported.open("rb") as fp:
+        if fp.read(4) == b"\x7fELF":
+            subprocess.run(["aarch64-linux-gnu-strip","--strip-unneeded",exported],check=True)
+    shutil.copy2(exported, dst)
     added[str(path)] = hashlib.sha256(exported.read_bytes()).hexdigest()
 
 def pick(name, dirs=("usr/bin","usr/libexec","usr/lib")):

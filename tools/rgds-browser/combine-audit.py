@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an offline combined OTA24 root without altering the baseline or publishing."""
+"""Verify an offline combined OTA25 root without altering the baseline or publishing."""
 import hashlib
 import os
 import re
@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-staged, gba, browser_tar, squash, output, kernel = map(lambda p: Path(p).resolve(), sys.argv[1:])
+staged, browser_tar, squash, output, kernel = map(lambda p: Path(p).resolve(), sys.argv[1:])
 output.mkdir()
 def sha(p):
     with p.open("rb") as f:
@@ -35,35 +35,8 @@ with tempfile.TemporaryDirectory() as tmp:
     baseline=tmp/"baseline"
     subprocess.run(["unsquashfs","-no-progress","-d",baseline,squash],check=True)
     before=manifest(baseline)
-    uis=[k for k,v in before.items() if re.fullmatch(r"usr/(?:[^/]+/)*banana-ui",k) and v[3][0]=="file"]
-    assert len(uis)==1, uis
-    b="usr/libexec/banana/"
-    expected={uis[0],"usr/bin/t2mgba","usr/bin/xdelta3",*(b+n for n in (
-        "decode-rom-patch","run-t2mgba","run-mod-retroarch","run-mod-bananafront","run-bananads",
-        "plaza/launch.py","plaza/plaza.py","plaza/plaza_cli.py","plaza/xdelta.py"))}
-    sums=list(gba.rglob("SHA256SUMS"))
-    assert len(sums)==1,sums
-    package=sums[0].parent
-    entries={}
-    for line in sums[0].read_text().splitlines():
-        m=re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_./-]+)",line)
-        assert m,line
-        digest,rel=m.groups()
-        assert rel in expected and rel not in entries,rel
-        entries[rel]=digest
-    assert set(entries)==expected,(set(entries),expected)
-    for rel,digest in entries.items():
-        src,dst=package/rel,staged/rel
-        assert src.resolve().is_relative_to(package) and src.is_file() and not src.is_symlink(),rel
-        assert sha(src)==digest,rel
-        assert dst.resolve().is_relative_to(staged) and not dst.is_symlink(),rel
-        assert stat.S_ISREG(dst.stat().st_mode) if dst.exists() else True,rel
-        assert not src.stat().st_mode & 0o6000,rel
-        dst.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(src,dst)
-        dst.chmod(0o644 if rel.endswith(".py") else 0o755)
-    allowed=set(entries)|{"etc/passwd","etc/group","etc/shadow","etc/banana/systems.conf",
-                           "usr/share/banana/apps/mikeweb/Browser.app"}
+    allowed={"etc/passwd","etc/group","etc/shadow","etc/banana/systems.conf",
+             "usr/share/banana/apps/mikeweb/Browser.app"}
     with tarfile.open(browser_tar) as t:
         for e in t.getmembers():
             if not e.isdir():
@@ -74,9 +47,6 @@ with tempfile.TemporaryDirectory() as tmp:
     changed={k for k in before.keys()|after.keys() if before.get(k)!=after.get(k)}
     assert changed<=allowed, changed-allowed
     assert not (before.keys()-after.keys()), before.keys()-after.keys()
-    for rel,digest in entries.items():
-        assert sha(staged/rel)==digest,rel
-
     # The kernel artifact pairs Image and modules, so they must be replaced together.
     config=next(kernel.rglob("kernel.config"))
     kdir=config.parent
