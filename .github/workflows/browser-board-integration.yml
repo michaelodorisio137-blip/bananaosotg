@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y squashfs-tools
+          sudo apt-get install -y squashfs-tools lz4 kmod
           fetch_artifact() {
             local id="$1" digest="$2" run="$3" out="$4"
             [[ $id =~ ^[0-9]+$ && $run =~ ^[0-9]+$ && $digest =~ ^[a-f0-9]{64}$ ]]
@@ -74,12 +74,12 @@ jobs:
                   bundle.extract(member,stage,filter='data')
           PY
           sudo python3 tools/rgds-browser/integrate-board.py rootfs "$config"
-          sudo python3 tools/rgds-browser/combine-audit.py rootfs gba-mods "$overlay" "${files[0]}" report
+          sudo python3 tools/rgds-browser/combine-audit.py rootfs gba-mods "$overlay" "${files[0]}" report kernel
           grep -Fx 'run = /usr/libexec/banana/run-rgds-browser' rootfs/etc/banana/systems.conf
           grep -E '^mikeweb:[^:]+:[1-9][0-9]*:[1-9][0-9]*:' rootfs/etc/passwd
           test -x rootfs/usr/libexec/banana/run-rgds-browser
           cp rootfs/etc/banana/systems.conf report/systems-staged.conf
-          printf 'Browser app launch path staged successfully; no physical launch/KMS/input, kernel replacement, or OTA publishing was performed.\n' | tee report/staging.txt
+          printf 'Browser app launch path staged successfully; paired kernel/modules and exact archive format checked; no physical launch/KMS/input or OTA publishing was performed.\n' | tee report/staging.txt
       - uses: actions/upload-artifact@v4
         with:
           name: browser-board-integration-verification-only
