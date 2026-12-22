@@ -1,0 +1,59 @@
+name: Verify GameMan private SDL launch scope on exact OTA27
+on:
+  push:
+    branches: [mikeos-ota28-gameman-scope]
+    paths: ['tools/gameman-scope/**','.github/workflows/verify-gameman-scope.yml']
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5e10b03bf20c3ff7947cba0f166c4e88fd48ae9f
+          path: ota27-source
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y squashfs-tools
+      - name: Verify pinned OTA27, extract exact launch paths, and test process scoping
+        run: |
+          set -euo pipefail
+          mkdir -p input original/usr/libexec/banana original/usr/share/azeez-cart
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.27/banana-rgds-3.0.27.update.tar" -o /tmp/ota27.tar
+          echo 'a60dc573da54f92733a9c4a15bf4f00a5a9c728c81315611b0e926c7d45fc87c  /tmp/ota27.tar' | sha256sum -c -
+          tar xf /tmp/ota27.tar -C input
+          root=$(find input -name rootfs.squashfs -type f -print -quit)
+          test "$(cat "$(dirname "$root")/board")" = rgds
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.27
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          unsquashfs -ln "$root" | grep -E 'usr/libexec/banana/run-gameman$|usr/share/azeez-cart/cartridge.py$' > /tmp/modes
+          cat /tmp/modes
+          grep -E '^-rwxr-xr-x ' /tmp/modes | grep -q 'usr/libexec/banana/run-gameman$'
+          grep -E '^-rw-r--r-- ' /tmp/modes | grep -q 'usr/share/azeez-cart/cartridge.py$'
+          unsquashfs -cat "$root" usr/libexec/banana/run-gameman > original/usr/libexec/banana/run-gameman
+          unsquashfs -cat "$root" usr/share/azeez-cart/cartridge.py > original/usr/share/azeez-cart/cartridge.py
+          cmp ota27-source/tools/cartridge/cartridge.py original/usr/share/azeez-cart/cartridge.py
+          chmod 755 original/usr/libexec/banana/run-gameman
+          chmod 644 original/usr/share/azeez-cart/cartridge.py
+          cp -a original candidate
+          python3 tools/gameman-scope/apply.py candidate
+          python3 tools/gameman-scope/test.py candidate
+          diff -qr original candidate >/tmp/diff || test "$?" = 1
+          cat /tmp/diff
+          test "$(wc -l </tmp/diff)" = 2
+          grep -q 'usr/libexec/banana/run-gameman' /tmp/diff
+          grep -q 'usr/share/azeez-cart/cartridge.py' /tmp/diff
+          test "$(stat -c %a candidate/usr/libexec/banana/run-gameman)" = 755
+          test "$(stat -c %a candidate/usr/share/azeez-cart/cartridge.py)" = 644
+          (cd original; sha256sum usr/libexec/banana/run-gameman usr/share/azeez-cart/cartridge.py) > candidate/BASE-SHA256SUMS
+          (cd candidate; sha256sum usr/libexec/banana/run-gameman usr/share/azeez-cart/cartridge.py > SHA256SUMS)
+          printf '%s\n' usr/libexec/banana/run-gameman usr/share/azeez-cart/cartridge.py > candidate/INSTALL-MANIFEST
+          printf '%s\n' "$GITHUB_SHA" > candidate/SOURCE-COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ota28-gameman-standalone-launch-scope
+          path: candidate/
+          if-no-files-found: error
