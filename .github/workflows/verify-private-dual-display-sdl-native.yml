@@ -1,0 +1,127 @@
+name: Verify expedited native ARM64 private SDL against OTA27
+on:
+  push:
+    branches: [mikeos-private-dual-display-sdl-native]
+    paths: ['tools/dual-display-sdl/**','.github/workflows/verify-private-dual-display-sdl-native.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - name: Apply exact production SDL release and patches, resolve pinned feature configuration
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libdrm-dev libgbm-dev libegl-dev libgles-dev squashfs-tools
+          curl -fsSL --retry 3 https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz -o /tmp/sdl.tgz
+          echo '5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165  /tmp/sdl.tgz' | sha256sum -c -
+          mkdir /tmp/sdl; tar xf /tmp/sdl.tgz --strip-components=1 -C /tmp/sdl
+          for p in "$GITHUB_WORKSPACE/BananaLinux"/buildroot/patches/sdl2/*.patch; do patch -d /tmp/sdl -p1 < "$p"; done
+          python3 tools/dual-display-sdl/generate.py /tmp/sdl
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/buildroot/buildroot/2026.02.3/package/sdl2/sdl2.mk -o /tmp/recipe
+          grep -F 'SDL2_VERSION = 2.32.10' /tmp/recipe
+          cfg=BananaLinux/buildroot/configs/banana_rgds_defconfig
+          for symbol in BR2_aarch64 BR2_cortex_a55 BR2_OPTIMIZE_2 BR2_PACKAGE_SDL2 BR2_PACKAGE_SDL2_KMSDRM BR2_PACKAGE_SDL2_OPENGLES BR2_PACKAGE_ALSA_LIB BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS; do grep -qx "$symbol=y" "$cfg"; done
+          ! grep -Eq '^BR2_PACKAGE_(SDL2_X11|SDL2_WAYLAND|SDL2_OPENGL|SYSTEMD|EUDEV)=y' "$cfg"
+          grep -F 'SDL2_CONF_OPTS += --enable-video-dummy' BananaLinux/buildroot/external.mk
+          grep -F 'SDL2_CONF_OPTS += --enable-video-offscreen' BananaLinux/buildroot/external.mk
+          # Buildroot provides drm/drm.h; Ubuntu provides the same headers under libdrm.
+          mkdir -p /tmp/compat; ln -s /usr/include/libdrm /tmp/compat/drm
+          mkdir -p /tmp/native-build
+          cd /tmp/native-build
+          # Match production recipe options. Native auto-detected libraries absent
+          # from RG DS are explicitly disabled; strict stock driver and ABI parity follows.
+          CFLAGS="-O2 -mcpu=cortex-a55" CPPFLAGS="-I/tmp/compat" /tmp/sdl/configure \
+            --prefix=/usr --enable-shared --enable-static --disable-rpath \
+            --disable-arts --disable-esd --disable-dbus --disable-pulseaudio \
+            --disable-video-vivante --disable-video-cocoa --disable-video-metal \
+            --disable-video-vulkan --disable-video-directfb --disable-video-rpi \
+            --disable-ime --disable-ibus --disable-fcitx --disable-joystick-mfi \
+            --disable-directx --disable-xinput --disable-wasapi --disable-hidapi-joystick \
+            --disable-hidapi-libusb --disable-joystick-virtual --disable-render-d3d \
+            --disable-libudev --disable-sse --disable-3dnow --disable-video-x11 --without-x \
+            --disable-video-wayland --disable-video-opengl --enable-video-opengles \
+            --enable-video-opengles1 --enable-video-opengles2 --enable-alsa --enable-alsa-shared \
+            --enable-video-kmsdrm --enable-kmsdrm-shared --enable-video-dummy --enable-video-offscreen \
+            --disable-pipewire --disable-jack --disable-sndio --disable-nas
+          make -j"$(nproc)"
+          test -f build/.libs/libSDL2-2.0.so.0.3200.10 || find . -name 'libSDL2-2.0.so*'
+          native=$(find . -type f -name 'libSDL2-2.0.so.0.3200.10' -print -quit); test -n "$native"
+          cfg=$(find . -type f -name SDL_config.h -print -quit); test -n "$cfg"
+          for feature in SDL_VIDEO_DRIVER_KMSDRM SDL_VIDEO_DRIVER_DUMMY SDL_VIDEO_DRIVER_OFFSCREEN SDL_AUDIO_DRIVER_ALSA SDL_INPUT_LINUXEV SDL_VIDEO_OPENGL_EGL; do grep -E "^#define $feature +1" "$cfg"; done
+          out="$GITHUB_WORKSPACE/out/usr/libexec/banana/dual-display-sdl";mkdir -p "$out"
+          install -m755 "$native" "$out/libSDL2-2.0.so.0"
+          strings "$out/libSDL2-2.0.so.0" >/tmp/sdl-strings
+          grep -F MIKEOS_KMSDRM_EVENT_DISPATCH_V1 /tmp/sdl-strings
+          # Real test with newly built private library (native ARM64).
+          cc -O2 -Wall -Wextra -I/tmp/sdl/include -I/tmp/sdl/src/video/kmsdrm "$GITHUB_WORKSPACE/tools/dual-display-sdl/event-race-test.c" -L"$out" -Wl,-l:libSDL2-2.0.so.0 -o /tmp/event-race
+          LD_LIBRARY_PATH="$out" timeout 15s /tmp/event-race
+      - name: Require exact OTA27 library and full ABI + runtime driver parity
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.27/banana-rgds-3.0.27.update.tar" -o /tmp/ota27.tar
+          echo 'a60dc573da54f92733a9c4a15bf4f00a5a9c728c81315611b0e926c7d45fc87c  /tmp/ota27.tar' | sha256sum -c -
+          mkdir /tmp/ota27; tar xf /tmp/ota27.tar -C /tmp/ota27
+          root=$(find /tmp/ota27 -name rootfs.squashfs -print -quit)
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          unsquashfs -cat "$root" usr/lib/libSDL2-2.0.so.0.3200.10 >/tmp/sdl-stock.so
+          echo '9f03421561f120eaa464c32fc44f82006571907e931bd4ce881d63d9b121f334  /tmp/sdl-stock.so' | sha256sum -c -
+          src=out/usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0
+          readelf -h "$src" | grep AArch64
+          for f in /tmp/sdl-stock.so "$src"; do
+            readelf -d "$f" | grep -E 'NEEDED|SONAME' | sed 's/^.*\[\(.*\)\].*$/\1/' | sort > "$f.deps"
+            readelf --dyn-syms --wide "$f" | awk '$7 != "UND" && ($5 == "GLOBAL" || $5 == "WEAK") && $8 ~ /^SDL_/ {print $8}' | sort -u > "$f.exports"
+          done
+          diff -u /tmp/sdl-stock.so.deps "$src.deps"
+          diff -u /tmp/sdl-stock.so.exports "$src.exports"
+          rm "$src.deps" "$src.exports"
+          unsquashfs -no-progress -d /tmp/ota27-root "$root" lib usr/lib
+          libc=$(find /tmp/ota27-root/lib /tmp/ota27-root/usr/lib -type f -name libc.so.6 -print -quit)
+          readelf -V "$libc" > /tmp/ota27-glibc
+          readelf -V "$src" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u > /tmp/sdl-required
+          while read -r name; do grep -wFq "$name" /tmp/ota27-glibc; done < /tmp/sdl-required
+          cat >/tmp/probe.c <<'C'
+          #include <SDL.h>
+          #include <stdio.h>
+          #include <strings.h>
+          int main(void){
+            SDL_version v={0};SDL_GetVersion(&v);
+            int kms=0;
+            printf("SDL %u.%u.%u\n",v.major,v.minor,v.patch);
+            for(int i=0;i<SDL_GetNumVideoDrivers();i++){const char*d=SDL_GetVideoDriver(i);if(!strcasecmp(d,"kmsdrm"))kms=1;printf("video:%s\n",d);}
+            for(int i=0;i<SDL_GetNumAudioDrivers();i++)printf("audio:%s\n",SDL_GetAudioDriver(i));
+            for(int i=0;i<SDL_GetNumRenderDrivers();i++){SDL_RendererInfo r={0};if(SDL_GetRenderDriverInfo(i,&r))return 2;printf("render:%s:%u:%u\n",r.name,r.flags,r.num_texture_formats);}
+            return !(v.major==2&&v.minor==32&&v.patch==10&&kms);
+          }
+          C
+          priv="$(realpath "$(dirname "$src")")"
+          cc -O2 -I/tmp/sdl/include /tmp/probe.c -L"$priv" -Wl,-l:libSDL2-2.0.so.0 -o /tmp/probe
+          loader=$(find /tmp/ota27-root/usr/lib /tmp/ota27-root/lib -name ld-linux-aarch64.so.1 -print -quit)
+          test -n "$loader"
+          # Exact stock OTA27 loader and libs, not the native runner runtime.
+          libs=/tmp/ota27-root/usr/lib:/tmp/ota27-root/lib
+          "$loader" --library-path "$libs" /tmp/probe | tee /tmp/stock-features
+          LD_DEBUG=libs "$loader" --library-path "$priv:$libs" /tmp/probe >/tmp/private-features 2>/tmp/private-loader
+          grep -F "calling init: $priv/libSDL2-2.0.so.0" /tmp/private-loader
+          cat /tmp/private-features
+          diff -u /tmp/stock-features /tmp/private-features
+          printf '%s\n' 'usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0' > out/INSTALL-MANIFEST
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          cp /tmp/stock-features out/RUNTIME-FEATURES
+          (cd out; sha256sum usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0 > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-dual-display-sdl-native-arm64
+          path: out/
+          if-no-files-found: error
