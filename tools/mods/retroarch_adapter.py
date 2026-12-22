@@ -19,8 +19,9 @@ set -- "$1" "$2"
 '''
     s=change(s,"#!/bin/sh\n","#!/bin/sh\n"+flag)
     board='case "$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in'
-    if board in s:
-        s=change(s,board,'case "$mod_save:$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in\n?*:*) ;;').replace('\nn64:*|psx:*|saturn:*|psp:*|virtualboy:*|:*|gba:1:*|*:*:1) ;;','\n:n64:*|:psx:*|:saturn:*|:psp:*|:virtualboy:*|::*|:gba:1:*|:*:*:1) ;;')
+    shipped=board in s
+    if shipped:
+        s=change(s,board,'case "$mod_save:$BANANA_SYSTEM:$AZ_GBA_GPU:$AZ_OTHER" in\n[!:]*:*) ;;').replace('\nn64:*|psx:*|saturn:*|psp:*|virtualboy:*|:*|gba:1:*|*:*:1) ;;','\n:n64:*|:psx:*|:saturn:*|:psp:*|:virtualboy:*|::*|:gba:1:*|:*:*:1) ;;')
         marker='[ -f "$CORE" ] || { echo "no core $1" >&2; exit 1; }'
         s=change(s,marker,'[ -z "$mod_save" ] || CORE=/usr/lib/libretro/$1_libretro.so\n'+marker)
     else:
@@ -40,8 +41,8 @@ set -- "$1" "$2"
     fi
 '''
     s=s.replace(anchor,setup+anchor)
-    launch_cfg='$L|$RA$RBA$BA|$AZ_FAST' if board in text else '$L|$RA$BA$RBA'
-    if board in text:
+    launch_cfg='$L|$RA$RBA$BA|$AZ_FAST' if shipped else '$L|$RA$BA$RBA'
+    if shipped:
         s=s.replace('$RA$BA$RBA|$L','$RA$RBA$BA|$AZ_FAST|$L').replace('$L|$RA$BA$RBA',launch_cfg)
     assert s.count('--appendconfig "'+launch_cfg+'"') in (2,3)
     s=s.replace('--appendconfig "'+launch_cfg+'"','--appendconfig "$mod_cfg"')
