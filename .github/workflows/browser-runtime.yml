@@ -1,0 +1,104 @@
+name: RG DS verification-only browser runtime closure
+on:
+  workflow_dispatch:
+  push:
+    tags: ['verify-browser-runtime-*']
+permissions:
+  contents: read
+jobs:
+  rgds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-browser-wpe-2.54.5
+          restore-keys: |
+            rgds-dl-cpad-
+            rgds-dl-v2-
+      - name: Cross-build WPE with the RG DS toolchain, sandbox and TLS
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/rgds-browser-build.log"
+          touch "$log"
+          exec 3>&1
+          trap 'result=$?; tail -120 "$log" >&3; exit "$result"' EXIT
+          exec >"$log" 2>&1
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential git bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake gperf libncurses-dev ninja-build squashfs-tools qemu-user
+          git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot.git BananaLinux/.buildroot
+          # WPE 2.54 defaults to optional automatic hyphenation; the RG DS SDK has no libhyphen.
+          sed -i 's/-DENABLE_GAMEPAD=OFF/-DUSE_LIBHYPHEN=OFF -DENABLE_SPELLCHECK=OFF -DUSE_GSTREAMER=OFF -DENABLE_GAMEPAD=OFF/' tools/rgds-browser/prepare-buildroot.py
+          python3 tools/rgds-browser/prepare-buildroot.py BananaLinux
+          export BR2_DL_DIR="$PWD/dl"
+          mkdir -p "$BR2_DL_DIR"
+          mesa="$BR2_DL_DIR/mesa3d-panfrost/mesa-25.0.7.tar.xz"
+          mkdir -p "$(dirname "$mesa")"
+          mesa_hash=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
+          if ! printf '%s  %s\n' "$mesa_hash" "$mesa" | sha256sum -c -; then
+            curl -fsSL --retry 3 --connect-timeout 15 https://deb.debian.org/debian/pool/main/m/mesa/mesa_25.0.7.orig.tar.xz -o "$mesa.tmp"
+            printf '%s  %s\n' "$mesa_hash" "$mesa.tmp" | sha256sum -c -
+            mv "$mesa.tmp" "$mesa"
+          fi
+          make -C BananaLinux wpewebkit-rgds
+          make -C BananaLinux bubblewrap-rgds xdg-dbus-proxy-rgds dbus-rgds
+          make -C BananaLinux sdl2-ttf-rgds glib-networking-rgds dejavu-rgds
+          host="$PWD/BananaLinux/output/rgds/host"
+          cc=$(find "$host/bin" -maxdepth 1 -name 'aarch64*-gcc' ! -name '*-gcc-*' -print -quit)
+          test -n "$cc"
+          export PATH="$host/bin:$PATH"
+          export PKG_CONFIG_SYSROOT_DIR=$("$cc" -print-sysroot)
+          export PKG_CONFIG_LIBDIR="$PKG_CONFIG_SYSROOT_DIR/usr/lib/pkgconfig:$PKG_CONFIG_SYSROOT_DIR/usr/share/pkgconfig"
+          make -C tools/rgds-browser CC="$cc" PKG_CONFIG="$host/bin/pkg-config" CFLAGS='-O2 -Werror'
+          readelf -h tools/rgds-browser/rgds-browser | grep 'Machine:.*AArch64'
+          readelf -d tools/rgds-browser/rgds-browser | grep 'libWPEWebKit'
+          install -m755 tools/rgds-browser/rgds-browser "$PWD/BananaLinux/output/rgds/target/usr/bin/rgds-browser"
+          mkdir browser-runtime
+          repo="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.24"
+          curl -fsSL --retry 3 "$repo/banana-rgds-3.0.24.update.tar" -o ota24.tar
+          curl -fsSL --retry 3 "$repo/SHA256SUMS-rgds.txt" -o ota24.sums
+          mv ota24.tar banana-rgds-3.0.24.update.tar
+          sha256sum -c ota24.sums
+          mkdir board
+          tar -xf banana-rgds-3.0.24.update.tar -C board
+          mapfile -t roots < <(find board -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
+          sudo python3 tools/rgds-browser/stage-runtime.py "$PWD/BananaLinux/output/rgds/target" "$PWD/rootfs" "$PWD/browser-runtime" "$PWD/tools/rgds-browser"
+          sudo mksquashfs rootfs "$RUNNER_TEMP/runtime-combined.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          python3 - "${roots[0]}" "$RUNNER_TEMP/runtime-combined.squashfs" <<'PY'
+          import pathlib,sys
+          base,next_root=map(lambda n:pathlib.Path(n).stat().st_size,sys.argv[1:])
+          tar=pathlib.Path('banana-rgds-3.0.24.update.tar').stat().st_size
+          cap=268435456
+          report=(f'OTA24 baseline tar: {tar} bytes\nBrowser rootfs growth: {next_root-base} bytes\n'
+                  f'Estimated same-format tar: {tar+next_root-base} bytes; cap {cap} bytes\n')
+          pathlib.Path('browser-runtime/size.txt').write_text(report)
+          print(report)
+          if tar+next_root-base>cap:
+              print('Needs a separate signed on-demand runtime component; no menu stub or oversized OTA.')
+              sys.exit(1)
+          PY
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: dl
+          key: rgds-dl-browser-wpe-2.54.5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rgds-browser-runtime-staging
+          path: |
+            browser-runtime/
+            ${{ runner.temp }}/rgds-browser-build.log
+          if-no-files-found: error
