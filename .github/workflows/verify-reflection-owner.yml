@@ -50,7 +50,21 @@ jobs:
               assert(MirrorLink::approved(true,"nes","/usr/libexec/banana/run-retroarch banananes %ROM%"));
               assert(MirrorLink::approved(true,"megadrive","/usr/libexec/banana/run-retroarch picodrive %ROM%"));
               assert(!MirrorLink::approved(true,"nes","/usr/libexec/banana/run-retroarch picodrive %ROM%"));
-              assert(!MirrorLink::approved(true,"saturn","/usr/libexec/banana/run-retroarch yabasanshiro %ROM%"));
+              struct Route {const char* system;const char* launch;};
+              const Route staged[]={
+                {"snes","run-retroarch snes9x %ROM%"},{"c64","run-retroarch vice_x64sc %ROM%"},{"zxspectrum","run-retroarch fuse %ROM%"},
+                {"virtualboy","run-retroarch mednafen_vb %ROM%"},{"pcengine","run-retroarch mednafen_pce_fast %ROM%"},{"ngpc","run-retroarch mednafen_ngp %ROM%"},
+                {"saturn","run-retroarch yabasanshiro %ROM%"},{"psp","run-retroarch ppsspp_azeez %ROM%"},{"psx","run-ps1 %ROM%"},{"pico-8","run-pico8 %ROM%"},
+              };
+              for(auto row:staged){
+                  assert(MirrorLink::approved(true,row.system,row.launch,true,false));
+                  assert(!MirrorLink::approved(false,row.system,row.launch,true,false));
+                  assert(!MirrorLink::approved(true,row.system,row.launch,false,false));
+              }
+              assert(!MirrorLink::approved(true,"pico-8","run-pico8 %ROM%",true,true));
+              assert(!MirrorLink::approved(true,"psx","run-ps1 ",true,false));
+              assert(!MirrorLink::approved(true,"gba","run-retroarch gpsp %ROM%",true,false));
+              assert(!MirrorLink::approved(true,"saturn","run-retroarch picodrive %ROM%",true,false));
               assert(!MirrorLink::approved(true,"gb","/usr/libexec/banana/run-gameman gambatte %ROM%"));
               assert(!MirrorLink::approved(false,"nes","run-bananafront"));
               MirrorLink link;
