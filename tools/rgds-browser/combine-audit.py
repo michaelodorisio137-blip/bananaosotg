@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     (output/"changed-paths.txt").write_text("".join(x+"\n" for x in sorted(changed)))
     combined=output/"combined-rootfs-verification-only.squashfs"
-    subprocess.run(["mksquashfs",staged,combined,"-comp","xz","-b","131072","-noappend","-processors","4","-no-progress"],check=True)
+    subprocess.run(["mksquashfs",staged,combined,"-comp","xz","-b","1048576","-noappend","-processors","4","-no-progress"],check=True)
     repacked=tmp/"repacked"
     subprocess.run(["unsquashfs","-no-progress","-d",repacked,combined],check=True)
     assert manifest(repacked)==after, "Filesystem drift during squashfs round-trip"
