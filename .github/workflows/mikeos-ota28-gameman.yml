@@ -58,8 +58,8 @@ jobs:
           9c451a0003423a51ba291c797ec2850f7e64df32a9969312d49ee29e4b5d2ab5  run-gameman
           EOF
           )
-          old="https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-dev.46552370026"
-          (cd original; curl -fsSL --retry 3 "$old/banana-rgds-2.0.0-dev.46552370026.update.tar" -o banana-rgds-2.0.0-dev.46552370026.update.tar; curl -fsSL --retry 3 "$old/SHA256SUMS-rgds.txt" -o sums; grep ' banana-rgds-2.0.0-dev.46552370026.update.tar' sums | sha256sum -c -; mkdir -p release; tar -xf banana-rgds-2.0.0-dev.46552370026.update.tar -C release)
+          old="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.0-dev.46870086604"
+          (cd original; curl -fsSL --retry 3 "$old/banana-rgds-3.0.0-dev.46870086604.update.tar" -o banana-rgds-3.0.0-dev.46870086604.update.tar; curl -fsSL --retry 3 "$old/SHA256SUMS-rgds.txt" -o sums; grep ' banana-rgds-3.0.0-dev.46870086604.update.tar' sums | sha256sum -c -; echo "d75b9c50b7e2fafcb48e98ec7a2d415e11af04650d630e6f329e648f5bc7d613  banana-rgds-3.0.0-dev.46870086604.update.tar" | sha256sum -c -; mkdir -p release; tar -xf banana-rgds-3.0.0-dev.46870086604.update.tar -C release)
           oldroot=$(find original/release -name rootfs.squashfs -type f -print -quit)
           unsquashfs -cat "$oldroot" usr/bin/gameman | cmp original/gameman -
           unsquashfs -no-progress -d rootfs "$root" lib usr/lib
@@ -73,7 +73,7 @@ jobs:
           while read -r name; do grep -wFq "$name" /tmp/board-versions; done < /tmp/needed
           printf '%s\n' 'usr/bin/gameman' > out/INSTALL-MANIFEST
           printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
-          printf '%s\n' 'Source: GameMan original v2.0.0-dev.46552370026, 9b3ff12891d62675e90fee76c0096c683f6af4a0; SameBoy ea667ad79aa28409f034b1fd6da7304e1844750d.' > out/PROVENANCE
+          printf '%s\n' 'Source: GameMan original v3.0.0-dev.46870086604, 5cb5f6491b3dad50a6d1102e41896bbb9a50c1b6; SameBoy ea667ad79aa28409f034b1fd6da7304e1844750d.' > out/PROVENANCE
           (cd out; sha256sum gameman > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:

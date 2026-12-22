@@ -102,6 +102,7 @@ static bool water_open(struct water_ctx*w,int display){
  w->bottom=SDL_CreateWindow("GameMan Controls",SDL_WINDOWPOS_CENTERED_DISPLAY(other),SDL_WINDOWPOS_CENTERED_DISPLAY(other),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
  if(w->bottom)w->bottomctx=SDL_GL_CreateContext(w->bottom);if(w->bottomctx){SDL_GL_GetDrawableSize(w->bottom,&x,&y);if(x!=640||y!=480)water_drop_bottom(w);else{SDL_GL_SetSwapInterval(0);glGenVertexArrays(1,&w->bottomvao);w->shown=true;w->last_activity=water_ms();}}
  else water_drop_bottom(w);SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);if(SDL_GL_MakeCurrent(w->top,w->topctx))goto fail;}
+ if(!w->bottom||!w->bottomctx)goto fail;
  return true;
  fail:water_close(w);return false;}
 static void water_draw(struct water_ctx*w,bool mirror,bool overlay,int mode,uint64_t now){glViewport(0,0,640,480);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);glUseProgram(w->program);glBindVertexArray(mirror?w->bottomvao:w->topvao);
