@@ -1,0 +1,116 @@
+name: Stage opt-in reflection on exact RG DS OTA27 sources
+on:
+  push:
+    branches: [mikeos-28-common-reflection]
+    paths: [tools/common-reflection/**, .github/workflows/arm64-reflection-experiment.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: shared-reflection-arm64
+  cancel-in-progress: true
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: fddd35aa0c2d1d68d531d486e3f153d6c0d914f0
+          path: ui-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: ui-recipes/BananaLinux
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: JorreFog/BananaFront
+          ref: a23fad993a8d29ea0d8394e176b8b91e22c39567
+          path: frontend
+          persist-credentials: false
+      - name: Rebuild both native components on exact verified OTA27 sysroot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y g++-aarch64-linux-gnu gcc-aarch64-linux-gnu qemu-user squashfs-tools build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev python3-pil librsvg2-bin imagemagick xdelta3 libgbm-dev libegl-dev libgles-dev
+          cd ui-recipes
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/native-vulkan-menu.py BananaLinux
+          python3 tools/wireless-display/menu.py BananaLinux
+          python3 tools/miracast/menu.py BananaLinux
+          python3 tools/wireless-display/feedback.py BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/bold-dark-settings-hook.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/n64-ota/ui.py" BananaLinux
+          git -C BananaLinux apply --recount --include=ui/src/kms.cpp --include=ui/src/kms.h --include=ui/src/main.cpp "$GITHUB_WORKSPACE/tools/display-mask/system-menu.patch"
+          python3 "$GITHUB_WORKSPACE/tools/display-mask/ui-settings.py" BananaLinux
+          git -C BananaLinux apply --check "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          git -C BananaLinux apply "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          python3 "$GITHUB_WORKSPACE/tools/genre-playlists/integrate.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/menu-cleanup/ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad/list-ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/mikeos/menu.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/michael64-ota/list-ui.py" BananaLinux
+          cd "$GITHUB_WORKSPACE"
+          python3 tools/played-dot/apply.py "$GITHUB_WORKSPACE/ui-recipes/BananaLinux"
+          ui=$GITHUB_WORKSPACE/ui-recipes/BananaLinux/ui
+          python3 tools/mods/native-ui.py ui-recipes/BananaLinux
+          python3 tools/common-reflection/banana-ui-owner.py "$ui/src"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17544966436/zip" > shipped-native.zip
+          printf '%s  %s\n' 42c1fc6d5d0d8884eab75a9625c28dd60a023aa080204c1ed2649dad63bd54ce shipped-native.zip | sha256sum -c -
+          unzip -q shipped-native.zip -d shipped-native
+          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.27"
+          curl -fsSL --retry 3 "$release/SHA256SUMS-rgds.txt" -o board-sums.txt
+          curl -fsSL --retry 3 "$release/banana-rgds-3.0.27.update.tar" -o banana-rgds-3.0.27.update.tar
+          grep '  banana-rgds-3.0.27.update.tar$' board-sums.txt | sha256sum -c -
+          mkdir baseline board-links
+          tar -xf banana-rgds-3.0.27.update.tar -C baseline
+          mapfile -t roots < <(find baseline -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          boarddir="$(dirname "${roots[0]}")"
+          test "$(cat "$boarddir/board")" = rgds
+          test "$(cat "$boarddir/VERSION")" = 3.0.27
+          (cd "$boarddir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          mapfile -t menu < <(find "$board/usr" -type f -name banana-ui)
+          test "${#menu[@]}" -eq 1
+          cmp "${menu[0]}" shipped-native/banana-ui-arm64
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            p=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$p"
+            real=$(realpath "$p")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            aarch64-linux-gnu-gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -idirafter /usr/include -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ CXXFLAGS="-O2 -mcpu=cortex-a55 -idirafter /usr/include" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2"
+          python3 tools/azeezos-reflection-producer.py frontend
+          cp tools/common-reflection/frame-transport.h frontend/src/az-reflection-transport.h
+          python3 tools/common-reflection/bananafront-producer.py frontend
+          make -C frontend -j4 device OUT="$PWD/frontend/build/arm" CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar A55_CFLAGS="-mcpu=cortex-a55 -O2 -idirafter /usr/include" A55_DRM_CFLAGS=-I/usr/include/libdrm A55_LDFLAGS="$flags" VERSION=a23fad993a8d29ea0d8394e176b8b91e22c39567
+          install -Dm755 "$ui/banana-ui" "staging/${menu[0]#"$board/"}"
+          install -Dm755 frontend/build/arm/bananafront staging/usr/bin/bananafront
+          readelf -h "$ui/banana-ui" | grep 'Machine:.*AArch64'
+          readelf -h staging/usr/bin/bananafront | grep 'Machine:.*AArch64'
+          bash tools/played-dot/test.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
+          aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ui/src" $flags tools/mods/native_test.cpp "$ui/src/json.cpp" -pthread -o /tmp/arm-mod-native
+          qemu-aarch64 -L "$board" /tmp/arm-mod-native
+          (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgds-ota27-experimental-reflection-frontend-only-not-ota
+          path: staging/
+          if-no-files-found: error
