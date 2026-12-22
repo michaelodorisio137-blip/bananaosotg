@@ -63,5 +63,6 @@ int main(int argc,char **argv){
   printf("CORE %s expanded=%s av=%ux%u aspect=%.4f callback=%ux%u frames=%u fmt=%u left-edge-pixel-changes=%u\n",argv[1],getenv("AZEEZ_EXPANDED_VIEWPORT")?"yes":"no",av.geometry.base_width,av.geometry.base_height,av.geometry.aspect_ratio,w,h,frames,fmt,changed);
   assert(frames&&w&&h);
   if(getenv("AZEEZ_EXPANDED_VIEWPORT")&&strstr(argv[1],"fceumm"))assert(av.geometry.base_width==320&&av.geometry.base_height==240&&w==320&&h==240&&changed>100);
+  const char *dump=getenv("NES_TEST_FRAME"); if(dump){FILE *o=fopen(dump,"wb");assert(o&&fwrite(pixels,1,framesize,o)==framesize);fclose(o);}
   retro_unload_game();retro_deinit();dlclose(core);
 }

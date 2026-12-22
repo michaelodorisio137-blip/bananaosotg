@@ -40,6 +40,17 @@ jobs:
           aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror tools/common-reflection/nes-core-test.c -ldl -o /tmp/test-nes
           for name in banananes fceumm; do
             core="$PWD/root/usr/lib/libretro/${name}_libretro.so"
-            env -u AZEEZ_EXPANDED_VIEWPORT qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-nes "$core" /tmp/stripes.nes
-            AZEEZ_EXPANDED_VIEWPORT=1 qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-nes "$core" /tmp/stripes.nes
+            NES_TEST_FRAME="/tmp/$name.native" env -u AZEEZ_EXPANDED_VIEWPORT qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-nes "$core" /tmp/stripes.nes
+            NES_TEST_FRAME="/tmp/$name.expanded" AZEEZ_EXPANDED_VIEWPORT=1 qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-nes "$core" /tmp/stripes.nes
           done
+          python3 - <<'PY'
+          from pathlib import Path
+          a=Path('/tmp/fceumm.native').read_bytes()
+          b=Path('/tmp/fceumm.expanded').read_bytes()
+          k=len(a)//(256*240)
+          assert k in (2,4) and len(b)==320*240*k
+          center=b''.join(b[(y*320+32)*k:(y*320+288)*k] for y in range(240))
+          matches=sum(a[i:i+k]==center[i:i+k] for i in range(0,len(a),k))
+          print(f'Centered original frame: {matches}/{256*240} native pixels identical (x=32..287).')
+          assert a==center
+          PY
