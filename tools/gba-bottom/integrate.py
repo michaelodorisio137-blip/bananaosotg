@@ -222,6 +222,74 @@ s=s[:a]+s[a:b].replace('rect(','glyph_rect(').replace(',rgb);',',rgb,phase);')+'
 rep('    rect(x,y,w,h,active?0x285b88:0x243447);','''    rect(x+2,y+3,w,h,0x05060d);
     rect(x-1,y-1,w+2,h+2,0x0b1020);
     rect(x,y,w,h,active?0x285b88:0x243447);''')
+
+rep('static void label_pass(', '''static const unsigned char lower_glyphs[26][7]={
+ {0,0,14,1,15,17,15},
+ {16,16,22,25,17,17,30},
+ {0,0,14,17,16,17,14},
+ {1,1,13,19,17,17,15},
+ {0,0,14,17,31,16,14},
+ {6,9,8,28,8,8,8},
+ {0,0,15,17,15,1,14},
+ {16,16,22,25,17,17,17},
+ {4,0,12,4,4,4,14},
+ {2,0,6,2,2,18,12},
+ {16,16,18,20,24,20,18},
+ {12,4,4,4,4,4,14},
+ {0,0,26,21,21,17,17},
+ {0,0,22,25,17,17,17},
+ {0,0,14,17,17,17,14},
+ {0,0,30,17,30,16,16},
+ {0,0,15,17,15,1,1},
+ {0,0,22,25,16,16,16},
+ {0,0,15,16,14,1,30},
+ {8,8,28,8,8,9,6},
+ {0,0,17,17,17,19,13},
+ {0,0,17,17,17,10,4},
+ {0,0,17,17,21,21,10},
+ {0,0,17,10,4,10,17},
+ {0,0,17,17,15,1,14},
+ {0,0,31,2,4,8,31}
+};
+static const unsigned char* glyph_for(unsigned char ch){
+    if(ch>='a'&&ch<='z')return lower_glyphs[ch-'a'];
+    if(ch>='A'&&ch<='Z')return glyphs[ch-'A'];
+    if(ch>='0'&&ch<='9')return glyphs[ch-'0'+26];
+    return NULL;
+}
+static void label_pass(''')
+rep("        int ch=toupper((unsigned char)*str),i=ch>='A'&&ch<='Z'?ch-'A':ch>='0'&&ch<='9'?ch-'0'+26:-1;",
+    "        unsigned char ch=(unsigned char)*str;const unsigned char* bits=glyph_for(ch);")
+rep("if(i>=0){for(int r=0;r<7;r++)for(int b=0;b<5;b++)if(glyphs[i][r]&(16>>b))glyph_rect(",
+    "if(bits){for(int r=0;r<7;r++)for(int b=0;b<5;b++)if(bits[r]&(16>>b))glyph_rect(")
+rep('    label(x+12,y+(h-21)/2,3,str,0xffffff);','    label(x+10,y+(h-14)/2,2,str,0xffffff);')
+rep('label(16,12,3,"MICHAELADVANCE",0xdcecff);','label(16,12,2,"MichaelAdvance",0xdcecff);')
+for old,new in {
+    "CLOSE":"Close","CONTROLS":"Controls","STATES":"States","CHEATS":"Cheats","LAYERS":"Layers",
+    "BACKGROUND 0":"Background 0","BACKGROUND 1":"Background 1","BACKGROUND 2":"Background 2","BACKGROUND 3":"Background 3",
+    "SPRITES":"Sprites","ON":"On","EXTEND":"Extend","OFF":"Off","SHOW ALL":"Show all",
+    "ON: LCD  EXTEND: LCD + MARGIN":"On: LCD  Extend: LCD + margin",
+    "FAST FORWARD 2X ON":"Fast forward 2x on","FAST FORWARD OFF":"Fast forward off",
+    "AFFINE BILINEAR":"Affine bilinear","AFFINE NEAREST":"Affine nearest",
+    "SYSTEM STYLE: LCD GRID":"System style: LCD grid","SYSTEM STYLE: SCANLINES":"System style: scanlines","SYSTEM STYLE: CLEAN":"System style: clean",
+    "SLOT %d":"Slot %d","SAVE STATE":"Save state","LOAD STATE":"Load state","NO CHEATS INSTALLED":"No cheats installed",
+    "CHEAT":"Cheat","PREVIOUS":"Previous","NEXT":"Next","HOLD TO REWIND":"Hold to rewind",
+}.items():
+    a=s.index('static void control_draw(void)')
+    b=s.index('static void toggle_control_menu',a)
+    s=s[:a]+s[a:b].replace('"'+old+'"','"'+new+'"')+s[b:]
+rep('label(18,130,3,"No cheats installed"', 'label(18,130,2,"No cheats installed"')
+rep('    const bool native_cheat=cheat_fixture', '''    bool mixed_font=true;
+    for(unsigned i=0;i<26;++i) {
+        const unsigned char *lower=glyph_for('a'+i),*upper=glyph_for('A'+i);
+        mixed_font &= lower && upper && memcmp(lower,upper,7)!=0;
+    }
+    mixed_font &= 10+12*(sizeof("Controls")-1)+4<=144 &&
+        10+12*(sizeof("Fast forward 2x on")-1)+4<=608 &&
+        10+12*(sizeof("Hold to rewind")-1)+4<=608;
+    ok &= mixed_font;
+    fprintf(stderr,"GBA mixed-case menu glyph and tile fit test: %s\\n",mixed_font?"PASS":"FAIL");
+    const bool native_cheat=cheat_fixture''')
 p.write_text(s)
 launcher=Path(sys.argv[1])/'tools/run-t2mgba'
 l=launcher.read_text()
