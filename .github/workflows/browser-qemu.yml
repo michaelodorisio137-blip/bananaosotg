@@ -1,0 +1,101 @@
+name: RG DS browser sandbox in ARM64 VM
+on:
+  push:
+    branches: [mikeos-325-browser-qemu]
+permissions:
+  contents: read
+jobs:
+  sandbox:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build signed Debian guest and browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y debootstrap debian-archive-keyring qemu-system-arm e2fsprogs
+          root="$RUNNER_TEMP/browser-root"
+          curl -fsSL https://ftp-master.debian.org/keys/archive-key-13.asc -o "$RUNNER_TEMP/debian-archive-key-13.asc"
+          gpg --batch --with-colons --show-keys "$RUNNER_TEMP/debian-archive-key-13.asc" | awk -F: '$1=="fpr"{print $10;exit}' | grep -Fx 04B54C3CDCA79751B16BC6B5225629DF75B188BD
+          gpg --batch --dearmor -o "$RUNNER_TEMP/debian-archive-key-13.gpg" "$RUNNER_TEMP/debian-archive-key-13.asc"
+          sudo debootstrap --arch=arm64 --variant=minbase --keyring="$RUNNER_TEMP/debian-archive-key-13.gpg" sid "$root" https://deb.debian.org/debian
+          sudo mount --rbind /dev "$root/dev"
+          sudo mount --make-rslave "$root/dev"
+          trap 'sudo umount -R "$root/dev"; sudo umount "$root/proc"' EXIT
+          sudo mount -t proc proc "$root/proc"
+          sudo cp -L /etc/resolv.conf "$root/etc/resolv.conf"
+          printf '#!/bin/sh\nexit 101\n' | sudo tee "$root/usr/sbin/policy-rc.d" >/dev/null
+          sudo chmod 755 "$root/usr/sbin/policy-rc.d"
+          sudo chroot "$root" apt-get update -qq
+          sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-arm64 initramfs-tools busybox kmod iproute2 ca-certificates build-essential pkg-config util-linux python3 libwpewebkit-2.0-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core glib-networking dbus-daemon bubblewrap
+          printf '%s\n' virtio_pci virtio_blk ext4 | sudo tee -a "$root/etc/initramfs-tools/modules" >/dev/null
+          sudo chroot "$root" update-initramfs -u -k all
+          sudo cp -a tools/rgds-browser "$root/tmp/browser-source"
+          sudo chroot "$root" /bin/sh -ec '
+            cd /tmp/browser-source
+            pkg-config --atleast-version=2.54 wpe-webkit-2.0
+            make test
+            make CFLAGS="-O2 -Werror"
+            readelf -h rgds-browser | grep "Machine:.*AArch64"
+            readelf -d rgds-browser | grep libWPEWebKit
+            useradd --create-home --user-group browserci
+            install -m755 rgds-browser /usr/local/bin/rgds-browser
+            install -m644 test_adblock.py /usr/local/bin/test_adblock.py
+          '
+          sudo umount -R "$root/dev"
+          sudo umount "$root/proc"
+          trap - EXIT
+          sudo tee "$root/browser-test-init" >/dev/null <<'GUEST'
+          #!/bin/sh
+          set -eu
+          trap 'rc=$?; echo "BROWSER_VM_EXIT=$rc"; /sbin/poweroff -f' EXIT
+          mountpoint -q /proc || mount -t proc proc /proc
+          mountpoint -q /sys || mount -t sysfs sysfs /sys
+          mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+          mkdir -p /dev/pts /dev/shm /run
+          mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts
+          mountpoint -q /dev/shm || mount -t tmpfs tmpfs /dev/shm
+          mountpoint -q /run || mount -t tmpfs tmpfs /run
+          ip link set lo up
+          modprobe virtio_net || true
+          nic=$(ls /sys/class/net | grep -vx lo | head -1)
+          ip link set "$nic" up
+          ip addr add 10.0.2.15/24 dev "$nic"
+          ip route replace default via 10.0.2.2 dev "$nic"
+          rm -f /etc/resolv.conf
+          printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
+          install -d -m700 -o browserci -g browserci /run/browserci
+          runuser -u browserci -- unshare -Ur true
+          runuser -u browserci -- bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib --proc /proc --dev /dev /usr/bin/true
+          browser_ci() {
+            timeout 180 runuser -u browserci -- env -i PATH=/usr/bin:/bin HOME=/home/browserci USER=browserci RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy XDG_RUNTIME_DIR=/run/browserci RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf dbus-run-session -- "$@"
+          }
+          browser_ci /usr/local/bin/rgds-browser --smoke https://example.com/
+          browser_ci python3 /usr/local/bin/test_adblock.py /usr/local/bin/rgds-browser
+          echo BROWSER_VM_ALL_TESTS_PASSED
+          GUEST
+          sudo chmod 755 "$root/browser-test-init"
+          sudo cp "$(find "$root/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -1)" "$RUNNER_TEMP/vmlinuz"
+          sudo cp "$(find "$root/boot" -maxdepth 1 -name 'initrd.img-*' | sort -V | tail -1)" "$RUNNER_TEMP/initrd"
+          truncate -s 5G "$RUNNER_TEMP/guest.ext4"
+          sudo mkfs.ext4 -q -d "$root" "$RUNNER_TEMP/guest.ext4"
+      - name: Boot and exercise genuine unprivileged browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 16m qemu-system-aarch64 -machine virt -cpu cortex-a72 -accel tcg,thread=multi -smp 4 -m 3072 -nographic -no-reboot \
+            -kernel "$RUNNER_TEMP/vmlinuz" -initrd "$RUNNER_TEMP/initrd" \
+            -append 'root=/dev/vda rw console=ttyAMA0 init=/browser-test-init net.ifnames=0' \
+            -drive "if=none,id=root,format=raw,file=$RUNNER_TEMP/guest.ext4" -device virtio-blk-pci,drive=root \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 2>&1 | tee "$RUNNER_TEMP/browser-vm.log"
+          tr -d '\r' < "$RUNNER_TEMP/browser-vm.log" | grep -Fx BROWSER_VM_ALL_TESTS_PASSED
+          tr -d '\r' < "$RUNNER_TEMP/browser-vm.log" | grep -Fx BROWSER_VM_EXIT=0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-vm-test-log
+          path: ${{ runner.temp }}/browser-vm.log
