@@ -163,13 +163,15 @@ sub("main.cpp","\t\t\trunGame(g);\n\t\t\tcontinue;",'''            const std::st
             std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return std::tolower(c);});
             if(g!=modBypass || path!=modBypassRom){
                 modLaunch.clear();
-                const auto raCore=modnative::retroarchCore(id,ext,lib.systemOf(g).run,
+                const bool bf=settings["ra_frontend"]=="bananafront";
+                const auto raCore=modnative::cartridgeCore(id,ext,lib.systemOf(g).run,
                     settings["ra_frontend"],settings["core."+id]);
                 const bool raReady=!raCore.empty()&&access(("/usr/lib/libretro/"+raCore+"_libretro.so").c_str(),R_OK)==0&&
-                    access("/usr/libexec/banana/run-mod-retroarch",X_OK)==0;
+                    access(bf?"/usr/bin/bananafront":"/usr/bin/retroarch",X_OK)==0&&
+                    access(bf?"/usr/libexec/banana/run-mod-bananafront":"/usr/libexec/banana/run-mod-retroarch",X_OK)==0;
                 if(access(modTool.c_str(),R_OK)==0 && (((id=="gba"&&ext==".gba") || (id=="nds"&&ext==".nds"))||raReady)){
                     std::lock_guard<std::mutex> lock(worker.uiLock);
-                    modRom=path;modTitle=lib.gameAt(g).title;modRoute=raReady?"ra:"+raCore:id;
+                    modRom=path;modTitle=lib.gameAt(g).title;modRoute=raReady?(bf?"bf:":"ra:")+raCore:id;
                     ui->setLibrary(lib.currentShelf(),g);
                     chooseMods();dirty=true;continue;
                 }

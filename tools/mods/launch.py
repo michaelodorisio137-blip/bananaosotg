@@ -37,7 +37,7 @@ def launch(original, title, key_fn, entry, uuid, state_dir, runtime, emulator,
             delta_path=run/("patch"+ext)
             delta_path.write_bytes(delta)
             subprocess.run([decoder,str(src),str(delta_path),str(dst)],check=True,timeout=20)
-        suffix="-"+hashlib.sha256(profile.encode("ascii")).hexdigest()[:12] if profile.startswith("ra:") else ""
+        suffix="-"+hashlib.sha256(profile.encode("ascii")).hexdigest()[:12] if profile.startswith(("ra:","bf:")) else ""
         saves=state_dir/"saves"/f"{identity_before}-{entry}-{uuid}{suffix}"
         saves.mkdir(mode=0o700,parents=True,exist_ok=True)
         args=make_invocation(emulator,dst,saves)

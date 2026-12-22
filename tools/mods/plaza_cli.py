@@ -42,11 +42,11 @@ def main(argv=None):
         core=""
         if args.route in routes:
             exe=routes[args.route]
-        elif re.fullmatch(r"ra:[a-z0-9_]{1,48}", args.route):
+        elif re.fullmatch(r"(?:ra|bf):[a-z0-9_]{1,48}", args.route):
             core=args.route[3:]
             if not os.path.isfile("/usr/lib/libretro/"+core+"_libretro.so"):
                 raise ValueError("Selected RetroArch core unavailable")
-            exe="/usr/libexec/banana/run-mod-retroarch"
+            exe=("/usr/libexec/banana/run-mod-bananafront" if args.route.startswith("bf:") else "/usr/libexec/banana/run-mod-retroarch")
         else:
             raise ValueError("Unsupported game patch launch route")
         def invocation(exe, image, save):

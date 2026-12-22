@@ -20,9 +20,9 @@ inline std::string quote(const std::string& v){
     return s+"'";
 }
 // Only uncompressed cartridge formats and explicitly selected, audited cores.
-inline std::string retroarchCore(const std::string& system,const std::string& ext,
+inline std::string cartridgeCore(const std::string& system,const std::string& ext,
         const std::string& run,const std::string& frontend,const std::string& overrideCore){
-    if(frontend!="retroarch")return {};
+    if(frontend!="retroarch"&&frontend!="bananafront")return {};
     std::istringstream cmd(run);
     std::string program,core,arg,extra;
     if(!(cmd>>program>>core>>arg)||cmd>>extra||

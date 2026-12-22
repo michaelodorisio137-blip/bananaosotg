@@ -66,8 +66,15 @@ jobs:
           qemu-aarch64 -L "$PWD/rootfs" staging/xdelta3 -d -q -D -R -s before fixture.vcdiff after
           cmp expected after
           echo "PASS: real ARM xdelta on OTA24 sysroot decodes ordinary VCDIFF patch"
+          install -m755 rootfs/usr/libexec/banana/run-retroarch staging/run-mod-retroarch
+          python3 tools/mods/retroarch_adapter.py staging/run-mod-retroarch
+          sh -n staging/run-mod-retroarch
+          install -m755 rootfs/usr/libexec/banana/run-bananafront staging/run-mod-bananafront
+          python3 tools/mods/bananafront_adapter.py staging/run-mod-bananafront
+          sh -n staging/run-mod-bananafront
+          grep -- '--save-dir "$mod_save" --states "$mod_save"' staging/run-mod-bananafront
           cp upstream/xdelta.tar.gz staging/xdelta-upstream-archive.tar.gz
-          (cd staging; sha256sum xdelta3 run-retroarch xdelta-upstream-archive.tar.gz | tee SHA256SUMS)
+          (cd staging; sha256sum xdelta3 run-mod-retroarch run-mod-bananafront xdelta-upstream-archive.tar.gz | tee SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: mikeos-mod-extra-verification-only
