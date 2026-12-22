@@ -197,10 +197,13 @@ int main(int argc,char **argv) {
         const char *name=SDL_GetDisplayName(i);
         if(name&&strstr(name,top)){display=i;break;}
     }
-    bool use_water=water_open(&water,display);
+    /* Only the scoped launcher with the tested private SDL may enable the
+     * two-window KMSDRM worker; stock SDL's shared DRM event wait is unsafe. */
+    const char *safe_dual=getenv("MIKEOS_SAFE_DUAL_SDL");
+    bool use_water=safe_dual&&!strcmp(safe_dual,"1")&&water_open(&water,display);
     SDL_Window *w=NULL;SDL_Renderer *r=NULL;SDL_Texture *t144=NULL,*t240=NULL,*t480=NULL;
     if(!use_water){
-        fprintf(stderr,"GameMan GLES3 unavailable, keeping original SDL renderer: %s\n",SDL_GetError());
+        fprintf(stderr,"GameMan private dual-display SDL unavailable or GLES3 init failed; keeping original SDL renderer: %s\n",SDL_GetError());
     w=SDL_CreateWindow("GameMan",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),PW,PH,SDL_WINDOW_FULLSCREEN);
     if(!w){fprintf(stderr,"%s\n",SDL_GetError());return 1;}
     r=SDL_CreateRenderer(w,-1,SDL_RENDERER_ACCELERATED);
