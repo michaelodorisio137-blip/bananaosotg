@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y build-essential pkg-config libasound2-dev libdrm-dev libgbm-dev libegl-dev libgles-dev squashfs-tools
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libdrm-dev libgbm-dev libegl-dev libgles-dev squashfs-tools qemu-user
           curl -fsSL --retry 3 https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz -o /tmp/sdl.tgz
           echo '5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165  /tmp/sdl.tgz' | sha256sum -c -
           mkdir /tmp/sdl; tar xf /tmp/sdl.tgz --strip-components=1 -C /tmp/sdl
@@ -83,7 +83,11 @@ jobs:
             readelf -d "$f" | grep -E 'NEEDED|SONAME' | sed 's/^.*\[\(.*\)\].*$/\1/' | sort > "$f.deps"
             readelf --dyn-syms --wide "$f" | awk '$7 != "UND" && ($5 == "GLOBAL" || $5 == "WEAK") && $8 ~ /^SDL_/ {print $8}' | sort -u > "$f.exports"
           done
-          diff -u /tmp/sdl-stock.so.deps "$src.deps"
+          # The native Glibc linker may add its loader as a direct NEEDED entry.
+          # Permit exactly that single existing loader only, and prove symbols below.
+          cp /tmp/sdl-stock.so.deps /tmp/allowed-deps
+          if ! cmp -s /tmp/allowed-deps "$src.deps"; then printf '%s\n' ld-linux-aarch64.so.1 >> /tmp/allowed-deps; sort -u -o /tmp/allowed-deps /tmp/allowed-deps; fi
+          diff -u /tmp/allowed-deps "$src.deps"
           diff -u /tmp/sdl-stock.so.exports "$src.exports"
           rm "$src.deps" "$src.exports"
           unsquashfs -no-progress -d /tmp/ota27-root "$root" lib usr/lib
@@ -91,6 +95,31 @@ jobs:
           readelf -V "$libc" > /tmp/ota27-glibc
           readelf -V "$src" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u > /tmp/sdl-required
           while read -r name; do grep -wFq "$name" /tmp/ota27-glibc; done < /tmp/sdl-required
+          loader=$(find /tmp/ota27-root/usr/lib /tmp/ota27-root/lib -name ld-linux-aarch64.so.1 -print -quit)
+          test -n "$loader"
+          readelf -h "$loader" | grep AArch64
+          readelf -d "$loader" | grep -F '[ld-linux-aarch64.so.1]'
+          libm=$(find /tmp/ota27-root/usr/lib /tmp/ota27-root/lib -name libm.so.6 -type f -print -quit)
+          test -n "$libm"
+          # Every versioned undefined Glibc symbol must exist in the exact target
+          # libc/libm/loader. No new dependency besides this existing loader.
+          python3 - "$src" "$libc" "$libm" "$loader" <<'PY'
+          import sys,subprocess,re
+          def symbols(path,defined):
+              result=set()
+              for line in subprocess.check_output(["readelf","--dyn-syms","--wide",path],text=True).splitlines():
+                  f=line.split()
+                  if len(f)<8 or (f[6]!="UND")!=defined:continue
+                  n=f[7].replace("@@","@")
+                  if re.search(r"@GLIBC_[0-9.]+$",n):result.add(n)
+              return result
+          needed=symbols(sys.argv[1],False)
+          provider=set().union(*(symbols(p,True) for p in sys.argv[2:]))
+          missing=needed-provider
+          if missing:raise RuntimeError("unavailable exact target symbols: "+repr(sorted(missing)))
+          print("PASS: all",len(needed),"versioned Glibc symbols exist in exact OTA27 libc/libm/loader")
+          print("Direct loader symbols:",sorted(needed&symbols(sys.argv[4],True)))
+          PY
           cat >/tmp/probe.c <<'C'
           #include <SDL.h>
           #include <stdio.h>
@@ -116,6 +145,11 @@ jobs:
           grep -F "calling init: $priv/libSDL2-2.0.so.0" /tmp/private-loader
           cat /tmp/private-features
           diff -u /tmp/stock-features /tmp/private-features
+          qemu-aarch64 -L /tmp/ota27-root -E "LD_LIBRARY_PATH=$libs" /tmp/probe > /tmp/qemu-stock
+          qemu-aarch64 -L /tmp/ota27-root -E "LD_LIBRARY_PATH=$priv:$libs" -E LD_DEBUG=libs /tmp/probe > /tmp/qemu-private 2>/tmp/qemu-loader
+          grep -F "calling init: $priv/libSDL2-2.0.so.0" /tmp/qemu-loader
+          diff -u /tmp/qemu-stock /tmp/qemu-private
+          diff -u /tmp/stock-features /tmp/qemu-private
           printf '%s\n' 'usr/libexec/banana/dual-display-sdl/libSDL2-2.0.so.0' > out/INSTALL-MANIFEST
           printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
           cp /tmp/stock-features out/RUNTIME-FEATURES
