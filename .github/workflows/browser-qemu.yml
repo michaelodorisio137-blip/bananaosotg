@@ -44,6 +44,11 @@ jobs:
             readelf -d rgds-browser | grep libWPEWebKit
             useradd --create-home --user-group browserci
             install -m755 rgds-browser /usr/local/bin/rgds-browser
+            useradd --system --user-group --home-dir /run/mikeweb mikeweb
+            mkdir -p /usr/libexec/banana /data
+            install -m755 run-rgds-browser mikeweb-launch.py /usr/libexec/banana/
+            ln -s /usr/bin/setpriv /usr/libexec/banana/mikeweb-setpriv
+            ln -s /usr/bin/unshare /usr/libexec/banana/mikeweb-unshare
             install -m644 test_adblock.py /usr/local/bin/test_adblock.py
           '
           sudo umount -R "$root/dev"
@@ -72,9 +77,23 @@ jobs:
           runuser -u browserci -- unshare -Ur true
           runuser -u browserci -- bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib --proc /proc --dev /dev /usr/bin/true
           browser_ci() {
-            timeout 180 runuser -u browserci -- env -i PATH=/usr/bin:/bin HOME=/home/browserci USER=browserci RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy XDG_RUNTIME_DIR=/run/browserci RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf dbus-run-session -- "$@"
+            timeout 180 runuser -u browserci -- env -i PATH=/usr/bin:/bin HOME=/home/browserci USER=browserci G_DEBUG=fatal-criticals RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy XDG_RUNTIME_DIR=/run/browserci RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf dbus-run-session -- "$@"
           }
-          browser_ci /usr/local/bin/rgds-browser --smoke https://example.com/
+          cat >/usr/bin/rgds-browser <<'TEST'
+          #!/bin/sh
+          set -eu
+          test "$(id -u)" = "$(id -u mikeweb)"
+          grep -Eq '^NoNewPrivs:[[:space:]]+1' /proc/self/status
+          test "$SDL_VIDEODRIVER" = KMSDRM
+          test "$HOME" = /run/mikeweb
+          test "$RGDS_BROWSER_SAVED" = /data/mikeweb
+          export G_DEBUG=fatal-criticals RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy
+          export RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          exec /usr/local/bin/rgds-browser --smoke https://example.com/
+          TEST
+          chmod 755 /usr/bin/rgds-browser
+          timeout 180 /usr/libexec/banana/run-rgds-browser
+          echo BROWSER_LAUNCHER_PASSED
           browser_ci python3 /usr/local/bin/test_adblock.py /usr/local/bin/rgds-browser
           echo BROWSER_VM_ALL_TESTS_PASSED
           GUEST

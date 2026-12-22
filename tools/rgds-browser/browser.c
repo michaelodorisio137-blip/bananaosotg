@@ -96,7 +96,7 @@ static void snapshot_ready(GObject* obj,GAsyncResult* result,gpointer data){
     if(!img||u->page_serial!=task->serial||u->layout.mode!=DS_OVERVIEW)return;
     int w=webkit_image_get_width(img),h=webkit_image_get_height(img);
     unsigned stride=webkit_image_get_stride(img);
-    g_autoptr(GBytes) bytes=webkit_image_as_bytes(img);
+    GBytes* bytes=webkit_image_as_bytes(img); /* borrowed until img is released */
     gsize len=0;
     if(!bytes||w<=0||h<=0||w>4096||h>10000||(guint64)w*h>8000000u||
         stride<(unsigned)w*4u||(guint64)stride*(unsigned)h>g_bytes_get_size(bytes))return;
@@ -169,8 +169,12 @@ static const char* const keys[]={"1234567890","qwertyuiop","asdfghjkl.","zxcvbnm
 static bool http(const char* uri);
 
 #define SLOTS 7
+static const char* saved_root(void){
+    const char* path=g_getenv("RGDS_BROWSER_SAVED");
+    return path&&*path?path:g_get_home_dir();
+}
 static char* marks_path(void){
-    return g_build_filename(g_get_home_dir(),"bookmarks.txt",NULL);
+    return g_build_filename(saved_root(),"bookmarks.txt",NULL);
 }
 static void marks_read(struct ui* u){
     g_autofree char* path=marks_path();
@@ -227,7 +231,7 @@ static void start_download(WebKitNetworkSession* session,WebKitDownload* d,gpoin
 }
 static void approve(struct ui* u,bool save){
     u->prompt=false;
-    g_autofree char* dir=g_build_filename(g_get_home_dir(),"Downloads",NULL);
+    g_autofree char* dir=g_build_filename(saved_root(),"Downloads",NULL);
     if(!save||g_mkdir_with_parents(dir,0700)||g_file_test(dir,G_FILE_TEST_IS_SYMLINK)){
         webkit_download_cancel(u->download);return;
     }
@@ -561,6 +565,9 @@ int main(int argc,char** argv){
         g_clear_error(&error);g_object_unref(display);goto setup_error;
     }
     u.web=g_object_new(WEBKIT_TYPE_WEB_VIEW,"display",display,NULL);
+    if(g_mkdir_with_parents(saved_root(),0700)||g_file_test(saved_root(),G_FILE_TEST_IS_SYMLINK)){
+        fprintf(stderr,"Browser storage unavailable\n");g_object_unref(u.web);g_object_unref(display);goto setup_error;
+    }
     marks_read(&u);
     WebKitNetworkSession* session=webkit_web_view_get_network_session(u.web);
     g_signal_connect(session,"download-started",G_CALLBACK(start_download),&u);
@@ -591,7 +598,7 @@ int main(int argc,char** argv){
             const char* t=webkit_web_view_get_title(u.web);
             const char* expected=g_getenv("RGDS_BROWSER_EXPECT_TITLE");
             if(u.changed_pixels&&u.overview_map[1]&&t&&*t&&(!expected||!strcmp(t,expected))&&!webkit_web_view_is_loading(u.web)&&(!u.notice[0]||testing)){
-                printf("WebKit rendered a nonuniform page: %s (%dx%d)\n",t,u.fw,u.fh);
+                if(!testing)printf("WebKit rendered a nonuniform page: %s (%dx%d)\n",t,u.fw,u.fh);
                 if(g_getenv("RGDS_TEST_HOME")&&!strcmp(g_get_home_dir(),g_getenv("RGDS_TEST_HOME"))&&g_getenv("RGDS_BROWSER_HOST")&&g_getenv("RGDS_BROWSER_FILTER_FIXTURE")&&g_str_has_prefix(argv[2],"http://127.0.0.1:")){
                     if(!testing){
                         pointer(&u,1,0,600,444);pointer(&u,1,0,100,30);

@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+[ "$#" = 0 ] || exit 2
+exec /usr/bin/python3 -I -S /usr/libexec/banana/mikeweb-launch.py
