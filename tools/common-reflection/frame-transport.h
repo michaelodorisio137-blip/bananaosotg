@@ -9,7 +9,7 @@
 #include <sys/socket.h>
 #include <errno.h>
 
-enum { RF_MAGIC=0x4d524631, RF_FRAME=1, RF_RELEASE=2, RF_SLOTS=3 };
+enum { RF_MAGIC=0x4d524631, RF_FRAME=1, RF_RELEASE=2, RF_FRAME_READY=3, RF_SLOTS=3 };
 enum { RF_XRGB8888=0x34325258, RF_RGB565=0x36314752 };
 struct rf_packet {
     uint32_t magic, kind, slot, width, height, stride, offset, fourcc;
@@ -30,7 +30,7 @@ static inline bool rf_release(struct rf_slot_pool* p,const struct rf_packet* a){
     p->serial[a->slot]=0;return true;
 }
 static inline bool rf_valid_frame(const struct rf_packet* a){
-    if(a->magic!=RF_MAGIC||a->kind!=RF_FRAME||a->slot>=RF_SLOTS||!a->serial||
+    if(a->magic!=RF_MAGIC||(a->kind!=RF_FRAME&&a->kind!=RF_FRAME_READY)||a->slot>=RF_SLOTS||!a->serial||
        !a->width||a->width>4096||!a->height||a->height>4096||a->modifier!=0)return false;
     unsigned bpp=a->fourcc==RF_XRGB8888?4:a->fourcc==RF_RGB565?2:0;
     return bpp&&a->stride>=a->width*bpp&&!(a->stride%bpp)&&!(a->offset%bpp)&&
@@ -41,11 +41,11 @@ static inline int rf_send(int socket,const struct rf_packet* a,int dma,int fence
     union { struct cmsghdr align; char buf[CMSG_SPACE(2*sizeof(int))]; } ancillary={0};
     struct msghdr msg={0};msg.msg_iov=&io;msg.msg_iovlen=1;
     if(fence>=0 || dma>=0){
-        if(!rf_valid_frame(a)||dma<0||fence<0){errno=EINVAL;return -1;}
-        int fd[2]={dma,fence};
-        msg.msg_control=ancillary.buf;msg.msg_controllen=sizeof ancillary.buf;
+        if(!rf_valid_frame(a)||dma<0||((a->kind==RF_FRAME)!=(fence>=0))){errno=EINVAL;return -1;}
+        int fd[2]={dma,fence};size_t bytes=(fence>=0?2:1)*sizeof(int);
+        msg.msg_control=ancillary.buf;msg.msg_controllen=CMSG_SPACE(bytes);
         struct cmsghdr *c=CMSG_FIRSTHDR(&msg);c->cmsg_level=SOL_SOCKET;c->cmsg_type=SCM_RIGHTS;
-        c->cmsg_len=CMSG_LEN(sizeof fd);memcpy(CMSG_DATA(c),fd,sizeof fd);
+        c->cmsg_len=CMSG_LEN(bytes);memcpy(CMSG_DATA(c),fd,bytes);
     }else if(a->magic!=RF_MAGIC||a->kind!=RF_RELEASE||a->slot>=RF_SLOTS||!a->serial){
         errno=EINVAL;return -1;
     }
@@ -69,7 +69,7 @@ static inline int rf_receive(int socket,struct rf_packet* a,int out[2]){
         }
     }
     if(records&&n==(ssize_t)sizeof *a&&!(msg.msg_flags&(MSG_TRUNC|MSG_CTRUNC))){
-        if(got==2&&rf_valid_frame(a))return 1;
+        if(((got==2&&a->kind==RF_FRAME)||(got==1&&a->kind==RF_FRAME_READY))&&rf_valid_frame(a))return 1;
         if(!got&&a->magic==RF_MAGIC&&a->kind==RF_RELEASE&&a->slot<RF_SLOTS&&a->serial)return 1;
     }
     if(out[0]>=0)close(out[0]);
