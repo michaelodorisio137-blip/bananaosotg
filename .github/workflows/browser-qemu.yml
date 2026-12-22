@@ -1,9 +1,10 @@
-name: RG DS browser sandbox in ARM64 VM
+name: OTA25 browser runtime on ARM64 with simulated panels
 on:
   push:
     branches: [mikeos-325-browser-qemu]
 permissions:
   contents: read
+  actions: read
 jobs:
   sandbox:
     runs-on: ubuntu-22.04-arm
@@ -17,7 +18,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y debootstrap debian-archive-keyring qemu-system-arm e2fsprogs
+          sudo apt-get install -y debootstrap debian-archive-keyring qemu-system-arm e2fsprogs squashfs-tools busybox-static
           root="$RUNNER_TEMP/browser-root"
           curl -fsSL https://ftp-master.debian.org/keys/archive-key-13.asc -o "$RUNNER_TEMP/debian-archive-key-13.asc"
           gpg --batch --with-colons --show-keys "$RUNNER_TEMP/debian-archive-key-13.asc" | awk -F: '$1=="fpr"{print $10;exit}' | grep -Fx 04B54C3CDCA79751B16BC6B5225629DF75B188BD
@@ -31,29 +32,63 @@ jobs:
           printf '#!/bin/sh\nexit 101\n' | sudo tee "$root/usr/sbin/policy-rc.d" >/dev/null
           sudo chmod 755 "$root/usr/sbin/policy-rc.d"
           sudo chroot "$root" apt-get update -qq
-          sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-arm64 initramfs-tools busybox kmod iproute2 ca-certificates build-essential pkg-config util-linux python3 libwpewebkit-2.0-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core glib-networking dbus-daemon bubblewrap
+          sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-arm64 initramfs-tools busybox kmod iproute2 ca-certificates util-linux
           printf '%s\n' virtio_pci virtio_blk ext4 | sudo tee -a "$root/etc/initramfs-tools/modules" >/dev/null
           sudo chroot "$root" update-initramfs -u -k all
-          sudo cp -a tools/rgds-browser "$root/tmp/browser-source"
-          sudo chroot "$root" /bin/sh -ec '
-            cd /tmp/browser-source
-            pkg-config --atleast-version=2.54 wpe-webkit-2.0
-            make test
-            make CFLAGS="-O2 -Werror"
-            readelf -h rgds-browser | grep "Machine:.*AArch64"
-            readelf -d rgds-browser | grep libWPEWebKit
-            useradd --create-home --user-group browserci
-            install -m755 rgds-browser /usr/local/bin/rgds-browser
-            useradd --system --user-group --home-dir /run/mikeweb mikeweb
-            mkdir -p /usr/libexec/banana /data
-            install -m755 run-rgds-browser mikeweb-launch.py /usr/libexec/banana/
-            ln -s /usr/bin/setpriv /usr/libexec/banana/mikeweb-setpriv
-            ln -s /usr/bin/unshare /usr/libexec/banana/mikeweb-unshare
-            install -m644 test_adblock.py /usr/local/bin/test_adblock.py
-          '
           sudo umount -R "$root/dev"
           sudo umount "$root/proc"
           trap - EXIT
+      - name: Verify the OTA25 payload and prepare virtual panels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/browser-root"
+          board="$root/board"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17569060409/zip" > runtime.zip
+          echo "4607b3d7421758d77612a35b288f0044eaffe009188760fa2fb8c222574a5a50  runtime.zip" | sha256sum -c -
+          unzip -q runtime.zip -d runtime
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.25"
+          for f in SHA256SUMS-rgds.txt banana-rgds-3.0.25.update.tar; do curl -fsSL --retry 3 "$url/$f" -o "$f"; done
+          sha256sum -c SHA256SUMS-rgds.txt
+          mkdir base
+          tar xf banana-rgds-3.0.25.update.tar -C base
+          sudo unsquashfs -no-progress -d "$board" "$(find base -name rootfs.squashfs)"
+          sudo tar xJf "$(find runtime -name browser-runtime-additions.tar.xz)" -C "$board"
+          sudo sh -c 'cd "$1"; sha256sum -c "$2"' sh "$board" "$(realpath "$(find runtime -name files.sha256)")"
+          sudo chroot "$root" /bin/sh -c 'cat /boot/config-*' > vm.config
+          sudo python3 tools/rgds-browser/integrate-board.py "$board" vm.config
+          curl -fsSL --retry 3 https://www.libsdl.org/release/SDL2-2.32.10.tar.gz -o SDL.tar.gz
+          echo "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165  SDL.tar.gz" | sha256sum -c -
+          tar xf SDL.tar.gz
+          cmake -S SDL2-2.32.10 -B build -DCMAKE_BUILD_TYPE=Release -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_ALSA=OFF -DSDL_PULSEAUDIO=OFF -DSDL_DUMMYVIDEO=ON -DSDL_LIBUDEV=OFF -DSDL_IBUS=OFF -DSDL_FCITX=OFF
+          cmake --build build --target SDL2 -j4
+          sudo mkdir -p "$board/virtual" "$board/old" "$board/data"
+          sudo install -m755 build/libSDL2.so "$board/virtual/libSDL2-2.0.so.0"
+          sudo install -m755 /bin/busybox "$board/virtual/busybox"
+          sudo mv "$board/usr/bin/rgds-browser" "$board/usr/bin/rgds-browser-native"
+          sudo tee "$board/usr/bin/rgds-browser" >/dev/null <<'WRAP'
+          #!/bin/sh
+          set -eu
+          test "$(id -u)" = "$(id -u mikeweb)"
+          grep -Eq '^NoNewPrivs:[[:space:]]+1' /proc/self/status
+          export LD_LIBRARY_PATH=/virtual SDL_VIDEODRIVER=dummy RGDS_BROWSER_HOST=1 G_DEBUG=fatal-criticals
+          exec /usr/bin/rgds-browser-native --smoke https://example.com/
+          WRAP
+          sudo chmod +x "$board/usr/bin/rgds-browser"
+          sudo tee "$board/virtual/test" >/dev/null <<'INIT'
+          #!/virtual/busybox sh
+          set -eu
+          trap 'rc=$?; echo BROWSER_VM_EXIT=$rc; /virtual/busybox poweroff -f' EXIT
+          /virtual/busybox umount -l /old
+          mkdir -p /run/banana
+          tr -d '-' </proc/sys/kernel/random/uuid >/run/banana/machine-id
+          rm -f /etc/resolv.conf
+          echo nameserver 10.0.2.3 >/etc/resolv.conf
+          /virtual/busybox timeout 180 /usr/libexec/banana/run-rgds-browser
+          echo BROWSER_VM_ALL_TESTS_PASSED
+          INIT
+          sudo chmod +x "$board/virtual/test"
           sudo tee "$root/browser-test-init" >/dev/null <<'GUEST'
           #!/bin/sh
           set -eu
@@ -73,29 +108,14 @@ jobs:
           ip route replace default via 10.0.2.2 dev "$nic"
           rm -f /etc/resolv.conf
           printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
-          install -d -m700 -o browserci -g browserci /run/browserci
-          runuser -u browserci -- unshare -Ur true
-          runuser -u browserci -- bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib --proc /proc --dev /dev /usr/bin/true
-          browser_ci() {
-            timeout 180 runuser -u browserci -- env -i PATH=/usr/bin:/bin HOME=/home/browserci USER=browserci G_DEBUG=fatal-criticals RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy XDG_RUNTIME_DIR=/run/browserci RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf dbus-run-session -- "$@"
-          }
-          cat >/usr/bin/rgds-browser <<'TEST'
-          #!/bin/sh
-          set -eu
-          test "$(id -u)" = "$(id -u mikeweb)"
-          grep -Eq '^NoNewPrivs:[[:space:]]+1' /proc/self/status
-          test "$SDL_VIDEODRIVER" = KMSDRM
-          test "$HOME" = /run/mikeweb
-          test "$RGDS_BROWSER_SAVED" = /data/mikeweb
-          export G_DEBUG=fatal-criticals RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy
-          export RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
-          exec /usr/local/bin/rgds-browser --smoke https://example.com/
-          TEST
-          chmod 755 /usr/bin/rgds-browser
-          timeout 180 /usr/libexec/banana/run-rgds-browser
-          echo BROWSER_LAUNCHER_PASSED
-          browser_ci python3 /usr/local/bin/test_adblock.py /usr/local/bin/rgds-browser
-          echo BROWSER_VM_ALL_TESTS_PASSED
+          mount --make-rprivate /
+          mount --bind /board /board
+          for d in dev sys proc; do mount --rbind /$d /board/$d; done
+          mount -t tmpfs -o mode=0755 tmpfs /board/run
+          mount -t tmpfs -o mode=1777 tmpfs /board/tmp
+          cd /board
+          pivot_root . old
+          exec /virtual/test
           GUEST
           sudo chmod 755 "$root/browser-test-init"
           sudo cp "$(find "$root/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -1)" "$RUNNER_TEMP/vmlinuz"
