@@ -1,0 +1,225 @@
+name: Package and publish MikeOS 3.0.28.4 GB/GBC and GBA layer update
+on:
+  push:
+    branches: [mikeos-3.0.28.4-handheld-layers]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.28.4
+concurrency:
+  group: mikeos-normal-rgds-release
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify actual handheld emulator layer artifacts
+        run: |
+          set -euo pipefail
+          wait_pass() {
+            local run=$1 sha=$2 deadline=$((SECONDS+2700)) state
+            while true; do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+              jq -e --arg sha "$sha" '.head_sha==$sha' <<< "$state" >/dev/null
+              if [ "$(jq -r .status <<< "$state")" = completed ]; then
+                test "$(jq -r .conclusion <<< "$state")" = success
+                break
+              fi
+              test "$SECONDS" -lt "$deadline"
+              sleep 20
+            done
+          }
+          download() {
+            local run=$1 sha=$2 name=$3 out=$4 pin=$5 id digest
+            wait_pass "$run" "$sha"
+            read -r id digest < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" | jq -er --arg name "$name" '[.artifacts[] | select(.name==$name and .expired==false)] | if length==1 then .[0] | [.id,.digest] | @tsv else error("unexpected artifacts") end')
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            if [ "$pin" != dynamic ]; then test "$digest" = "sha256:$pin"; fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$out.zip"
+            printf '%s  %s.zip\n' "${digest#sha256:}" "$out" | sha256sum -c -
+            unzip -q "$out.zip" -d "$out"
+            if [ -f "$out/SHA256SUMS" ]; then (cd "$out"; sha256sum -c SHA256SUMS); fi
+          }
+          download 51179857112 cba1a80c0ac411360882af8c3e780a3cb7662809 mikeos-gba-all-layers-extended gba 71eda7b3e9716249e1056f2a68ad1ffb733727add2154eebd1040d5f63120168
+          download 51180041674 5b335ef25285985621260598f22f69b97bcaaadd mikeos-gameman-layers gb 2233900cb053e059f6c784df9a819ca6afb8ddecb3d984e3009715fe2b6a523a
+          download 51154616712 751ce53d54a5f62476fc04a5eb8212a95f68e167 mikeos-gba-reflection-perf oldgba 971ac6867aa1f61b47b82e1a780dc02f41bc56c3bd1c19979d97dc87d3dc46c7
+          download 51157000885 8732046faedeeed1ed4f6172107a324159e081d0 mikeos-ota28-gameman oldgb 9b6562cb9b5c31331a1bfd28548b48a03d3c804fff0cbcb8354dd600c75175e0
+          for f in gba/t2mgba gb/gameman oldgba/t2mgba oldgb/gameman; do test -s "$f"; readelf -h "$f" | grep 'Machine:.*AArch64'; done
+          test "$(cat gb/SOURCE-COMMIT)" = 5b335ef25285985621260598f22f69b97bcaaadd
+          wait_pass 51180468769 af06773960fcad7e17c5b5bc623bfd58d0bbc686
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.3
+      - name: Package only GB/GBC and GBA binaries on exact live firmware
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.3"
+          mkdir ota original
+          curl -fsSL --retry 4 "$url/banana-rgds-3.0.28.3.update.tar" -o baseline.tar
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v3.0.28.3" --jq '.assets[] | select(.name=="banana-rgds-3.0.28.3.update.tar") | .digest')
+          test "$digest" = sha256:dc9fa25592aee6f421ae3a3f55f39d628eadda3906a832de70c30f33194fd1c7
+          printf '%s  baseline.tar\n' "${digest#sha256:}" | sha256sum -c -
+          for f in gliden64-corresponding-source.tar.gz gliden64-test-corresponding-source.tar.gz mupen64plus-input-sdl-corresponding-source.tar.gz; do
+            curl -fsSL --retry 4 "$url/$f" -o "ota/$f"
+          done
+          sha256sum -c - <<'SUMS'
+          46944b37ad01f7dc84fc61ca9c2dc974f4fbc078515f6a7332f7e888b86bc4c3  ota/gliden64-corresponding-source.tar.gz
+          31f97e48711dc2825aa53c70d8e148888ea92c3a7aa2e10f66540fe61f4a6c49  ota/gliden64-test-corresponding-source.tar.gz
+          5f23b93d14f7840c0a2d30ef47b3d50fade62d5f511622186d3f80436b904d41  ota/mupen64plus-input-sdl-corresponding-source.tar.gz
+          SUMS
+          sudo tar --numeric-owner -xf baseline.tar -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.3
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          cmp rootfs/usr/bin/t2mgba oldgba/t2mgba
+          cmp rootfs/usr/bin/gameman oldgb/gameman
+          for f in usr/bin/t2mgba usr/bin/gameman; do test -f "rootfs/$f" && test ! -L "rootfs/$f"; done
+          sudo sh -c 'cat "$1" > "$2"' sh gba/t2mgba rootfs/usr/bin/t2mgba
+          sudo sh -c 'cat "$1" > "$2"' sh gb/gameman rootfs/usr/bin/gameman
+          cmp gba/t2mgba rootfs/usr/bin/t2mgba
+          cmp gb/gameman rootfs/usr/bin/gameman
+          privdir="$PWD/rootfs/usr/libexec/banana/dual-display-sdl"
+          test -s "$privdir/libSDL2-2.0.so.0"
+          qemu-aarch64 -L "$PWD/rootfs" -E "LD_LIBRARY_PATH=$privdir" rootfs/usr/bin/t2mgba --layers-selftest
+          qemu-aarch64 -L "$PWD/rootfs" -E "LD_LIBRARY_PATH=$privdir" rootfs/usr/bin/t2mgba --polygon-selftest
+          qemu-aarch64 -L "$PWD/rootfs" -E "LD_LIBRARY_PATH=$privdir" rootfs/usr/bin/t2mgba --layer-prefs-selftest 0 31
+          printf '%s\n' "$OTA_VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          assert changed=={"etc/banana/version","usr/bin/t2mgba","usr/bin/gameman"}, changed
+          for p in changed:
+              assert a[p][:3]==b[p][:3],(p,a[p],b[p])
+          print("PASS: only two handheld emulator binaries and version changed; owners and modes preserved")
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sudo tar --numeric-owner -cf "ota/$asset" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$asset"
+          test "$(stat -c %s "ota/$asset")" -le 268435456
+          (cd ota; sha256sum "$asset" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-3284-handheld-layers-candidate
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch exact checksum-verified handheld layer package
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.3
+          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" | jq -ce '[.artifacts[] | select(.name=="mikeos-3284-handheld-layers-candidate" and .expired==false)] | if length==1 then .[0] else error("expected exactly one candidate artifact") end')
+          id=$(jq -r .id <<< "$meta"); digest=$(jq -r .digest <<< "$meta")
+          [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > ota.zip
+          printf '%s  ota.zip\n' "${digest#sha256:}" | sha256sum -c -
+          unzip -q ota.zip -d ota
+          (cd ota; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir unpacked
+          tar -xf "ota/banana-rgds-$OTA_VERSION.update.tar" -C unpacked
+          root=$(find unpacked -name rootfs.squashfs -type f -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = "$OTA_VERSION"
+          test "$(cat "$(dirname "$root")/board")" = rgds
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+
+      - name: Verify upload and publish to normal OTA
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/mikeos-3.0.28.4-handheld-layers" --jq .commit.sha)
+          test "$head" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name')
+          test "$current" = v3.0.28.3
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.3
+          cd ota
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sums=SHA256SUMS-rgds.txt
+          tag=v$OTA_VERSION
+          sha256sum -c "$sums"
+          source=gliden64-corresponding-source.tar.gz
+          test -s "$source"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 5
+          input_source=mupen64plus-input-sdl-corresponding-source.tar.gz
+          test -s "$input_source"
+          renderer_source=gliden64-test-corresponding-source.tar.gz
+          test -s "$renderer_source"
+          test "$(stat -c %s "$asset")" -le 268435456
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          if [ -z "$id" ]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "$asset" "$sums" "$source" "$input_source" "$renderer_source" \
+              --target "$GITHUB_SHA" --draft --latest=false \
+              --title "MikeOS RG DS $OTA_VERSION: GB/GBC layer controls and GBA Extended defaults" \
+              --notes 'GameMan GB/GBC standalone now provides native BG, Window and OBJ Off/On/Extend controls, defaults Extended, and saves each ROM revision separately. MichaelAdvance new profiles default BG0-BG3 and OBJ Extended; existing saved choices are respected. Only GameMan and MichaelAdvance binaries changed, preserving the previous private SDL, launchers, controls, saves, and restored NES and upright HUD updates. Host and ARM64 tests passed; device performance and display behavior await handheld confirmation. Other classic-console layer controls are separate work; RetroArch GB archive fallback retains prior behavior.'
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          fi
+          test "$id" -gt 0
+          for f in "$asset" "$sums" "$source" "$input_source" "$renderer_source"; do
+            size=$(stat -c %s "$f")
+            digest=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -e \
+              --arg n "$f" --arg d "$digest" --argjson s "$size" \
+              'any(.[]; .name == $n and .state == "uploaded" and .size == $s and .digest == $d)' >/dev/null
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.3
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+
+      - name: Verify the live RG DS update feed, download and board checksums
+        run: |
+          set -euo pipefail
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          tag=v$OTA_VERSION
+          for attempt in {1..12}; do
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" > feed.json
+            current=$(jq -r '[.[] | select(.draft == false and .prerelease == false and any(.assets[]; .name | test("^banana-rgds-.*[.]update[.]tar$")))] | sort_by(.published_at) | last | .tag_name' feed.json)
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [ "$current" = "$tag" ] && [ "$latest" = "$tag" ]; then break; fi
+            sleep 10
+          done
+          test "$current" = "$tag"
+          test "$latest" = "$tag"
+          echo "RG DS update feed $current, latest $latest"
+          mkdir live
+          cd live
+          for file in "$asset" SHA256SUMS-rgds.txt; do
+            url=$(jq -er --arg tag "$tag" --arg f "$file" '.[] | select(.tag_name==$tag) | .assets[] | select(.name==$f) | .browser_download_url' ../feed.json)
+            curl -fsSL --retry 6 --retry-all-errors "$url" -o "$file"
+            cmp "$file" "../ota/$file"
+          done
+          cat SHA256SUMS-rgds.txt
+          sha256sum -c SHA256SUMS-rgds.txt
+          mkdir unpacked
+          tar -xf "$asset" -C unpacked
+          mapfile -t roots < <(find unpacked -name rootfs.squashfs -type f)
+          test "${#roots[@]}" = 1
+          cd "$(dirname "${roots[0]}")"
+          test "$(cat VERSION)" = "$OTA_VERSION"
+          test "$(cat board)" = rgds
+          sha256sum -c sha256sums
+          echo "Verified live board $(cat board) version $(cat VERSION)"
