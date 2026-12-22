@@ -1,4 +1,4 @@
-name: Verify MichaelAdvance nonblocking GPU water reflection
+name: Verify MichaelAdvance default Extended layers and existing GPU water reflection
 on:
   push:
     branches: [mikeos-gba-all-layers-extended]
