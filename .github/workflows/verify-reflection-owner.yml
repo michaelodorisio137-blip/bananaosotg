@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libgbm-dev libegl-dev libgles-dev libdrm-dev gcc-aarch64-linux-gnu
+          sudo apt-get install -y libgbm-dev libegl-dev libgles-dev libdrm-dev gcc-aarch64-linux-gnu libfreetype-dev zlib1g-dev libasound2-dev libcurl4-openssl-dev libssl-dev libssh2-1-dev
       - run: |
           git init /tmp/native
           git -C /tmp/native remote add origin https://github.com/Bananalinux/BananaLinux.git
@@ -63,3 +63,8 @@ jobs:
           EOF
           c++ -std=c++17 -Wall -Wextra -Werror -I"$ui" /tmp/owner-test.cpp /tmp/libreflection.so -o /tmp/owner-test
           /tmp/owner-test
+          for unit in native-session kms-output egl-import; do
+            cc -c -std=gnu11 -O2 -Wall -Wextra -Werror $(pkg-config --cflags libdrm gbm egl glesv2) "$ui/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -j2 -C "$ui/.." ALSA=0 banana-ui LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o $(pkg-config --libs libdrm gbm egl glesv2)"
+          file "$ui/../banana-ui"
