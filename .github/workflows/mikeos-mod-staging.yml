@@ -1,0 +1,79 @@
+name: Verify MikeOS mod picker staging
+on:
+  push:
+    branches: [mikeos-ota25-mods-staging]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.24
+concurrency:
+  group: mikeos-ota25-mods-ci
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: fddd35aa0c2d1d68d531d486e3f153d6c0d914f0
+          path: ui-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: ui-recipes/BananaLinux
+          persist-credentials: false
+      - name: Verify native patch picker and isolated launch routes
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y g++-aarch64-linux-gnu gcc-aarch64-linux-gnu qemu-user squashfs-tools build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev python3-pil librsvg2-bin imagemagick xdelta3
+          cd ui-recipes
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/native-vulkan-menu.py BananaLinux
+          python3 tools/wireless-display/menu.py BananaLinux
+          python3 tools/miracast/menu.py BananaLinux
+          python3 tools/wireless-display/feedback.py BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/bold-dark-settings-hook.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/n64-ota/ui.py" BananaLinux
+          git -C BananaLinux apply --recount --include=ui/src/kms.cpp --include=ui/src/kms.h --include=ui/src/main.cpp "$GITHUB_WORKSPACE/tools/display-mask/system-menu.patch"
+          python3 "$GITHUB_WORKSPACE/tools/display-mask/ui-settings.py" BananaLinux
+          git -C BananaLinux apply --check "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          git -C BananaLinux apply "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          python3 "$GITHUB_WORKSPACE/tools/genre-playlists/integrate.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/menu-cleanup/ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad/list-ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/mikeos/menu.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/michael64-ota/list-ui.py" BananaLinux
+          cd "$GITHUB_WORKSPACE"
+          python3 tools/played-dot/apply.py "$GITHUB_WORKSPACE/ui-recipes/BananaLinux"
+          ui=$GITHUB_WORKSPACE/ui-recipes/BananaLinux/ui
+          python3 tools/mods/native-ui.py ui-recipes/BananaLinux
+          for t in patch_test install_test session_test ups_test; do
+            g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined "tools/mods/$t.cpp" -lz -o "/tmp/$t"
+            "/tmp/$t"
+          done
+          g++ -std=c++17 -Wall -Wextra -Werror -I"$ui/src" tools/mods/native_test.cpp "$ui/src/json.cpp" -pthread -o /tmp/mod-native
+          /tmp/mod-native
+          python3 tools/mods/plaza_test.py
+          python3 tools/mods/adapters_test.py tools/run-t2mgba ui-recipes/BananaLinux/system/rootfs/usr/libexec/banana/run-bananads
+          python3 tools/mods/xdelta_test.py /usr/bin/xdelta3
+          g++ -std=c++17 -Wall -Wextra -Werror tools/mods/decode.cpp -lz -o /tmp/mod-decode
+          python3 tools/mods/launch_test.py /tmp/mod-decode
+          make -C "$ui" host CXXFLAGS=-O0
+          bash tools/played-dot/test.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json
+          mkdir -p result
+          install -m755 "$ui/banana-ui" result/banana-ui-host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-mods-verification-only
+          path: result/banana-ui-host
+          if-no-files-found: error
