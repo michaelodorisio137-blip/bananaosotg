@@ -35,7 +35,20 @@ jobs:
           done
           python3 - <<'PY'
           from pathlib import Path
-          for mode in ('native','expanded'):
-              s=Path('/tmp/psx.'+mode).read_bytes()
-              print('PSX',mode,'bytes',len(s),'distinct bytes',len(set(s)))
+          raw=Path('/tmp/psx.native').read_bytes(); big=Path('/tmp/psx.expanded').read_bytes()
+          assert len(raw)==256*240*2 and len(big)==640*480*2
+          # 640x480 is a single exact integer 2x presentation of 320x240;
+          # native original region occupies x=32..287 on the 240p raster.
+          def pixel(x,y):return big[(y*640+x)*2:(y*640+x+1)*2]
+          down=bytearray()
+          for y in range(240):
+              for x in range(320):
+                  a=pixel(x*2,y*2)
+                  assert a==pixel(x*2+1,y*2)==pixel(x*2,y*2+1)==pixel(x*2+1,y*2+1)
+                  down+=a
+          center=b''.join(down[(y*320+32)*2:(y*320+288)*2] for y in range(240))
+          same=sum(raw[i:i+2]==center[i:i+2] for i in range(0,len(raw),2))
+          side=b''.join(down[y*320*2:(y*320+32)*2] for y in range(240))
+          print('PSX exact 2x pixel blocks confirmed, native center matches',same,'/',256*240,'side nonzero bytes',sum(bool(x) for x in side))
+          assert raw==center and any(side)
           PY
