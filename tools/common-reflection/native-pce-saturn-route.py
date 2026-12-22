@@ -3,7 +3,7 @@ import sys
 p=Path(sys.argv[1]);s=p.read_text()
 a='snes:bananasnes_libretro.so|psx:pcsx_rearmed_libretro.so|n64:mupen64plus_next_libretro.so)'
 assert s.count(a)==1
-s=s.replace(a,a[:-1]+'|pcengine:mednafen_pce_fast_libretro.so)',1)
+s=s.replace(a,a[:-1]+'|pcengine:mednafen_pce_fast_libretro.so|ngpc:mednafen_ngp_libretro.so)',1)
 anchor='if [ "$AZ_FIXED_INTEGER" = 1 ]; then'
 assert s.count(anchor)==1
 block='''# Keep Saturn explicit high-resolution options unchanged. For the core's
@@ -12,7 +12,7 @@ block='''# Keep Saturn explicit high-resolution options unchanged. For the core'
 # native larger-dotclock output; no renderer, guest resolution or clock change.
 AZ_VIEWPORT_NATIVE=0
 case "$BANANA_SYSTEM:${CORE##*/}" in
-    pcengine:mednafen_pce_fast_libretro.so)
+    pcengine:mednafen_pce_fast_libretro.so|ngpc:mednafen_ngp_libretro.so)
         AZ_VIEWPORT_NATIVE=1 ;;
     saturn:yabasanshiro_libretro.so)
         az_sat_mode=240p

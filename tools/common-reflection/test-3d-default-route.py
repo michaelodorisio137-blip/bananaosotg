@@ -1,7 +1,7 @@
 import os, re, subprocess, tempfile, json, shutil, sys
 from pathlib import Path
 board=Path(sys.argv[1]).resolve()
-for system,core,mode in [('psx','pcsx_rearmed',None),('saturn','yabasanshiro',None),('saturn','yabasanshiro','480p'),('saturn','yabasanshiro','240p'),('n64','mupen64plus_next',None),('pcengine','mednafen_pce_fast',None)]:
+for system,core,mode in [('psx','pcsx_rearmed',None),('saturn','yabasanshiro',None),('saturn','yabasanshiro','480p'),('saturn','yabasanshiro','240p'),('n64','mupen64plus_next',None),('pcengine','mednafen_pce_fast',None),('ngpc','mednafen_ngp',None)]:
     with tempfile.TemporaryDirectory() as td:
         p=Path(td)
         def local(s):
@@ -55,10 +55,10 @@ pathlib.Path(%r).write_text(json.dumps({'argv':args,'files':files,'expanded':os.
                     k,v=line.split('=',1);conf[k.strip()]=v.strip()
             print('CONFIG',fname)
         print('EFFECTIVE',system,{k:conf.get(k) for k in ('video_driver','video_context_driver','video_threaded','video_scale_integer','aspect_ratio_index','video_smooth','video_shader_enable','video_max_swapchain_images')})
-        if system in ('psx','n64','pcengine'):assert got['expanded']=='1'
+        if system in ('psx','n64','pcengine','ngpc'):assert got['expanded']=='1'
         if system=='saturn':
             assert conf.get('video_scale_integer')==('"false"' if mode=='480p' else '"true"'),(mode,conf)
-        if system=='pcengine':assert conf.get('video_scale_integer')=='"true"' and conf.get('video_scale_integer_scaling')=='"0"'
+        if system in ('pcengine','ngpc'):assert conf.get('video_scale_integer')=='"true"' and conf.get('video_scale_integer_scaling')=='"0"'
         if system=='saturn' and mode!='480p':assert conf.get('video_scale_integer_scaling')=='"0"'
         print('PASS',system,mode or 'default','native route policy')
         assert str(rom) in got['argv']
