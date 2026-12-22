@@ -1,0 +1,41 @@
+name: Restore exact shipped NES expanded library route
+on:
+  push:
+    branches: [mikeos-nes-expanded-restore]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          v=3.0.28.1
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$v"
+          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o sums
+          curl -fsSL --retry 3 "$url/banana-rgds-$v.update.tar" -o "banana-rgds-$v.update.tar"
+          grep "  banana-rgds-$v.update.tar$" sums | sha256sum -c -
+          tar -xf "banana-rgds-$v.update.tar"
+          board=$(dirname "$(find . -name rootfs.squashfs -print -quit)")
+          (cd "$board"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d root "$board/rootfs.squashfs"
+          for f in usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch usr/bin/retroarch; do
+            install -Dm755 "root/$f" "staging/$f"
+          done
+          printf '%s  %s\n' e06392825aa06a8a705155cba9df3e371aa080dc613c449a6f913a960926d8f2 root/usr/lib/libretro/fceumm_libretro.so | sha256sum -c -
+          python3 tools/common-reflection/nes-launch-restore.py staging
+          for f in usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch usr/bin/retroarch; do
+            sh -n "staging/$f"
+            diff -u "root/$f" "staging/$f" || :
+          done
+          python3 tools/common-reflection/test-nes-launch-restore.py root staging
+          (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgds-nes-expanded-launch-restore-only-not-ota
+          path: staging/
+          if-no-files-found: error
