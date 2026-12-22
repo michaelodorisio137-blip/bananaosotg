@@ -13,6 +13,9 @@ ABI=r"""
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <stdio.h>
+#include <string.h>
+#include <limits.h>
 #define ML_MAGIC UINT32_C(0x52594c4d)
 #define ML_VERSION 1
 #define ML_NES 1
@@ -50,6 +53,25 @@ static inline void ml_open(unsigned kind)
         munmap((void *)m,sizeof(*m));return;
     }
     ml_control=m;
+    /* A panel only offers controls after the actual patched core acks this
+     * unique inherited session. Filename/kernel-route guesses are insufficient. */
+    const char *dir=getenv("MIKEOS_LAYER_SESSION_DIR");
+    if(dir && *dir) {
+        char expected[PATH_MAX],ready[PATH_MAX];
+        struct stat ds;
+        if(snprintf(expected,sizeof expected,"%s/control",dir)>0 &&
+           !strcmp(path,expected) &&
+           snprintf(ready,sizeof ready,"%s/ready",dir)>0 &&
+           !lstat(dir,&ds) && S_ISDIR(ds.st_mode) && !(ds.st_mode&077) &&
+           ds.st_uid==geteuid()) {
+            int out=open(ready,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+            if(out>=0) {
+                uint32_t ack[2]={ML_MAGIC,kind};
+                if(write(out,ack,sizeof ack)!=(ssize_t)sizeof ack)unlink(ready);
+                close(out);
+            }
+        }
+    }
 }
 static inline uint32_t ml_modes(unsigned kind,unsigned count,uint32_t defaults)
 {
