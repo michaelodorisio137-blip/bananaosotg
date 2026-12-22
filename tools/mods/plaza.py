@@ -120,3 +120,61 @@ def fetch_verified(key, entry, uuid, digest, request_fn=request):
     if len(data) != size or not data.startswith(signature):
         raise ValueError("Patch format or size mismatch")
     return suffix, data
+
+def write_private(path, data):
+    """Atomic replacement, private from creation. Caller supplies local path."""
+    import tempfile
+    dst = os.path.abspath(path)
+    folder = os.path.dirname(dst)
+    fd, stage = tempfile.mkstemp(prefix=".mikeos-", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(stage, dst)
+    finally:
+        if os.path.exists(stage):
+            os.unlink(stage)
+
+def set_key(path, key):
+    if not re.fullmatch(rb"[\x21-\x7e]{1,1024}", key):
+        raise ValueError("Invalid Romhack Plaza API key")
+    write_private(path, key)
+
+def files(key, entry, digest, request_fn=request):
+    if type(entry) is not int or entry<=0:
+        raise ValueError("Invalid entry selection")
+    if not exact_hash(api(key, f"entries/{entry}", request_fn), digest):
+        raise ValueError("Current ROM revision is not verified by the patch catalog")
+    rows=api(key, f"entries/{entry}/download", request_fn)
+    if not isinstance(rows,list):
+        raise ValueError("Unexpected Romhack Plaza file list")
+    return [
+        {"uuid": r["file_uuid"], "name": r["filename"][:120]}
+        for r in rows[:16]
+        if isinstance(r,dict) and isinstance(r.get("file_uuid"),str)
+        and re.fullmatch(r"[0-9a-fA-F-]{36}", r["file_uuid"])
+        and isinstance(r.get("filename"),str)
+        and os.path.splitext(r["filename"])[1].lower() in {".ips",".bps",".ups",".xdelta",".vcdiff"}
+    ]
+
+def cached_verified(cache, key_fn, entry, uuid, digest, request_fn=request):
+    if not re.fullmatch(r"[0-9a-f]{40}",digest) or type(entry) is not int or entry<=0 or not re.fullmatch(r"[0-9a-fA-F-]{36}",uuid):
+        raise ValueError("Invalid patch identity")
+    path=os.path.join(cache,f"{digest}-{entry}-{uuid}")
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        ext,data=fetch_verified(key_fn(),entry,uuid,digest,request_fn)
+        write_private(path, ext.encode("ascii")+b"\n"+data)
+        return ext,data
+    with os.fdopen(fd,"rb") as f:
+        st=os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.geteuid() or st.st_mode&0o077 or st.st_size>PATCH_LIMIT+8:
+            raise ValueError("Patch cache entry invalid")
+        head=f.readline(8)
+        data=f.read(PATCH_LIMIT+1)
+        if not 0<len(data)<=PATCH_LIMIT or head not in {b".ips\n",b".bps\n",b".ups\n",b".xdelta\n",b".vcdiff\n"}:
+            raise ValueError("Patch cache entry damaged")
+        return head.strip().decode("ascii"),data

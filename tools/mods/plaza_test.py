@@ -46,3 +46,12 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("read insecure API key")
 print("PASS: private key permissions, exact matching, download fixture, wrong revision refusal")
+with tempfile.TemporaryDirectory() as tmp:
+    key_path=Path(tmp)/"key"
+    set_key(key_path,b"fixture")
+    assert read_key(key_path)=="fixture"
+    assert cached_verified(tmp,lambda:"fixture",1,uuid,digest,fixture)==(".ips",patch)
+    def unavailable(*_):
+        raise AssertionError("cached patch should not access network or key")
+    assert cached_verified(tmp,unavailable,1,uuid,digest,unavailable)==(".ips",patch)
+print("PASS: private atomic key file and offline exact-revision patch cache")
