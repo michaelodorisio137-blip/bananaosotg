@@ -64,7 +64,7 @@ jobs:
           cmake -S SDL2-2.32.10 -B build -DCMAKE_BUILD_TYPE=Release -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_ALSA=OFF -DSDL_PULSEAUDIO=OFF -DSDL_DUMMYVIDEO=ON -DSDL_LIBUDEV=OFF -DSDL_IBUS=OFF -DSDL_FCITX=OFF
           cmake --build build --target SDL2 -j4
           sudo mkdir -p "$board/virtual" "$board/old" "$board/data"
-          sudo install -m755 build/libSDL2.so "$board/virtual/libSDL2-2.0.so.0"
+          sudo install -m755 build/libSDL2-2.0.so "$board/virtual/libSDL2-2.0.so.0"
           sudo install -m755 /bin/busybox "$board/virtual/busybox"
           sudo mv "$board/usr/bin/rgds-browser" "$board/usr/bin/rgds-browser-native"
           sudo tee "$board/usr/bin/rgds-browser" >/dev/null <<'WRAP'
@@ -108,6 +108,7 @@ jobs:
           ip route replace default via 10.0.2.2 dev "$nic"
           rm -f /etc/resolv.conf
           printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
+          mkdir -p /board/dev /board/proc /board/sys /board/run /board/tmp
           mount --make-rprivate /
           mount --bind /board /board
           for d in dev sys proc; do mount --rbind /$d /board/$d; done
