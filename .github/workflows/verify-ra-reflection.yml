@@ -34,4 +34,5 @@ jobs:
           readelf -h /tmp/ra-reflection-arm64.o | grep AArch64
           cd retroarch
           ./configure --disable-x11 --disable-wayland --disable-pulse --disable-oss --disable-jack --disable-qt --disable-vulkan --disable-ffmpeg --disable-sdl --disable-sdl2 --disable-systemd --disable-discord --disable-cdrom --disable-materialui --disable-xmb --enable-ozone --enable-rgui --enable-kms --enable-egl --enable-opengles --enable-opengles3 --enable-alsa --enable-udev --enable-freetype --enable-networking --enable-threads --enable-zlib
-          make -j2 gfx/drivers_context/drm_ctx.o gfx/drivers_context/ra-reflection.o
+          for feature in EGL OPENGLES KMS; do grep -E "^#define HAVE_${feature} 1$" config.h; done
+          make -j2 obj-unix/release/gfx/drivers_context/drm_ctx.o obj-unix/release/gfx/drivers_context/ra-reflection.o
