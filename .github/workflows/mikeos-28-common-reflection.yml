@@ -9,11 +9,20 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: JorreFog/BananaFront
+          ref: a23fad993a8d29ea0d8394e176b8b91e22c39567
+          path: bananafront
+          persist-credentials: false
       - name: Test real Unix descriptor transfer and compile shader/importer
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user glslang-tools libegl-dev libgles-dev
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user glslang-tools libegl-dev libgles-dev libdrm-dev libasound2-dev
+          python3 tools/common-reflection/bananafront-producer.py bananafront
+          cc -std=gnu11 -I/usr/include/libdrm -fsyntax-only bananafront/src/kms.c
+          aarch64-linux-gnu-gcc -std=gnu11 -I/usr/include/libdrm -fsyntax-only bananafront/src/kms.c
           cd tools/common-reflection
           cc -std=c11 -Wall -Wextra -Werror test-transport.c -o /tmp/transport
           /tmp/transport
