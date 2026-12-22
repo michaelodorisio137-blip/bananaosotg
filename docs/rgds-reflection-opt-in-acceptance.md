@@ -87,3 +87,36 @@ measured on actual hardware. Compilation does not validate scanout or audio.
 
 Keep screen shaders on only for the RetroArch sender's post-shader acceptance
 case. BananaFront's shader route still deliberately falls back.
+
+## Expanded stock shared-frontend inventory
+
+Additional stock single-screen console/game targets audited in OTA27
+(workflows 51141136470 and 51141625411). An audited route is not a tested
+renderer. These are the exact opt-in integration targets, not unconditional
+support or a change to normal backend selection.
+
+| System | Confirmed shipped path | Conditions for candidate |
+|---|---|---|
+| SNES | run-retroarch snes9x | Leased candidate RA GLES or validated selected BananaFront |
+| Commodore 64 | run-retroarch vice_x64sc | Leased candidate RA GLES; native on-screen keyboard unchanged |
+| ZX Spectrum | run-retroarch fuse | Leased candidate RA GLES; native on-screen keyboard unchanged |
+| Virtual Boy | run-retroarch mednafen_vb | Leased candidate RA GLES |
+| PC Engine | run-retroarch mednafen_pce_fast | Leased candidate RA GLES |
+| Neo Geo Pocket Color | run-retroarch mednafen_ngp | Leased candidate RA GLES |
+| PlayStation | run-ps1 → run-retroarch pcsx_rearmed | Exact Sony wrapper and leased candidate RA |
+| PSP | run-retroarch ppsspp_azeez | Leased candidate RA GLES only; Vulkan path must retain existing output |
+| PICO-8 cart | run-pico8 → fake08 when official runtime absent | Leased candidate frontend; official runtime and Splore untouched |
+
+GameMan GB/GBC and other standalone engines require separate producer work.
+Master System, Game Gear and Dreamcast have no stock shelf entries in this
+released configuration. Do not silently add systems, switch cores, or use a
+different emulator as a substitute. Native GBA, dual-screen software, external
+apps and ports remain outside this shared-reflection scope.
+
+For RetroArch, capture the same scene with the experiment unset and set, using
+the same emulator release, game options, controller, audio hardware and
+configuration. Record both screens together, and save the frontend verbose log
+and the active PCM status/xrun observations. There is no verified existing
+RetroArch per-frame p99/underrun collector on these devices. Report this
+limitation and do not substitute host compile or QEMU numbers for actual
+handheld measurements.
