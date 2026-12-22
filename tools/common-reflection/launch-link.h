@@ -13,22 +13,22 @@ struct MirrorLink {
     MirrorLink() = default;
     MirrorLink(const MirrorLink&) = delete;
     MirrorLink& operator=(const MirrorLink&) = delete;
-    static bool approved(bool panel, const std::string& system, const std::string& route) {
+    static bool approved(bool panel, const std::string& system, const std::string& route, bool ra_candidate=access("/usr/libexec/banana/retroarch-reflection-bin",X_OK)==0) {
         const char* opt = std::getenv("MIKEOS_EXPERIMENTAL_WATER");
-        const bool nes=system=="nes", md=system=="md"||system=="genesis"||system=="megadrive";
-        if(!panel || !opt || std::strcmp(opt,"1") || !(nes||md))return false;
+        const bool sat=system=="saturn"&&ra_candidate, nes=system=="nes", md=system=="md"||system=="genesis"||system=="megadrive";
+        if(!panel || !opt || std::strcmp(opt,"1") || !(nes||md||sat))return false;
         const auto split=route.find(' ');
         std::string exe=route.substr(0,split);
-        if(exe=="/usr/libexec/banana/run-bananafront"||exe=="run-bananafront")return true;
+        if(exe=="/usr/libexec/banana/run-bananafront"||exe=="run-bananafront")return nes||md;
         if(exe!="/usr/libexec/banana/run-retroarch"&&exe!="run-retroarch")return false;
         // OTA27 wrapper conditionally execs BananaFront for these exact pairs.
         // Offering a socket cannot select or change the renderer: it stays inert
-        // unless the patched actual BananaFront submits a valid fenced frame.
+        // unless the patched, actual frontend submits a valid fenced frame.
         if(split==std::string::npos)return false;
         const auto i=route.find_first_not_of(' ',split);
         if(i==std::string::npos)return false;
         const auto core=route.substr(i,route.find(' ',i)-i);
-        return nes?core=="banananes":core=="picodrive";
+        return sat?core=="yabasanshiro":nes?core=="banananes":core=="picodrive";
     }
     bool open() {
         int fds[2];
