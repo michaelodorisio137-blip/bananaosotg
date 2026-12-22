@@ -120,3 +120,24 @@ and the active PCM status/xrun observations. There is no verified existing
 RetroArch per-frame p99/underrun collector on these devices. Report this
 limitation and do not substitute host compile or QEMU numbers for actual
 handheld measurements.
+
+## Fast bottom compositor
+
+The existing nonblocking producer protocol and route gates do not change. The
+independent DRM owner now reduces each valid fenced frame into a private
+160x120 GPU texture using one linear filtered sample per small target pixel.
+Native bottom composition samples that texture once per physical pixel; the
+ambient shimmer and four constantly evaluated waves are gone. The sole newest
+touch ripple expires in 750 ms. The fade reaches black at the lower edge and
+the overlay is still native resolution. The static rainbow is calculated once
+per column and baked into the dirty HUD, independently of the reflection fade.
+There is no new game-thread wait, CPU game-pixel readback, nor fixed preview
+cadence. The owner polls busy work and skips unavailable loans as before.
+
+The actual snapshot helper and shader pass a Mesa EGL surfaceless pixel test:
+mirrored orientation, softened center boundary, darker depth to black, crisp
+opaque and translucent native HUD. This test is not hardware timing proof.
+Retain the prior three matched 30-second runs, additionally watching
+GPU renderer contention, bottom frame cadence and the black fade on both
+BananaFront and each eligible RetroArch route. Never turn off the fallback
+gate or present a test certificate as handheld verification.

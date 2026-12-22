@@ -22,19 +22,62 @@ struct rf_session {
     struct rf_display* display;
     int socket, flip_cookie;
     uint32_t w,h;
-    GLuint program, vao, game, hud;
+    GLuint program, snapshot_program, vao, game, hud, snapshot, snapshot_fbo;
     EGLImageKHR image;
     struct rf_packet loan;
     struct rf_ui ui;
     bool ack,drawn,broken;
-    unsigned wave_next;
-    uint64_t wave_start[4];
-    float wi[16];
+    bool has_ripple;
+    uint64_t wave_start;
+    float ripple_x, ripple_y;
 };
+enum { RF_SNAPSHOT_W=160, RF_SNAPSHOT_H=120 };
+static const char *rf_vertex=
+    "#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0.,1.);}";
+static const char *rf_snapshot_fragment=
+    "#version 300 es\nprecision highp float;uniform sampler2D game;out vec4 color;"
+    "void main(){color=texture(game,gl_FragCoord.xy/vec2(160.,120.));}";
 static GLuint compile(GLenum kind,const char* source){
     GLuint sh=glCreateShader(kind);glShaderSource(sh,1,&source,NULL);glCompileShader(sh);
     int good=0;glGetShaderiv(sh,GL_COMPILE_STATUS,&good);
     if(!good){glDeleteShader(sh);return 0;}return sh;
+}
+static GLuint link_program(const char* fragment){
+    GLuint vs=compile(GL_VERTEX_SHADER,rf_vertex),fs=compile(GL_FRAGMENT_SHADER,fragment);
+    if(!vs||!fs){if(vs)glDeleteShader(vs);if(fs)glDeleteShader(fs);return 0;}
+    GLuint program=glCreateProgram();glAttachShader(program,vs);glAttachShader(program,fs);glLinkProgram(program);
+    glDeleteShader(vs);glDeleteShader(fs);
+    int ok=0;glGetProgramiv(program,GL_LINK_STATUS,&ok);
+    if(!ok){glDeleteProgram(program);return 0;}return program;
+}
+static void rf_linear_filter(void){
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+}
+static bool rf_snapshot_init(struct rf_session* s){
+    s->snapshot_program=link_program(rf_snapshot_fragment);
+    if(!s->snapshot_program)return false;
+    glGenTextures(1,&s->snapshot);glBindTexture(GL_TEXTURE_2D,s->snapshot);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,RF_SNAPSHOT_W,RF_SNAPSHOT_H);
+    rf_linear_filter();
+    glGenFramebuffers(1,&s->snapshot_fbo);glBindFramebuffer(GL_FRAMEBUFFER,s->snapshot_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s->snapshot,0);
+    return glGetError()==GL_NO_ERROR&&glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+}
+static bool rf_snapshot_draw(struct rf_session* s,GLuint output){
+    // The imported source is immutable and fenced by the owner. No producer
+    // wait, CPU pixel access or new top render. Sample just 160x120 once.
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,s->game);rf_linear_filter();
+    glBindFramebuffer(GL_FRAMEBUFFER,s->snapshot_fbo);
+    glViewport(0,0,RF_SNAPSHOT_W,RF_SNAPSHOT_H);
+    glBindVertexArray(s->vao);glUseProgram(s->snapshot_program);
+    glUniform1i(glGetUniformLocation(s->snapshot_program,"game"),0);
+    glDrawArrays(GL_TRIANGLES,0,3);
+    glBindFramebuffer(GL_FRAMEBUFFER,output);glViewport(0,0,(int)s->w,(int)s->h);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,s->snapshot);
+    return glGetError()==GL_NO_ERROR;
 }
 bool rf_session_open(struct rf_session* s,int drm,int socket,uint32_t crtc,uint32_t w,uint32_t h,
                      uint64_t ms,const char* fragment){
@@ -42,15 +85,10 @@ bool rf_session_open(struct rf_session* s,int drm,int socket,uint32_t crtc,uint3
     s->w=w;s->h=h;s->ui.activity_ms=ms;
     s->display=rf_display_open(drm,crtc,w,h);
     if(!s->display)return false;
-    GLuint vs=compile(GL_VERTEX_SHADER,"#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0.,1.);}");
-    GLuint fs=compile(GL_FRAGMENT_SHADER,fragment);
-    if(!vs||!fs){if(vs)glDeleteShader(vs);if(fs)glDeleteShader(fs);goto fail;}
-    s->program=glCreateProgram();glAttachShader(s->program,vs);glAttachShader(s->program,fs);glLinkProgram(s->program);
-    glDeleteShader(vs);glDeleteShader(fs);
-    int ok=0;glGetProgramiv(s->program,GL_LINK_STATUS,&ok);
-    if(!ok)goto fail;
+    s->program=link_program(fragment);
+    if(!s->program)goto fail;
     glGenVertexArrays(1,&s->vao);glGenTextures(1,&s->game);glGenTextures(1,&s->hud);
-    if(glGetError()==GL_NO_ERROR)return true;
+    if(rf_snapshot_init(s))return true;
 fail:
     rf_display_drop(s->display);s->display=NULL;return false;
 }
@@ -65,8 +103,8 @@ bool rf_session_touch(struct rf_session* s,enum rf_event ev,uint64_t ms,int x,in
     bool ripple=false;
     bool consume=rf_ui_event(&s->ui,ev,ms,x,y,&ripple);
     if(ripple){
-        unsigned i=s->wave_next++%4;s->wave_start[i]=ms;
-        s->wi[i*4]=(float)x;s->wi[i*4+1]=(float)s->h-y;
+        s->has_ripple=true;s->wave_start=ms;
+        s->ripple_x=(float)x/s->w;s->ripple_y=(float)(s->h-y)/s->h;
     }
     return consume;
 }
@@ -98,24 +136,20 @@ int rf_session_tick(struct rf_session* s,uint64_t ms,bool hud_visible,const void
     if(r<0)goto fallback;
     if(!r)return s->drawn?1:0;
     if(fds[0]<0)goto fallback;
-    if(!rf_display_begin(s->display)){close(fds[0]);if(fds[1]>=0)close(fds[1]);goto fallback;}
+    GLuint output=rf_display_begin(s->display);
+    if(!output){close(fds[0]);if(fds[1]>=0)close(fds[1]);goto fallback;}
     s->loan=pkt;
     glActiveTexture(GL_TEXTURE0);
     s->image=rf_import(eglGetCurrentDisplay(),&pkt,fds[0],fds[1],s->game);
     if(s->image==EGL_NO_IMAGE_KHR)goto fallback;
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    glViewport(0,0,(int)s->w,(int)s->h);glBindVertexArray(s->vao);glUseProgram(s->program);
+    if(!rf_snapshot_draw(s,output))goto fallback;
+    glBindVertexArray(s->vao);glUseProgram(s->program);
     glUniform1i(glGetUniformLocation(s->program,"game"),0);
     glUniform1i(glGetUniformLocation(s->program,"hud"),1);
     glUniform1i(glGetUniformLocation(s->program,"show_hud"),hud_visible);
     glUniform2f(glGetUniformLocation(s->program,"output_size"),(float)s->w,(float)s->h);
-    glUniform4f(glGetUniformLocation(s->program,"picture"),0,0,1,1);
-    glUniform1f(glGetUniformLocation(s->program,"water_time"),(float)(ms%4000)*0.0015707963f);
-    for(unsigned i=0;i<4;++i)s->wi[i*4+2]=s->wave_start[i]?(float)(ms-s->wave_start[i])*0.001f:2.0f;
-    glUniform4fv(glGetUniformLocation(s->program,"waves[0]"),4,s->wi);
+    float age=(s->has_ripple&&ms>=s->wave_start&&ms-s->wave_start<750)?(float)(ms-s->wave_start)*.001f:-1.0f;
+    glUniform3f(glGetUniformLocation(s->program,"ripple"),s->ripple_x,s->ripple_y,age);
     if(hud_visible){
         glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,s->hud);
         if(hud_pixels)glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,s->w,s->h,0,GL_RGBA,GL_UNSIGNED_BYTE,hud_pixels);
