@@ -194,7 +194,19 @@ s = rep(s,a,'    prefs_load();\n    azGbaSetRasterScale(raster_scale);\n'+a)
 s = rep(s,'    core=c;azTraceStart();','    layers_apply(c);\n    core=c;azTraceStart();')
 s = rep(s, '#include <mgba/internal/gba/gba.h>', '#include <mgba/internal/gba/gba.h>\n#include <mgba/gba/core.h>')
 a = 'int main(int argc,char** argv){'
-s = rep(s, a, r'''static int layers_selftest(void){
+s = rep(s, a, r'''static int layer_prefs_selftest(unsigned expected_hidden,unsigned expected_extended,int save){
+    prefs_load();
+    if(hidden_layers!=expected_hidden||azGbaExtendedLayers!=expected_extended)return 1;
+    for(unsigned i=0;i<5;++i){
+        const unsigned b=1u<<i, expected=(expected_hidden&b)?LAYER_OFF:(expected_extended&b)?LAYER_EXTEND:LAYER_ON;
+        if(layer_state(i)!=expected)return 1;
+    }
+    if(save){slot=2;if(!prefs_save(PREF_SLOT))return 1;}
+    fprintf(stderr,"PASS: layer preferences hidden=%u extended=%u\n",hidden_layers,azGbaExtendedLayers);
+    return 0;
+}
+static int layers_selftest(void){
+    for(unsigned i=0;i<5;++i)if(layer_state(i)!=LAYER_EXTEND){fprintf(stderr,"FAIL: default layer %u is not Extended\n",i);return 1;}
     static unsigned char rom[0x1000]={0xfe,0xff,0xff,0xea}; /* ARM branch to self */
     struct mCore* c=GBACoreCreate();
     if(!c)return 1;
@@ -240,9 +252,14 @@ s = rep(s, a, r'''static int layers_selftest(void){
     static mColor original[240*160];
     memcpy(original,software_lcd,sizeof original);
     const unsigned side=(40+158)*320+38, bottom=(40+161)*320+41;
+    const mColor sprite=mColorFrom555(0x7c00);
+    ok &= layer_state(4)==LAYER_EXTEND && azGbaSoftwareScene()[side]==sprite && azGbaSoftwareScene()[bottom]==sprite;
+    /* Exercise explicit On, then Extend, then Off, without changing the production default. */
+    layer_cycle(4);layers_apply(c);c->runFrame(c);
+    layer_cycle(4);layers_apply(c);c->runFrame(c);
+    ok &= layer_state(4)==LAYER_ON && memcmp(original,software_lcd,sizeof original)==0;
     const mColor oldSide=azGbaSoftwareScene()[side],oldBottom=azGbaSoftwareScene()[bottom];
     layer_cycle(4);layers_apply(c);c->runFrame(c);
-    const mColor sprite=mColorFrom555(0x7c00);
     int extended=oldSide!=sprite && oldBottom!=sprite &&
         azGbaSoftwareScene()[side]==sprite && azGbaSoftwareScene()[bottom]==sprite &&
         memcmp(original,software_lcd,sizeof original)==0 &&
@@ -257,7 +274,7 @@ s = rep(s, a, r'''static int layers_selftest(void){
     c->unloadROM(c);mCoreConfigDeinit(&c->config);c->deinit(c);
     return !ok;
 }
-''' + a + '\n    if(argc==2&&!strcmp(argv[1],"--layers-selftest"))return layers_selftest();')
+''' + a + '\n    if(argc==2&&!strcmp(argv[1],"--layers-selftest"))return layers_selftest();\n    if((argc==4||argc==5)&&!strcmp(argv[1],"--layer-prefs-selftest"))return layer_prefs_selftest(atoi(argv[2]),atoi(argv[3]),argc==5);')
 p.write_text(s)
 p = root/'tools/run-t2mgba'
 s = p.read_text()

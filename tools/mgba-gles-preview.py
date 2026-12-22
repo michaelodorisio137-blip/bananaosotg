@@ -817,7 +817,7 @@ static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const str
     }
     return true;
 }
-unsigned azGbaExtendedLayers=15u; /* Keep existing BG extension; OBJ starts LCD-only. */
+unsigned azGbaExtendedLayers=31u; /* Default: BG0–BG3 and OBJ all extend; per-ROM choices override. */
 static void azSoftwareExterior(const struct GBAVideoSoftwareRenderer* r,int live){
     if(!azSwEnabled)return;
     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);

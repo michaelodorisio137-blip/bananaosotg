@@ -1,12 +1,12 @@
 name: Verify MichaelAdvance nonblocking GPU water reflection
 on:
   push:
-    branches: [mikeos-gba-reflection-perf]
+    branches: [mikeos-gba-all-layers-extended]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: mikeos-gba-reflection-perf
+  group: mikeos-gba-all-layers-extended
   cancel-in-progress: true
 env:
   OTA_VERSION: 3.0.3
@@ -73,7 +73,7 @@ jobs:
           install -m755 tools/run-t2mgba "$GITHUB_WORKSPACE/native-gba/run-t2mgba"
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-gba-reflection-perf
+          name: mikeos-gba-all-layers-extended
           path: native-gba/
           if-no-files-found: error
 
@@ -210,6 +210,24 @@ jobs:
           "$mgba/build/t2mgba" --version
           "$mgba/build/t2mgba" --polygon-selftest
           "$mgba/build/t2mgba" --layers-selftest
+          t2mgba="$mgba/build/t2mgba"
+          prefs=$(mktemp -d)/prefs
+          env -u T2MGBA_PREFS_FILE "$t2mgba" --layer-prefs-selftest 0 31
+          T2MGBA_PREFS_FILE="$prefs" "$t2mgba" --layer-prefs-selftest 0 31
+          printf 'hidden_layers = 10\nextended_layers = 5\nresolution = 480\n' > "$prefs"
+          T2MGBA_PREFS_FILE="$prefs" "$t2mgba" --layer-prefs-selftest 10 5 save
+          grep -Fx 'hidden_layers = 10' "$prefs"
+          grep -Fx 'extended_layers = 5' "$prefs"
+          grep -Fx 'resolution = 480' "$prefs"
+          T2MGBA_PREFS_FILE="$prefs" "$t2mgba" --layer-prefs-selftest 10 5
+          printf 'extend_sprites = 0\nhidden_layers = 2\n' > "$prefs"
+          T2MGBA_PREFS_FILE="$prefs" "$t2mgba" --layer-prefs-selftest 2 15 save
+          grep -Fx 'extended_layers = 15' "$prefs"
+          T2MGBA_PREFS_FILE="$prefs" "$t2mgba" --layer-prefs-selftest 2 15
+          printf 'extend_sprites = 1\n' > "$prefs"
+          T2MGBA_PREFS_FILE="$prefs" "$t2mgba" --layer-prefs-selftest 0 31
+          printf 'extend_sprites = 1\nextended_layers = 0\n' > "$prefs"
+          T2MGBA_PREFS_FILE="$prefs" "$t2mgba" --layer-prefs-selftest 0 0
           ! readelf -Ws "$mgba/build/t2mgba" | grep -E ' retro_(run|init|load_game)$'
 
 
