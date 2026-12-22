@@ -17,8 +17,8 @@ static size_t rewind_stride;
 enum { REWIND_STATES=120, REWIND_PERIOD=6 };''')
 rep('static GLuint scanout_program,scanout_vao,control_program,control_vao;',
 '''static GLuint scanout_program,scanout_vao,control_program,control_vao,control_fbo,control_tex;''')
-rep('uniform int maskOnly;out vec4 color;', 'uniform int maskOnly;uniform int reflection;uniform int overlay;uniform sampler2D controls;uniform vec4 waves[4];out vec4 color;')
-rep('ivec2 p=ivec2(gl_FragCoord.xy)/(3-rasterScale);', 'vec2 v=gl_FragCoord.xy;if(reflection!=0){for(int i=0;i<4;i++){vec2 d=v-waves[i].xy;float r=length(d),t=waves[i].z;if(t>=0.0&&t<1.2){float a=r-235.0*t;v+=d/max(r,1.0)*sin(a*0.19)*exp(-abs(a)*0.035)*(1.2-t)*8.0;}}v=clamp(vec2(v.x,480.0-v.y),vec2(0),vec2(639,479));}ivec2 p=ivec2(v)/(3-rasterScale);')
+rep('uniform int maskOnly;out vec4 color;', 'uniform int maskOnly;uniform int reflection;uniform int overlay;uniform float waterTime;uniform sampler2D controls;uniform vec4 waves[4];out vec4 color;')
+rep('ivec2 p=ivec2(gl_FragCoord.xy)/(3-rasterScale);', 'vec2 v=gl_FragCoord.xy;if(reflection!=0){v.x+=sin(v.y*0.024+waterTime)*1.2;for(int i=0;i<4;i++){vec2 d=v-waves[i].xy;float r=length(d),t=waves[i].z;if(t>=0.0&&t<1.2){float a=r-235.0*t;v+=d/max(r,1.0)*sin(a*0.19)*exp(-abs(a)*0.035)*(1.2-t)*8.0;}}v=clamp(vec2(v.x,480.0-v.y),vec2(0),vec2(639,479));}ivec2 p=ivec2(v)/(3-rasterScale);')
 rep('color.rgb*=gain;}', 'color.rgb*=gain;if(reflection!=0){color.rgb*=0.9;if(overlay!=0){vec4 hud=texelFetch(controls,q,0);color.rgb=mix(color.rgb,hud.rgb,hud.a);}}}')
 rep('static void present(GLuint tex,SDL_Window* w,GLuint vao,int panel){',
 '''static void present(GLuint tex,SDL_Window* w,GLuint vao,int mirror){''')
@@ -33,6 +33,7 @@ rep('glUniform1i(glGetUniformLocation(scanout_program,"panelIndex"),panel);',
             uniforms[4*i+2]=waves[i].t>0?(float)(t-waves[i].t):2.0f; uniforms[4*i+3]=0;
         }
         glUniform4fv(glGetUniformLocation(scanout_program,"waves[0]"),4,uniforms);
+        glUniform1f(glGetUniformLocation(scanout_program,"waterTime"),(float)fmod(t*1.7,6.283185307));
         glUniform1i(glGetUniformLocation(scanout_program,"controls"),2);
         glActiveTexture(GL_TEXTURE2);glBindSampler(2,0);glBindTexture(GL_TEXTURE_2D,control_tex);
     }''')
@@ -73,6 +74,7 @@ s=s[:a]+'''                if(scanout_init()){control_program=scanout_program;co
                 }'''+s[b:]
 rep('    int previous_ff=fast_forward;',
 '''    int previous_ff=fast_forward,was_rewinding=0;
+
     unsigned rewind_tick=0;
     rewind_stride=c->stateSize(c);
     if(second&&rewind_stride>0&&rewind_stride<=1024*1024)rewind_mem=malloc(rewind_stride*REWIND_STATES);''')
@@ -92,6 +94,7 @@ rep('            if(second&&e.type==SDL_WINDOWEVENT',
 rep('        double a=now();c->runFrame(c);azDkcCapture(c);azTraceTick();double b=now();',
 '''        if(control_menu_open&&!rewind_held&&now()-overlay_touch>=5)toggle_control_menu();
         if(rewind_held!=was_rewinding){SDL_ClearQueuedAudio(audio);if(stream)SDL_AudioStreamClear(stream);was_rewinding=rewind_held;}
+        if(bottom_done){glWaitSync(bottom_done,0,GL_TIMEOUT_IGNORED);glDeleteSync(bottom_done);bottom_done=NULL;}
         double a=now();int advance=!rewind_held;
         if(rewind_mem){
             if(rewind_held&&rewind_count){
@@ -110,10 +113,14 @@ rep('            }else control_draw(second);','''            }else{
                 if(panel_dirty&&control_menu_open)control_draw();
                 GLuint program=scanout_program;scanout_program=control_program;
                 present(tex,second,control_vao,1);scanout_program=program;
+                bottom_done=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);glFlush();
             }
+            if(SDL_GL_MakeCurrent(w,ctx)){rc=1;break;}
             if(top_ready)glDeleteSync(top_ready);''')
+rep('            if(top_ready)glDeleteSync(top_ready);\n            if(SDL_GL_MakeCurrent(w,ctx)){rc=1;break;}','            if(top_ready)glDeleteSync(top_ready);')
 rep('if(fast_forward)continue;if(SDL_AudioStreamPut','if(fast_forward||rewind_held)continue;if(SDL_AudioStreamPut')
-rep('    azTraceStop();core=NULL;','    azTraceStop();core=NULL;free(rewind_mem);\n    if(second_ctx&&second&&!SDL_GL_MakeCurrent(second,second_ctx)){\n        glDeleteFramebuffers(1,&control_fbo);glDeleteTextures(1,&control_tex);\n        glDeleteVertexArrays(1,&control_vao);glDeleteProgram(control_program);\n    }')
+rep('    GLuint tex=0,fbo=0;unsigned rate=0;', '    GLuint tex=0,fbo=0;unsigned rate=0;GLsync bottom_done=NULL;')
+rep('done:\n    azTraceStop();core=NULL;','done:\n    if(bottom_done&&ctx&&w&&!SDL_GL_MakeCurrent(w,ctx))glDeleteSync(bottom_done);\n    azTraceStop();core=NULL;free(rewind_mem);\n    if(second_ctx&&second&&!SDL_GL_MakeCurrent(second,second_ctx)){\n        glDeleteFramebuffers(1,&control_fbo);glDeleteTextures(1,&control_tex);\n        glDeleteVertexArrays(1,&control_vao);glDeleteProgram(control_program);\n    }')
 # Filename-derived automatic bundled fallback is not identity-safe. Existing manually pinned
 # or sidecar files remain a user override, untouched; catalog lookup still uses exact ROM CRC.
 rep('    seed=getenv("T2MGBA_CHEAT_NAME_SEED");\n    if(seed&&*seed&&cheat_try(seed,1)>0)return;\n','')
