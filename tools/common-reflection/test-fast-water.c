@@ -34,7 +34,13 @@ int main(int argc,char **argv){
     for(int y=0;y<480;++y)for(int x=0;x<640;++x){image[y][x][y<240?0:1]=240;image[y][x][3]=255;}
     // Independently uploaded already-colored HUD remains crisp even at the
     // black end of the gradient, with no hue animation in shader.
-    hud[3][111][0]=255;hud[3][111][1]=180;hud[3][111][2]=90;hud[3][111][3]=255;
+    /* Two asymmetric CPU top-down menu markers: header at scanout row 3,
+     * footer at row 476. Exercise the real staging index from the owner. */
+    unsigned char *scanout=(unsigned char *)hud;
+    size_t top=rf_hud_scanout_index(3*640+111)*4;
+    size_t bottom=rf_hud_scanout_index(476*640+111)*4;
+    scanout[top]=255;scanout[top+1]=180;scanout[top+2]=90;scanout[top+3]=255;
+    scanout[bottom]=19;scanout[bottom+1]=201;scanout[bottom+2]=240;scanout[bottom+3]=255;
     hud[3][112][0]=22;hud[3][112][1]=64;hud[3][112][2]=115;hud[3][112][3]=168;
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,s.game);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,640,480,0,GL_RGBA,GL_UNSIGNED_BYTE,image);
@@ -59,6 +65,7 @@ int main(int argc,char **argv){
     glUniform1i(glGetUniformLocation(s.program,"show_hud"),1);
     glDrawArrays(GL_TRIANGLES,0,3);
     pixel(111,3,a);assert(a[0]==255&&a[1]==180&&a[2]==90);
+    pixel(111,476,a);assert(a[0]==19&&a[1]==201&&a[2]==240);
     pixel(112,3,a);assert(a[0]>=13&&a[0]<=16&&a[1]>=40&&a[1]<=44&&a[2]>=74&&a[2]<=78);
     pixel(110,3,a);assert(a[0]<2&&a[1]<2&&a[2]<2);
     glDrawArrays(GL_TRIANGLES,0,3);pixel(111,3,a);assert(a[0]==255&&a[1]==180&&a[2]==90);
@@ -68,6 +75,6 @@ int main(int argc,char **argv){
     glDeleteVertexArrays(1,&s.vao);glDeleteProgram(s.program);glDeleteProgram(s.snapshot_program);
     eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
     eglDestroyContext(d,ctx);eglDestroySurface(d,surf);eglTerminate(d);
-    puts("PASS: actual 160x120 GPU snapshot and one bilinear reflection sampler, flipped image, black fade, native crisp static HUD");
+    puts("PASS: actual 160x120 GPU snapshot and one bilinear reflection sampler, flipped image, black fade, native crisp static HUD, top-down DRM header/footer");
     return 0;
 }

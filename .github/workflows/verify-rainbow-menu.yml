@@ -1,7 +1,7 @@
-name: Verify native rainbow text and UI gate
+name: Verify native upright HUD and UI gate
 on:
   push:
-    branches: [mikeos-28-rainbow-menu]
+    branches: [mikeos-28-hud-upright]
     paths: [tools/common-reflection/**, .github/workflows/verify-rainbow-menu.yml]
 jobs:
   owner:

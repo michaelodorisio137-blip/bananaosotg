@@ -79,7 +79,7 @@ int rf_session_frame(struct rf_session* s,uint64_t ms,bool busy,bool dirty,const
         for(size_t i=0,n=(size_t)s->w*s->h;i<n;++i){
             uint32_t v=pixels[i];
             // XRGB CPU menu only. Preserve controls; no gameplay readback.
-            s->hud_staging[((s->h-1)-(i/s->w))*s->w+i%s->w]=rf_hud_rgba(v,s->hud_rainbow[i%s->w]);
+            s->hud_staging[rf_hud_scanout_index(i)]=rf_hud_rgba(v,s->hud_rainbow[i%s->w]);
         }
         s->hud_dirty=true;
     }

@@ -31,6 +31,9 @@ struct rf_session {
     uint64_t wave_start;
     float ripple_x, ripple_y;
 };
+/* Linear DMA-BUF row zero is the top DRM scanout row on RG DS. Preserve
+ * the CPU HUD's top-down row order; game reflection is separate. */
+static inline size_t rf_hud_scanout_index(size_t i){return i;}
 enum { RF_SNAPSHOT_W=160, RF_SNAPSHOT_H=120 };
 static const char *rf_vertex=
     "#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0.,1.);}";
