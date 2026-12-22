@@ -86,6 +86,7 @@ jobs:
           tr -d '-' </proc/sys/kernel/random/uuid >/run/banana/machine-id
           rm -f /etc/resolv.conf
           echo nameserver 10.0.2.3 >/etc/resolv.conf
+          /virtual/busybox ls -ld /data /run
           /virtual/busybox timeout 180 /usr/libexec/banana/run-rgds-browser
           echo BROWSER_VM_ALL_TESTS_PASSED
           INIT
@@ -113,6 +114,7 @@ jobs:
           mount --make-rprivate /
           mount --bind /board /board
           for d in dev sys proc; do mount --rbind /$d /board/$d; done
+          mount -t tmpfs -o mode=0755,uid=0,gid=0 tmpfs /board/data
           mount -t tmpfs -o mode=0755 tmpfs /board/run
           mount -t tmpfs -o mode=1777 tmpfs /board/tmp
           cd /board
