@@ -1,0 +1,65 @@
+name: Verify native reflection owner
+on:
+  push:
+    branches: [mikeos-28-common-reflection]
+    paths: [tools/common-reflection/**, .github/workflows/verify-reflection-owner.yml]
+jobs:
+  owner:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgbm-dev libegl-dev libgles-dev libdrm-dev gcc-aarch64-linux-gnu
+      - run: |
+          git init /tmp/native
+          git -C /tmp/native remote add origin https://github.com/Bananalinux/BananaLinux.git
+          git -C /tmp/native fetch --depth=1 origin 54123092f4cb8195d01b82ad12c880d35de059d0
+          git -C /tmp/native checkout FETCH_HEAD
+          ui="$(find /tmp/native -name kms.cpp -printf '%h\n' | while read -r d; do if grep -q 'auto gamePanel' "$d/main.cpp" 2>/dev/null; then echo "$d"; break; fi; done)"
+          test -n "$ui"
+          python3 tools/common-reflection/banana-ui-owner.py "$ui"
+          cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -Werror $(pkg-config --cflags libdrm gbm egl glesv2) "$ui"/{native-session,kms-output,egl-import}.c -o /tmp/libreflection.so $(pkg-config --libs libdrm gbm egl glesv2)
+          aarch64-linux-gnu-gcc -fsyntax-only -std=gnu11 -Wall -Wextra -Werror $(pkg-config --cflags libdrm gbm egl glesv2) "$ui"/{native-session,kms-output,egl-import}.c
+          cat >/tmp/owner-test.cpp <<'EOF'
+          #include "launch-link.h"
+          #include "reflection-owner.h"
+          #include <cassert>
+          #include <sys/wait.h>
+          int main(){
+              unsetenv("MIKEOS_EXPERIMENTAL_WATER");
+              assert(!MirrorLink::approved(true,"nes","run-bananafront"));
+              setenv("MIKEOS_EXPERIMENTAL_WATER","1",1);
+              assert(MirrorLink::approved(true,"nes","run-bananafront"));
+              assert(MirrorLink::approved(true,"genesis","run-bananafront"));
+              assert(!MirrorLink::approved(true,"nds","run-bananafront"));
+              assert(!MirrorLink::approved(true,"nes","run-retroarch"));
+              assert(!MirrorLink::approved(false,"nes","run-bananafront"));
+              MirrorLink link;
+              assert(link.open());
+              assert(fcntl(link.child,F_GETFD)&FD_CLOEXEC);
+              const pid_t p=fork();
+              assert(p>=0);
+              if(!p){
+                  const int old=link.owner;
+                  link.execChild();
+                  assert(fcntl(old,F_GETFD)==-1);
+                  assert(atoi(getenv("BANANA_REFLECTION_FD"))==link.child);
+                  assert(!(fcntl(link.child,F_GETFD)&FD_CLOEXEC));
+                  const char c='x';
+                  assert(send(link.child,&c,1,0)==1);
+                  _exit(0);
+              }
+              link.parent();
+              int code=0;
+              assert(waitpid(p,&code,0)==p && code==0);
+              const int fd=link.takeOwner();
+              char c=0;
+              assert(recv(fd,&c,1,0)==1 && c=='x');
+              int cookie=0;
+              assert(!rf_session_make(-1,fd,1,640,480,0,"",&cookie));
+              assert(fcntl(fd,F_GETFD)==-1);
+          }
+          EOF
+          c++ -std=c++17 -Wall -Wextra -Werror -I"$ui" /tmp/owner-test.cpp /tmp/libreflection.so -o /tmp/owner-test
+          /tmp/owner-test
