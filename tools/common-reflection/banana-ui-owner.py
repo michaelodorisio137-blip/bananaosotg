@@ -172,13 +172,14 @@ edit('settings.cpp',[
 p=root/'settings.cpp'
 p.write_text('#include "mirror-hud.h"\n'+p.read_text())
 edit('settings_gamepanel.cpp',[
-    ('\t\t\tfor (int r = 0; r < 12; r++)\n\t\t\t\tfor (int c = 0; c < 12; c++)', '''            if (mirrorHudStyle) {
+    ('\t\t\tfor (int r = 0; r < 12; r++)\n\t\t\t\tfor (int c = 0; c < 12; c++)\n\t\t\t\t\tif (GTILES[i].icon[r][c] == \'#\')', '''            if (mirrorHudStyle) {
                 auto paint=[&](int xx,int yy,int ww,int hh,unsigned rgb){ be->fill(xx,yy,ww,hh,Color::hex(rgb)); };
                 for(int pass=0;pass<3;++pass)for(int rr=0;rr<12;++rr)for(int cc=0;cc<12;++cc)
                     if(GTILES[i].icon[rr][cc]=='#') banana_mirror_hud::block(paint,ix+cc*k,iy+rr*k,k,pass,0xe4efff);
             } else
             for (int r = 0; r < 12; r++)
-                for (int c = 0; c < 12; c++)''')
+                for (int c = 0; c < 12; c++)
+                    if (GTILES[i].icon[r][c] == '#')''')
 ])
 p=root/'settings_gamepanel.cpp'
 p.write_text('#include "mirror-hud.h"\n'+p.read_text())
