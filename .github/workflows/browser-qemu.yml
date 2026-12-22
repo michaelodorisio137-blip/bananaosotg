@@ -18,7 +18,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y debootstrap debian-archive-keyring qemu-system-arm e2fsprogs squashfs-tools busybox-static
+          sudo apt-get install -y debootstrap debian-archive-keyring qemu-system-arm e2fsprogs squashfs-tools busybox-static libegl1 libegl-mesa0 libgl1-mesa-dri libgles2
           root="$RUNNER_TEMP/browser-root"
           curl -fsSL https://ftp-master.debian.org/keys/archive-key-13.asc -o "$RUNNER_TEMP/debian-archive-key-13.asc"
           gpg --batch --with-colons --show-keys "$RUNNER_TEMP/debian-archive-key-13.asc" | awk -F: '$1=="fpr"{print $10;exit}' | grep -Fx 04B54C3CDCA79751B16BC6B5225629DF75B188BD
@@ -65,6 +65,17 @@ jobs:
           cmake --build build --target SDL2 -j4
           sudo mkdir -p "$board/virtual" "$board/old" "$board/data"
           sudo install -m755 build/libSDL2-2.0.so "$board/virtual/libSDL2-2.0.so.0"
+          # Only inside the virtual guest, supply Mesa software EGL in place of Panfrost.
+          lib=/usr/lib/aarch64-linux-gnu
+          vm="$board/usr/lib/vm-mesa"
+          sudo mkdir -p "$vm/dri" "$board/usr/share/glvnd/egl_vendor.d"
+          sudo cp /usr/share/glvnd/egl_vendor.d/50_mesa.json "$board/usr/share/glvnd/egl_vendor.d/"
+          sudo cp -L "$lib/dri/swrast_dri.so" "$vm/dri/"
+          for f in libEGL.so.1 libEGL_mesa.so.0 libGLESv2.so.2; do sudo cp -L "$lib/$f" "$vm/"; done
+          ldd "$vm"/*.so* "$vm/dri/swrast_dri.so" | awk '/=> \//{print $3}' | sort -u | while read -r f; do
+            n=$(basename "$f")
+            if [ ! -e "$board/usr/lib/$n" ] && [ ! -e "$board/lib/$n" ]; then sudo cp -L "$f" "$vm/"; fi
+          done
           sudo install -m755 /bin/busybox "$board/virtual/busybox"
           sudo mv "$board/usr/bin/rgds-browser" "$board/usr/bin/rgds-browser-native"
           sudo tee "$board/usr/bin/rgds-browser" >/dev/null <<'WRAP'
@@ -73,7 +84,8 @@ jobs:
           set -x
           test "$(id -u)" = "$(id -u mikeweb)"
           grep -Eq '^NoNewPrivs:[[:space:]]+1' /proc/self/status
-          export LD_LIBRARY_PATH=/virtual SDL_VIDEODRIVER=dummy RGDS_BROWSER_HOST=1 G_DEBUG=fatal-criticals
+          export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe LIBGL_DRIVERS_PATH=/usr/lib/vm-mesa/dri
+          export LD_LIBRARY_PATH=/usr/lib/vm-mesa:/virtual SDL_VIDEODRIVER=dummy RGDS_BROWSER_HOST=1 G_DEBUG=fatal-criticals
           exec /usr/bin/rgds-browser-native --smoke https://example.com/
           WRAP
           sudo chmod +x "$board/usr/bin/rgds-browser"
