@@ -13,8 +13,8 @@ POLICY={
  (2,'bananasnes_libretro.so'):(5,0xf,0x1aa), # native SNES OBJ until real exterior renderer exists
  (3,'genesis_plus_gx_wide_libretro.so'):(4,0xf,0xaa),
  (3,'picodrive_libretro.so'):(4,0,0x55),
- (4,'picodrive_libretro.so'):(2,0,0x5),
- (5,'picodrive_libretro.so'):(2,0,0x5),
+ (4,'picodrive_libretro.so'):(2,0x3,0xa), # actual Mode 4 VDP map and SAT exterior
+ (5,'picodrive_libretro.so'):(2,0x3,0xa), # actual LCD backing raster and VDP exterior
 }
 MAX_ROM=64*1024*1024
 def require_dir(p):
