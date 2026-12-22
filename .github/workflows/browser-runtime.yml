@@ -51,9 +51,17 @@ jobs:
             printf '%s  %s\n' "$mesa_hash" "$mesa.tmp" | sha256sum -c -
             mv "$mesa.tmp" "$mesa"
           fi
+          # Validate package names on the pinned tree before expensive compilation.
+          for pkg in sdl2_ttf glib-networking dejavu bubblewrap xdg-dbus-proxy dbus util-linux ca-certificates wpewebkit; do
+            test -f "BananaLinux/.buildroot/package/$pkg/$pkg.mk"
+          done
+          cfg=BananaLinux/buildroot/configs/banana_rgds_defconfig
+          for symbol in BR2_PACKAGE_UTIL_LINUX BR2_PACKAGE_UTIL_LINUX_SETPRIV BR2_PACKAGE_UTIL_LINUX_UNSHARE; do
+            sed -i "/^$symbol=/d; /^# $symbol is not set$/d" "$cfg"
+            printf '%s=y\n' "$symbol" >> "$cfg"
+          done
+          make -C BananaLinux sdl2_ttf-rgds glib-networking-rgds dejavu-rgds bubblewrap-rgds xdg-dbus-proxy-rgds dbus-rgds util-linux-rgds ca-certificates-rgds
           make -C BananaLinux wpewebkit-rgds
-          make -C BananaLinux bubblewrap-rgds xdg-dbus-proxy-rgds dbus-rgds
-          make -C BananaLinux sdl2-ttf-rgds glib-networking-rgds dejavu-rgds
           host="$PWD/BananaLinux/output/rgds/host"
           cc=$(find "$host/bin" -maxdepth 1 -name 'aarch64*-gcc' ! -name '*-gcc-*' -print -quit)
           test -n "$cc"
