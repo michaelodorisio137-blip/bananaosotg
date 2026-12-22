@@ -19,7 +19,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y debootstrap debian-archive-keyring
           root="$RUNNER_TEMP/browser-root"
-          sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg sid "$root" https://deb.debian.org/debian
+          # Ubuntu 22.04 ships the 2021 keyring. Pin Debian's published current archive fingerprint.
+          curl -fsSL https://ftp-master.debian.org/keys/archive-key-13.asc -o "$RUNNER_TEMP/debian-archive-key-13.asc"
+          gpg --batch --with-colons --show-keys "$RUNNER_TEMP/debian-archive-key-13.asc" | awk -F: '$1=="fpr"{print $10;exit}' | grep -Fx 04B54C3CDCA79751B16BC6B5225629DF75B188BD
+          gpg --batch --dearmor -o "$RUNNER_TEMP/debian-archive-key-13.gpg" "$RUNNER_TEMP/debian-archive-key-13.asc"
+          sudo debootstrap --arch=arm64 --variant=minbase --keyring="$RUNNER_TEMP/debian-archive-key-13.gpg" sid "$root" https://deb.debian.org/debian
           cleanup() {
             sudo umount -R "$root/dev" || true
             sudo umount "$root/proc" || true
