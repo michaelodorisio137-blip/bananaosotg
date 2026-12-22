@@ -1,0 +1,156 @@
+name: Verify OTA28 MichaelDS pause menu style only
+on:
+  push:
+    branches: [mikeos-28-ds-menu-style]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  visual:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: JorreFog/SuperDrastic
+          ref: e54aaa8e2693352ad9f33a0d3d75ea4b887f1957
+          path: ds-source
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: assets-source
+      - name: Execute actual pause-menu drawing primitives
+        run: |
+          set -euxo pipefail
+          python3 tools/ds-aa-240/mike-pause-style.py ds-source
+          cat >/tmp/menu-test.c <<'EOF'
+          #include "menu.c"
+          #include <assert.h>
+          int main(int argc,char **argv) {
+              assert(argc==2); const char *paths[]={argv[1]};
+              assert(font_load(&F_MED,paths,1));
+              static uint32_t pix[640*480], same[640*480];
+              canvas cv={pix,640,480,1.0f};
+              for(int i=0;i<640*480;i++)pix[i]=0x24354d;
+              mike_pause_style=1;
+              box(&cv,20,20,240,160,14,3,C_LIGHT,C_PANEL);
+              assert(pix[20*640+20]==0x24354d);
+              uint32_t mid=pix[80*640+100]; assert((mid&255)>(mid>>16));
+              assert(mid!=0x153a72); // translucent
+              float tiny=text_w_raw(&F_MED,"Menu Aa",20,20);
+              text_raw(&cv,&F_MED,"Menu Aa",40,42,20,C_LIGHT,200,0);
+              memcpy(same,pix,sizeof pix);
+              for(int i=0;i<640*480;i++)pix[i]=0x24354d;
+              box(&cv,20,20,240,160,14,3,C_LIGHT,C_PANEL);
+              text_raw(&cv,&F_MED,"Menu Aa",40,42,20,C_LIGHT,200,0);
+              assert(!memcmp(same,pix,sizeof pix)); // static pixels
+              int colored=0,outline=0;
+              for(int y=38;y<75;y++)for(int x=35;x<180;x++){
+                  if(pix[y*640+x]==mike_rainbow(x,640)) colored++;
+                  if(pix[y*640+x]==0x08142a)outline++;
+              }
+              assert(colored>20 && outline>20);
+              mike_pause_style=0;
+              assert(text_w_raw(&F_MED,"Menu Aa",20,20)>tiny);
+              for(int i=0;i<640*480;i++)pix[i]=0x24354d;
+              box(&cv,20,20,240,160,14,3,C_LIGHT,C_PANEL);
+              assert(pix[80*640+100]==C_PANEL); // gameplay overlay original palette
+              puts("PASS actual menu: rounded translucent blue, smaller fixed rainbow, outline, off path unchanged");
+              return 0;
+          }
+          EOF
+          cc -std=gnu11 -O2 -ffunction-sections -fdata-sections -Ids-source/bananads/src -Ids-source/bananads /tmp/menu-test.c -Wl,--gc-sections -lm -pthread -o /tmp/menu-test
+          /tmp/menu-test assets-source/ui/assets/rnds/fonts/PixelifySans-Medium.ttf
+  ds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-cpad-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-cpad-
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Verify catalog matching and build standalone ARM64 DS
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev glslang-tools
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/beebono/DSperate/c8e573ad10d2d3cea2445dd605f6502e890793d9/src/core/cheat/analog_db/usrcheat-analog.dat -o /tmp/catalog.dat
+          printf '%s  %s\n' cf1a7920d9fa708ae97ac478228737f2b8d37b72a6e059c03651ae52708423c6 /tmp/catalog.dat | sha256sum -c -
+          c++ -std=c++17 -Wall -Wextra -Werror tools/ds-cpad/test-catalog.cpp -o /tmp/catalog-test
+          python3 tools/ds-cpad/test-catalog.py /tmp/catalog-test /tmp/catalog.dat
+          c++ -std=c++17 -Wall -Wextra -Werror tools/ds-cpad/test.cpp -o /tmp/cpad-test
+          /tmp/cpad-test
+          cc -O3 -std=c11 -Wall -Wextra -Werror tools/ds-aa-240/test-edge240.c -o /tmp/edge240-test
+          /tmp/edge240-test
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/ds-cpad/integrate.py BananaLinux
+          cp tools/ds-cpad/ds-layers.py BananaLinux/buildroot/package/bananads/az-ds-layers.py
+          cp tools/ds-aa-240/{integrate.py,az-edge240.h} BananaLinux/buildroot/package/bananads/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/bananads/bananads.mk")
+          s=p.read_text()
+          a='$(eval $(cmake-package))'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,"define BANANADS_AZ_LAYERS\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-ds-layers.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_LAYERS\ndefine BANANADS_AZ_EDGE240\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/integrate.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_EDGE240\n"+a))
+          PY
+          cp tools/ds-aa-240/mike-pause-style.py BananaLinux/buildroot/package/bananads/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/bananads/bananads.mk")
+          s=p.read_text()
+          a='$(eval $(cmake-package))'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,"define BANANADS_MIKE_PAUSE_STYLE\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/mike-pause-style.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_MIKE_PAUSE_STYLE\n"+a))
+          PY
+          bash tools/azeezos-2-build-components.sh ds
+          mkdir -p native-ds
+          install -m755 component-output/usr/bin/bananads native-ds/
+          readelf -h native-ds/bananads | grep 'Machine:.*AArch64'
+          (cd native-ds; sha256sum bananads > SHA256SUMS)
+          printf '%s\n' "$GITHUB_SHA" > native-ds/SOURCE-COMMIT
+          for marker in 'Engine A: BG0 / 3D' 'Engine B: OBJ' 'input.cpad_stick' 'usrcheat-analog.dat' 'right-stick events received' '240p directional coverage'; do
+            strings native-ds/bananads | grep -F "$marker" >/dev/null
+          done
+      - name: Validate the exact 240p and 480p AA compute shaders
+        run: |
+          set -euo pipefail
+          shader=$(find BananaLinux/output/rgds/build -path '*/bananads/src/azeez-ds-gles-shaders.h' -print -quit)
+          test -n "$shader"
+          python3 - "$shader" <<'PY'
+          import sys
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text().split('inline std::string polygon_aa_source',1)[1]
+          body=s.split('R"(',1)[1].split(')";',1)[0]
+          for w,h in [(320,240),(640,480)]:
+              Path(f"/tmp/aa-{w}.comp").write_text(f"#version 310 es\n#define W {w}\n#define H {h}\n"+body)
+          PY
+          glslangValidator /tmp/aa-320.comp
+          glslangValidator /tmp/aa-640.comp
+      - name: Execute the actual Hunters aim hooks in isolation
+        run: |
+          python3 -m venv /tmp/az-hunters-test
+          /tmp/az-hunters-test/bin/pip install unicorn==2.1.4
+          cp /tmp/catalog.dat catalog.dat
+          /tmp/az-hunters-test/bin/python tools/ds-cpad/verify-hunters-camera.py
+          rm catalog.dat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-28-ds-menu-style
+          path: native-ds/
+          compression-level: 0
+          if-no-files-found: error
+
