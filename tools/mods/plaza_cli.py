@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import warnings
 from plaza import files, identity, matches, read_key, set_key
+from launch import launch
 
 def main(argv=None):
     parser=argparse.ArgumentParser()
@@ -19,6 +20,11 @@ def main(argv=None):
     variants=sub.add_parser("files")
     variants.add_argument("rom")
     variants.add_argument("entry", type=int)
+    run=sub.add_parser("launch")
+    run.add_argument("rom")
+    run.add_argument("entry",type=int)
+    run.add_argument("uuid")
+    run.add_argument("route",choices=["gba","nds"])
     args=parser.parse_args(argv)
     state=Path(args.state)
     key_path=state/"plaza.key"
@@ -29,6 +35,12 @@ def main(argv=None):
             value=getpass.getpass("Romhack Plaza API key: ").encode("ascii")
         set_key(key_path,value)
         return 0
+    if args.action=="launch":
+        routes={"gba":"/usr/libexec/banana/run-t2mgba","nds":"/usr/libexec/banana/run-bananads"}
+        def invocation(exe, image, save):
+            return [exe,str(image),"--isolated-mod-saves",str(save)]
+        return launch(args.rom,"",lambda:read_key(key_path),args.entry,args.uuid,state,
+                      "/run/banana",routes[args.route],invocation)
     key=read_key(key_path)
     digest=identity(args.rom)
     rows=matches(key,args.title,digest) if args.action=="search" else files(key,args.entry,digest)
