@@ -35,7 +35,15 @@ jobs:
           done
           python3 - <<'PY'
           from pathlib import Path
-          for mode in ('native','expanded'):
-              s=Path('/tmp/pce.'+mode).read_bytes()
-              print('PCE',mode,'bytes',len(s),'distinct bytes',len(set(s)))
+          a=Path('/tmp/pce.native').read_bytes();b=Path('/tmp/pce.expanded').read_bytes()
+          assert len(a)==256*243*2 and len(b)==320*240*2
+          native=[a[y*512:(y+1)*512] for y in range(243)]
+          exp=[b[(y*320+32)*2:(y*320+288)*2] for y in range(240)]
+          active=[y for y,row in enumerate(native) if len(set(row[i:i+2] for i in range(0,len(row),2)))>1]
+          print('native active rows',min(active),max(active),len(active))
+          for d in range(-10,11):
+              same=sum(0<=y+d<240 and native[y]==exp[y+d] for y in active)
+              if same>0:print('row offset',d,'active row matches',same,'/',len(active))
+          assert any(all(0<=y+d<240 and native[y]==exp[y+d] for y in active) for d in range(-10,11))
+          print('PASS: all genuine active raster rows preserved, only overscan padding differs')
           PY
