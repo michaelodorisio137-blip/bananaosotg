@@ -70,6 +70,7 @@ jobs:
           sudo tee "$board/usr/bin/rgds-browser" >/dev/null <<'WRAP'
           #!/bin/sh
           set -eu
+          set -x
           test "$(id -u)" = "$(id -u mikeweb)"
           grep -Eq '^NoNewPrivs:[[:space:]]+1' /proc/self/status
           export LD_LIBRARY_PATH=/virtual SDL_VIDEODRIVER=dummy RGDS_BROWSER_HOST=1 G_DEBUG=fatal-criticals
@@ -78,7 +79,7 @@ jobs:
           sudo chmod +x "$board/usr/bin/rgds-browser"
           sudo tee "$board/virtual/test" >/dev/null <<'INIT'
           #!/virtual/busybox sh
-          set -eu
+          set -eux
           trap 'rc=$?; echo BROWSER_VM_EXIT=$rc; /virtual/busybox poweroff -f' EXIT
           /virtual/busybox umount -l /old
           mkdir -p /run/banana
@@ -127,7 +128,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          timeout 5m qemu-system-aarch64 -machine virt -cpu cortex-a72 -accel tcg,thread=multi -smp 4 -m 3072 -nographic -no-reboot \
+          timeout 5m qemu-system-aarch64 -machine virt -cpu max -accel tcg,thread=multi -smp 4 -m 3072 -nographic -no-reboot \
             -kernel "$RUNNER_TEMP/vmlinuz" -initrd "$RUNNER_TEMP/initrd" \
             -append 'root=/dev/vda panic=1 rw console=ttyAMA0 init=/browser-test-init net.ifnames=0' \
             -drive "if=none,id=root,format=raw,file=$RUNNER_TEMP/guest.ext4" -device virtio-blk-pci,drive=root \
