@@ -1,0 +1,45 @@
+name: Verify Mupen wrapper with exact existing NES restoration
+on:
+  push:
+    branches: [mikeos-mupen-live-reflection]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wrapper:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17599760932/zip" > nes.zip
+          printf '%s  %s\n' 8bd03853d98cfddc410e84991f8ff40ecbd51a8f1fa7198e5937b2d562860686 nes.zip | sha256sum -c -
+          unzip -q nes.zip -d nes
+          (cd nes; sha256sum -c SHA256SUMS)
+          install -Dm755 nes/usr/bin/retroarch staging/usr/bin/retroarch
+          python3 tools/common-reflection/mupen-reflection-wrapper.py staging/usr/bin/retroarch
+          sh -n staging/usr/bin/retroarch
+          python3 - <<'PY'
+          import tempfile, subprocess, os
+          from pathlib import Path
+          p=Path('staging/usr/bin/retroarch').read_text()
+          assert p.replace('n64:/usr/lib/libretro/mupen64plus_next_libretro.so|','',1)==Path('nes/usr/bin/retroarch').read_text()
+          with tempfile.TemporaryDirectory() as td:
+              d=Path(td);stock=d/'stock';stock.touch();ra=d/'ra';ra.touch();ra.chmod(0o755)
+              shim=d/'vulkan';shim.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n');shim.chmod(0o755)
+              w=d/'wrapper';w.write_text(p.replace('/usr/bin/azeez-vulkan',str(shim)).replace('/usr/libexec/banana/retroarch-vulkan-bin',str(stock)).replace('/usr/libexec/banana/retroarch-reflection-bin',str(ra)))
+              for sys,core,allowed in [('n64','mupen64plus_next',True),('n64','pcsx_rearmed',False),('psx','pcsx_rearmed',True),('saturn','yabasanshiro',True),('nes','fceumm',True)]:
+                  argv=['-L','/usr/lib/libretro/'+core+'_libretro.so','rom file','--appendconfig','same config','--save','save file']
+                  for enabled in (True,False):
+                      e=dict(os.environ,BANANA_SYSTEM=sys,MIKEOS_EXPERIMENTAL_WATER='1' if enabled else '0',BANANA_REFLECTION_FD='7',BANANA_DRM_LEASE_FD='8')
+                      expect=ra if enabled and allowed else stock
+                      assert subprocess.check_output(['sh',str(w),*argv],env=e,text=True).splitlines()==['run',str(expect),*argv]
+          print('PASS: exact Mupen/PSX/Saturn and FCEUmm candidate routing, unchanged arguments and disabled stock fallback')
+          PY
+          (cd staging; sha256sum usr/bin/retroarch > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgds-mupen-gles-reflection-wrapper-only-not-ota
+          path: staging/

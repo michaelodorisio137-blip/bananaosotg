@@ -1,7 +1,7 @@
-name: Verify native upright HUD and UI gate
+name: Verify exact Mupen GLES producer gate
 on:
   push:
-    branches: [mikeos-28-hud-upright]
+    branches: [mikeos-mupen-live-reflection]
     paths: [tools/common-reflection/**, .github/workflows/verify-rainbow-menu.yml]
 jobs:
   owner:
@@ -67,7 +67,7 @@ jobs:
               const Route staged[]={
                 {"snes","run-retroarch snes9x %ROM%"},{"c64","run-retroarch vice_x64sc %ROM%"},{"zxspectrum","run-retroarch fuse %ROM%"},
                 {"virtualboy","run-retroarch mednafen_vb %ROM%"},{"pcengine","run-retroarch mednafen_pce_fast %ROM%"},{"ngpc","run-retroarch mednafen_ngp %ROM%"},
-                {"saturn","run-retroarch yabasanshiro %ROM%"},{"psp","run-retroarch ppsspp_azeez %ROM%"},{"psx","run-ps1 %ROM%"},{"pico-8","run-pico8 %ROM%"},
+                {"saturn","run-retroarch yabasanshiro %ROM%"},{"n64","run-retroarch mupen64plus_next %ROM%"},{"psp","run-retroarch ppsspp_azeez %ROM%"},{"psx","run-ps1 %ROM%"},{"pico-8","run-pico8 %ROM%"},
               };
               for(auto row:staged){
                   assert(MirrorLink::approved(true,row.system,row.launch,true,false));
@@ -77,6 +77,8 @@ jobs:
               assert(!MirrorLink::approved(true,"pico-8","run-pico8 %ROM%",true,true));
               assert(!MirrorLink::approved(true,"psx","run-ps1 ",true,false));
               assert(!MirrorLink::approved(true,"gba","run-retroarch gpsp %ROM%",true,false));
+              assert(!MirrorLink::approved(true,"n64","run-retroarch other %ROM%",true,false));
+              assert(!MirrorLink::approved(true,"n64","run-michael64 %ROM%",true,false));
               assert(!MirrorLink::approved(true,"saturn","run-retroarch picodrive %ROM%",true,false));
               assert(!MirrorLink::approved(true,"gb","/usr/libexec/banana/run-gameman gambatte %ROM%"));
               assert(!MirrorLink::approved(false,"nes","run-bananafront"));

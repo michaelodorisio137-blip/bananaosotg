@@ -43,6 +43,7 @@ struct MirrorLink {
             {"snes","snes9x"}, {"c64","vice_x64sc"}, {"zxspectrum","fuse"},
             {"virtualboy","mednafen_vb"}, {"pcengine","mednafen_pce_fast"},
             {"ngpc","mednafen_ngp"}, {"saturn","yabasanshiro"}, {"psp","ppsspp_azeez"},
+            {"n64","mupen64plus_next"}, // existing Mupen RA only; producer safely declines non-GLES contexts
         };
         for(auto row:verified)if(system==row.system&&core==row.core)return true;
         return false;

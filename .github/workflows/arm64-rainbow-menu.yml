@@ -1,13 +1,13 @@
-name: Verify MikeOS upright HUD on exact RG DS UI
+name: Verify Mupen exact leased GLES route with upright HUD
 on:
   push:
-    branches: [mikeos-28-hud-upright]
+    branches: [mikeos-mupen-live-reflection]
     paths: [tools/common-reflection/**, .github/workflows/arm64-rainbow-menu.yml]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: upright-hud-arm64
+  group: mupen-gles-owner-arm64
   cancel-in-progress: false
 jobs:
   candidate:
@@ -104,9 +104,19 @@ jobs:
           bash tools/played-dot/test.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
           aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ui/src" $flags tools/mods/native_test.cpp "$ui/src/json.cpp" -pthread -o /tmp/arm-mod-native
           qemu-aarch64 -L "$board" /tmp/arm-mod-native
+          # Existing producer binary is already dual-backend and safely checks EGL.
+          # Verify exact shipped default launch descriptors/driver with stock
+          # board config; do not force Vulkan or alter its settings.
+          grep -F 'video_driver = "gl"' "$board/etc/banana/retroarch.cfg"
+          grep -F 'run = /usr/libexec/banana/run-retroarch mupen64plus_next %ROM%' "$board/etc/banana/systems.conf"
+          grep -F 'run = /usr/libexec/banana/run-ps1 %ROM%' "$board/etc/banana/systems.conf"
+          grep -F 'run = /usr/libexec/banana/run-retroarch yabasanshiro %ROM%' "$board/etc/banana/systems.conf"
+          grep -nE -C 2 'video_driver|rdp-plugin|Saturn: GLES|AZ_FIXED_INTEGER|mupen64plus-ThreadedRenderer|BANANA_DRM_LEASE_FD' "$board/usr/libexec/banana/run-retroarch"
+          grep -F 'Saturn: GLES hardware context' "$board/usr/libexec/banana/run-retroarch"
+          grep -F 'exec /usr/libexec/banana/run-retroarch pcsx_rearmed' "$board/usr/libexec/banana/run-ps1"
           (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: rgds-upright-hud-ui-only-not-ota
+          name: rgds-mupen-gles-reflection-owner-only-not-ota
           path: staging/
           if-no-files-found: error
