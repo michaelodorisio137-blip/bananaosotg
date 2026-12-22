@@ -121,7 +121,11 @@ if legacy:
     disabled=re.sub(r'const bool azReflectionEnabled=panelScreen==1[^;]+;', 'const bool azReflectionEnabled=false;',main,count=1)
     if disabled==main: raise RuntimeError("old CPU reflection gate not found")
     (root/'main.cpp').write_text(disabled)
-    edit('main.cpp',[('if (!azReflectionEnabled) bottomIdle.tick(t);','if (!mirror) bottomIdle.tick(t);')])
+    # The fully layered firmware has additional idle-dim policy. Preserve
+    # that policy if the exact old simple guard is not present.
+    idle_anchor='if (!azReflectionEnabled) bottomIdle.tick(t);'
+    if disabled.count(idle_anchor)==1:
+        edit('main.cpp',[(idle_anchor,'if (!mirror) bottomIdle.tick(t);')])
     present_anchor='                const bool azIdle=azReflectionEnabled && t-azLastMenu>=5000;'
     render_prefix='                const bool azIdle=false;'
     poll_anchor='poll(fds, nf, compLink.waiting() ? 10 : ((azAlpha>0 && azAlpha<1) || (azAlpha>0 && nowMs()-azRippleAt<850) ? 50 : 100))'
