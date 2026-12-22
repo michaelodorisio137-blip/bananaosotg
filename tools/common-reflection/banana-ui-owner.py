@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Apply opt-in experimental native reflection to pinned banana-ui source.
-Apply after existing menu overlays; do not apply to a release image.
+"""Apply default-gated native reflection candidate to pinned banana-ui source.
+Apply after existing menu overlays; verify on target hardware before release.
 Link native-session.c, kms-output.c and egl-import.c with EGL, GLESv2 and GBM.
 """
 from pathlib import Path
@@ -116,15 +116,19 @@ if len(decl)!=1 or len(call)!=1:
 decl,call=decl[0],call[0]
 legacy='const bool azIdle=azReflectionEnabled' in main
 if legacy:
-    # Legacy battery logic stays intact; the legacy renderer is suspended only
-    # while the explicitly selected native consumer is connected.
+    # Static controls replace the old jarring CPU fallback. Preserve battery and
+    # idle dim behavior when the GPU path is unavailable or disabled.
+    disabled=re.sub(r'const bool azReflectionEnabled=panelScreen==1[^;]+;', 'const bool azReflectionEnabled=false;',main,count=1)
+    if disabled==main: raise RuntimeError("old CPU reflection gate not found")
+    (root/'main.cpp').write_text(disabled)
+    edit('main.cpp',[('if (!azReflectionEnabled) bottomIdle.tick(t);','if (!mirror) bottomIdle.tick(t);')])
     present_anchor='                const bool azIdle=azReflectionEnabled && t-azLastMenu>=5000;'
-    render_prefix='                const bool azIdle=!mirror && azReflectionEnabled && t-azLastMenu>=5000;'
+    render_prefix='                const bool azIdle=false;'
     poll_anchor='poll(fds, nf, compLink.waiting() ? 10 : ((azAlpha>0 && azAlpha<1) || (azAlpha>0 && nowMs()-azRippleAt<850) ? 50 : 100))'
-    edit('main.cpp',[('if (want && !disp.flipPending())\n                {','if (want && !disp.flipPending() && !mirrorActive && !disp.mirrorCookie)\n                {')])
+    edit('main.cpp',[('if (want && !disp.flipPending())\n                {','if (want && !disp.flipPending() && !mirrorActive && (!mirror || !disp.mirrorCookie))\n                {')])
 else:
     present_anchor='if (want && !disp.flipPending())\n\t\t\t\t{\n\t\t\t\t\tsettingsView.gameRender();'
-    render_prefix=present_anchor.replace('!disp.flipPending()','!disp.flipPending() && !mirrorActive && !disp.mirrorCookie')
+    render_prefix=present_anchor.replace('!disp.flipPending()','!disp.flipPending() && !mirrorActive && (!mirror || !disp.mirrorCookie)')
     poll_anchor='poll(fds, nf, compLink.waiting() ? 10 : 100)'
 edit('main.cpp',[
 ('#include "kms.h"', '#include "kms.h"\n#include "launch-link.h"\n#include "reflection-owner.h"\n#include "water-source.h"'),
@@ -132,26 +136,52 @@ edit('main.cpp',[
 ('bool linkSeen = false, pipeWarned = false;', '''bool linkSeen = false, pipeWarned = false;
         rf_session* mirror = mirrorFd>=0 ? rf_session_make(disp.pollFd(),mirrorFd,disp.mirrorCrtc(panelScreen),
             disp.width(),disp.height(),nowMs(),mirrorWater,&disp.mirrorCookie) : nullptr;
-        bool mirrorActive = false;
-        if(mirrorFd>=0) logf("GPU mirror: %s",mirror?"lease consumer ready":"unavailable, using existing bottom panel");
-        double lastMirrorStart = nowMs();
+        bool mirrorActive = false, mirrorStopping = false;
+        if(mirrorFd>=0) logf("GPU mirror: %s",mirror?"lease consumer ready":"unavailable, static controls");
+        double lastMirrorStart = nowMs(), mirrorStopAt = 0;
         auto stopMirror = [&] {
             if (!mirror) return;
-            if (mirrorActive || disp.mirrorCookie) logf("GPU mirror: bottom CPU restore %s",disp.mirrorRestore(panelScreen)?"accepted":"failed, retrying normal CPU route");
+            if(!mirrorStopping)mirrorStopAt=nowMs();
+            mirrorStopping=true;
+            // Allow outstanding page flips to drain while the top game keeps
+            // running. On a failed display, bound the wait and use the menu's
+            // existing bottom-only modeset restore. A stale cookie can still
+            // block subsequent GPU sessions, not the static control panel.
+            if (disp.mirrorCookie && nowMs()-mirrorStopAt<300) return;
+            if (mirrorActive || disp.mirrorCookie) {
+                if (!disp.mirrorRestore(panelScreen))disp.restore();
+            }
             rf_session_free(mirror);
-            mirror=nullptr; mirrorActive=false; be.invalidate(); want=true;
+            mirror=nullptr; mirrorActive=false; mirrorStopping=false;
+            be.invalidate(); want=true;
+            logf("GPU mirror: restored static controls");
         };'''),
-(present_anchor, "if (mirror)\n                {\n                    const bool changed = want;\n                    if (changed) { settingsView.mirrorHudStyle=true; settingsView.gameRender(); settingsView.mirrorHudStyle=false; }\n                    int state = rf_session_frame(mirror,t,disp.flipPending(),changed,be.pixels(panelScreen));\n                    if (state<0 || (state==0 && t-lastMirrorStart>1000)) { logf(\"GPU mirror: producer/import/fence unavailable, restoring normal panel\"); stopMirror(); }\n                    else { if(state>0 && !mirrorActive)logf(\"GPU mirror: first fenced bottom flip queued\"); mirrorActive = state>0; }\n                    if (mirrorActive) want=false;\n                }\n" + render_prefix),
+(present_anchor, "if (mirrorStopping)stopMirror();\n                if (mirror && !mirrorStopping)\n                {\n                    const bool changed = want;\n                    if (changed) { settingsView.mirrorHudStyle=true; settingsView.gameRender(); settingsView.mirrorHudStyle=false; }\n                    int state = rf_session_frame(mirror,t,disp.flipPending(),changed,be.pixels(panelScreen));\n                    if (state<0 || (state==0 && t-lastMirrorStart>1000)) { logf(\"GPU mirror: producer/import/fence unavailable, restoring static controls\"); stopMirror(); }\n                    else { if(state>0 && !mirrorActive)logf(\"GPU mirror: first fenced bottom flip queued\"); mirrorActive = state>0; }\n                    if (mirrorActive) want=false;\n                }\n" + render_prefix),
 (poll_anchor,'poll(fds, nf, mirror ? 4 : ('+poll_anchor.removeprefix('poll(fds, nf, ') + ')'),
 ('if (ev.screen != panelScreen) return;\t// touch only on the panel', '''if (ev.screen != panelScreen) return; // touch only on the panel
-                        if (mirrorActive && (ev.type==InputEvent::TOUCH_DOWN||ev.type==InputEvent::TOUCH_MOVE||ev.type==InputEvent::TOUCH_UP))
+                        if (mirrorActive && !mirrorStopping && (ev.type==InputEvent::TOUCH_DOWN||ev.type==InputEvent::TOUCH_MOVE||ev.type==InputEvent::TOUCH_UP))
                         {
                             const int e=ev.type==InputEvent::TOUCH_DOWN ? RF_DOWN : ev.type==InputEvent::TOUCH_MOVE ? RF_MOVE : RF_UP;
                             if (rf_session_input(mirror,e,nowMs(),ev.x,ev.y)) { bottomIdle.activity(nowMs()); want=true; return; }
                         }'''),
-('if (pidFd >= 0) ::close(pidFd);\n\t\tif (gbaHost)', 'stopMirror();\n\t\tif (pidFd >= 0) ::close(pidFd);\n\t\tif (gbaHost)'),
+('if (pidFd >= 0) ::close(pidFd);\n\t\tif (gbaHost)', '''// No game process remains. Drain outstanding scanout events.
+        if(mirror) {
+            for(int retry=0;mirror && retry<12;++retry){
+                stopMirror();
+                if(!mirror)break;
+                pollfd drain{disp.pollFd(),POLLIN,0};
+                if(poll(&drain,1,20)>0&&(drain.revents&POLLIN))disp.handleEvents();
+            }
+            if(mirror){
+                disp.restore(); rf_session_free(mirror); mirror=nullptr;
+            }
+        }
+        if (pidFd >= 0) ::close(pidFd);
+        if (gbaHost)'''),
 ('pid_t pid = fork();\n\t\t// The parent lets go', '''MirrorLink mirrorLink;
-        if (!disp.mirrorCookie && MirrorLink::approved(panel,sd.id,sd.run)) mirrorLink.open();
+        if (!disp.mirrorCookie && gameScreen==0 &&
+            getConfValue(o.data+"/settings.conf","azeez_idle_reflection","on")!="off" &&
+            MirrorLink::approved(panel,sd.id,sd.run)) mirrorLink.open();
         pid_t pid = fork();
         if (pid!=0) mirrorLink.parent();
         // The parent lets go'''),

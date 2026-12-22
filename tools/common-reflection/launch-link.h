@@ -7,7 +7,7 @@
 #include <cstring>
 #include <string>
 
-// No fd inheritance or frontend selection changes unless explicitly enabled.
+// Default only for audited routes and owned panel; opt out with 0.
 struct MirrorLink {
     int owner = -1, child = -1;
     MirrorLink() = default;
@@ -16,7 +16,7 @@ struct MirrorLink {
     static bool approved(bool panel, const std::string& system, const std::string& route, bool ra_candidate=access("/usr/libexec/banana/retroarch-reflection-bin",X_OK)==0,
                          bool native_pico=access("/data/roms/pico-8/pico8_64",F_OK)==0) {
         const char* opt = std::getenv("MIKEOS_EXPERIMENTAL_WATER");
-        if(!panel || !opt || std::strcmp(opt,"1"))return false;
+        if(!panel || (opt && std::strcmp(opt,"1")))return false;
         const bool nes=system=="nes", md=system=="md"||system=="genesis"||system=="megadrive";
         const auto split=route.find(' ');
         std::string exe=route.substr(0,split);
@@ -54,10 +54,15 @@ struct MirrorLink {
     }
     void parent() { drop(child); }
     void execChild() {
+        // A stale or absent inherited fd never selects a different core binary.
+        unsetenv("BANANA_REFLECTION_FD");
         if (owner<0 || child<0) return;
         drop(owner);
         const auto value=std::to_string(child);
-        if (fcntl(child,F_SETFD,0)<0 || setenv("BANANA_REFLECTION_FD",value.c_str(),1)<0) drop(child);
+        if (fcntl(child,F_SETFD,0)<0 || setenv("BANANA_REFLECTION_FD",value.c_str(),1)<0 ||
+            setenv("MIKEOS_EXPERIMENTAL_WATER","1",1)<0) {
+            unsetenv("BANANA_REFLECTION_FD"); drop(child);
+        }
     }
     int takeOwner(){int fd=owner;owner=-1;return fd;}
     ~MirrorLink(){drop(owner);drop(child);}

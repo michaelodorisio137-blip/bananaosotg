@@ -19,7 +19,10 @@ jobs:
           ui="$(find /tmp/native -name kms.cpp -printf '%h\n' | while read -r d; do if grep -q 'auto gamePanel' "$d/main.cpp" 2>/dev/null; then echo "$d"; break; fi; done)"
           test -n "$ui"
           python3 tools/common-reflection/banana-ui-owner.py "$ui"
-          cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -Werror $(pkg-config --cflags libdrm gbm egl glesv2) "$ui"/{native-session,kms-output,egl-import}.c -o /tmp/libreflection.so $(pkg-config --libs libdrm gbm egl glesv2)
+          grep -q 'gameScreen==0' "$ui/main.cpp"
+          grep -q 'azeez_idle_reflection' "$ui/main.cpp"
+          grep -q 'if (mirrorStopping)stopMirror();' "$ui/main.cpp"
+          cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -Werror $(pkg-config --cflags libdrm gbm egl glesv2) "$ui"/{native-session,kms-output,egl-import}.c -o /tmp/libreflection.so $(pkg-config --libs libdrm gbm egl glesv2) -lm
           aarch64-linux-gnu-gcc -fsyntax-only -std=gnu11 -Wall -Wextra -Werror $(pkg-config --cflags libdrm gbm egl glesv2) "$ui"/{native-session,kms-output,egl-import}.c
           cat >/tmp/owner-test.cpp <<'EOF'
           #include "launch-link.h"
@@ -41,8 +44,13 @@ jobs:
               for (auto px:image){edge|=px==outline;shadow|=px==shadows;ink|=px==glyph;}
               assert(edge&&shadow&&ink);
               unsetenv("MIKEOS_EXPERIMENTAL_WATER");
+              assert(MirrorLink::approved(true,"nes","run-bananafront"));
+              setenv("MIKEOS_EXPERIMENTAL_WATER","0",1);
               assert(!MirrorLink::approved(true,"nes","run-bananafront"));
-              setenv("MIKEOS_EXPERIMENTAL_WATER","1",1);
+              assert(!MirrorLink::approved(true,"psx","run-ps1 %ROM%",true,false));
+              setenv("MIKEOS_EXPERIMENTAL_WATER","invalid",1);
+              assert(!MirrorLink::approved(true,"nes","run-bananafront"));
+              unsetenv("MIKEOS_EXPERIMENTAL_WATER");
               assert(MirrorLink::approved(true,"nes","run-bananafront"));
               assert(MirrorLink::approved(true,"genesis","run-bananafront"));
               assert(!MirrorLink::approved(true,"nds","run-bananafront"));
@@ -67,6 +75,8 @@ jobs:
               assert(!MirrorLink::approved(true,"saturn","run-retroarch picodrive %ROM%",true,false));
               assert(!MirrorLink::approved(true,"gb","/usr/libexec/banana/run-gameman gambatte %ROM%"));
               assert(!MirrorLink::approved(false,"nes","run-bananafront"));
+              setenv("BANANA_REFLECTION_FD","123",1);
+              {MirrorLink absent; absent.execChild(); assert(!getenv("BANANA_REFLECTION_FD"));}
               MirrorLink link;
               assert(link.open());
               assert(fcntl(link.child,F_GETFD)&FD_CLOEXEC);
@@ -77,6 +87,7 @@ jobs:
                   link.execChild();
                   assert(fcntl(old,F_GETFD)==-1);
                   assert(atoi(getenv("BANANA_REFLECTION_FD"))==link.child);
+                  assert(std::strcmp(getenv("MIKEOS_EXPERIMENTAL_WATER"),"1")==0);
                   assert(!(fcntl(link.child,F_GETFD)&FD_CLOEXEC));
                   const char c='x';
                   assert(send(link.child,&c,1,0)==1);

@@ -141,3 +141,7 @@ Retain the prior three matched 30-second runs, additionally watching
 GPU renderer contention, bottom frame cadence and the black fade on both
 BananaFront and each eligible RetroArch route. Never turn off the fallback
 gate or present a test certificate as handheld verification.
+
+## Default-gated candidate
+
+On audited top-screen game lease routes, an unset MIKEOS_EXPERIMENTAL_WATER selects the GPU path. `MIKEOS_EXPERIMENTAL_WATER=0` or existing `azeez_idle_reflection=off` keeps static original controls. Only a real inherited socket asks the unchanged RetroArch wrapper for the candidate. The old 5 Hz CPU mirror is disabled instead of used as fallback. A driver/fence failure restores static controls, not a low-rate mirror; logs and device test must prove actual GPU scanout. Physical performance remains unverified.
