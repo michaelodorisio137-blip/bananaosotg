@@ -43,12 +43,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p baseline original
-          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.26"
-          curl -fsSL --retry 3 "$base/banana-rgds-3.0.26.update.tar" -o baseline.tar
-          echo 'f4892461c8b241274cb0d76c52673b09fae1b4200b883f3e947329e8ebbe8130  baseline.tar' | sha256sum -c -
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.27"
+          curl -fsSL --retry 3 "$base/banana-rgds-3.0.27.update.tar" -o baseline.tar
+          echo 'a60dc573da54f92733a9c4a15bf4f00a5a9c728c81315611b0e926c7d45fc87c  baseline.tar' | sha256sum -c -
           tar -xf baseline.tar -C baseline
           root=$(find baseline -name rootfs.squashfs -type f -print -quit)
           test "$(cat "$(dirname "$root")/board")" = rgds
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.27
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
           unsquashfs -cat "$root" usr/bin/gameman > original/gameman
           unsquashfs -cat "$root" usr/libexec/banana/run-gameman > original/run-gameman
           (cd original; sha256sum -c - <<'EOF'
@@ -57,25 +59,7 @@ jobs:
           EOF
           )
           old="https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-dev.46552370026"
-          (cd original; curl -fsSL --retry 3 "$old/banana-rgds-2.0.0-dev.46552370026.update.tar" -o banana-rgds-2.0.0-dev.46552370026.update.tar; curl -fsSL --retry 3 "$old/SHA256SUMS-rgds.txt" -o sums; grep ' banana-rgds-2.0.0-dev.46552370026.update.tar
-          while IFS= read -r needed; do
-            find rootfs/lib rootfs/usr/lib -name "$needed" -print -quit | grep -q .
-          done < <(readelf -d out/gameman | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
-          libc=$(find rootfs/lib rootfs/usr/lib -type f -name libc.so.6 -print -quit)
-          test -n "$libc"
-          readelf -V "$libc" > /tmp/board-versions
-          readelf -V out/gameman | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u > /tmp/needed
-          while read -r name; do grep -wFq "$name" /tmp/board-versions; done < /tmp/needed
-          printf '%s\n' 'usr/bin/gameman' > out/INSTALL-MANIFEST
-          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
-          printf '%s\n' 'Source: GameMan original v2.0.0-dev.46552370026, 9b3ff12891d62675e90fee76c0096c683f6af4a0; SameBoy ea667ad79aa28409f034b1fd6da7304e1844750d.' > out/PROVENANCE
-          (cd out; sha256sum gameman > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mikeos-ota28-gameman
-          path: out/
-          if-no-files-found: error
- sums | sha256sum -c -; mkdir -p release; tar -xf banana-rgds-2.0.0-dev.46552370026.update.tar -C release)
+          (cd original; curl -fsSL --retry 3 "$old/banana-rgds-2.0.0-dev.46552370026.update.tar" -o banana-rgds-2.0.0-dev.46552370026.update.tar; curl -fsSL --retry 3 "$old/SHA256SUMS-rgds.txt" -o sums; grep ' banana-rgds-2.0.0-dev.46552370026.update.tar' sums | sha256sum -c -; mkdir -p release; tar -xf banana-rgds-2.0.0-dev.46552370026.update.tar -C release)
           oldroot=$(find original/release -name rootfs.squashfs -type f -print -quit)
           unsquashfs -cat "$oldroot" usr/bin/gameman | cmp original/gameman -
           unsquashfs -no-progress -d rootfs "$root" lib usr/lib
