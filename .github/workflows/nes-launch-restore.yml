@@ -1,9 +1,10 @@
-name: Restore exact shipped NES expanded library route
+name: Restore actual SNES and Genesis expanded routes
 on:
   push:
-    branches: [mikeos-nes-expanded-restore]
+    branches: [mikeos-classic-route-restore]
 permissions:
   contents: read
+  actions: read
 jobs:
   candidate:
     runs-on: ubuntu-24.04
@@ -14,7 +15,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y squashfs-tools
-          v=3.0.28.1
+          v=3.0.28.4
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$v"
           curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o sums
           curl -fsSL --retry 3 "$url/banana-rgds-$v.update.tar" -o "banana-rgds-$v.update.tar"
@@ -27,15 +28,21 @@ jobs:
             install -Dm755 "root/$f" "staging/$f"
           done
           printf '%s  %s\n' e06392825aa06a8a705155cba9df3e371aa080dc613c449a6f913a960926d8f2 root/usr/lib/libretro/fceumm_libretro.so | sha256sum -c -
-          python3 tools/common-reflection/nes-launch-restore.py staging
+          # Use exact separately verified Mupen wrapper and retain previous NES route.
+          GH_TOKEN=${{ github.token }} gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17598328561/zip" > mupen.zip
+          printf '%s  %s\n' b103212a1086cd8bbab920d0b65e51a0f7c98c1211cb9604e2e3e4cee92ee2f5 mupen.zip | sha256sum -c -
+          unzip -q mupen.zip -d mupen
+          (cd mupen; sha256sum -c SHA256SUMS)
+          install -m755 mupen/usr/bin/retroarch staging/usr/bin/retroarch
+          python3 tools/common-reflection/classic-launch-restore.py staging
           for f in usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch usr/bin/retroarch; do
             sh -n "staging/$f"
             diff -u "root/$f" "staging/$f" || :
           done
-          python3 tools/common-reflection/test-nes-launch-restore.py root staging
+          python3 tools/common-reflection/test-classic-launch-restore.py root staging
           (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: rgds-nes-expanded-launch-restore-only-not-ota
+          name: rgds-classic-expanded-launch-restore-only-not-ota
           path: staging/
           if-no-files-found: error
