@@ -1,0 +1,45 @@
+name: Test actual shipped NES cores with synthetic tile ROM
+on:
+  push:
+    branches: [mikeos-nes-expanded-test]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user gcc-aarch64-linux-gnu
+          v=3.0.28.1
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$v"
+          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o sums
+          curl -fsSL --retry 3 "$url/banana-rgds-$v.update.tar" -o "banana-rgds-$v.update.tar"
+          grep "  banana-rgds-$v.update.tar$" sums | sha256sum -c -
+          tar -xf "banana-rgds-$v.update.tar"
+          board=$(dirname "$(find . -name rootfs.squashfs -print -quit)")
+          (cd "$board"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d root "$board/rootfs.squashfs"
+          python3 - <<'PY'
+          from pathlib import Path
+          prg=bytearray([0xea]*16384)
+          # Disable IRQ/rendering, wait two vertical blanks, set palette,
+          # configure scroll, enable background; CHR tile zero is stripes.
+          code=bytearray.fromhex('78 d8 a2 ff 9a a9 00 8d 00 20 8d 01 20 2c 02 20 10 fb 2c 02 20 10 fb a9 3f 8d 06 20 a9 00 8d 06 20 a9 0f 8d 07 20 a9 30 8d 07 20 a9 00 8d 05 20 8d 05 20 a9 0a 8d 01 20')
+          pc=0x8000+len(code)
+          code+=bytes([0x4c,pc&255,pc>>8])
+          prg[:len(code)]=code
+          prg[-6:]=bytes([0,128,0,128,0,128])
+          chr=bytearray(8192)
+          chr[:8]=bytes([0xaa]*8)
+          Path('/tmp/stripes.nes').write_bytes(b'NES\x1a'+bytes([1,1])+bytes(10)+prg+chr)
+          PY
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror tools/common-reflection/nes-core-test.c -ldl -o /tmp/test-nes
+          for name in banananes fceumm; do
+            core="$PWD/root/usr/lib/libretro/${name}_libretro.so"
+            env -u AZEEZ_EXPANDED_VIEWPORT qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-nes "$core" /tmp/stripes.nes
+            AZEEZ_EXPANDED_VIEWPORT=1 qemu-aarch64 -L "$PWD/root" -E LD_LIBRARY_PATH="$PWD/root/usr/lib:$PWD/root/lib" /tmp/test-nes "$core" /tmp/stripes.nes
+          done
