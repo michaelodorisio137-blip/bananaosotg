@@ -40,7 +40,7 @@ def add(rel, src=None):
     dst = inroot(base, rel)
     if dst.exists():
         if src is not None:
-            raise RuntimeError(f"Refusing to replace OTA25 file: {rel}")
+            raise RuntimeError(f"Refusing to replace OTA26 file: {rel}")
         return
     if src is None:
         source = inroot(built, rel)

@@ -84,13 +84,13 @@ jobs:
           readelf -d tools/rgds-browser/rgds-browser | grep 'libWPEWebKit'
           install -m755 tools/rgds-browser/rgds-browser "$PWD/BananaLinux/output/rgds/target/usr/bin/rgds-browser"
           mkdir browser-runtime
-          repo="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.25"
-          curl -fsSL --retry 3 "$repo/banana-rgds-3.0.25.update.tar" -o ota25.tar
-          curl -fsSL --retry 3 "$repo/SHA256SUMS-rgds.txt" -o ota25.sums
-          mv ota25.tar banana-rgds-3.0.25.update.tar
-          sha256sum -c ota25.sums
+          repo="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.26"
+          curl -fsSL --retry 3 "$repo/banana-rgds-3.0.26.update.tar" -o ota26.tar
+          curl -fsSL --retry 3 "$repo/SHA256SUMS-rgds.txt" -o ota26.sums
+          mv ota26.tar banana-rgds-3.0.26.update.tar
+          sha256sum -c ota26.sums
           mkdir board
-          tar -xf banana-rgds-3.0.25.update.tar -C board
+          tar -xf banana-rgds-3.0.26.update.tar -C board
           mapfile -t roots < <(find board -type f -name rootfs.squashfs)
           test "${#roots[@]}" -eq 1
           sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
@@ -146,12 +146,12 @@ jobs:
           overlay=$(find runtime -name browser-runtime-additions.tar.xz -type f -print -quit)
           test -n "$config"
           test -n "$overlay"
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.25"
-          curl -fsSL --retry 3 "$url/banana-rgds-3.0.25.update.tar" -o banana-rgds-3.0.25.update.tar
-          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o ota25.sums
-          sha256sum -c ota25.sums
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.26"
+          curl -fsSL --retry 3 "$url/banana-rgds-3.0.26.update.tar" -o banana-rgds-3.0.26.update.tar
+          curl -fsSL --retry 3 "$url/SHA256SUMS-rgds.txt" -o ota26.sums
+          sha256sum -c ota26.sums
           mkdir board
-          tar --wildcards -xf banana-rgds-3.0.25.update.tar -C board
+          tar --wildcards -xf banana-rgds-3.0.26.update.tar -C board
           mapfile -t files < <(find board -name rootfs.squashfs -type f)
           test "${#files[@]}" -eq 1
           sudo unsquashfs -no-progress -d rootfs "${files[0]}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an offline combined OTA25 root without altering the baseline or publishing."""
+"""Verify an offline combined OTA26 root without altering the baseline or publishing."""
 import hashlib
 import os
 import re
