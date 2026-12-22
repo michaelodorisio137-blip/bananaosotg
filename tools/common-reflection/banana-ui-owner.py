@@ -89,12 +89,12 @@ edit('kms.h', [('int pollFd() const { return fd; }', '''int pollFd() const { ret
         uint32_t mirrorCrtc(int s) const {
             return s>=0&&s<2&&s!=leased&&leased>=0 ? p[s].crtc : 0;
         }
-        void mirrorRestore(int s);''')])
-edit('kms.cpp',[('void Display::restore()', '''void Display::mirrorRestore(int s)
+        bool mirrorRestore(int s);''')])
+edit('kms.cpp',[('void Display::restore()', '''bool Display::mirrorRestore(int s)
     {
-        if (fd < 0 || !mirrorCrtc(s)) return;
+        if (fd < 0 || !mirrorCrtc(s)) return false;
         Panel& pn = p[s];
-        drmModeSetCrtc(fd, pn.crtc, pn.buf[pn.front].fb, 0, 0, &pn.conn, 1, (drmModeModeInfo*)pn.mode);
+        return drmModeSetCrtc(fd, pn.crtc, pn.buf[pn.front].fb, 0, 0, &pn.conn, 1, (drmModeModeInfo*)pn.mode)==0;
     }
     void Display::restore()''')])
 main = (root/'main.cpp').read_text()
@@ -117,14 +117,15 @@ edit('main.cpp',[
         rf_session* mirror = mirrorFd>=0 ? rf_session_make(disp.pollFd(),mirrorFd,disp.mirrorCrtc(panelScreen),
             disp.width(),disp.height(),nowMs(),mirrorWater,&disp.mirrorCookie) : nullptr;
         bool mirrorActive = false;
+        if(mirrorFd>=0) logf("GPU mirror: %s",mirror?"lease consumer ready":"unavailable, using existing bottom panel");
         double lastMirrorStart = nowMs();
         auto stopMirror = [&] {
             if (!mirror) return;
-            if (mirrorActive || disp.mirrorCookie) disp.mirrorRestore(panelScreen);
+            if (mirrorActive || disp.mirrorCookie) logf("GPU mirror: bottom CPU restore %s",disp.mirrorRestore(panelScreen)?"accepted":"failed, retrying normal CPU route");
             rf_session_free(mirror);
             mirror=nullptr; mirrorActive=false; be.invalidate(); want=true;
         };'''),
-(present_anchor, "if (mirror)\n                {\n                    const bool changed = want;\n                    if (changed) { settingsView.mirrorHudStyle=true; settingsView.gameRender(); settingsView.mirrorHudStyle=false; }\n                    int state = rf_session_frame(mirror,t,disp.flipPending(),changed,be.pixels(panelScreen));\n                    if (state<0 || (state==0 && t-lastMirrorStart>1000)) stopMirror();\n                    else mirrorActive = state>0;\n                    if (mirrorActive) want=false;\n                }\n" + render_prefix),
+(present_anchor, "if (mirror)\n                {\n                    const bool changed = want;\n                    if (changed) { settingsView.mirrorHudStyle=true; settingsView.gameRender(); settingsView.mirrorHudStyle=false; }\n                    int state = rf_session_frame(mirror,t,disp.flipPending(),changed,be.pixels(panelScreen));\n                    if (state<0 || (state==0 && t-lastMirrorStart>1000)) { logf(\"GPU mirror: producer/import/fence unavailable, restoring normal panel\"); stopMirror(); }\n                    else { if(state>0 && !mirrorActive)logf(\"GPU mirror: first fenced bottom flip queued\"); mirrorActive = state>0; }\n                    if (mirrorActive) want=false;\n                }\n" + render_prefix),
 (poll_anchor,'poll(fds, nf, mirror ? 2 : ('+poll_anchor.removeprefix('poll(fds, nf, ') + ')'),
 ('if (ev.screen != panelScreen) return;\t// touch only on the panel', '''if (ev.screen != panelScreen) return; // touch only on the panel
                         if (mirrorActive && (ev.type==InputEvent::TOUCH_DOWN||ev.type==InputEvent::TOUCH_MOVE||ev.type==InputEvent::TOUCH_UP))
