@@ -24,9 +24,22 @@ jobs:
           cat >/tmp/owner-test.cpp <<'EOF'
           #include "launch-link.h"
           #include "reflection-owner.h"
+          #include "mirror-hud.h"
+          #include <array>
           #include <cassert>
           #include <sys/wait.h>
           int main(){
+              using namespace banana_mirror_hud;
+              assert(std::memcmp(bitmap('a'),bitmap('A'),7)!=0);
+              assert(rgba(transparent)==0 && (rgba(blue)>>24)==168 && (rgba(glyph)>>24)==255);
+              std::array<unsigned,100*100> image; image.fill(transparent);
+              auto fill=[&](int x,int y,int w,int h,unsigned rgb){for(int j=y;j<y+h;++j)for(int i=x;i<x+w;++i)if(i>=0&&i<100&&j>=0&&j<100)image[j*100+i]=rgb;};
+              panel(fill,10,10,60,40,false);
+              assert(image[10*100+10]==transparent && image[25*100+30]==blue);
+              label(fill,"Save",14,20,2);
+              bool edge=false, shadow=false, ink=false;
+              for (auto px:image){edge|=px==outline;shadow|=px==shadows;ink|=px==glyph;}
+              assert(edge&&shadow&&ink);
               unsetenv("MIKEOS_EXPERIMENTAL_WATER");
               assert(!MirrorLink::approved(true,"nes","run-bananafront"));
               setenv("MIKEOS_EXPERIMENTAL_WATER","1",1);
