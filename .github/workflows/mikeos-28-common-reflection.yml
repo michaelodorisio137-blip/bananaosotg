@@ -34,4 +34,8 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -I/usr/include/libdrm -c kms-output.c -o /tmp/output.o
           aarch64-linux-gnu-gcc -std=c11 -Wall -Wextra -Werror -I/usr/include/libdrm -idirafter /usr/include -c kms-output.c -o /tmp/output-arm64.o
           readelf -h /tmp/output-arm64.o | grep AArch64
+          cc -std=c11 -Wall -Wextra -Werror -c native-session.c -o /tmp/session.o
+          aarch64-linux-gnu-gcc -std=c11 -Wall -Wextra -Werror -idirafter /usr/include -c native-session.c -o /tmp/session-arm64.o
+          cc -shared -fPIC -std=c11 -Wall -Wextra -Werror -I/usr/include/libdrm native-session.c kms-output.c egl-import.c -lEGL -lGLESv2 -lgbm -ldrm -o /tmp/mirror-session.so
+          readelf -h /tmp/session-arm64.o | grep AArch64
           glslangValidator -S frag water.frag
