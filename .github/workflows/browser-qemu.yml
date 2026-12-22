@@ -92,7 +92,7 @@ jobs:
           sudo tee "$root/browser-test-init" >/dev/null <<'GUEST'
           #!/bin/sh
           set -eu
-          trap 'rc=$?; echo "BROWSER_VM_EXIT=$rc"; /sbin/poweroff -f' EXIT
+          trap 'rc=$?; echo "BROWSER_VM_EXIT=$rc"; /board/virtual/busybox poweroff -f' EXIT
           mountpoint -q /proc || mount -t proc proc /proc
           mountpoint -q /sys || mount -t sysfs sysfs /sys
           mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
@@ -115,7 +115,7 @@ jobs:
           mount -t tmpfs -o mode=0755 tmpfs /board/run
           mount -t tmpfs -o mode=1777 tmpfs /board/tmp
           cd /board
-          pivot_root . old
+          /board/virtual/busybox pivot_root . old
           exec /virtual/test
           GUEST
           sudo chmod 755 "$root/browser-test-init"
@@ -127,9 +127,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          timeout 16m qemu-system-aarch64 -machine virt -cpu cortex-a72 -accel tcg,thread=multi -smp 4 -m 3072 -nographic -no-reboot \
+          timeout 5m qemu-system-aarch64 -machine virt -cpu cortex-a72 -accel tcg,thread=multi -smp 4 -m 3072 -nographic -no-reboot \
             -kernel "$RUNNER_TEMP/vmlinuz" -initrd "$RUNNER_TEMP/initrd" \
-            -append 'root=/dev/vda rw console=ttyAMA0 init=/browser-test-init net.ifnames=0' \
+            -append 'root=/dev/vda panic=1 rw console=ttyAMA0 init=/browser-test-init net.ifnames=0' \
             -drive "if=none,id=root,format=raw,file=$RUNNER_TEMP/guest.ext4" -device virtio-blk-pci,drive=root \
             -netdev user,id=net0 -device virtio-net-pci,netdev=net0 2>&1 | tee "$RUNNER_TEMP/browser-vm.log"
           tr -d '\r' < "$RUNNER_TEMP/browser-vm.log" | grep -Fx BROWSER_VM_ALL_TESTS_PASSED
