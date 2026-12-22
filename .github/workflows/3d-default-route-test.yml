@@ -33,4 +33,14 @@ jobs:
       - name: Run isolated shipped route and inspect overrides
         run: |
           set -euo pipefail
-          python3 tools/common-reflection/test-3d-default-route.py 3.0.28.4/root
+          install -Dm755 3.0.28.6/root/usr/libexec/banana/run-retroarch staging/usr/libexec/banana/run-retroarch
+          python3 tools/common-reflection/native-pce-saturn-route.py staging/usr/libexec/banana/run-retroarch
+          sh -n staging/usr/libexec/banana/run-retroarch
+          diff -u 3.0.28.6/root/usr/libexec/banana/run-retroarch staging/usr/libexec/banana/run-retroarch || :
+          sudo cp staging/usr/libexec/banana/run-retroarch 3.0.28.6/root/usr/libexec/banana/run-retroarch
+          python3 tools/common-reflection/test-3d-default-route.py 3.0.28.6/root
+          (cd staging; sha256sum usr/libexec/banana/run-retroarch > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgds-pce-ngpc-saturn-native-route-only-not-ota
+          path: staging/
