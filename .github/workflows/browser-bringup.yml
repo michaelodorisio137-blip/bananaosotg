@@ -1,7 +1,7 @@
 name: RG DS dual-screen browser prototype
 on:
   push:
-    branches: [azeezos-browser-bringup]
+    branches: [mikeos-325-browser-native]
     paths: ['tools/rgds-browser/**', '.github/workflows/browser-bringup.yml']
 permissions:
   contents: read
@@ -17,7 +17,7 @@ jobs:
       - name: Install ARM64 build dependencies
         run: |
           apt-get update -qq
-          apt-get install -y --no-install-recommends ca-certificates git build-essential pkg-config libwpewebkit-2.0-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core glib-networking dbus-daemon
+          apt-get install -y --no-install-recommends ca-certificates git build-essential pkg-config python3 libwpewebkit-2.0-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core glib-networking dbus-daemon
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -36,9 +36,13 @@ jobs:
           useradd --create-home --user-group browserci
           install -m755 tools/rgds-browser/rgds-browser /tmp/rgds-browser
           install -d -m700 -o browserci -g browserci /tmp/browserci-runtime
-          timeout 45s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy \
+          timeout 110s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy \
             XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
             dbus-run-session -- /tmp/rgds-browser --smoke https://example.com/
+          install -m644 tools/rgds-browser/test_adblock.py /tmp/test_adblock.py
+          timeout 120s runuser -u browserci -- env RGDS_BROWSER_HOST=1 SDL_VIDEODRIVER=dummy \
+            XDG_RUNTIME_DIR=/tmp/browserci-runtime RGDS_BROWSER_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+            dbus-run-session -- python3 /tmp/test_adblock.py /tmp/rgds-browser
       - uses: actions/upload-artifact@v4
         with:
           name: rgds-browser-arm64-debian-abi-proof

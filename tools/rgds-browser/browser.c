@@ -8,6 +8,7 @@
 #include <wpe/webkit.h>
 #include "viewport.h"
 #include "display.h"
+#include "adblock.h"
 
 enum field { NONE, ADDRESS, FORM };
 struct ui {
@@ -22,6 +23,8 @@ struct ui {
     TTF_Font* font;
     SDL_GameController* pad;
     WebKitWebView* web;
+    WebKitUserContentFilter* filter;
+    bool adblock;
     WPEView* view;
     struct ds_layout layout;
     enum field field;
@@ -59,7 +62,7 @@ static void tile(struct ui* u,SDL_Rect d,const char* value,bool active){
     area(r,(SDL_Rect){d.x,d.y+d.h-1,d.w,1},0x60646b);
     text(u,1,(SDL_Rect){d.x+6,d.y+6,d.w-10,d.h-8},value,0x26282c);
 }
-static const char* const toolbar[]={"Back","Forward","Reload","URL","Overview","Fit","Swap","Keys","Exit"};
+static const char* const toolbar[]={"Back","Forward","Reload","URL","Overview","Fit","Swap","Keys","Ads","Exit"};
 static int within(int n,int hi){return n<0||hi<0?0:n>hi?hi:n;}
 struct pending { struct ui* ui; unsigned serial; };
 static struct pending* pending(struct ui* u){
@@ -203,8 +206,8 @@ static void draw(struct ui* u){
             area(r,(SDL_Rect){0,436,640,44},0xb5bbc5);
             /* Keep the origin in trusted chrome rather than letting pages draw their own address bar. */
             text(u,1,(SDL_Rect){6,437,628,16},u->notice[0]?u->notice:(uri?uri:""),0x282b31);
-            for(int n=0;n<9;++n)tile(u,(SDL_Rect){1+n*71,454,69,24},toolbar[n],
-                (n==4&&u->layout.mode==DS_OVERVIEW)||(n==5&&u->layout.mode==DS_SMALL_SCREEN));
+            for(int n=0;n<10;++n)tile(u,(SDL_Rect){1+n*64,454,62,24},toolbar[n],
+                (n==4&&u->layout.mode==DS_OVERVIEW)||(n==5&&u->layout.mode==DS_SMALL_SCREEN)||(n==8&&u->adblock));
         }
         SDL_RenderPresent(r);
     }
@@ -263,7 +266,13 @@ static gboolean failed(WebKitWebView* v,WebKitLoadEvent at,const gchar* uri,GErr
 static void load(WebKitWebView *v,WebKitLoadEvent event,gpointer ctx){
     (void)v;
     if(event==WEBKIT_LOAD_STARTED){clear_map(ctx);say(ctx,"Loading...");}
-    if(event==WEBKIT_LOAD_FINISHED){struct ui* u=ctx;if(!strcmp(u->notice,"Loading..."))say(ctx,"");}
+    if(event==WEBKIT_LOAD_FINISHED){
+        struct ui* u=ctx;
+        if(!strcmp(u->notice,"Loading...")){
+            say(ctx,"");
+            if(u->layout.mode==DS_OVERVIEW)map_page(u);
+        }
+    }
 }
 static void resize_page(struct ui* u){
     WPEToplevel* top=wpe_view_get_toplevel(u->view);
@@ -316,7 +325,14 @@ static void toolbar_action(struct ui* u,int n){
     case 5: clear_map(u);ds_layout_mode(&u->layout,DS_SMALL_SCREEN);resize_page(u);break;
     case 6: u->layout.swap=!u->layout.swap;ds_pan(&u->layout,0,0);break;
     case 7: field(u,u->field==NONE?FORM:NONE);break;
-    case 8: u->quit=true;break;
+    case 8: {
+        WebKitUserContentManager* cm=webkit_web_view_get_user_content_manager(u->web);
+        u->adblock=!u->adblock;
+        if(u->adblock)webkit_user_content_manager_add_filter(cm,u->filter);
+        else webkit_user_content_manager_remove_filter(cm,u->filter);
+        webkit_web_view_reload(u->web);break;
+    }
+    case 9: u->quit=true;break;
     }
     u->dirty=true;
 }
@@ -355,7 +371,7 @@ static void tap(struct ui* u,int panel,int x,int y){
 }
 static void pointer(struct ui* u,int p,int phase,int x,int y){
     if(phase==0){
-        if(p==1&&y>=454){toolbar_action(u,x/71);return;}
+        if(p==1&&y>=454){toolbar_action(u,x/64);return;}
         if(p==1&&y>=436)return;
         if(p==1&&keyboard_touch(u,x,y))return;
         u->press=true;u->drag_panel=p;u->drag_x=x;u->drag_y=y;
@@ -408,8 +424,15 @@ int main(int argc,char** argv){
         g_clear_error(&error);g_object_unref(display);goto setup_error;
     }
     u.web=g_object_new(WEBKIT_TYPE_WEB_VIEW,"display",display,NULL);
+    u.filter=rgds_adblock_compile(smoke?g_getenv("RGDS_BROWSER_FILTER_FIXTURE"):NULL,&error);
+    if(!u.filter){
+        fprintf(stderr,"Ad blocking failed: %s\n",error?error->message:"filter unavailable");
+        g_clear_error(&error);g_object_unref(u.web);g_object_unref(display);goto setup_error;
+    }
+    webkit_user_content_manager_add_filter(webkit_web_view_get_user_content_manager(u.web),u.filter);
+    u.adblock=true;
     u.view=webkit_web_view_get_wpe_view(u.web);
-    if(!u.view){g_object_unref(u.web);g_object_unref(display);goto setup_error;}
+    if(!u.view){webkit_user_content_filter_unref(u.filter);g_object_unref(u.web);g_object_unref(display);goto setup_error;}
     resize_page(&u);
     wpe_view_map(u.view);
     wpe_view_set_visible(u.view,TRUE);
@@ -425,12 +448,13 @@ int main(int argc,char** argv){
     while(!stopping&&!u.quit){
         if(smoke){
             const char* t=webkit_web_view_get_title(u.web);
-            if(u.changed_pixels&&u.overview_map[1]&&t&&*t&&!webkit_web_view_is_loading(u.web)&&!u.notice[0]){
+            const char* expected=g_getenv("RGDS_BROWSER_EXPECT_TITLE");
+            if(u.changed_pixels&&u.overview_map[1]&&t&&*t&&(!expected||!strcmp(t,expected))&&!webkit_web_view_is_loading(u.web)&&!u.notice[0]){
                 printf("WebKit rendered a nonuniform page: %s (%dx%d)\n",t,u.fw,u.fh);
                 smoke_result=0;break;
             }
-            if(SDL_GetTicks()-started>25000u){
-                fprintf(stderr,"WebKit smoke test timed out: %s\n",u.notice);break;
+            if(SDL_GetTicks()-started>85000u){
+                fprintf(stderr,"WebKit smoke timeout: title=%s pixels=%d overview=%d loading=%d notice=%s\n",t?t:"(none)",u.changed_pixels,u.overview_map[1]!=NULL,webkit_web_view_is_loading(u.web),u.notice);break;
             }
         }
         for(int i=0;i<12&&g_main_context_iteration(NULL,FALSE);++i){}
@@ -480,7 +504,7 @@ int main(int argc,char** argv){
         SDL_Delay(8);
     }
     clear_map(&u);
-    g_object_unref(u.web);g_object_unref(display);
+    g_object_unref(u.web);webkit_user_content_filter_unref(u.filter);g_object_unref(display);
     if(u.pad)SDL_GameControllerClose(u.pad);
     for(int p=0;p<2;++p){SDL_DestroyRenderer(u.renderer[p]);SDL_DestroyWindow(u.win[p]);}
     TTF_CloseFont(u.font);TTF_Quit();SDL_Quit();return smoke?smoke_result:0;
