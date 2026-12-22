@@ -51,10 +51,15 @@ s=s[:a]+'''    if(panel_tab==0&&rewind_mem)tile(16,365,608,58,"HOLD TO REWIND",r
 }
 '''+s[b:]
 rep('control_menu_open^=1;', 'control_menu_open^=1;overlay_touch=now();rewind_held=0;')
+rep('static void control_touch(struct mCore* c,const char* save,int x,int y){', '''static int overlay_double_tap(double t,int x,int y){
+    return last_tap>=0&&t>=last_tap&&t-last_tap<=0.35&&abs(x-tap_x)<=40&&abs(y-tap_y)<=40;
+}
+static int overlay_expired(double t){return control_menu_open&&!rewind_held&&t-overlay_touch>=5.0;}
+static void control_touch(struct mCore* c,const char* save,int x,int y){''')
 rep('    if(!control_menu_open){toggle_control_menu();return;}',
 '''    const double t=now();
     if(!control_menu_open){
-        if(t-last_tap<=0.35 && abs(x-tap_x)<=40 && abs(y-tap_y)<=40){last_tap=-1;toggle_control_menu();return;}
+        if(overlay_double_tap(t,x,y)){last_tap=-1;toggle_control_menu();return;}
         last_tap=t;tap_x=x;tap_y=y;
         waves[wave_next%4].x=x;waves[wave_next%4].y=480-y;waves[wave_next++%4].t=t;
         return;
@@ -92,7 +97,7 @@ rep('            if(second&&e.type==SDL_WINDOWEVENT',
             }
             if(second&&e.type==SDL_WINDOWEVENT''')
 rep('        double a=now();c->runFrame(c);azDkcCapture(c);azTraceTick();double b=now();',
-'''        if(control_menu_open&&!rewind_held&&now()-overlay_touch>=5)toggle_control_menu();
+'''        if(overlay_expired(now()))toggle_control_menu();
         if(rewind_held!=was_rewinding){SDL_ClearQueuedAudio(audio);if(stream)SDL_AudioStreamClear(stream);was_rewinding=rewind_held;}
         if(bottom_done){glWaitSync(bottom_done,0,GL_TIMEOUT_IGNORED);glDeleteSync(bottom_done);bottom_done=NULL;}
         double a=now();int advance=!rewind_held;
@@ -124,4 +129,85 @@ rep('done:\n    azTraceStop();core=NULL;','done:\n    if(bottom_done&&ctx&&w&&!S
 # Filename-derived automatic bundled fallback is not identity-safe. Existing manually pinned
 # or sidecar files remain a user override, untouched; catalog lookup still uses exact ROM CRC.
 rep('    seed=getenv("T2MGBA_CHEAT_NAME_SEED");\n    if(seed&&*seed&&cheat_try(seed,1)>0)return;\n','')
+rep('static int cheat_recovered;', r"""static int cheat_recovered;
+static char cheat_identity_path[4096];
+static int gba_cheat_key(char* out,size_t n,const unsigned char* header,uint32_t crc){
+    if(header[0xb2]!=0x96)return 0;
+    for(unsigned i=0xac;i<0xb0;++i)
+        if(!((header[i]>='A'&&header[i]<='Z')||(header[i]>='0'&&header[i]<='9')))return 0;
+    static const char hex[]="0123456789ABCDEF";
+    char title[25];for(unsigned i=0;i<12;++i){
+        title[2*i]=hex[header[0xa0+i]>>4];title[2*i+1]=hex[header[0xa0+i]&15];
+    }
+    title[24]=0;
+    int k=snprintf(out,n,"%.4s-%s-r%02X-%08X",(const char*)header+0xac,title,
+        (unsigned)header[0xbc],(unsigned)crc);
+    return k>=0&&(size_t)k<n;
+}
+static void gba_cheat_identity(struct mCore* c){
+    const char* dir=getenv("T2MGBA_CHEAT_ID_DIR");
+    if(!dir||!*dir)return;
+    unsigned char header[0xbd]={0};
+    for(unsigned i=0xa0;i<sizeof header;++i)header[i]=c->busRead8(c,0x08000000+i);
+    uint32_t crc=0;c->checksum(c,&crc,mCHECKSUM_CRC32);
+    char key[64];if(!gba_cheat_key(key,sizeof key,header,crc))return;
+    const int k=snprintf(cheat_identity_path,sizeof cheat_identity_path,"%s/%s.cht",dir,key);
+    if(k<0||(size_t)k>=sizeof cheat_identity_path)cheat_identity_path[0]=0;
+    else fprintf(stderr,"GBA cheats ROM identity: %s\n",key);
+}
+""")
+# Identity-specific filename for automatic profiles; existing explicitly pinned files keep precedence.
+rep('static int cheat_path(char* path,size_t n,const char* save){',
+    'static char cheat_identity_path[4096];\nstatic int cheat_path(char* path,size_t n,const char* save){\n'
+    '    if(cheat_identity_path[0])return file_path(path,n,cheat_identity_path,"");')
+s=s.replace('static int cheat_recovered;\nstatic char cheat_identity_path[4096];','static int cheat_recovered;',1)
+rep('    cheat_load(c,argv[2]);','    gba_cheat_identity(c);\n    cheat_load(c,argv[2]);')
+rep('    const bool native_cheat=cheat_fixture', r"""    unsigned char header[0xbd]={0};
+    memcpy(header+0xa0,"TEST GAME   ",12);memcpy(header+0xac,"ABCE",4);header[0xb2]=0x96;
+    char identity[64],other[64];
+    bool keyed=gba_cheat_key(identity,sizeof identity,header,0x12345678)&&
+        !strcmp(identity,"ABCE-544553542047414D45202020-r00-12345678");
+    header[0xbc]++;
+    keyed&=gba_cheat_key(other,sizeof other,header,0x12345678)&&strcmp(identity,other);
+    header[0xbc]--;header[0xaf]='P';
+    keyed&=gba_cheat_key(other,sizeof other,header,0x12345678)&&strcmp(identity,other);
+    header[0xaf]='E';header[0xa0]='Z';
+    keyed&=gba_cheat_key(other,sizeof other,header,0x12345678)&&strcmp(identity,other);
+    header[0xa0]='T';
+    keyed&=gba_cheat_key(other,sizeof other,header,0x87654321)&&strcmp(identity,other);
+    const size_t nstate=c->stateSize(c);void* state=malloc(nstate);
+    bool rewind_ok=state&&nstate;
+    if(rewind_ok){
+        c->busWrite16(c,0x03000000,0x1234);c->runFrame(c);
+        rewind_ok=c->saveState(c,state);
+        c->busWrite16(c,0x03000000,0xbeef);c->runFrame(c);
+        rewind_ok=rewind_ok&&c->loadState(c,state)&&c->busRead16(c,0x03000000)==0x1234;
+        c->runFrame(c);
+        rewind_ok=rewind_ok&&c->busRead16(c,0x03000000)==0x1234;
+    }
+    free(state);
+    last_tap=1.0;tap_x=320;tap_y=240;control_menu_open=1;overlay_touch=1.0;
+    const int timers=overlay_double_tap(1.2,328,235)&&!overlay_double_tap(1.4,320,240)&&
+        !overlay_double_tap(1.1,50,50)&&!overlay_expired(5.999)&&overlay_expired(6.0);
+    rewind_held=1;ok &= timers&&!overlay_expired(6.0);
+    rewind_held=control_menu_open=0;ok &= keyed&&rewind_ok;
+    fprintf(stderr,"GBA header+CRC identity and native rewind state round-trip: %s\n",keyed&&rewind_ok?"PASS":"FAIL");
+    const bool native_cheat=cheat_fixture""")
 p.write_text(s)
+launcher=Path(sys.argv[1])/'tools/run-t2mgba'
+l=launcher.read_text()
+a=l.index('# Existing custom files always win')
+b=l.index('# Seed files are read-only',a)
+l=l[:a]+"""# Per-ROM identity profiles survive a filename/ZIP rename, and do not cross revisions.
+# Explicit legacy pins remain valid and do not migrate or delete anyone's files.
+unset T2MGBA_CHEAT_ID_DIR T2MGBA_CHEAT_FILE
+if [ -n "$pinned_cheats" ]; then
+    T2MGBA_CHEAT_FILE="/data/banana/gba-cheat-profiles/$cheat_name.cht"
+    export T2MGBA_CHEAT_FILE
+else
+    T2MGBA_CHEAT_ID_DIR=/data/banana/gba-cheat-profiles
+    export T2MGBA_CHEAT_ID_DIR
+fi
+"""+l[b:]
+l=l.replace('"$T2MGBA_CHEAT_FILE" "$profile"','"${T2MGBA_CHEAT_FILE:-${T2MGBA_CHEAT_ID_DIR:-}}" "$profile"')
+launcher.write_text(l)
