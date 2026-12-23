@@ -29,8 +29,8 @@ static bool hud_font_open(struct hud_font*f,const char*path){
 }
 static void hud_rainbow(int x,int width,int y,unsigned *r,unsigned *g,unsigned *b){
  /* Full-spectrum hue across each label. A modest highlight on upper stroke. */
- const unsigned stops[][3]={{255,20,25},{255,130,0},{250,255,20},{20,255,70},{0,210,255},{140,35,255},{255,20,25}};
- unsigned phase=(unsigned)x*1536u/(unsigned)(width?width:1);if(phase>1535)phase=1535;
+ const unsigned stops[][3]={{255,20,25},{255,130,0},{250,255,20},{20,255,70},{0,210,255},{15,35,255},{140,35,255},{255,20,25}};
+ unsigned phase=(unsigned)x*1792u/(unsigned)(width?width:1);if(phase>1791)phase=1791;
  unsigned k=phase>>8,t=phase&255, c[3];
  for(int i=0;i<3;i++){
   c[i]=(stops[k][i]*(256-t)+stops[k+1][i]*t+128)>>8;
