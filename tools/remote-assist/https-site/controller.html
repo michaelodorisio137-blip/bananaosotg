@@ -9,26 +9,51 @@ const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).joi
 const b64=b=>{let a=new Uint8Array(b),s="";for(let i=0;i<a.length;i+=8192)s+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(s)};
 const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const nonce=n=>{let a=new Uint8Array(12);new DataView(a.buffer).setBigUint64(4,BigInt(n),false);return a};
-let session=null,timer=null,pulseTimer=null,live=null,busy=false,lastSeen=0;
+let session=null,timer=null,pulseTimer=null,live=null,busy=false,lastSeen=0,stopping=false;
 async function derive(k,label,n=256){return crypto.subtle.deriveBits({name:"HKDF",hash:"SHA-256",salt:te.encode("mikeos-assist-https-v1"),info:te.encode(label)},k,n)}
 async function make(code){
  let secret=un64(code.replace(/-/g,"+").replace(/_/g,"/")+"==");if(secret.length!==16)throw Error("Invalid code");
  const k=await crypto.subtle.importKey("raw",secret,"HKDF",false,["deriveBits"]);secret.fill(0);
  const room=hex(await derive(k,"room",128)),auth=hex(await derive(k,"controller-auth"));
  const keys={},seq={},seen={};for(const c of ["command","pulse","response","metrics"]){keys[c]=await crypto.subtle.importKey("raw",await derive(k,c+"-enc"),"AES-GCM",false,(c==="command"||c==="pulse")?["encrypt"]:["decrypt"]);seq[c]=0;seen[c]=0}
- async function call(path,b){let r=await fetch("/api/v1/"+path,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+auth},body:JSON.stringify({...b,role:"controller",room}),cache:"no-store"});if(!r.ok)throw Error("Relay session "+r.status);return r.json()}
+ async function call(path,b){const ac=new AbortController(),timeout=setTimeout(()=>ac.abort(),8000);try{let r=await fetch("/api/v1/"+path,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+auth},body:JSON.stringify({...b,role:"controller",room}),cache:"no-store",signal:ac.signal});if(!r.ok)throw Error("Relay session "+r.status);return await r.json()}finally{clearTimeout(timeout)}}
  const send=async(c,v)=>{let n=++seq[c],bytes=await crypto.subtle.encrypt({name:"AES-GCM",iv:nonce(n),additionalData:te.encode(c+":"+room+":"+n)},keys[c],te.encode(JSON.stringify(v)));return call("send",{channel:c,seq:n,cipher:b64(bytes)})};
  return {send:v=>send("command",v),pulse:()=>send("pulse",{heartbeat:true}),
  receive:async()=>{let a=await call("receive",{}),out={};for(let x of a.slots){let c=x.channel,n=x.seq;if(!keys[c]||n<=seen[c])continue;let data=await crypto.subtle.decrypt({name:"AES-GCM",iv:nonce(n),additionalData:te.encode(c+":"+room+":"+n)},keys[c],un64(x.cipher));seen[c]=n;out[c]=JSON.parse(td.decode(data))}return out},close:()=>call("disconnect",{})}
 }
 let pending=null;
-async function poll(){if(!session||busy)return;busy=true;try{let r=await session.receive();if(r.metrics){$("metrics").textContent=JSON.stringify(r.metrics,null,2);lastSeen=Date.now()}if(r.response&&pending&&r.response.id===pending.id){let p=pending;pending=null;p.resolve(r.response.result)}if(Date.now()-lastSeen>20000)throw Error("Device not responding");}catch(e){reset("Disconnected: relay or device unavailable")}finally{busy=false}}
-function reset(msg){session=null;clearInterval(timer);clearInterval(pulseTimer);clearInterval(live);live=null;busy=false;if(pending){pending.reject(Error(msg));pending=null}$("code").value="";$("text").value="";$("top").removeAttribute("src");$("bottom").removeAttribute("src");$("metrics").textContent="";$("active").hidden=true;$("connect").disabled=false;$("stop").disabled=true;$("status").textContent=msg}
-async function cmd(action,body){if(!session||pending)throw Error("Wait for previous command");const id=crypto.randomUUID();let ret=new Promise((resolve,reject)=>{pending={id,resolve,reject}});try{await session.send({id,action,...(body===undefined?{}:{body})});return await Promise.race([ret,new Promise((_,reject)=>setTimeout(()=>reject(Error("Command timeout")),10000))])}finally{if(pending?.id===id)pending=null}}
+async function poll(){if(!session||busy)return;const owner=session;busy=true;try{let r=await owner.receive();if(session!==owner)return;if(r.metrics&&!stopping){$("metrics").textContent=JSON.stringify(r.metrics,null,2);lastSeen=Date.now()}if(r.response&&pending&&r.response.id===pending.id){let p=pending;pending=null;p.resolve(r.response.result)}if(!stopping&&Date.now()-lastSeen>20000)throw Error("Device not responding");}catch(e){if(session===owner)reset("Disconnected: relay or device unavailable")}finally{if(session===owner||!session)busy=false}}
+function reset(msg){session=null;stopping=false;clearInterval(timer);clearInterval(pulseTimer);clearInterval(live);live=null;busy=false;if(pending){pending.reject(Error(msg));pending=null}$("code").value="";$("text").value="";$("top").removeAttribute("src");$("bottom").removeAttribute("src");$("metrics").textContent="";$("active").hidden=true;$("live").textContent="Live view (slower)";$("connect").disabled=false;$("stop").disabled=true;$("status").textContent=msg}
+async function cmd(action,body){if(!session||pending||(stopping&&action!=="disconnect"))throw Error("Wait for previous command");const id=crypto.randomUUID();let ret=new Promise((resolve,reject)=>{pending={id,resolve,reject}});ret.catch(()=>{});try{await session.send({id,action,...(body===undefined?{}:{body})});return await Promise.race([ret,new Promise((_,reject)=>setTimeout(()=>reject(Error("Command timeout")),10000))])}finally{if(pending?.id===id)pending=null}}
 $("connect").onclick=async()=>{try{$("connect").disabled=true;let c=$("code").value.trim();$("code").value="";session=await make(c);c="";lastSeen=Date.now();timer=setInterval(poll,750);pulseTimer=setInterval(()=>session?.pulse().catch(()=>{}),4000);let r=await cmd("connect");if(!r||r.protocol!=="mikeos-assist-v1")throw Error("Pairing unavailable");$("active").hidden=false;$("stop").disabled=false;$("status").textContent="Connected – private session"}catch{reset("Connection failed; check code and handheld")}};
-$("stop").onclick=async()=>{try{if(session){await cmd("disconnect");await session.close()}}catch{}finally{reset("Disconnected")}};
-async function refresh(){if(!session||pending)return;try{await cmd("view");await new Promise(r=>setTimeout(r,300));for(let name of ["top","bottom"]){let r=await cmd(name);if(r?.image)$(name).src="data:image/jpeg;base64,"+r.image;await new Promise(r=>setTimeout(r,350))}}catch{$("status").textContent="Connected – screen sample unavailable"}}
-$("view").onclick=refresh;$("live").onclick=()=>{if(live){clearInterval(live);live=null;$("live").textContent="Live view (slower)"}else{refresh();live=setInterval(refresh,3500);$("live").textContent="Stop live view"}};
+$("stop").onclick=async()=>{
+ const owner=session;if(!owner||stopping)return;
+ stopping=true;$("stop").disabled=true;$("status").textContent="Disconnecting...";$("active").hidden=true;$("top").removeAttribute("src");$("bottom").removeAttribute("src");$("metrics").textContent="";
+ clearInterval(live);live=null;clearInterval(pulseTimer);
+ // Cancel UI wait, not the transport's monotonic sequence. Never let a pending
+ // image refresh stop the owner from revoking the session.
+ if(pending){const p=pending;pending=null;p.reject(Error("Disconnect requested"))}
+ try{
+  // Let the server's 300ms command spacing clear, then attempt native stop.
+  await new Promise(r=>setTimeout(r,400));
+  if(session===owner)await Promise.race([cmd("disconnect"),new Promise((_,reject)=>setTimeout(()=>reject(Error("Disconnect fallback")),3500))]);
+ }catch{}finally{
+  // Always revoke relay even if a native ack was lost or another command was active.
+  try{await Promise.race([owner.close(),new Promise((_,reject)=>setTimeout(()=>reject(Error("Revoke timeout")),3500))])}catch{}
+  if(session===owner||!session)reset("Disconnected");
+ }
+};
+async function refresh(){
+ const owner=session;if(!owner||pending||stopping)return;
+ try{await cmd("view");await new Promise(r=>setTimeout(r,300));
+  for(let name of ["top","bottom"]){if(session!==owner||stopping)return;
+   let r=await cmd(name);if(session!==owner||stopping)return;
+   if(r?.image)$(name).src="data:image/jpeg;base64,"+r.image;
+   await new Promise(r=>setTimeout(r,350))
+  }
+ }catch{if(session===owner&&!stopping)$("status").textContent="Connected – screen sample unavailable"}
+}
+$("view").onclick=refresh;$("live").onclick=()=>{if(stopping)return;if(live){clearInterval(live);live=null;$("live").textContent="Live view (slower)"}else{refresh();live=setInterval(refresh,3500);$("live").textContent="Stop live view"}};
 for(let k of ["PAD_UP","PAD_LEFT","PAD_DOWN","PAD_RIGHT","PAD_A","PAD_B","PAD_X","PAD_Y","PAD_L","PAD_R","PAD_SELECT","PAD_START"]){let b=document.createElement("button");b.textContent=k.slice(4);b.onclick=async()=>{try{await cmd("input",{action:"key",key:k,down:true});await new Promise(r=>setTimeout(r,350));await cmd("input",{action:"key",key:k,down:false})}catch{try{await cmd("input",{action:"release"})}catch{}}};$("pad").append(b)}
 $("type").onclick=async()=>{let t=$("text").value;$("text").value="";try{await cmd("input",{action:"type",text:t})}catch{}};
 $("release").onclick=async()=>{try{await cmd("input",{action:"release"})}catch{}};
