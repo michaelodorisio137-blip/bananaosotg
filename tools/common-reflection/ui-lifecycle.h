@@ -14,7 +14,7 @@ struct rf_ui {
 };
 static inline bool rf_ui_idle(struct rf_ui *ui,uint64_t ms,bool available){
     if(!available){ui->view=RF_CONTROLS;ui->tap_valid=false;return false;}
-    if(ui->view==RF_CONTROLS&&!ui->held&&ms>=ui->activity_ms&&ms-ui->activity_ms>=10000){
+    if(ui->view==RF_CONTROLS&&!ui->held&&ms>=ui->activity_ms&&ms-ui->activity_ms>=5000){
         ui->view=RF_WATER;ui->tap_valid=false;return true;
     }
     return false;
