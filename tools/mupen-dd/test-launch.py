@@ -2,7 +2,7 @@
 from pathlib import Path
 from importlib.machinery import SourceFileLoader
 from importlib.util import spec_from_loader,module_from_spec
-import tempfile,sys,zipfile
+import tempfile,sys,zipfile,os
 here=Path(__file__).resolve().parent
 loader=SourceFileLoader('dd',str(here/'mikeos-mupen-dd')); m=module_from_spec(spec_from_loader(loader.name,loader)); loader.exec_module(m)
 reset=Path(sys.argv[1]).resolve(); assert m.valid_disk(reset)
@@ -33,3 +33,12 @@ with tempfile.TemporaryDirectory() as d:
  Path(str(rom)+'.ndd').touch();assert trial(1)==0
  assert rom.read_bytes()==b'ROM'
 print('PASS: exact NDD/checksum, local ZIP staging, strict receipt and clean exit, no cartridge mutation')
+
+# Exercise real child FD inheritance, not a mocked process.
+r,w=os.pipe()
+try:
+ assert m.run_child([sys.executable,'-c','import os; os.write(int(os.environ["BANANA_REFLECTION_FD"]),b"FD")'],dict(os.environ,BANANA_DRM_LEASE_FD=str(r),BANANA_REFLECTION_FD=str(w)))==0
+ assert os.read(r,2)==b'FD'
+finally:
+ os.close(r);os.close(w)
+print('PASS: actual subprocess retains DRM lease and reflection descriptor')

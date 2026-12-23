@@ -61,15 +61,30 @@ def valid_disk(path):
     except OSError:return False
 
 def run_child(args,env):
-    child=subprocess.Popen(args,env=env)
+    # DRM lease and GPU reflection socket belong to the launcher parent.
+    # Python otherwise closes inherited FDs on every subprocess exec.
+    inherited=set()
+    for key in ('BANANA_DRM_LEASE_FD','BANANA_REFLECTION_FD'):
+        value=env.get(key,'')
+        if value.isdecimal():
+            fd=int(value)
+            if fd>2:
+                try: os.fstat(fd)
+                except OSError: continue
+                inherited.add(fd)
+    child=subprocess.Popen(args,env=env,pass_fds=tuple(sorted(inherited)))
     handlers={}
+    interrupted=0
     def forward(sig,frame):
+        nonlocal interrupted
+        interrupted=sig
         if child.poll() is None:
             child.send_signal(sig)
     try:
         for sig in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP):
             handlers[sig]=signal.signal(sig,forward)
-        return child.wait()
+        rc=child.wait()
+        return 128+interrupted if interrupted else rc
     finally:
         for sig,handler in handlers.items():signal.signal(sig,handler)
 
@@ -89,7 +104,7 @@ def launch(args, *, data=Path('/data'), core=BOOT_CORE, reset=RESET_DISK, ra='re
     if not core.is_file() or not valid_disk(reset): return run(normal,env)
     ipl=find_ipl(effective_bios(args,data))
     if ipl is None:return run(normal,env)
-    # Use /data for 4MiB and isolated save files (not constrained tmpfs); the
+    # Use a disposable runtime directory for the 4MiB IPL and save files; the
     # immutable 65MiB original NDD is loaded read-only by the core, no copy.
     with tempfile.TemporaryDirectory(prefix='mikeos-dd-',dir=temp_root) as tmp:
         p=Path(tmp); (p/'Mupen64plus').mkdir(); (p/'Mupen64plus/IPL.n64').write_bytes(ipl)

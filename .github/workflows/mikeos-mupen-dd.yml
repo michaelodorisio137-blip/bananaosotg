@@ -33,11 +33,13 @@ jobs:
           printf '%s  %s\n' dbfde25bdf56ba85933f23dfb4287695e3971b37ee2a0c8e30eaedf89ae15aec baseline.tar | sha256sum -c
           tar xf baseline.tar
           sudo unsquashfs -d baseline banana-rgds-0.5.3.6.update/rootfs.squashfs >/dev/null
-          readelf -d source/mupen64plus_next_libretro.so
-          readelf -V source/mupen64plus_next_libretro.so
+          python3 tools/mupen-dd/verify-abi.py source/mupen64plus_next_libretro.so baseline
           cp baseline/usr/libexec/banana/run-retroarch launch.sh
-          python3 tools/mupen-dd/patch-launch.py launch.sh
+          cp baseline/usr/bin/retroarch wrapper.sh
+          python3 tools/mupen-dd/patch-launch.py launch.sh wrapper.sh
           sh -n launch.sh
+          sh -n wrapper.sh
+          test "$(grep -o 'n64:/usr/lib/libretro/mikeos_mupen_dd_libretro.so' wrapper.sh | wc -l)" = 1
           mkdir -p out/root-overlay/usr/lib/libretro out/root-overlay/usr/libexec/banana out/root-overlay/usr/share/banana/n64
           install -m644 source/mupen64plus_next_libretro.so out/root-overlay/usr/lib/libretro/mikeos_mupen_dd_libretro.so
           install -m755 tools/mupen-dd/mikeos-mupen-dd out/root-overlay/usr/libexec/banana/mikeos-mupen-dd
