@@ -171,7 +171,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user squashfs-tools libegl-dev libgles-dev libgbm-dev libgl1-mesa-dri libegl-mesa0
           cd tools/n64-mirror
-          cc -std=gnu11 -O2 -Wall -Wextra -Werror test-transport.c -o /tmp/test-transport
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror test-transport.c -lEGL -lGLESv2 -lgbm -o /tmp/test-transport
           /tmp/test-transport
           cc -std=gnu11 -O2 -Wall -Wextra -Werror test-copy.c -lEGL -lGLESv2 -lgbm -o /tmp/test-copy
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/test-copy
@@ -192,7 +192,7 @@ jobs:
           old="$board/usr/libexec/banana/retroarch-reflection-bin"
           printf '%s  %s\n' 86ae1128051c7cbbc0ce52ff07f0d1960553b38f8a6f6669339f01b57cb114e4 "$stock" 02ffd3d8648335e00728f918a4f4f1fb3571a6cc55e6be8e98006e3f75a6c66f "$old" | sha256sum -c -
           for symbol in gbm_create_device gbm_device_destroy eglSwapBuffers eglDestroyContext eglDestroySurface eglTerminate; do
-            readelf -Ws "$stock" | grep -q "$symbol"
+            readelf -Ws "$stock" | grep "$symbol" >/dev/null
           done
           qemu-aarch64 -L "$board" "$stock" --features > /tmp/stock-features
           qemu-aarch64 -L "$board" "$old" --features > /tmp/old-features
@@ -208,7 +208,7 @@ jobs:
           mkdir -p staging/usr/lib/banana
           aarch64-linux-gnu-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -mcpu=cortex-a55 -idirafter /usr/include -L"$links" -Wl,-rpath-link,"$board/usr/lib" -Wl,-rpath-link,"$board/lib" tools/n64-mirror/interposer.c -lEGL -lGLESv2 -lgbm -ldl -pthread -o staging/usr/lib/banana/mikeos-n64-mirror.so
           readelf -h staging/usr/lib/banana/mikeos-n64-mirror.so | grep 'Machine:.*AArch64'
-          ! readelf -Ws staging/usr/lib/banana/mikeos-n64-mirror.so | grep -q glReadPixels
+          ! readelf -Ws staging/usr/lib/banana/mikeos-n64-mirror.so | grep glReadPixels >/dev/null
           for symbol in eglSwapBuffers gbm_create_device gbm_device_destroy eglDestroyContext eglDestroySurface eglTerminate; do
             readelf -Ws staging/usr/lib/banana/mikeos-n64-mirror.so | grep "$symbol"
           done
