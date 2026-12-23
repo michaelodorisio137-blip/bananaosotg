@@ -8,7 +8,7 @@ def sub(file,a,b):
  assert s.count(a)==1,(file,a,s.count(a))
  p.write_text(s.replace(a,b,1))
 sub('input.h','TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP } type','TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, REMOTE_TEXT } type')
-sub('input.h','bool touch = false, pointer = false;','bool remoteText = false, remoteShift = false;\n            bool touch = false, pointer = false;')
+sub('input.h','int fd = -1;','int fd = -1;\n            bool remoteText = false, remoteShift = false;')
 sub('input.cpp','#include "input.h"','#include "input.h"\n#include "remote-key.h"')
 sub('input.cpp','dv.fd = fd;','''dv.fd = fd;
             char deviceName[128]={};
