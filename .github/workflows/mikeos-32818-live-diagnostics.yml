@@ -1,0 +1,45 @@
+name: MikeOS live diagnostics component
+on:
+  push:
+    branches: [mikeos-32818-live-diagnostics]
+    paths: [".github/workflows/mikeos-32818-live-diagnostics.yml"]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CGO_ENABLED: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native and ARM64 game detection and telemetry regression
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user squashfs-tools
+          cd tools/remote-assist
+          curl -fsSL --retry 3 https://go.dev/dl/go1.27.5.linux-amd64.tar.gz -o go1.27.5.linux-amd64.tar.gz
+          sha256sum -c go-toolchain.txt
+          tar -xzf go1.27.5.linux-amd64.tar.gz
+          ./go/bin/go test -buildvcs=false -v .
+          GOARCH=arm64 ./go/bin/go test -buildvcs=false -c -o assist-tests-arm64 .
+          qemu-aarch64 ./assist-tests-arm64 -test.v
+          GOARCH=arm64 ./go/bin/go build -buildvcs=false -trimpath -ldflags="-s -w" -o mikeos-assist-arm64 .
+          readelf -h mikeos-assist-arm64 | grep AArch64
+      - name: Package verified diagnostic component
+        run: |
+          set -euo pipefail
+          mkdir component
+          cp tools/remote-assist/mikeos-assist-arm64 component/
+          tar -czf component/mikeos-assist-live-diagnostics-corresponding-source.tar.gz tools/remote-assist/*.go tools/remote-assist/go.mod tools/remote-assist/go-toolchain.txt
+          (cd component; sha256sum mikeos-assist-arm64 *.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32818-live-diagnostics-verified
+          path: component/*
+          compression-level: 0
+          if-no-files-found: error

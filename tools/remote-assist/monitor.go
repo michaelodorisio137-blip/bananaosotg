@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
@@ -408,14 +407,18 @@ func (m *monitor) sampleNumeric() {
 	}
 	out["alsa_playback_xrun_states"] = xrun
 	out["alsa_available_frames"] = audioAvail
-	n, _ := readInt("/run/banana/game.pid", 32)
-	running := false
-	if n > 1 && n < 1<<30 {
-		if _, e := os.Stat(fmt.Sprintf("/proc/%d/stat", n)); e == nil {
-			running = true
+	m.mu.Lock()
+	previous := m.previousPID
+	m.mu.Unlock()
+	n, engine := findGameProcess("/proc", "/run/banana/game.pid", previous)
+	running := n != 0
+	out["game_running"] = running
+	if running {
+		out["game_engine"] = engine
+		if engine == "retroarch" {
+			addN64Metrics(out, n64MetricsDir, n, time.Now())
 		}
 	}
-	out["game_running"] = running
 	_, inputErr := os.Stat("/dev/uinput")
 	out["input_device_present"] = inputErr == nil
 	var total, idle uint64
