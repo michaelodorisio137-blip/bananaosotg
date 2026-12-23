@@ -37,12 +37,26 @@ import os,sys,struct
 fd=os.open(sys.argv[1],os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
 os.write(fd,struct.pack('<II',0x52594c4d,1));os.close(fd)
 PY
-script="classicpanel $tmp/session; gtouch 500 450; gtouch 230 105; gshot active; gtouch 100 448; gshot return"
+script="classicpanel $tmp/session; gshot before; gtouch 500 450; gtouch 230 105; gshot active; gtouch 100 448; gshot return"
 launch "$@" >"$tmp/ready.log" 2>&1
 cat "$tmp/ready.log"
 grep -F 'gtouch 500 450: action 0 keys 0 view layers' "$tmp/ready.log"
 grep -F 'gtouch 230 105: action 0 keys 0 view layers' "$tmp/ready.log"
 test -s "$tmp/test-active-bot.png"
+python3 - "$tmp" <<'PY'
+from pathlib import Path
+from PIL import Image,ImageChops
+import sys
+p=Path(sys.argv[1])
+def load(n):return Image.open(p/('test-'+n+'-bot.png')).convert('RGB')
+unavailable,before,active,after=[load(x) for x in ('unavailable','before','active','return')]
+w,h=before.size
+button=(int(w*470/640),int(h*428/480),int(w*622/640),int(h*472/480))
+assert ImageChops.difference(before.crop(button),unavailable.crop(button)).getbbox(), 'Layer entry not visibly rendered when ready'
+assert ImageChops.difference(active,before).getbbox(), 'Layer page not visibly rendered'
+assert ImageChops.difference(after,active).getbbox(), 'Layer back action did not visibly return'
+print('PASS visible real layer menu entry, active layer panel and Back restoration')
+PY
 python3 - "$here" "$tmp" <<'PY'
 import os,sys,struct
 from pathlib import Path
