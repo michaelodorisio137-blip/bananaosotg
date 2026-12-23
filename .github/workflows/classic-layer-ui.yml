@@ -97,7 +97,7 @@ jobs:
           (cd routes-28.7; sha256sum -c SHA256SUMS)
           printf '%s  %s\n' 7ddabc9653db72eac318f39f3cdedefbac70d555b4edeb9566448bec736b5b13 routes-28.7/usr/libexec/banana/run-retroarch | sha256sum -c -
           cmp routes-28.7/usr/libexec/banana/run-retroarch "$board/usr/libexec/banana/run-retroarch"
-          (cd "$board"; sha256sum usr/bin/banana-ui usr/libexec/banana/run-retroarch usr/libexec/banana/run-bananafront etc/banana/systems.conf) > BASE-SHA256SUMS
+          (cd "$board"; sha256sum usr/bin/banana-ui usr/bin/retroarch usr/libexec/banana/run-retroarch usr/libexec/banana/run-bananafront etc/banana/systems.conf) > BASE-SHA256SUMS
           for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
             name=${pair%:*}; so=${pair#*:}
             p=$(find "$board/usr/lib" -name "$so" -print -quit)
@@ -130,6 +130,8 @@ jobs:
           mkdir -p staging/usr/libexec/banana
           cp "$board/usr/libexec/banana/run-retroarch" "$board/usr/libexec/banana/run-bananafront" staging/usr/libexec/banana/
           chmod u+w staging/usr/libexec/banana/run-retroarch staging/usr/libexec/banana/run-bananafront
+          cp "$board/usr/bin/retroarch" staging/usr/bin/retroarch
+          chmod u+w staging/usr/bin/retroarch
           python3 layer-src/tools/classic-layers/launchers.py staging/usr/libexec/banana
           install -Dm755 layer-src/tools/classic-layers/session.py staging/usr/libexec/banana/classic-layer-session
           # The final route scripts remain exact except a one-shot scoped setup
@@ -144,11 +146,15 @@ jobs:
               restored=b[:start]+b[end:]
               if name=='run-retroarch':
                   restored=restored.replace(' mastersystem gamegear"','"',1)
+              restored=restored.replace("    mastersystem:picodrive_libretro.so|gamegear:picodrive_libretro.so) AZ_CLASSIC_CORE=picodrive ;;\n","",1)
               assert restored==a,name
               assert '"$CORE"' in b[start:end]
               assert ('"$2"' if name=='run-retroarch' else '"$ROM"') in b[start:end]
-          print('PASS exact released launchers preserved outside layer setup')
+          wrapper=Path('staging/usr/bin/retroarch').read_text()
+          assert wrapper.replace('mastersystem:/usr/lib/libretro/picodrive_libretro.so|gamegear:/usr/lib/libretro/picodrive_libretro.so|','',1)==Path('rootfs/usr/bin/retroarch').read_text()
+          print('PASS exact released launchers preserved outside layer setup and new scoped Sega 8-bit routes')
           PY
+          python3 layer-src/tools/classic-layers/test-routes.py staging
           printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
           printf '%s\n' 8c6005906b880959b5044c45408ef61d9418d69d > staging/OWNER-COMMIT
           cp BASE-SHA256SUMS staging/
