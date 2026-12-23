@@ -1,0 +1,31 @@
+name: Verify exact stock Inter font and ARM runtime dependency
+on:
+  push:
+    branches: [mikeos-gba-smooth-font-stock-proof]
+permissions:
+  contents: read
+jobs:
+  stock-font:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run actual GBA alpha font fixture with shipped font and inspect runtime library
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libfreetype6-dev squashfs-tools
+          curl -fsSL --retry 4 https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.7/banana-rgds-3.0.28.7.update.tar -o stock.tar
+          echo 'b550111400b2838cd326e2c714a636e8ea8bc3462d67fc34dc42729c54dc8b27  stock.tar' | sha256sum -c -
+          mkdir ota
+          tar -xf stock.tar -C ota
+          fs=$(find ota -name rootfs.squashfs -print -quit)
+          test -n "$fs"
+          sudo unsquashfs -no-progress -d root "$fs" usr/share/banana/banana/fonts/Inter-Medium.ttf usr/lib/libfreetype.so.6 usr/lib/libfreetype.so.6.20.4 || true
+          font=root/usr/share/banana/banana/fonts/Inter-Medium.ttf
+          test -s "$font"
+          sha256sum "$font"
+          unsquashfs -ll "$fs" | grep '/usr/lib/libfreetype.so.6'
+          cc -std=c11 -Wall -Wextra $(pkg-config --cflags freetype2) tools/gba-bottom/test-smooth-hud.c -o /tmp/hud-test $(pkg-config --libs freetype2)
+          MIKEOS_MENU_FONT="$font" /tmp/hud-test
