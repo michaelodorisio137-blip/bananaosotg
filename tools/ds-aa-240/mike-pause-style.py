@@ -10,7 +10,7 @@ def replace(a,b):
  s=s.replace(a,b,1)
 replace('static int clip_x0 = -1, clip_x1 = -1;', '''static int mike_pause_style;
 static uint32_t mike_rainbow(int x, int width) {
-    static const uint32_t rgb[]={0xffa4b1,0xffd29a,0xfff393,0x9cf3bc,0x9adcff,0xd1b4ff,0xffa4b1};
+    static const uint32_t rgb[]={0xff3030,0xffa500,0xffff20,0x29ff45,0x009aff,0xb030ff,0xff3030};
     unsigned q=(unsigned)(x<0?0:x)*1536u/(unsigned)(width>0?width:1);
     if(q>=1536) q=1535;
     unsigned k=q>>8,f=q&255,z=0;
@@ -58,18 +58,29 @@ replace('    for (int r = 0; r < n; r++) for (int col = 0; rows[r][col]; col++)\
     for (int r = 0; r < n; r++) for (int col = 0; rows[r][col]; col++)
         if (rows[r][col] == '#') fill(c, x + col * k, y + r * k, x + (col + 1) * k, y + (r + 1) * k, rgb, 1.0f);''')
 replace('static font *glyph_font(font *F, int cp, float px, float *sc) {','''static font *glyph_font(font *F, int cp, float px, float *sc) {
-    if(mike_pause_style) px=fmaxf(9.0f,floorf(px*.87f+.5f));''')
+    if(mike_pause_style) {
+        static font smooth; static int tried, ready;
+        if(!tried){ const char *paths[]={"/usr/share/banana/fonts/Inter-Medium.ttf"}; tried=1; ready=font_load(&smooth,paths,1); }
+        if(ready) F=&smooth;
+        px=fmaxf(9.0f,floorf(px*.87f+.5f));
+    }''')
 replace('        float sc; font *g = glyph_font(F, cp, px, &sc);\n        int cjk = g == &F_CJK;', '''        float sc; font *g = glyph_font(F, cp, px, &sc);
         int cjk = g == &F_CJK;''')
 replace('            int ox = (int)floorf(pen) + x0, oy = base + y0;\n            for (int yy = 0; yy < gh; yy++)', '''            int ox = (int)floorf(pen) + x0, oy = base + y0;
             if(mike_pause_style) {
-                for(int yy=0;yy<gh;yy++) for(int xx=0;xx<gw;xx++) if(gb[yy*gw+xx]>=128) {
-                    blendpx(c,ox+xx+2,oy+yy+2,0x050b1c,.7f);
+                for(int yy=0;yy<gh;yy++) for(int xx=0;xx<gw;xx++) if(gb[yy*gw+xx]) {
+                    float a=gb[yy*gw+xx]/255.0f;
+                    blendpx(c,ox+xx+3,oy+yy+3,0x000000,a*.82f);
                     for(int dy=-1;dy<=1;dy++) for(int dx=-1;dx<=1;dx++)
-                        blendpx(c,ox+xx+dx,oy+yy+dy,0x08142a,1.0f);
+                        blendpx(c,ox+xx+dx,oy+yy+dy,0x000000,a*.96f);
                 }
-                for(int yy=0;yy<gh;yy++) for(int xx=0;xx<gw;xx++) if(gb[yy*gw+xx]>=128)
-                    blendpx(c,ox+xx,oy+yy,mike_rainbow(ox+xx,c->w),1.0f);
+                for(int yy=0;yy<gh;yy++) for(int xx=0;xx<gw;xx++) if(gb[yy*gw+xx]) {
+                    float a=gb[yy*gw+xx]/255.0f;
+                    uint32_t rgb=mike_rainbow(ox+xx,c->w),z=0;
+                    unsigned hi=(unsigned)(36*fmaxf(0.f,1.f-3.f*yy/(gh?gh:1)));
+                    for(unsigned sh=0;sh<=16;sh+=8){unsigned v=(rgb>>sh)&255;z|=(v+(255-v)*hi/255)<<sh;}
+                    blendpx(c,ox+xx,oy+yy,z,a);
+                }
                 pen += adv * sc; prev=cp; pf=g;
                 continue;
             }

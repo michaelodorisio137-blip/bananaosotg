@@ -1,7 +1,7 @@
-name: Verify OTA28 MichaelDS pause menu style only
+name: Verify smooth saturated MichaelDS pause font only
 on:
   push:
-    branches: [mikeos-28-ds-menu-style]
+    branches: [mikeos-ds-smooth-pause-font]
 permissions:
   contents: read
   actions: read
@@ -47,8 +47,8 @@ jobs:
               assert(!memcmp(same,pix,sizeof pix)); // static pixels
               int colored=0,outline=0;
               for(int y=38;y<75;y++)for(int x=35;x<180;x++){
-                  if(pix[y*640+x]==mike_rainbow(x,640)) colored++;
-                  if(pix[y*640+x]==0x08142a)outline++;
+                  if(((pix[y*640+x]>>16)&255)>180 && ((pix[y*640+x]>>8)&255)<150) colored++;
+                  if(((pix[y*640+x]>>16)&255)<12&&((pix[y*640+x]>>8)&255)<12&&(pix[y*640+x]&255)<12)outline++;
               }
               assert(colored>20 && outline>20);
               mike_pause_style=0;
@@ -56,7 +56,7 @@ jobs:
               for(int i=0;i<640*480;i++)pix[i]=0x24354d;
               box(&cv,20,20,240,160,14,3,C_LIGHT,C_PANEL);
               assert(pix[80*640+100]==C_PANEL); // gameplay overlay original palette
-              puts("PASS actual menu: rounded translucent blue, smaller fixed rainbow, outline, off path unchanged");
+              puts("PASS actual menu: rounded translucent blue, smooth vivid fixed rainbow, black outline, off path unchanged");
               return 0;
           }
           EOF
@@ -149,7 +149,7 @@ jobs:
           rm catalog.dat
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-28-ds-menu-style
+          name: mikeos-ds-smooth-pause-font
           path: native-ds/
           compression-level: 0
           if-no-files-found: error
