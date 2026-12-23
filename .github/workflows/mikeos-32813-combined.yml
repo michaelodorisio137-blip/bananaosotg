@@ -1,0 +1,113 @@
+name: MikeOS 28.13 combined NES and GB/GBC Clean OTA
+on:
+  push:
+    branches: [mikeos-gb-clean-frame]
+    paths: [".github/workflows/mikeos-32813-combined.yml"]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.28.13
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and verify both immutable ARM64 components
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17678117004/zip" > nes.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17679409598/zip" > gb.zip
+          echo '10a9120a123cfa5e797bfff027d8d0d7f5bb3ebe817ba8c3c8922e7af84da74a  nes.zip' | sha256sum -c -
+          echo 'd46a7e4417a7a09477e666286b0532883699cbb72eec5ca5d57d206a907c30ab  gb.zip' | sha256sum -c -
+          unzip -q nes.zip -d component
+          unzip -q gb.zip -d gb
+          (cd component; sha256sum -c SHA256SUMS)
+          (cd gb; sha256sum -c SHA256SUMS)
+          test "$(cat component/SOURCE-COMMIT)" = 6d38dab9df0ea31330db29baae1d492deeb06aca
+          test "$(cat gb/SOURCE-COMMIT)" = bfd223831a2f7ad0cac6ac0039618f8c69425256
+          test "$(cat gb/INSTALL-MANIFEST)" = usr/bin/gameman
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51368795209" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51375835408" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.12
+      - name: Package only verified NES and GB/GBC presentation fixes on the live firmware
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.12"
+          mkdir ota original
+          curl -fsSL --retry 4 "$url/banana-rgds-3.0.28.12.update.tar" -o baseline.tar
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v3.0.28.12" --jq '.assets[] | select(.name=="banana-rgds-3.0.28.12.update.tar") | .digest')
+          test "$digest" = sha256:f3ec85cfb9e1930aab4a09df25b2129cb885097a9e172e6e5f3a7b90f2cad2b1
+          printf '%s  baseline.tar\n' "${digest#sha256:}" | sha256sum -c -
+          for f in bananafront-corresponding-source.tar.gz gliden64-corresponding-source.tar.gz gliden64-test-corresponding-source.tar.gz mupen64plus-input-sdl-corresponding-source.tar.gz gxwide-corresponding-source.tar.gz nes-corresponding-source.tar.gz pico-corresponding-source.tar.gz snes-corresponding-source.tar.gz; do
+            curl -fsSL --retry 4 "$url/$f" -o "ota/$f"
+          done
+          sha256sum -c - <<'SUMS'
+          a1241ee642012f87c94a41f9053e52b706a37b893e9f85240cc78b55289c3cc5  ota/bananafront-corresponding-source.tar.gz
+          46944b37ad01f7dc84fc61ca9c2dc974f4fbc078515f6a7332f7e888b86bc4c3  ota/gliden64-corresponding-source.tar.gz
+          31f97e48711dc2825aa53c70d8e148888ea92c3a7aa2e10f66540fe61f4a6c49  ota/gliden64-test-corresponding-source.tar.gz
+          5f23b93d14f7840c0a2d30ef47b3d50fade62d5f511622186d3f80436b904d41  ota/mupen64plus-input-sdl-corresponding-source.tar.gz
+          c1d82da302581b1584d206803bde420be53d1bb00aaeeadd33c45d05b6c12dc0  ota/gxwide-corresponding-source.tar.gz
+          56f9f52e93af01eba4755abd5379439a51c70174454705f5a1b33a2021b8499b  ota/nes-corresponding-source.tar.gz
+          564fbc422efd7df758df9e7785233bc9ec5d2a32dd8a42dceed22dbf0dbb7574  ota/pico-corresponding-source.tar.gz
+          475d9ab8410eae756d6bfdd8e38647e5b6911a2759d3ffd97efc2a7baa813210  ota/snes-corresponding-source.tar.gz
+          SUMS
+          sudo tar --numeric-owner -xf baseline.tar -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.12
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          (cd rootfs; sha256sum -c ../component/BASE-SHA256SUMS)
+          replace() {
+            local source=$1 dest=$2
+            test -f "$source" && test ! -L "$source"
+            test -f "rootfs/$dest" && test ! -L "rootfs/$dest"
+            sudo sh -c 'cat "$1" > "$2"' sh "$source" "rootfs/$dest"
+            cmp "$source" "rootfs/$dest"
+            readelf -h "rootfs/$dest" | grep -F AArch64
+          }
+          replace component/usr/lib/libretro/fceumm_libretro.so usr/lib/libretro/fceumm_libretro.so
+          replace gb/gameman usr/bin/gameman
+          sudo sh -c 'cat "$1" > "$2"' sh component/usr/libexec/banana/classic-layer-session rootfs/usr/libexec/banana/classic-layer-session
+          cmp component/usr/libexec/banana/classic-layer-session rootfs/usr/libexec/banana/classic-layer-session
+          python3 -m py_compile component/usr/libexec/banana/classic-layer-session
+          cp component/nes-corresponding-source.tar.gz ota/nes-corresponding-source.tar.gz
+          printf '%s\n' "$OTA_VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          expected={"etc/banana/version","usr/lib/libretro/fceumm_libretro.so","usr/libexec/banana/classic-layer-session","usr/bin/gameman"}
+          assert changed==expected, changed
+          for p in changed:
+              assert a[p][:3]==b[p][:3],(p,a[p],b[p])
+          print("PASS: only exact approved candidate files and version changed; owners and modes preserved")
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sudo tar --numeric-owner -cf "ota/$asset" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$asset"
+          test "$(stat -c %s "ota/$asset")" -le 268435456
+          (cd ota; sha256sum "$asset" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32813-nes-gb-clean-verified-candidate
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
