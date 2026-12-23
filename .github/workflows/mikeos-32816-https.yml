@@ -1,0 +1,113 @@
+name: MikeOS 28.16 HTTPS remote assistance candidate
+on:
+  push:
+    branches: [mikeos-32816-https]
+    paths: [".github/workflows/mikeos-32816-https.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact published base and live-tested component
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.15
+          mkdir ota
+          gh release download v3.0.28.15 --repo "$GITHUB_REPOSITORY" --dir ota
+          (cd ota; sha256sum -c - <<'SUMS'
+          3694e6ad5ba728c0ac3d690976cca483e8b306b0d56b43d6dc19c841bf9b8711  SHA256SUMS-rgds.txt
+          d09c75bdd4b0225df79028abe0f44c19cebb527e23dc055c6e8be1ca432e7f35  banana-rgds-3.0.28.15.update.tar
+          a1241ee642012f87c94a41f9053e52b706a37b893e9f85240cc78b55289c3cc5  bananafront-corresponding-source.tar.gz
+          46944b37ad01f7dc84fc61ca9c2dc974f4fbc078515f6a7332f7e888b86bc4c3  gliden64-corresponding-source.tar.gz
+          31f97e48711dc2825aa53c70d8e148888ea92c3a7aa2e10f66540fe61f4a6c49  gliden64-test-corresponding-source.tar.gz
+          c1d82da302581b1584d206803bde420be53d1bb00aaeeadd33c45d05b6c12dc0  gxwide-corresponding-source.tar.gz
+          f5c4d565113c024089d06c0de971aa1e310f069c918cbb9d4bdff929f72d221c  mikeos-remote-assist-corresponding-source.tar.gz
+          5a7de84b0e205f050269083c6f26e167089e4d9d4339de21d150b35482507e38  mupen-dd-corresponding-source.tar.gz
+          168606a2b88b4e8e592eed745fb1193f62fc1e6d376761b48967eff854181e9a  mupen-dd-single-corresponding-source.tar.gz
+          2e0482445e227fb7cf5de6faf57166068a9ffbd4b00b4624cdfcf2d7e5573cc7  mupen-live-filter-corresponding-source.tar.gz
+          5f23b93d14f7840c0a2d30ef47b3d50fade62d5f511622186d3f80436b904d41  mupen64plus-input-sdl-corresponding-source.tar.gz
+          bdb5a30c2cd9b0943b34379e23aa294b56d1875c4b8f0b2ffdaf83456fcf40e1  nes-corresponding-source.tar.gz
+          564fbc422efd7df758df9e7785233bc9ec5d2a32dd8a42dceed22dbf0dbb7574  pico-corresponding-source.tar.gz
+          475d9ab8410eae756d6bfdd8e38647e5b6911a2759d3ffd97efc2a7baa813210  snes-corresponding-source.tar.gz
+          SUMS
+          )
+          test "$(find ota -type f | wc -l)" -eq 14
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51441588604" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51441588604" --jq .head_sha)" = 122c92d6b3d8bc2cd1c8e7d07ba0fe4f661a696e
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17708672994/zip" > https.zip
+          echo "e27b96bd843ba1af3ac463e307e745baacabf77d998224b2a5cf4d61c2548647  https.zip" | sha256sum -c -
+          unzip -q https.zip -d https
+          (cd https; sha256sum -c SHA256SUMS)
+          (cd https; find usr -type f | LC_ALL=C sort | cmp - INSTALL-MANIFEST)
+          test -z "$(find https/usr -type l)"
+          printf '%s\n' usr/libexec/banana/assist/httpsbridge.py usr/libexec/banana/assist/relay-url usr/libexec/banana/mikeos-assist-control | cmp - https/INSTALL-MANIFEST
+          cmp https/usr/libexec/banana/assist/httpsbridge.py tools/remote-assist/httpsbridge.py
+          cmp https/usr/libexec/banana/assist/relay-url tools/remote-assist/relay-url
+          cmp https/usr/libexec/banana/mikeos-assist-control tools/remote-assist/mikeos-assist-control-https
+          cat https/LIVE-PROBE.txt
+      - name: Package only HTTPS transport and validate unchanged firmware
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          old=banana-rgds-3.0.28.15.update.tar
+          new=banana-rgds-3.0.28.16.update.tar
+          mkdir original
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.15
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          for f in usr/libexec/banana/assist/httpsbridge.py usr/libexec/banana/assist/relay-url; do
+            test ! -e "rootfs/$f"
+            sudo install -m644 "https/$f" "rootfs/$f"
+            cmp "https/$f" "rootfs/$f"
+          done
+          f=usr/libexec/banana/mikeos-assist-control
+          test -f "rootfs/$f" && test ! -L "rootfs/$f"
+          sudo sh -c 'cat "$1" > "$2"' sh "https/$f" "rootfs/$f"
+          cmp "https/$f" "rootfs/$f"
+          sh -n "rootfs/$f"
+          python3 -m py_compile tools/remote-assist/httpsbridge.py
+          test "$(cat rootfs/usr/libexec/banana/assist/relay-url)" = https://mikeos-encrypted-assist.n2z4gwx7xg.chatgpt.site
+          printf '%s\n' 3.0.28.16 | sudo tee "$dir/VERSION" rootfs/etc/banana/version >/dev/null
+          # Retain complete upstream/source bundles and add new transport source.
+          tar -czf ota/mikeos-https-assist-corresponding-source.tar.gz tools/remote-assist/httpsbridge.py tools/remote-assist/relay-url tools/remote-assist/mikeos-assist-control-https
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda p:manifest(Path(p)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          expected=set(Path("https/INSTALL-MANIFEST").read_text().splitlines())|{"etc/banana/version"}
+          assert changed==expected,(sorted(changed-expected),sorted(expected-changed))
+          for p in changed & a.keys(): assert a[p][:3]==b[p][:3],p
+          print("PASS exactly three assistance transport files and version; all other firmware paths unchanged")
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32816-https-verified
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
