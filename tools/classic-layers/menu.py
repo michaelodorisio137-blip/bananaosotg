@@ -34,7 +34,7 @@ edit('main.cpp','else if (op == "gtouch")','''else if (op == "classicpanel")
             logf("classicpanel: ready %d status %s view %s trace %d",settings.classicReady(),settings.classicStatus(),settings.gamePanelView().c_str(),getenv("MIKEOS_TEST_CLASSIC_TOUCH")!=nullptr);
         }
         else if (op == "gtouch")''')
-edit('main.cpp','settings.gameTouch(x * k, y * k, true);','if (getenv("MIKEOS_TEST_CLASSIC_TOUCH")) logf("classic before touch: ready %d status %s k %.3f",settings.classicReady(),settings.classicStatus(),k);\\n            settings.gameTouch(x * k, y * k, true);')
+edit('main.cpp','settings.gameTouch(x * k, y * k, true);','if (getenv("MIKEOS_TEST_CLASSIC_TOUCH")) logf("classic before touch: ready %d status %s k %.3f",settings.classicReady(),settings.classicStatus(),k);\n            settings.gameTouch(x * k, y * k, true);')
 p=r/'settings.h';p.write_text('#include "classic-layer-session.h"\n'+p.read_text())
 edit('settings.h','\t\tvoid gameRender();', '''        classic_layer::Panel classicLayers;
         bool classicPage=false;
