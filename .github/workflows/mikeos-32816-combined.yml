@@ -1,0 +1,98 @@
+name: MikeOS 28.16 combined HTTPS and Mupen viewport
+on:
+  push:
+    branches: [mikeos-32816-combined]
+    paths: [".github/workflows/mikeos-32816-combined.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact relay-only candidate and validated N64 component
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.15
+          check_run() {
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .conclusion)" = success
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha)" = "$2"
+          }
+          check_run 51442322790 be1f99f849dc45c6de153fb974f60dc8f253b81c
+          check_run 51444437938 eac8ba877f7005dcae91aa089b4fe6bd7daa39dd
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17709950015/zip" > relay.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17709282925/zip" > n64.zip
+          sha256sum -c - <<'SUMS'
+          cde8f228bf5fcb50284fba2cad6d35ae8e2bca8694e44ef25b6e3d3f0c971908  relay.zip
+          89300237f68df4865b3945faf4175dd56a4f86455833371481485c5d72153c16  n64.zip
+          SUMS
+          unzip -q relay.zip -d ota
+          unzip -q n64.zip -d n64
+          (cd ota; sha256sum -c SHA256SUMS-rgds.txt)
+          (cd n64; sha256sum -c SHA256SUMS)
+          test -z "$(find n64/root-overlay -type l)"
+          test "$(find n64/root-overlay -type f | LC_ALL=C sort | paste -sd' ' -)" = 'n64/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so n64/root-overlay/usr/libexec/banana/mikeos-mupen-dd'
+          test -f n64/mupen-disjoint-atlas-corresponding-source.tar.gz
+          readelf -h n64/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so | grep AArch64
+      - name: Package only N64 core on verified HTTPS candidate
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          asset=banana-rgds-3.0.28.16.update.tar
+          mkdir original
+          sudo tar --numeric-owner -xf "ota/$asset" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.16
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          grep -Fq 'n64:mupen64plus_next_libretro.so' rootfs/usr/libexec/banana/run-retroarch
+          grep -Fq 'export AZEEZ_EXPANDED_VIEWPORT=1' rootfs/usr/libexec/banana/run-retroarch
+          for f in usr/lib/libretro/mupen64plus_next_libretro.so usr/libexec/banana/mikeos-mupen-dd; do
+            test -f "rootfs/$f" && test ! -L "rootfs/$f"
+            sudo sh -c 'cat "$1" > "$2"' sh "n64/root-overlay/$f" "rootfs/$f"
+            cmp "n64/root-overlay/$f" "rootfs/$f"
+          done
+          python3 tools/mupen-live-filter/verify-abi.py rootfs/usr/lib/libretro/mupen64plus_next_libretro.so rootfs
+          python3 tools/mupen-live-filter/verify-features.py before/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          cp rootfs/usr/libexec/banana/mikeos-mupen-dd /tmp/mikeos-mupen-dd
+          python3 -m py_compile /tmp/mikeos-mupen-dd
+          cp n64/mupen-disjoint-atlas-corresponding-source.tar.gz ota/
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          core="usr/lib/libretro/mupen64plus_next_libretro.so"
+          dd="usr/libexec/banana/mikeos-mupen-dd"
+          assert core in changed and changed <= {core,dd},changed
+          for p in changed: assert a[p][:3]==b[p][:3],p
+          for p in ["usr/libexec/banana/assist/httpsbridge.py","usr/libexec/banana/mikeos-assist-control","usr/lib/banana/mikeos-n64-mirror.so","usr/share/banana/n64/Michael64_Launcher.ndd"]: assert a[p]==b[p],p
+          print("PASS: only tested N64 core/launcher changed; HTTPS relay, reflection and all other firmware preserved")
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          rm "ota/$asset"
+          sudo tar --numeric-owner -cf "ota/$asset" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$asset"
+          test "$(stat -c %s "ota/$asset")" -le 268435456
+          (cd ota; sha256sum "$asset" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32816-combined-verified
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
