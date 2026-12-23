@@ -51,10 +51,12 @@ edit('settings_gamepanel.cpp','std::string Settings::gamePanelView() const\n\t{'
      'std::string Settings::gamePanelView() const\n\t{\n        if (classicPage) return "layers";')
 edit('settings_gamepanel.cpp','if (gbaPanel.update(t)) changed = true;', 
      'if (classicLayers.poll(t)) changed = true;\n        if (gbaPanel.update(t)) changed = true;')
-edit('settings_gamepanel.cpp','int hit = -1;\n\t\t// the on-screen keyboard','''int hit = -1;
-        if (getenv("MIKEOS_TEST_CLASSIC_TOUCH")) fprintf(stderr,"classic-touch raw %.2f %.2f scale %.2f logical %.2f %.2f down %d ready %d keys %d ach %d page %d prev %d\\n",x,y,s,lx,ly,down,classicLayers.ready(),gKeysOpen,gAchOpen,classicPage,classicDown);
+edit('settings_gamepanel.cpp','Settings::GameAction Settings::gameTouch(float x, float y, bool down)\n\t{','''Settings::GameAction Settings::gameTouch(float x, float y, bool down)
+    {
+        const float cx=x/s,cy=y/s;
+        if (getenv("MIKEOS_TEST_CLASSIC_TOUCH")) fprintf(stderr,"classic-touch raw %.2f %.2f scale %.2f logical %.2f %.2f down %d ready %d keys %d ach %d page %d prev %d\\n",x,y,s,cx,cy,down,classicLayers.ready(),gKeysOpen,gAchOpen,classicPage,classicDown);
         if (classicPage) {
-            int ch=classicHit(lx,ly);
+            int ch=classicHit(cx,cy);
             if (down) { classicDown=ch; return G_NONE; }
             int was=classicDown;
             classicDown=-1;
@@ -64,13 +66,13 @@ edit('settings_gamepanel.cpp','int hit = -1;\n\t\t// the on-screen keyboard','''
             else classicLayers.choose((unsigned)ch/3,(unsigned)ch%3);
             return G_NONE;
         }
-        if (classicLayers.ready() && !gKeysOpen && !gAchOpen && lx>=470 && lx<622 && ly>=428 && ly<472) {
+        if (classicLayers.ready() && !gKeysOpen && !gAchOpen && cx>=470 && cx<622 && cy>=428 && cy<472) {
             if (down) classicDown=102;
             else { if (classicDown==102) { classicPage=true; gDown=gFlash=-1; } classicDown=-1; }
             return G_NONE;
         }
         if (!down) classicDown=-1;
-        // the on-screen keyboard''')
+        /* Existing game-panel controls follow unmodified. */''')
 edit('settings_gamepanel.cpp','if (gKeysOpen) { gameKeysFrame(p); be->endScreen(); return; }',
      'if (classicPage) { classicFrame(p); be->endScreen(); return; }\n        if (gKeysOpen) { gameKeysFrame(p); be->endScreen(); return; }')
 edit('settings_gamepanel.cpp','if (compOn()) compIcon();\n\t\tbe->endScreen();','''if(classicLayers.ready() && gTouch) {
@@ -128,3 +130,6 @@ new='''
 '''
 if s.count(anchor)!=1:raise RuntimeError("gameRender anchor")
 p.write_text(s.replace(anchor,new+anchor,1))
+
+# Show exact generated touch entry in CI, ensuring the handler isn't behind an unrelated early return.
+p=r/'settings_gamepanel.cpp';s=p.read_text();a=s.index('Settings::GameAction Settings::gameTouch(float x, float y, bool down)');print(s[a:a+2000])
