@@ -51,6 +51,7 @@ edit('settings_gamepanel.cpp','std::string Settings::gamePanelView() const\n\t{'
 edit('settings_gamepanel.cpp','if (gbaPanel.update(t)) changed = true;', 
      'if (classicLayers.poll(t)) changed = true;\n        if (gbaPanel.update(t)) changed = true;')
 edit('settings_gamepanel.cpp','int hit = -1;\n\t\t// the on-screen keyboard','''int hit = -1;
+        if (classicLayers.ready() && getenv("MIKEOS_TEST_CLASSIC_TOUCH")) fprintf(stderr,"classic-touch raw %.2f %.2f scale %.2f logical %.2f %.2f down %d ready %d keys %d ach %d page %d prev %d\\n",x,y,s,lx,ly,down,classicLayers.ready(),gKeysOpen,gAchOpen,classicPage,classicDown);
         if (classicPage) {
             int ch=classicHit(lx,ly);
             if (down) { classicDown=ch; return G_NONE; }
