@@ -37,16 +37,16 @@ edit('main.cpp','else if (op == "gtouch")','''else if (op == "classicpanel")
 edit('main.cpp','settings.gameTouch(x * k, y * k, true);','if (getenv("MIKEOS_TEST_CLASSIC_TOUCH")) logf("classic before touch: ready %d status %s k %.3f",settings.classicReady(),settings.classicStatus(),k);\n            settings.gameTouch(x * k, y * k, true);')
 p=r/'settings.h';p.write_text('#include "classic-layer-session.h"\n'+p.read_text())
 edit('settings.h','\t\tvoid gameRender();', '''        classic_layer::Panel classicLayers;
-        bool classicPage=false;
+        bool classicPage=false, classicEntryDrawn=false;
         int classicDown=-1;
-        void classicOpen(const std::string& dir) { classicPage=false; classicDown=-1; classicLayers.begin(dir,data+"/classic-layers"); classicLayers.poll(now); }
+        void classicOpen(const std::string& dir) { classicPage=false; classicEntryDrawn=false; classicDown=-1; classicLayers.begin(dir,data+"/classic-layers"); classicLayers.poll(now); }
         bool classicReady() const { return classicLayers.ready(); }
         const char* classicStatus() const { return classicLayers.status(); }
         void classicFrame(const SPal& p);
         int classicHit(float lx,float ly) const;
         void gameRender();''')
 edit('settings_gamepanel.cpp','void Settings::gameClose()\n\t{',
-     'void Settings::gameClose()\n\t{\n        classicLayers.clear(); classicPage=false; classicDown=-1;')
+     'void Settings::gameClose()\n\t{\n        classicLayers.clear(); classicPage=false; classicEntryDrawn=false; classicDown=-1;')
 edit('settings_gamepanel.cpp','std::string Settings::gamePanelView() const\n\t{',
      'std::string Settings::gamePanelView() const\n\t{\n        if (classicPage) return "layers";')
 edit('settings_gamepanel.cpp','if (gbaPanel.update(t)) changed = true;', 
@@ -66,16 +66,18 @@ edit('settings_gamepanel.cpp','Settings::GameAction Settings::gameTouch(float x,
             else classicLayers.choose((unsigned)ch/3,(unsigned)ch%3);
             return G_NONE;
         }
-        if (classicLayers.ready() && !gKeysOpen && !gAchOpen && cx>=470 && cx<622 && cy>=428 && cy<472) {
+        if (classicEntryDrawn && classicLayers.ready() && !gKeysOpen && !gAchOpen && cx>=470 && cx<622 && cy>=428 && cy<472) {
             if (down) classicDown=102;
             else { if (classicDown==102) { classicPage=true; gDown=gFlash=-1; } classicDown=-1; }
             return G_NONE;
         }
         if (!down) classicDown=-1;
         /* Existing game-panel controls follow unmodified. */''')
+edit('settings_gamepanel.cpp','void Settings::gameRender()\n\t{','void Settings::gameRender()\n\t{\n        classicEntryDrawn=false;')
 edit('settings_gamepanel.cpp','if (gKeysOpen) { gameKeysFrame(p); be->endScreen(); return; }',
      'if (classicPage) { classicFrame(p); be->endScreen(); return; }\n        if (gKeysOpen) { gameKeysFrame(p); be->endScreen(); return; }')
 edit('settings_gamepanel.cpp','if (compOn()) compIcon();\n\t\tbe->endScreen();','''if(classicLayers.ready() && gTouch) {
+            classicEntryDrawn=true;
             box("slot",false,18,428,604,44);
             text(fit("Tap a tile or hold F",false,15,430),false,15,24,438,p.muted);
             box("pick",true,470,428,152,44);
