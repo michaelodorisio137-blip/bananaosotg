@@ -1,13 +1,13 @@
-name: Verify smooth vivid static rainbow menu
+name: Verify smooth alpha-aware overlay text
 on:
   push:
-    branches: [mikeos-smooth-rainbow-menu]
+    branches: [mikeos-smooth-alpha-hud]
     paths: [tools/common-reflection/**, .github/workflows/arm64-rainbow-menu.yml]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: smooth-rainbow-menu-arm64
+  group: smooth-alpha-hud-arm64
   cancel-in-progress: false
 jobs:
   candidate:
@@ -60,6 +60,9 @@ jobs:
           python3 tools/mods/native-ui.py ui-recipes/BananaLinux
           python3 tools/common-reflection/banana-ui-owner.py "$ui/src"
           python3 tools/common-reflection/global-menu-style.py "$ui"
+          python3 tools/common-reflection/smooth-hud.py "$ui/src"
+          cc -std=c11 -Wall -Wextra -Werror tools/common-reflection/test-hud-compose.c -o /tmp/hud-compose
+          /tmp/hud-compose
           menu_font="$(find "$ui/assets" -name PixelifySans-Regular.ttf -print -quit)"
           test -n "$menu_font"
           c++ -std=c++17 -O2 -Wall -I"$ui/src" $(pkg-config --cflags freetype2) tools/common-reflection/test-menu-font.cpp "$ui/rnds/RndsRaster.cpp" $(pkg-config --libs freetype2) -pthread -o /tmp/menu-font
@@ -119,6 +122,6 @@ jobs:
           (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: rgds-smooth-rainbow-menu-ui-only-not-ota
+          name: rgds-smooth-alpha-hud-ui-only-not-ota
           path: staging/
           if-no-files-found: error
