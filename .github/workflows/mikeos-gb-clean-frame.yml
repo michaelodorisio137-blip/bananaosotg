@@ -2,7 +2,7 @@ name: MikeOS GB clean expanded scenery candidate
 on:
   push:
     branches: [mikeos-gb-clean-frame]
-    paths: ["tools/gb-clean-frame/**", ".github/workflows/mikeos-gb-clean-frame.yml"]
+    paths: ["tools/gb-clean-frame/**", "impact-ui/gb-water-test.c", ".github/workflows/mikeos-gb-clean-frame.yml"]
 permissions:
   contents: read
   actions: read
