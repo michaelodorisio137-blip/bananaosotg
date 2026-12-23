@@ -135,3 +135,23 @@ p.write_text(s.replace(anchor,new+anchor,1))
 
 # Show exact generated touch entry in CI, ensuring the handler isn't behind an unrelated early return.
 p=r/'settings_gamepanel.cpp';s=p.read_text();a=s.index('Settings::GameAction Settings::gameTouch(float x, float y, bool down)');print(s[a:a+2000])
+
+# Combined smooth owner: exercise the actual independent RGBA text plane in
+# the headless panel test, without affecting the physical input/render path.
+if 'mirrorHudPixels()' in (r/'settings.h').read_text():
+ edit('main.cpp','else if (op == "classicpanel")','''else if (op == "classicmirror")
+        {
+            // Same native Settings HUD render used for the live reflection overlay.
+            settings.mirrorHudReset(o.w,o.h);
+            settings.mirrorHudStyle=true;
+            settings.gameRender();
+            settings.mirrorHudStyle=false;
+            const uint32_t* rgba=settings.mirrorHudPixels();
+            unsigned covered=0;
+            if(rgba)for(int y=o.h*428/480;y<o.h*472/480;y++)
+                for(int x=o.w*470/640;x<o.w*622/640;x++)
+                    if((rgba[(size_t)y*o.w+x]>>24)!=0)covered++;
+            logf("classicmirror: RGBA footer text pixels %u",covered);
+            if(!covered)return 2;
+        }
+        else if (op == "classicpanel")''')
