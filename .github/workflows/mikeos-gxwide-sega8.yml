@@ -1,0 +1,92 @@
+name: Verify GX Wide Sega 8-bit restoration from exact OTA 28.9
+on:
+  push:
+    branches: [mikeos-gxwide-sega8]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, name: host}
+          - {runner: ubuntu-24.04-arm, name: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KIND: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin shipped GX source and stock package identity
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential python3 pkg-config zlib1g-dev libpng-dev libxxhash-dev unzip squashfs-tools
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17601925411/zip" > stock-gx.zip
+          printf '%s  stock-gx.zip\n' d2203f4400849c3927766f742708eb3dad57fa36105f61d1155d8462520dff1f | sha256sum -c -
+          unzip -q stock-gx.zip -d stock-gx
+          (cd stock-gx; sha256sum -c SHA256SUMS)
+          release=https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.9
+          curl -fsSL --retry 3 "$release/gxwide-corresponding-source.tar.gz" -o shipped-source.tgz
+          cmp shipped-source.tgz stock-gx/gxwide-corresponding-source.tar.gz
+          mkdir old new
+          tar -xzf shipped-source.tgz -C old
+          tar -xzf shipped-source.tgz -C new
+          python3 tools/gxwide-sega8/patch.py new
+          mkdir -p out/usr/lib/libretro
+          tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.a' -czf out/gxwide-corresponding-source.tar.gz -C new .
+      - name: Build untouched and revised real core then compare all native pixels and layer modes
+        run: |
+          set -euxo pipefail
+          make -C old -f Makefile.libretro platform=unix CC=gcc CXX=g++ -j4
+          make -C new -f Makefile.libretro platform=unix CC=gcc CXX=g++ -j4
+          test -s new/genesis_plus_gx_wide_libretro.so
+          mkdir frames
+          for mode in native expanded; do
+            python3 tools/gxwide-sega8/test-render.py md old/genesis_plus_gx_wide_libretro.so "$mode" frames
+            mv "frames/md-$mode.raw" "frames/md-$mode-old.raw"
+            python3 tools/gxwide-sega8/test-render.py md new/genesis_plus_gx_wide_libretro.so "$mode" frames
+          done
+          for sys in sms gg; do
+            python3 tools/gxwide-sega8/test-render.py "$sys" old/genesis_plus_gx_wide_libretro.so native frames
+            python3 tools/gxwide-sega8/test-render.py "$sys" new/genesis_plus_gx_wide_libretro.so expanded frames
+            python3 tools/gxwide-sega8/test-render.py "$sys" new/genesis_plus_gx_wide_libretro.so layers frames
+          done
+          python3 tools/gxwide-sega8/compare.py frames
+          cp new/genesis_plus_gx_wide_libretro.so out/usr/lib/libretro/
+      - name: Prove exact shipped launcher routing and preserve all other files
+        if: matrix.name == 'arm64'
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          readelf -h out/usr/lib/libretro/genesis_plus_gx_wide_libretro.so | grep 'Machine:.*AArch64'
+          release=https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.9
+          curl -fsSL --retry 3 "$release/banana-rgds-3.0.28.9.update.tar" -o base.tar
+          printf '%s  base.tar\n' 6a53b5b592e10f279ccc4598841fc0a1f8b283b66fe73d47cb67338e00fafc42 | sha256sum -c -
+          mkdir base; tar -xf base.tar -C base
+          root=$(find base -name rootfs.squashfs -type f)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.9
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          unsquashfs -cat "$root" usr/lib/libretro/genesis_plus_gx_wide_libretro.so > shipped.so
+          cmp shipped.so stock-gx/usr/lib/libretro/genesis_plus_gx_wide_libretro.so
+          for f in etc/banana/systems.conf usr/libexec/banana/run-retroarch usr/libexec/banana/run-bananafront usr/libexec/banana/classic-layer-session usr/bin/retroarch; do
+            mkdir -p "out/$(dirname "$f")"
+            unsquashfs -cat "$root" "$f" > "out/$f"
+          done
+          chmod 0755 out/usr/libexec/banana/* out/usr/bin/retroarch
+          python3 tools/gxwide-sega8/routes.py out
+          python3 tools/gxwide-sega8/test-routes.py out
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          printf '%s\n' 'etc/banana/systems.conf' 'usr/bin/retroarch' 'usr/lib/libretro/genesis_plus_gx_wide_libretro.so' 'usr/libexec/banana/classic-layer-session' 'usr/libexec/banana/run-bananafront' 'usr/libexec/banana/run-retroarch' > out/INSTALL-MANIFEST
+          (cd out; find etc usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum gxwide-corresponding-source.tar.gz >> SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'arm64'
+        with:
+          name: mikeos-gxwide-sega8-verified-not-ota
+          path: out/
+          if-no-files-found: error
