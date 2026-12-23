@@ -15,7 +15,7 @@ static void pixel(int x,int y,unsigned char out[4]){
     assert(glGetError()==GL_NO_ERROR);
 }
 int main(int argc,char **argv){
-    assert(argc==2||(argc==3&&!strcmp(argv[2],"bottom-up")));
+    assert(argc==2||(argc==3&&(!strcmp(argv[2],"bottom-up")||!strcmp(argv[2],"bottom-up-blit"))));
     /* Logical game top red, logical game bottom green; import orientation
      * alternates with producer. Both corrected paths must reflect green
      * nearest the hinge and retain the exact fade and native HUD. */
@@ -32,10 +32,15 @@ int main(int argc,char **argv){
     EGLContext ctx=eglCreateContext(d,cfg,EGL_NO_CONTEXT,ca);assert(ctx!=EGL_NO_CONTEXT);
     assert(eglMakeCurrent(d,surf,surf,ctx));
     struct rf_session s={.w=640,.h=480};
+    s.loan.kind=source_bottom_up?RF_FRAME:RF_FRAME_READY;
     char *frag=read_shader(argv[1]);s.program=link_program(frag);free(frag);assert(s.program);
     glGenVertexArrays(1,&s.vao);glGenTextures(1,&s.game);glGenTextures(1,&s.hud);
     static unsigned char image[480][640][4],hud[480][640][4];
-    for(int y=0;y<480;++y)for(int x=0;x<640;++x){image[y][x][((y<240)!=source_bottom_up)?0:1]=240;image[y][x][3]=255;}
+    for(int y=0;y<480;++y)for(int x=0;x<640;++x){
+    bool logical_top=(y<240)!=source_bottom_up;
+    image[y][x][logical_top?0:1]=240;image[y][x][3]=255;
+    if(x<160){image[y][x][0]=logical_top?0:240;image[y][x][1]=logical_top?0:240;image[y][x][2]=logical_top?240:0;}
+    }
     // Independently uploaded already-colored HUD remains crisp even at the
     // black end of the gradient, with no hue animation in shader.
     /* Two asymmetric CPU top-down menu markers: header at scanout row 3,
@@ -48,6 +53,22 @@ int main(int argc,char **argv){
     hud[476][112][0]=22;hud[476][112][1]=64;hud[476][112][2]=115;hud[476][112][3]=168;
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,s.game);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,640,480,0,GL_RGBA,GL_UNSIGNED_BYTE,image);
+    if(source_bottom_up){
+        glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,640,480);
+        glDisable(GL_SCISSOR_TEST);glClearColor(0,240.f/255,0,1);glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);glScissor(0,240,640,240);glClearColor(240.f/255,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(0,0,160,240);glClearColor(240.f/255,240.f/255,0,1);glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(0,240,160,240);glClearColor(0,0,240.f/255,1);glClear(GL_COLOR_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
+        if(!strcmp(argv[2],"bottom-up")) glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,640,480);
+        else {
+            GLuint fbo;glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo);
+            glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s.game,0);
+            assert(glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE);
+            glBlitFramebuffer(0,0,640,480,0,0,640,480,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+            glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);
+        }
+        assert(glGetError()==GL_NO_ERROR);
+    }
     assert(rf_snapshot_init(&s));assert(rf_snapshot_draw(&s,0));
     glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,s.hud);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
@@ -64,6 +85,9 @@ int main(int argc,char **argv){
     assert(a[0]==0&&a[1]>210&&a[1]<225);
     assert(b[0]==0&&b[1]>190&&b[1]<a[1]);
     assert(c[0]<2&&c[1]<2&&c[2]<2);
+    pixel(20,0,c);assert(c[0]>190&&c[1]>210&&c[2]<2);
+    pixel(20,400,c);assert(c[0]<2&&c[1]<2&&c[2]>10&&c[2]<40);
+    pixel(620,0,c);assert(c[0]<2&&c[1]>210&&c[2]<2);
     pixel(300,400,a);assert(a[0]>10&&a[0]<35&&a[1]==0);
     pixel(300,239,a);pixel(300,240,b);
     assert(a[0]>15&&a[1]>15&&b[0]>15&&b[1]>15);
