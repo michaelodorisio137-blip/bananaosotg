@@ -165,7 +165,11 @@ jobs:
           a,b=map(lambda path:manifest(Path(path)),["before","verified"])
           changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
           expected=set(Path("remote/INSTALL-MANIFEST").read_text().splitlines())|{"usr/bin/retroarch","usr/libexec/banana/run-retroarch","usr/libexec/banana/mikeos-mupen-dd","usr/lib/libretro/mupen64plus_next_libretro.so","usr/lib/banana/mikeos-n64-mirror.so","etc/banana/version"}
-          assert changed==expected,changed
+          import stat
+          new_dirs={str(parent) for p in expected for parent in Path(p).parents if str(parent)!="." and str(parent) not in a}
+          assert all(p in b and stat.S_ISDIR(b[p][0]) and b[p][1:3]==(0,0) for p in new_dirs),new_dirs
+          expected |= new_dirs
+          assert changed==expected, (sorted(changed-expected),sorted(expected-changed))
           for p in changed & a.keys(): assert a[p][:3]==b[p][:3],p
           assert a["usr/share/banana/n64/Michael64_Launcher.ndd"]==b["usr/share/banana/n64/Michael64_Launcher.ndd"]
           assert a["usr/lib/libretro/mikeos_mupen_dd_libretro.so"]==b["usr/lib/libretro/mikeos_mupen_dd_libretro.so"]
