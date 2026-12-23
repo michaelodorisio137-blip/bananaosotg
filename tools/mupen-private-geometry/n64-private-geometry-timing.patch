@@ -1,0 +1,222 @@
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -4,6 +4,7 @@
+ #include <vector>
+ #include "FrameBuffer.h"
+ #include "AzeezEdge.h"
++#include "MikeOSAssistTrace.h"
+ #include <cstdio>
+ #include "DepthBuffer.h"
+ #include "N64.h"
+@@ -1757,6 +1758,78 @@
+ 		edge::exact(pBufferTexture->width, pBufferTexture->height,
+ 			m_overscan.getBufferWidth(), m_overscan.getBufferHeight());
+ 
++    // Read-only numeric instrumentation, never influence presentation. The
++    // native rectangle and presented destination identify why a title is
++    // letterboxed without guessing from black pixels or reading framebuffer
++    // data. File I/O is limited to session-active one-second checks; unchanged
++    // geometry refreshes only every ten seconds.
++#if defined(OS_LINUX)
++    {
++        static uint64_t nextCheck=0,lastWrite=0;
++        static int64_t previous[34]={};
++        static bool havePrevious=false;
++        const uint64_t now=mikeos_trace_ms();
++        if(now && now>=nextCheck) {
++            nextCheck=now+1000;
++            const int dir=mikeos_trace_open_active();
++            if(dir<0) havePrevious=false;
++            else {
++                int branch=paddedEdge?1:(nativeRaster&&!exactEdge)?2:exactEdge?3:0;
++                const int flags=(edge::enabled()?1:0)|(rdpRes.vi_ispal?2:0)|
++                    (VI.interlaced?4:0)|(pNextBuffer?8:0)|(pBuffer->m_cfb?16:0)|
++                    (pFilteredBuffer!=pBuffer?32:0)|(config.frameBufferEmulation.enableOverscan?64:0)|
++                    (c.valid?128:0)|(pBuffer->m_canvasDrawn?256:0)|(RSP.LLE?512:0)|
++                    (nativeRaster?1024:0)|(exactEdge?2048:0)|(paddedEdge?4096:0);
++                s32 src[4]={srcCoord[0],srcCoord[1],srcCoord[2],srcCoord[3]};
++                s32 dst[4]={dstCoord[0],dstCoord[1],dstCoord[2],dstCoord[3]};
++                if(branch==1) {
++                    src[0]=c.srcX;src[1]=c.srcY;src[2]=c.srcX+c.width;src[3]=c.srcY+c.height;
++                    dst[0]=c.scale*c.x;dst[1]=c.scale*c.y;
++                    dst[2]=c.scale*(c.x+c.width);dst[3]=c.scale*(c.y+c.height);
++                } else if(branch==2) {
++                    const int x=(targetW-nativeW)/2,y=(targetH-nativeH)/2;
++                    src[0]=src[1]=0;src[2]=nativeW;src[3]=nativeH;
++                    dst[0]=outScale*x;dst[1]=outScale*y;
++                    dst[2]=outScale*(x+nativeW);dst[3]=outScale*(y+nativeH);
++                } else if(branch==3) {
++                    src[0]=src[1]=dst[0]=dst[1]=0;
++                    src[2]=pBufferTexture->width;src[3]=pBufferTexture->height;
++                    dst[2]=640;dst[3]=480;
++                }
++                // RDP scissor is a 12-bit unsigned fixed-point coordinate.
++                const auto q4=[](float v)->int {return v>=0 && v<=4095 ? int(v*4+0.5f): -1;};
++                const int64_t values[34]={
++                    branch,flags,nativeW,nativeH,pBufferTexture->width,pBufferTexture->height,
++                    rdpRes.vi_width,rdpRes.vi_hres,rdpRes.vi_vres,rdpRes.vi_h_start,
++                    rdpRes.vi_v_start,rdpRes.vi_x_add,rdpRes.vi_y_add,
++                    src[0],src[1],src[2],src[3],dst[0],dst[1],dst[2],dst[3],
++                    q4(gDP.scissor.ulx),q4(gDP.scissor.uly),q4(gDP.scissor.lrx),q4(gDP.scissor.lry),
++                    c.valid?c.width:0,c.valid?c.height:0,c.valid?c.x:0,c.valid?c.y:0,
++                    c.valid?c.srcX:0,c.valid?c.srcY:0,c.valid?c.scale:0,
++                    m_overscan.getBufferWidth(),m_overscan.getBufferHeight()
++                };
++                if(!havePrevious || now-lastWrite>=10000 || memcmp(previous,values,sizeof(values))!=0) {
++                    char output[512];
++                    int size=snprintf(output,sizeof output,"1 %lld %ld",
++                                      (long long)time(nullptr),(long)getpid());
++                    for(unsigned i=0;size>0 && size<(int)sizeof(output)-1 && i<34;++i) {
++                        const int wrote=snprintf(output+size,sizeof(output)-size," %lld",(long long)values[i]);
++                        if(wrote<=0 || wrote>=(int)sizeof(output)-size){size=-1;break;}
++                        size+=wrote;
++                    }
++                    if(size>0 && size<(int)sizeof(output)-1) {
++                        output[size++]='\n';
++                        if(mikeos_trace_write(dir,"n64-geometry-v1",output,size)) {
++                            memcpy(previous,values,sizeof(values)); havePrevious=true;lastWrite=now;
++                        }
++                    }
++                }
++                close(dir);
++            }
++        }
++    }
++#endif
++
+ 	if (exactEdge) {
+ 		if (profiled) edge::recordScanout(pBuffer->m_profileBounds);
+ 		srcCoord[0] = srcCoord[1] = dstCoord[0] = dstCoord[1] = 0;
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -2102,6 +2102,37 @@
+     retro_savestate_complete = false;
+ }
+ 
++#if defined(OS_LINUX)
++#include "MikeOSAssistTrace.h"
++extern uint64_t mikeos_assist_vi_total;
++
++// Report only actual new video callbacks and independently counted guest VIs
++// in a wall-time interval. Frame duplication and scanout cannot inflate them.
++static void mikeos_assist_tick(bool newVideo)
++{
++    static uint64_t nextCheck, previousTime, previousVi, videoTotal, previousVideo;
++    static bool active;
++    if(newVideo) ++videoTotal;
++    const uint64_t now=mikeos_trace_ms();
++    if(!now || now<nextCheck) return;
++    nextCheck=now+1000;
++    const int dir=mikeos_trace_open_active();
++    if(dir<0) {active=false;return;}
++    const uint64_t viTotal=__atomic_load_n(&mikeos_assist_vi_total,__ATOMIC_RELAXED);
++    const uint64_t elapsed=now-previousTime;
++    if(active && elapsed>=700 && elapsed<=5000 && viTotal>=previousVi && videoTotal>=previousVideo) {
++        char output[160];
++        const int n=snprintf(output,sizeof output,"1 %lld %ld %llu %llu %llu %u\n",
++          (long long)time(NULL),(long)getpid(),(unsigned long long)elapsed,
++          (unsigned long long)(viTotal-previousVi),(unsigned long long)(videoTotal-previousVideo),
++          g_dev.vi.expected_refresh_rate);
++        if(n>0 && n<(int)sizeof output) mikeos_trace_write(dir,"n64-timing-v1",output,n);
++    }
++    active=true;previousTime=now;previousVi=viTotal;previousVideo=videoTotal;
++    close(dir);
++}
++#endif
++
+ void retro_run (void)
+ {
+     if (mike_deferred_state && !mike_dd_boot_active() && !initializing) {
+@@ -2169,6 +2200,9 @@
+         // screen_pitch will be 0 for GLN
+         video_cb(NULL, retro_screen_width, retro_screen_height, screen_pitch);
+     }
++#if defined(OS_LINUX)
++    mikeos_assist_tick(libretro_swap_buffer);
++#endif
+ }
+ 
+ void retro_reset (void)
+--- a/mupen64plus-core/src/main/main.c
++++ b/mupen64plus-core/src/main/main.c
+@@ -818,10 +818,19 @@
+     }
+ }
+ 
++#if defined(OS_LINUX)
++// Increment once for each actual guest VI, including non-rendered frames.
++// A relaxed counter is observational only and does not change scheduling.
++uint64_t mikeos_assist_vi_total;
++#endif
++
+ /* called on vertical interrupt.
+  * Allow the core to perform various things */
+ void new_vi(void)
+ {
++#if defined(OS_LINUX)
++    __atomic_add_fetch(&mikeos_assist_vi_total,1,__ATOMIC_RELAXED);
++#endif
+ #if defined(PROFILE)
+     timed_sections_refresh();
+ #endif
+--- /dev/null
++++ b/custom/MikeOSAssistTrace.h
+@@ -0,0 +1,58 @@
++// Optional numeric runtime diagnostics for the owner's private RG DS session.
++// No ROM identifiers, memory addresses, screenshots or arbitrary paths.
++#pragma once
++#if defined(OS_LINUX)
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++#ifndef MIKEOS_ASSIST_TRACE_DIR
++#define MIKEOS_ASSIST_TRACE_DIR "/run/banana/mikeos-assist"
++#endif
++
++static inline uint64_t mikeos_trace_ms(void) {
++    struct timespec ts;
++    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
++    return (uint64_t)ts.tv_sec*1000 + (uint64_t)ts.tv_nsec/1000000;
++}
++
++// Open only the owner-started 0700 runtime directory, then verify its
++// authenticated-session status. This directory is destroyed on disconnect.
++static inline int mikeos_trace_open_active(void) {
++    int dir=open(MIKEOS_ASSIST_TRACE_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
++    if(dir<0) return -1;
++    struct stat st;
++    if(fstat(dir,&st)!=0 || st.st_uid!=geteuid() || (st.st_mode&0777)!=0700) {
++        close(dir); return -1;
++    }
++    int status=openat(dir,"status",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
++    char text[10]={0};
++    if(status<0 || fstat(status,&st)!=0 || !S_ISREG(st.st_mode) ||
++       st.st_uid!=geteuid() || (st.st_mode&077)!=0 ||
++       read(status,text,9)!=9 || memcmp(text,"Connected",9)!=0) {
++        if(status>=0) close(status);
++        close(dir); return -1;
++    }
++    close(status); return dir;
++}
++
++// Fixed local filenames only. Publish complete numeric lines by rename.
++static inline int mikeos_trace_write(int dir, const char* name, const char* data, size_t n) {
++    if(dir<0 || n==0 || n>512) return 0;
++    char tmp[80];
++    int len=snprintf(tmp,sizeof tmp,"%s.tmp.%ld",name,(long)getpid());
++    if(len<0 || (size_t)len>=sizeof tmp) return 0;
++    int fd=openat(dir,tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
++    if(fd<0) return 0;
++    // A short write on tmpfs is not useful; never expose a truncated line.
++    int ok=write(fd,data,n)==(ssize_t)n;
++    if(close(fd)!=0) ok=0;
++    if(ok) ok=renameat(dir,tmp,dir,name)==0;
++    if(!ok) unlinkat(dir,tmp,0);
++    return ok;
++}
++#endif
