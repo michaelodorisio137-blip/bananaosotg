@@ -25,7 +25,7 @@ edit('settings.h',[
             mirrorText.assign((size_t)w*h,0);
         }
         const uint32_t* mirrorHudPixels()const{return mirrorText.empty()?nullptr:mirrorText.data();}'''),
-    ('struct Cached { rnds::TexPtr tex;','struct Cached { rnds::Bitmap hudRaw; rnds::TexPtr tex;')
+    ('uint64_t used = 0; };','uint64_t used = 0; rnds::Bitmap hudRaw; };')
 ])
 p=root/'settings.cpp';s=p.read_text()
 a=s.index('        if (mirrorHudStyle && t.find_first_not_of(')

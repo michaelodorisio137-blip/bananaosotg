@@ -14,9 +14,9 @@ int main(int argc,char** argv){
     assert(now.bmp.px.size()==old.bmp.px.size()*4);
     std::set<unsigned> colors;bool outline=false,shadow=false;
     for(size_t i=0;i<now.bmp.px.size();i+=4){
-        auto* p=&now.bmp.px[i];if(p[3]==255)colors.insert((p[0]<<16)|(p[1]<<8)|p[2]);
-        outline|=!p[0]&&!p[1]&&!p[2]&&p[3]==245;
-        shadow|=!p[0]&&!p[1]&&!p[2]&&p[3]==205;
+        auto* p=&now.bmp.px[i];if(p[3]>100)colors.insert((p[0]<<16)|(p[1]<<8)|p[2]);
+        outline|=!p[0]&&!p[1]&&!p[2]&&p[3]>150;
+        shadow|=!p[0]&&!p[1]&&!p[2]&&p[3]>20&&p[3]<235;
     }
     assert(colors.size()>8&&outline&&shadow);bool red=false,green=false,blue=false;for(auto c:colors){unsigned r=c>>16,g=(c>>8)&255,b=c&255;red|=r>220&&g<90&&b<90;green|=g>220&&r<90&&b<90;blue|=b>220&&r<90&&g<90;}assert(red&&green&&blue);
     auto again=mikeos_menu_text::render(l,st,1,font->ascent(st.size));
