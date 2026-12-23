@@ -13,10 +13,15 @@ int main(int argc,char** argv){
     assert(old.padX==now.padX&&old.padY==now.padY);
     assert(now.bmp.px.size()==old.bmp.px.size()*4);
     std::set<unsigned> colors;bool outline=false,shadow=false;
+    auto raw=[&](int x,int y)->unsigned{return x>=0&&y>=0&&x<old.bmp.w&&y<old.bmp.h?old.bmp.px[(size_t)y*old.bmp.w+x]:0;};
     for(size_t i=0;i<now.bmp.px.size();i+=4){
         auto* p=&now.bmp.px[i];if(p[3]>100)colors.insert((p[0]<<16)|(p[1]<<8)|p[2]);
-        outline|=!p[0]&&!p[1]&&!p[2]&&p[3]>150;
-        shadow|=!p[0]&&!p[1]&&!p[2]&&p[3]>20&&p[3]<235;
+        int x=(int)((i/4)%now.bmp.w),y=(int)((i/4)/now.bmp.w);unsigned near=0,offset=0;
+        for(int dy=-2;dy<=2;++dy)for(int dx=-2;dx<=2;++dx)near=std::max(near,raw(x+dx,y+dy));
+        for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx)offset=std::max(offset,raw(x-3+dx,y-3+dy));
+        bool black=!p[0]&&!p[1]&&!p[2]&&p[3]>20;
+        outline|=black&&near>0&&raw(x,y)==0;
+        shadow|=black&&near==0&&offset>0;
     }
     assert(colors.size()>8&&outline&&shadow);bool red=false,green=false,blue=false;for(auto c:colors){unsigned r=c>>16,g=(c>>8)&255,b=c&255;red|=r>220&&g<90&&b<90;green|=g>220&&r<90&&b<90;blue|=b>220&&r<90&&g<90;}assert(red&&green&&blue);
     auto again=mikeos_menu_text::render(l,st,1,font->ascent(st.size));
