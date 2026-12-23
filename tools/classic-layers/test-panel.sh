@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+export MIKEOS_TEST_CLASSIC_TOUCH=1
 bin=$(realpath "$1"); assets=$(realpath "$2"); theme=$(realpath "$3"); shift 3
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
