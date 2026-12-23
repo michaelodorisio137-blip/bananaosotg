@@ -1,0 +1,105 @@
+name: MikeOS 28.14 Mupen speed and authentic DD boot
+on:
+  push:
+    branches: [mikeos-mupen-dd-speed-stage]
+    paths: [".github/workflows/mikeos-mupen-dd-speed-stage.yml"]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.28.14
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify immutable speed and DD artifacts
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.13
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51394053168" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51396013775" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51396013775" --jq .head_sha)" = 865e3c839fa398e284172196aebd35f68b33e0ce
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17687973067/zip" > speed.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17690025905/zip" > dd.zip
+          echo 'fa93feea8e724fdbcdf07612cbfcf160636dee4b0864f29cfd8e5ea6d7c89033  speed.zip' | sha256sum -c -
+          echo '5fcc4467511f3fb7a37ac980f8b54c4330d178840770b1492bec9e719a589cd2  dd.zip' | sha256sum -c -
+          unzip -q speed.zip -d ota
+          unzip -q dd.zip -d component
+          (cd ota; sha256sum -c SHA256SUMS-rgds.txt)
+          (cd component; sha256sum -c SHA256SUMS)
+          cmp component/patch-launch.py tools/mupen-dd/patch-launch.py
+          test "$(find component/root-overlay -type f | wc -l)" -eq 3
+          test "$(sha256sum component/root-overlay/usr/share/banana/n64/Michael64_Launcher.ndd | cut -d' ' -f1)" = 6710e0711b29eba264816cea7a309f1f28561b904b56f933303ff074a14c74e4
+      - name: Combine with exact verified launcher; preserve all other files
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          mkdir original
+          sudo tar --numeric-owner -xf "ota/$asset" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = "$OTA_VERSION"
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          python3 tools/mupen-speed/test.py before/usr/libexec/banana/run-retroarch
+          python3 tools/mupen-speed/test-launch.py before/usr/libexec/banana/run-retroarch
+          cp before/usr/libexec/banana/run-retroarch launcher
+          cp before/usr/bin/retroarch ra-wrapper
+          python3 tools/mupen-dd/patch-launch.py launcher ra-wrapper
+          sh -n ra-wrapper
+          sh -n launcher
+          python3 tools/mupen-speed/test.py launcher
+          python3 tools/mupen-dd/test-launch.py component/root-overlay/usr/share/banana/n64/Michael64_Launcher.ndd
+          cmp component/root-overlay/usr/libexec/banana/mikeos-mupen-dd tools/mupen-dd/mikeos-mupen-dd
+          sudo sh -c 'cat "$1" > "$2"' sh launcher rootfs/usr/libexec/banana/run-retroarch
+          sudo sh -c 'cat "$1" > "$2"' sh ra-wrapper rootfs/usr/bin/retroarch
+          readelf -h component/root-overlay/usr/lib/libretro/mikeos_mupen_dd_libretro.so | grep AArch64
+          test ! -e rootfs/usr/lib/libretro/mikeos_mupen_dd_libretro.so
+          test ! -e rootfs/usr/libexec/banana/mikeos-mupen-dd
+          test ! -e rootfs/usr/share/banana/n64/Michael64_Launcher.ndd
+          sudo install -m644 component/root-overlay/usr/lib/libretro/mikeos_mupen_dd_libretro.so rootfs/usr/lib/libretro/
+          sudo install -m755 component/root-overlay/usr/libexec/banana/mikeos-mupen-dd rootfs/usr/libexec/banana/
+          sudo install -d -m755 rootfs/usr/share/banana/n64
+          sudo install -m644 component/root-overlay/usr/share/banana/n64/Michael64_Launcher.ndd rootfs/usr/share/banana/n64/
+          cp component/mupen-dd-corresponding-source.tar.gz ota/
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          expected={"usr/bin/retroarch","usr/libexec/banana/run-retroarch","usr/libexec/banana/mikeos-mupen-dd","usr/lib/libretro/mikeos_mupen_dd_libretro.so","usr/share/banana/n64/Michael64_Launcher.ndd"}
+          assert expected <= changed <= expected|{"usr/share/banana/n64"},changed
+          for p in ("usr/bin/retroarch","usr/libexec/banana/run-retroarch"):
+              assert a[p][:3]==b[p][:3]
+          assert a["usr/lib/libretro/mupen64plus_next_libretro.so"]==b["usr/lib/libretro/mupen64plus_next_libretro.so"]
+          for p in expected-{"usr/libexec/banana/run-retroarch","usr/bin/retroarch"}:
+              assert b[p][1:3]==(0,0), (p,b[p])
+          print("PASS: original Mupen and all other emulators untouched; speed launcher retained; new DD boot-only files verified")
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          sudo rm "ota/$asset"
+          sudo tar --numeric-owner -cf "ota/$asset" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$asset"
+          test "$(stat -c %s "ota/$asset")" -le 268435456
+          (cd ota; sha256sum "$asset" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32814-mupen-dd-speed-stage
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
