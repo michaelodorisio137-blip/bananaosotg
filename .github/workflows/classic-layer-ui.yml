@@ -1,4 +1,4 @@
-name: Verify classic layer panel and actual launchers on MikeOS 28.7 route baseline
+name: Verify combined classic layers, smooth RGB alpha HUD, and main menu font on exact MikeOS 28.7 base
 on:
   push:
     branches: [mikeos-classic-layer-controls]
@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8c6005906b880959b5044c45408ef61d9418d69d
+          ref: 9a7bcbe9ae569d344c3df25c9c6caf26c198fb47
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -66,6 +66,9 @@ jobs:
           python3 tools/mods/native-ui.py ui-recipes/BananaLinux
           python3 tools/common-reflection/banana-ui-owner.py "$ui/src"
           python3 tools/common-reflection/global-menu-style.py "$ui"
+          python3 tools/common-reflection/smooth-hud.py "$ui/src"
+          cc -std=c11 -Wall -Wextra -Werror tools/common-reflection/test-hud-compose.c -o /tmp/hud-compose
+          /tmp/hud-compose
           menu_font="$(find "$ui/assets" -name PixelifySans-Regular.ttf -print -quit)"
           test -n "$menu_font"
           c++ -std=c++17 -O2 -Wall -I"$ui/src" $(pkg-config --cflags freetype2) tools/common-reflection/test-menu-font.cpp "$ui/rnds/RndsRaster.cpp" $(pkg-config --libs freetype2) -pthread -o /tmp/menu-font
@@ -88,6 +91,8 @@ jobs:
           sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
           board="$PWD/rootfs"
           links="$PWD/board-links"
+          test -f "$board/usr/share/banana/banana/fonts/Inter-Medium.ttf"
+          /tmp/menu-font "$board/usr/share/banana/banana/fonts/Inter-Medium.ttf"
           mapfile -t menu < <(find "$board/usr" -type f -name banana-ui)
           test "${#menu[@]}" -eq 1
           cmp "${menu[0]}" shipped-native/usr/bin/banana-ui
@@ -156,11 +161,11 @@ jobs:
           PY
           python3 layer-src/tools/classic-layers/test-routes.py staging
           printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
-          printf '%s\n' 8c6005906b880959b5044c45408ef61d9418d69d > staging/OWNER-COMMIT
+          printf '%s\n' 9a7bcbe9ae569d344c3df25c9c6caf26c198fb47 > staging/OWNER-COMMIT
           cp BASE-SHA256SUMS staging/
           (cd staging; find usr etc -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-classic-layer-ui-launchers-not-ota
+          name: mikeos-combined-classic-smooth-hud-ui-launchers-not-ota
           path: staging/
           if-no-files-found: error
