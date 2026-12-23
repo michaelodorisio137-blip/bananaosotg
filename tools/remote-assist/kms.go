@@ -243,10 +243,17 @@ func drmPlaneProps(fd uintptr, id uint32) (map[string]uint64, error) {
 	}
 	return out, nil
 }
+
+// DRM_CLIENT_CAP_ATOMIC exposes SRC_* and CRTC_* object properties.
+// This is a per-file read visibility capability, not a modeset or DRM master.
+func enablePlaneProperties(set func(drmCap) error) error {
+	return set(drmCap{Capability: 3, Value: 1})
+}
 func onePlane(fd uintptr, crtc uint32) (drmPlane, map[string]uint64, error) {
-	cap := drmCap{Capability: 2, Value: 1}
-	if e := drmWrite(fd, 0x0d, unsafe.Pointer(&cap), unsafe.Sizeof(cap)); e != nil {
-		return drmPlane{}, nil, e
+	if e := enablePlaneProperties(func(cap drmCap) error {
+		return drmWrite(fd, 0x0d, unsafe.Pointer(&cap), unsafe.Sizeof(cap))
+	}); e != nil {
+		return drmPlane{}, nil, fmt.Errorf("atomic property visibility unavailable: %w", e)
 	}
 	q := drmPlaneRes{}
 	if e := drmReadWrite(fd, 0xb5, unsafe.Pointer(&q), unsafe.Sizeof(q)); e != nil {
