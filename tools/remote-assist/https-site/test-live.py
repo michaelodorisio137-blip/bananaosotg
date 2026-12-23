@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as tmp:
   code=b.read_private(run/"transport-code",128).decode().strip()
   env=os.environ.copy();env.pop("NODE_EXTRA_CA_CERTS",None)
   x=subprocess.run(["node",str(here/"live-browser.mjs")],input=json.dumps({"code":code,"url":url}).encode(),env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=95)
-  assert x.returncode==0,"Hosted browser fixture failed (no raw logs)";print(x.stdout.decode().strip()+', exact shipped ARM Python 3.14 bridge')
+  print(x.stdout.decode().strip(),flush=True);assert x.returncode==0,"Hosted browser fixture failed (no raw logs)";print("Exact shipped ARM Python 3.14 bridge completed",flush=True)
   thread.join(10);assert not thread.is_alive() and not errors,errors
   assert not run.exists()
  finally:
