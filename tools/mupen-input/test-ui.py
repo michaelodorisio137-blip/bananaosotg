@@ -27,7 +27,7 @@ std::string shellQuote(const std::string& s){return "'"+s+"'";}
 int main(){
 for(auto id:{"n64","snes"}){
  S sd{id,"/usr/libexec/banana/run-n64-standalone opengl480 %ROM%"};
- std::string rom="/roms/My Game.z64",cmd="previous";
+ std::string rom="/roms/My Game.z64",cmd="previous",modLaunch;
  '''+fragment+'''
  if(sd.id=="n64"){
   assert(cmd=="/usr/libexec/banana/run-retroarch mupen64plus_next '/roms/My Game.z64'");
