@@ -1,0 +1,438 @@
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -29,6 +29,7 @@
+ #include <Graphics/Parameters.h>
+ #include <Graphics/ColorBufferReader.h>
+ #include "DisplayWindow.h"
++#include "Graphics/OpenGLContext/GLFunctions.h"
+ 
+ using namespace std;
+ using namespace graphics;
+@@ -156,8 +157,26 @@
+ 
+ bool FrameBuffer::ensureCanvas(edge::Canvas canvas) {
+     if (m_canvasTexture && edge::sameCanvas(canvas,m_canvas)) return true;
++    if (!canvas.valid || !opengl::FunctionWrapper::canvasStencilAvailable()) return false;
++    if (m_canvasDrawn && m_canvasSwap==dwnd().getBuffersSwapCount()) return false;
++    auto layout=[&]{
++        m_canvas=canvas;
++        m_canvasDrawn=false;
++        gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,m_canvasFBO);
++        gfxContext.enable(enable::SCISSOR_TEST,false);
++        opengl::FunctionWrapper::wrCanvasStencil(0);
++        gfxContext.setScissor(canvas.x,canvas.y,canvas.width,canvas.height);
++        gfxContext.enable(enable::SCISSOR_TEST,true);
++        opengl::FunctionWrapper::wrCanvasStencil(1);
++        gDP.changed |= CHANGED_SCISSOR;
++        frameBufferList().setCurrentDrawBuffer();
++    };
++    if (m_canvasTexture && canvas.targetWidth==m_canvasTexture->width &&
++        canvas.targetHeight==m_canvasTexture->height) {
++        layout();
++        return true;
++    }
+     destroyCanvas();
+-    if (!canvas.valid) return false;
+     m_canvasTexture=textureCache().addFrameBufferTexture(textureTarget::TEXTURE_2D);
+     _initFrameBufferTexture(0,canvas.targetWidth,canvas.targetHeight,m_scale,m_pTexture->format,m_pTexture->size,m_canvasTexture);
+     m_canvasFBO=gfxContext.createFramebuffer();
+@@ -165,22 +184,25 @@
+     m_canvasDepth=textureCache().addFrameBufferTexture(textureTarget::TEXTURE_2D);
+     m_canvasDepth->width=m_canvasTexture->width;
+     m_canvasDepth->height=m_canvasTexture->height;
+-    const auto& formats=gfxContext.getFramebufferTextureFormats();
+-    m_canvasDepth->textureBytes=m_canvasDepth->width*m_canvasDepth->height*formats.depthFormatBytes;
++    m_canvasDepth->textureBytes=m_canvasDepth->width*m_canvasDepth->height*4;
++    // GLES3 packed 24-bit depth + 8-bit stencil, isolated halo only.
+     Context::InitTextureParams storage;
+     storage.handle=m_canvasDepth->name;
+-    storage.internalFormat=formats.depthInternalFormat;
+-    storage.format=formats.depthFormat; storage.dataType=formats.depthType;
++    storage.internalFormat=InternalColorFormatParam(GL_DEPTH24_STENCIL8);
++    storage.format=ColorFormatParam(GL_DEPTH_STENCIL); storage.dataType=DatatypeParam(GL_UNSIGNED_INT_24_8);
+     storage.width=m_canvasDepth->width; storage.height=m_canvasDepth->height;
+     gfxContext.init2DTexture(storage);
+     Context::FrameBufferRenderTarget attach;
+     attach.bufferHandle=m_canvasFBO; attach.bufferTarget=bufferTarget::FRAMEBUFFER;
+-    attach.attachment=bufferAttachment::DEPTH_ATTACHMENT;
++    attach.attachment=BufferAttachmentParam(GL_DEPTH_STENCIL_ATTACHMENT);
+     attach.textureHandle=m_canvasDepth->name; attach.textureTarget=textureTarget::TEXTURE_2D;
+     gfxContext.addFrameBufferRenderTarget(attach);
+     bool ok=!gfxContext.isFramebufferError();
+-    if (ok) m_canvas=canvas;
+-    else destroyCanvas();
++    if (ok) {
++        layout();
++        static unsigned allocations=0;
++        if (++allocations<=10) std::fprintf(stderr,"halo allocation %u %dx%d\n",allocations,canvas.targetWidth,canvas.targetHeight);
++    } else destroyCanvas();
+     frameBufferList().setCurrentDrawBuffer();
+     return ok;
+ }
+@@ -188,7 +210,7 @@
+ void FrameBuffer::clearCanvas() {
+     gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,m_canvasFBO);
+     gfxContext.clearColorBuffer(0,0,0,0);
+-    gfxContext.clearDepthBuffer();
++    gfxContext.clearPresentationDepthBuffer();
+     m_canvasDrawn=true;
+     m_canvasSwap=dwnd().getBuffersSwapCount();
+ }
+@@ -1752,7 +1774,7 @@
+         surround.filter=textureParameters::FILTER_NEAREST;
+         surround.combiner=CombinerInfo::get().getTexrectUpscaleCopyProgram();
+         // Avoid hybrid filter by using hardware nearest framebuffer copy.
+-        drawer.blitOrCopyTexturedRect(surround);
++        drawer.copyTexturedRect(surround);
+         blitParams.srcX0=c.srcX; blitParams.srcY0=c.srcY;
+         blitParams.drawBuffer=ObjectHandle::defaultFramebuffer;
+         blitParams.srcX1=c.srcX+c.width; blitParams.srcY1=c.srcY+c.height;
+@@ -1760,7 +1782,7 @@
+         blitParams.dstY0=480-c.scale*(c.y+c.height); blitParams.dstY1=480-c.scale*c.y;
+         blitParams.filter=textureParameters::FILTER_NEAREST;
+         blitParams.combiner=CombinerInfo::get().getTexrectUpscaleCopyProgram();
+-        drawer.blitOrCopyTexturedRect(blitParams);
++        drawer.copyTexturedRect(blitParams);
+         static bool reported=false;
+         if (!reported) {
+             reported=true;
+@@ -1777,10 +1799,10 @@
+         blitParams.filter=textureParameters::FILTER_NEAREST;
+         blitParams.combiner=CombinerInfo::get().getTexrectUpscaleCopyProgram();
+         blitParams.drawBuffer=ObjectHandle::defaultFramebuffer;
+-        drawer.blitOrCopyTexturedRect(blitParams);
++        drawer.copyTexturedRect(blitParams);
+     } else if (exactEdge) {
+         blitParams.drawBuffer=ObjectHandle::defaultFramebuffer;
+-        drawer.blitOrCopyTexturedRect(blitParams);
++        drawer.copyTexturedRect(blitParams);
+     } else
+         drawer.copyTexturedRect(blitParams);
+ 
+--- a/GLideN64/src/Graphics/CombinerProgram.h
++++ b/GLideN64/src/Graphics/CombinerProgram.h
+@@ -11,6 +11,7 @@
+ 		virtual ~CombinerProgram() {}
+ 		virtual void activate() = 0;
+ 		virtual void update(bool _force) = 0;
++        virtual void setCanvasOffset(float x,float y) {}
+ 
+ 		virtual const CombinerKey & getKey() const = 0;
+ 
+--- a/GLideN64/src/Graphics/Context.cpp
++++ b/GLideN64/src/Graphics/Context.cpp
+@@ -117,6 +117,8 @@
+ 	m_impl->clearColorBuffer(_red, _green, _blue, _alpha);
+ }
+ 
++void Context::clearPresentationDepthBuffer() { m_impl->clearPresentationDepthBuffer(); }
++
+ void Context::clearDepthBuffer()
+ {
+ 	m_impl->clearDepthBuffer();
+--- a/GLideN64/src/Graphics/Context.h
++++ b/GLideN64/src/Graphics/Context.h
+@@ -83,6 +83,7 @@
+ 		void clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha);
+ 
+ 		void clearDepthBuffer();
++        void clearPresentationDepthBuffer();
+ 
+ 		void setPolygonOffset(f32 _factor, f32 _units);
+ 
+--- a/GLideN64/src/Graphics/ContextImpl.h
++++ b/GLideN64/src/Graphics/ContextImpl.h
+@@ -26,6 +26,7 @@
+ 		virtual void setBlendColor(f32 _red, f32 _green, f32 _blue, f32 _alpha) = 0;
+ 		virtual void clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha) = 0;
+ 		virtual void clearDepthBuffer() = 0;
++        virtual void clearPresentationDepthBuffer() = 0;
+ 		virtual void setPolygonOffset(f32 _factor, f32 _units) = 0;
+ 		virtual ObjectHandle createTexture(Parameter _target) = 0;
+ 		virtual void deleteTexture(ObjectHandle _name) = 0;
+--- a/GLideN64/src/Graphics/OpenGLContext/GLFunctions.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLFunctions.cpp
+@@ -86,6 +86,10 @@
+ PFNGLCULLFACEPROC ptrCullFace;
+ PFNGLDEPTHFUNCPROC ptrDepthFunc;
+ PFNGLDEPTHMASKPROC ptrDepthMask;
++PFNGLSTENCILMASKPROC ptrCanvasStencilMask;
++PFNGLSTENCILFUNCPROC ptrCanvasStencilFunc;
++PFNGLSTENCILOPPROC ptrCanvasStencilOp;
++PFNGLCLEARSTENCILPROC ptrCanvasClearStencil;
+ PFNGLDISABLEPROC ptrDisable;
+ PFNGLENABLEPROC ptrEnable;
+ PFNGLPOLYGONOFFSETPROC ptrPolygonOffset;
+@@ -241,6 +245,10 @@
+ 	ASSIGN_PROC_ADR(PFNGLCULLFACEPROC, CullFace);
+ 	ASSIGN_PROC_ADR(PFNGLDEPTHFUNCPROC, DepthFunc);
+ 	ASSIGN_PROC_ADR(PFNGLDEPTHMASKPROC, DepthMask);
++    ptrCanvasStencilMask=(PFNGLSTENCILMASKPROC)glGetProcAddress("glStencilMask");
++    ptrCanvasStencilFunc=(PFNGLSTENCILFUNCPROC)glGetProcAddress("glStencilFunc");
++    ptrCanvasStencilOp=(PFNGLSTENCILOPPROC)glGetProcAddress("glStencilOp");
++    ptrCanvasClearStencil=(PFNGLCLEARSTENCILPROC)glGetProcAddress("glClearStencil");
+ 	ASSIGN_PROC_ADR(PFNGLDISABLEPROC, Disable);
+ 	ASSIGN_PROC_ADR(PFNGLENABLEPROC, Enable);
+ 	ASSIGN_PROC_ADR(PFNGLPOLYGONOFFSETPROC, PolygonOffset);
+@@ -279,6 +287,10 @@
+ 	ASSIGN_PROC_ADR(PFNGLCULLFACEPROC, CullFace);
+ 	ASSIGN_PROC_ADR(PFNGLDEPTHFUNCPROC, DepthFunc);
+ 	ASSIGN_PROC_ADR(PFNGLDEPTHMASKPROC, DepthMask);
++    ptrCanvasStencilMask=(PFNGLSTENCILMASKPROC)glGetProcAddress("glStencilMask");
++    ptrCanvasStencilFunc=(PFNGLSTENCILFUNCPROC)glGetProcAddress("glStencilFunc");
++    ptrCanvasStencilOp=(PFNGLSTENCILOPPROC)glGetProcAddress("glStencilOp");
++    ptrCanvasClearStencil=(PFNGLCLEARSTENCILPROC)glGetProcAddress("glClearStencil");
+ 	ASSIGN_PROC_ADR(PFNGLDISABLEPROC, Disable);
+ 	ASSIGN_PROC_ADR(PFNGLENABLEPROC, Enable);
+ 	ASSIGN_PROC_ADR(PFNGLPOLYGONOFFSETPROC, PolygonOffset);
+--- a/GLideN64/src/Graphics/OpenGLContext/GLFunctions.h
++++ b/GLideN64/src/Graphics/OpenGLContext/GLFunctions.h
+@@ -66,6 +66,10 @@
+ extern PFNGLCULLFACEPROC ptrCullFace;
+ extern PFNGLDEPTHFUNCPROC ptrDepthFunc;
+ extern PFNGLDEPTHMASKPROC ptrDepthMask;
++extern PFNGLSTENCILMASKPROC ptrCanvasStencilMask;
++extern PFNGLSTENCILFUNCPROC ptrCanvasStencilFunc;
++extern PFNGLSTENCILOPPROC ptrCanvasStencilOp;
++extern PFNGLCLEARSTENCILPROC ptrCanvasClearStencil;
+ extern PFNGLDISABLEPROC ptrDisable;
+ extern PFNGLENABLEPROC ptrEnable;
+ extern PFNGLPOLYGONOFFSETPROC ptrPolygonOffset;
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramImpl.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramImpl.cpp
+@@ -42,6 +42,14 @@
+ 	m_useProgram->useProgram(m_program);
+ 	for (auto it = m_uniforms.begin(); it != m_uniforms.end(); ++it)
+ 		(*it)->update(_force);
++}
++
++void CombinerProgramImpl::setCanvasOffset(float x,float y)
++{
++    // Only this one uniform changes on presentation draws. No full RDP
++    // uniform sweep, GL location lookup, or driver-side wait.
++    for (auto& group:m_uniforms)
++        if (group->setCanvasOffset(x,y)) break;
+ }
+ 
+ const CombinerKey & CombinerProgramImpl::getKey() const
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramImpl.h
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramImpl.h
+@@ -16,6 +16,7 @@
+ 	public:
+ 		virtual ~UniformGroup() {}
+ 		virtual void update(bool _force) = 0;
++        virtual bool setCanvasOffset(float x,float y) {return false;}
+ 	};
+ 
+ 	typedef std::vector< std::unique_ptr<UniformGroup> > UniformGroups;
+@@ -32,6 +33,7 @@
+ 
+ 		void activate() override;
+ 		void update(bool _force) override;
++        void setCanvasOffset(float x,float y) override;
+ 		const CombinerKey & getKey() const override;
+ 
+ 		bool usesTexture() const override;
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+@@ -466,6 +466,10 @@
+ class UViewportInfo : public UniformGroup
+ {
+ public:
++    bool setCanvasOffset(float x,float y) override {
++        uAdjustTrans.set(x,y,false);
++        return true;
++    }
+ 	UViewportInfo(GLuint _program) {
+ 		LocateUniform(uVTrans);
+ 		LocateUniform(uVScale);
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.h
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.h
+@@ -262,6 +262,34 @@
+ 	GLboolean m_flag;
+ };
+ 
++// The existing graphics owner executes all stencil changes in queue order.
++class GlCanvasStencilCommand : public OpenGlCommand {
++public:
++    GlCanvasStencilCommand():OpenGlCommand(false,false,"canvasStencil") {}
++    static std::shared_ptr<OpenGlCommand> get(unsigned mode) {
++        static int poolId=OpenGlCommandPool::get().getNextAvailablePool();
++        auto p=getFromPool<GlCanvasStencilCommand>(poolId);p->m_mode=mode;return p;
++    }
++    static void run(unsigned mode) {
++        if (mode<2) {
++            ptrCanvasStencilMask(0xff);
++            ptrCanvasClearStencil(mode);
++            ptrClear(GL_STENCIL_BUFFER_BIT);
++        } else if (mode==2) {
++            ptrCanvasStencilMask(0);
++            ptrCanvasStencilFunc(GL_EQUAL,0,0xff);
++            ptrCanvasStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
++            ptrEnable(GL_STENCIL_TEST);
++        } else {
++            ptrDisable(GL_STENCIL_TEST);
++            ptrCanvasStencilMask(0xff);
++        }
++    }
++    void commandToExecute() override {run(m_mode);}
++private:
++    unsigned m_mode=0;
++};
++
+ class GlDisableCommand : public OpenGlCommand
+ {
+ public:
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.cpp
+@@ -213,7 +213,16 @@
+ 			ptrDepthMask(flag);
+ 	}
+ 
+-	void FunctionWrapper::wrDisable(GLenum cap)
++	bool FunctionWrapper::canvasStencilAvailable() {
++        return ptrCanvasStencilMask && ptrCanvasStencilFunc && ptrCanvasStencilOp && ptrCanvasClearStencil;
++    }
++    void FunctionWrapper::wrCanvasStencil(unsigned mode) {
++        if (!canvasStencilAvailable()) return;
++        if (m_threaded_wrapper) executeCommand(GlCanvasStencilCommand::get(mode));
++        else GlCanvasStencilCommand::run(mode);
++    }
++
++    void FunctionWrapper::wrDisable(GLenum cap)
+ 	{
+ 		if (m_threaded_wrapper)
+ 			executeCommand(GlDisableCommand::get(cap));
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
+@@ -66,6 +66,8 @@
+ 		static void wrCullFace(GLenum mode);
+ 		static void wrDepthFunc(GLenum func);
+ 		static void wrDepthMask(GLboolean flag);
++        static bool canvasStencilAvailable();
++        static void wrCanvasStencil(unsigned mode);
+ 		static void wrDisable(GLenum cap);
+ 		static void wrEnable(GLenum cap);
+ 		static void wrDisablei(GLenum target, GLuint index);
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
+@@ -144,6 +144,7 @@
+ 	{
+ 	public:
+ 		void setDepthMask(bool _enable);
++        bool depthMask() const {return !m_cached.isValid()||u32(m_cached)!=0;}
+ 	};
+ 
+ 	class CachedDepthCompare : public Cached1<graphics::Parameter>
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
+@@ -200,6 +200,13 @@
+ 	enableScissor->enable(true);
+ }
+ 
++void ContextImpl::clearPresentationDepthBuffer()
++{
++    auto* depthMask=m_cachedFunctions->getCachedDepthMask();
++    const bool previous=depthMask->depthMask();
++    clearDepthBuffer();
++    depthMask->setDepthMask(previous);
++}
+ void ContextImpl::clearDepthBuffer()
+ {
+ 	CachedEnable * enableScissor = m_cachedFunctions->getCachedEnable(graphics::enable::SCISSOR_TEST);
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.h
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.h
+@@ -51,6 +51,7 @@
+ 		void clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha) override;
+ 
+ 		void clearDepthBuffer() override;
++        void clearPresentationDepthBuffer() override;
+ 
+ 		void setPolygonOffset(f32 _factor, f32 _units) override;
+ 
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -4,8 +4,10 @@
+ #include <thread>
+ #include <assert.h>
+ #include <cmath>
++#include <chrono>
+ #include "Platform.h"
+ #include "Graphics/Context.h"
++#include "Graphics/OpenGLContext/GLFunctions.h"
+ #include "DisplayWindow.h"
+ #include "SoftwareRender.h"
+ #include "GraphicsDrawer.h"
+@@ -997,8 +999,28 @@
+ 
+     auto* paddedTarget=frameBufferList().getCurrent();
+     const auto canvas=paddedCanvas(paddedTarget);
++    // Build a sparse exterior index list BEFORE switching GPU render targets.
++    // Positive-w convex triangles farther than one pixel inside the native
++    // active rectangle cannot touch the halo. Leave ambiguous vertices in.
++    static thread_local std::vector<u16> exterior;
++    exterior.clear();
++    if (canvas.valid) {
++        exterior.reserve(triangles.num);
++        for (unsigned i=0;i<triangles.num;i+=3) {
++            bool inside=true;
++            for (unsigned j=0;j<3 && inside;++j) {
++                const auto& v=triangles.vertices[triangles.elements[i+j]];
++                if (v.w<=0.001f || (v.modify&MODIFY_XY)!=0) {inside=false;break;}
++                const float x=gSP.viewport.vtrans[0]+v.x/v.w*gSP.viewport.vscale[0];
++                const float y=gSP.viewport.vtrans[1]-v.y/v.w*gSP.viewport.vscale[1];
++                inside=x>canvas.srcX+1 && x<canvas.srcX+canvas.width-1 &&
++                       y>canvas.srcY+1 && y<canvas.srcY+canvas.height-1;
++            }
++            if (!inside) for(unsigned j=0;j<3;++j) exterior.push_back(triangles.elements[i+j]);
++        }
++    }
+     const bool needCanvas=canvas.valid && !edge::sameCanvas(paddedTarget->m_canvas,canvas);
+-    const bool useCanvas=canvas.valid && paddedTarget->ensureCanvas(canvas);
++    const bool useCanvas=!exterior.empty() && paddedTarget->ensureCanvas(canvas);
+     if (useCanvas && needCanvas) gDP.changed |= CHANGED_TILE | CHANGED_COMBINE;
+ 	_prepareDrawTriangle(DrawingState::Triangle);
+ 	Context::DrawTriangleParameters triParams;
+@@ -1024,24 +1046,28 @@
+ 			maxY = renderTriangles(triangles.vertices.data(), triangles.elements.data(), triangles.num);
+ 		}
+         if (useCanvas) {
++            const u32 nativeSPChanged=gSP.changed,nativeDPChanged=gDP.changed;
+             if (!paddedTarget->m_canvasDrawn || paddedTarget->m_canvasSwap!=dwnd().getBuffersSwapCount())
+                 paddedTarget->clearCanvas();
+             else
+                 gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,paddedTarget->m_canvasFBO);
+-            _updateDepthUpdate();
+             gfxContext.setViewport(0,0,640,640);
+             edge::activeCanvas=canvas;
+-            currentCombiner()->update(false);
++            const int dx=canvas.x-canvas.srcX,dy=canvas.y-canvas.srcY;
++            if (dx || dy) currentCombiner()->setCanvasOffset(float(dx),float(dy));
+             gfxContext.setScissor(0,0,canvas.targetWidth,canvas.targetHeight);
+             const auto& v=gSP.viewport;
+             const edge::ScopedClip paddedClip(edge::canvasPlanes(canvas,v.vtrans[0],v.vtrans[1],v.vscale[0],-v.vscale[1]));
+             GraphicsDrawer::Statistics ignored{};
+-            renderAndDrawTriangles(triangles.vertices.data(),triangles.elements.data(),triangles.num,m_bFlatColors,ignored,true);
++            opengl::FunctionWrapper::wrCanvasStencil(2);
++            renderAndDrawTriangles(triangles.vertices.data(),exterior.data(),exterior.size(),m_bFlatColors,ignored,true);
++            opengl::FunctionWrapper::wrCanvasStencil(3);
+             edge::activeCanvas={};
+-            currentCombiner()->update(false);
++            if (dx || dy) currentCombiner()->setCanvasOffset(0,0);
+             frameBufferList().setCurrentDrawBuffer();
+             _updateViewport(paddedTarget);
+             updateScissor(paddedTarget);
++            gSP.changed=nativeSPChanged; gDP.changed=nativeDPChanged;
+         }
+ 		if (edgeBuffer)
+ 			updateScissor(edgeBuffer);
+--- a/GLideN64/src/SoftwareRender.cpp
++++ b/GLideN64/src/SoftwareRender.cpp
+@@ -399,6 +399,7 @@
+ 			modify |= vsrc[j]->modify & (MODIFY_XY | MODIFY_Z);
+ 		}
+ 
++
+ 		if (orbits == 0) {
+ 			// No clipping is necessary.
+ 			vertexclip vclip[3];
