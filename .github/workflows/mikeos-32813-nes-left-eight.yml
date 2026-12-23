@@ -1,4 +1,4 @@
-name: Verify NES left-eight presentation mask and package 28.13 candidate
+name: Verify both NES edge masks and archived layer access; package 28.13
 on:
   push:
     branches: [mikeos-3.0.28.13-nes-left-eight]
@@ -33,16 +33,22 @@ jobs:
           test "$(cat "$board/board")" = rgds
           test "$(cat "$board/VERSION")" = 3.0.28.12
           (cd "$board"; sha256sum -c sha256sums)
-          sudo unsquashfs -no-progress -d root "$board/rootfs.squashfs" usr/lib/libretro/fceumm_libretro.so
-          (cd root; sha256sum usr/lib/libretro/fceumm_libretro.so) > out/BASE-SHA256SUMS
+          sudo unsquashfs -no-progress -d root "$board/rootfs.squashfs" usr/lib/libretro/fceumm_libretro.so usr/libexec/banana/classic-layer-session usr/bin/7zz
+          (cd root; sha256sum usr/lib/libretro/fceumm_libretro.so usr/libexec/banana/classic-layer-session usr/bin/7zz) > out/BASE-SHA256SUMS
+          printf '%s  root/usr/libexec/banana/classic-layer-session\n' 4b5b46b6eabe1c4868a4bd9baf9b7ce675b5f5eb7ddd79a77e20ef1e3f532762 | sha256sum -c -
+          printf '%s  root/usr/bin/7zz\n' dbe3a707474daa54f7d0f372406337e221cd6d081e76b28dd517f3b66d697ab1 | sha256sum -c -
+          sudo install -Dm755 root/usr/bin/7zz /usr/bin/7zz
+          install -Dm755 root/usr/libexec/banana/classic-layer-session out/usr/libexec/banana/classic-layer-session
+          python3 tools/nes-left-eight/session-7z.py out/usr/libexec/banana/classic-layer-session
           python3 tools/nes-left-eight/unmask.py source
           tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.a' -czf out/nes-corresponding-source.tar.gz -C source .
           make -C source -f Makefile.libretro platform=unix CC=gcc CXX=g++ -j4
           readelf -h source/fceumm_libretro.so | grep 'Machine:.*AArch64'
           python3 tools/nes-left-eight/test.py root/usr/lib/libretro/fceumm_libretro.so source/fceumm_libretro.so
+          python3 tools/nes-left-eight/test-session.py out/usr/libexec/banana/classic-layer-session source/fceumm_libretro.so
           install -Dm755 source/fceumm_libretro.so out/usr/lib/libretro/fceumm_libretro.so
           printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
-          (cd out; sha256sum usr/lib/libretro/fceumm_libretro.so nes-corresponding-source.tar.gz BASE-SHA256SUMS SOURCE-COMMIT > SHA256SUMS; sha256sum -c SHA256SUMS)
+          (cd out; sha256sum usr/lib/libretro/fceumm_libretro.so nes-corresponding-source.tar.gz usr/libexec/banana/classic-layer-session BASE-SHA256SUMS SOURCE-COMMIT > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: mikeos-nes-left-eight-arm64-verified
@@ -111,6 +117,9 @@ jobs:
             readelf -h "rootfs/$dest" | grep -F AArch64
           }
           replace component/usr/lib/libretro/fceumm_libretro.so usr/lib/libretro/fceumm_libretro.so
+          sudo sh -c 'cat "$1" > "$2"' sh component/usr/libexec/banana/classic-layer-session rootfs/usr/libexec/banana/classic-layer-session
+          cmp component/usr/libexec/banana/classic-layer-session rootfs/usr/libexec/banana/classic-layer-session
+          python3 -m py_compile component/usr/libexec/banana/classic-layer-session
           cp component/nes-corresponding-source.tar.gz ota/nes-corresponding-source.tar.gz
           printf '%s\n' "$OTA_VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
           sudo rm "$dir/rootfs.squashfs"
@@ -122,7 +131,7 @@ jobs:
           manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
           a,b=map(lambda path:manifest(Path(path)),["before","verified"])
           changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
-          expected={"etc/banana/version","usr/lib/libretro/fceumm_libretro.so"}
+          expected={"etc/banana/version","usr/lib/libretro/fceumm_libretro.so","usr/libexec/banana/classic-layer-session"}
           assert changed==expected, changed
           for p in changed:
               assert a[p][:3]==b[p][:3],(p,a[p],b[p])

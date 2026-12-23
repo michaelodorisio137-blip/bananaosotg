@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Only expose the already-rendered NES PPU left-eight pixels in extended presentation.
+"""Expose both independently clipped NES PPU left-eight layers in extended presentation.
 Never change PPUMASK, sprite-zero hit, mapper fetches, light-gun scanline data, or native raster."""
 from pathlib import Path
 import sys
@@ -29,11 +29,17 @@ static void ResetRL(uint8_t *target) {
 ("\tif (SpriteON)\n\t\tCopySprites(target);", """    /* Do not write the restored pixels to target. Hardware sprite priority,
      * hit detection, input sampling and native gameplay continue to see the
      * original masked raster. Only the expanded video callback can see these. */
-    if (scanline>=0 && scanline<240 && mikeos_nes_left8_valid[scanline]) {
+    if (scanline>=0 && scanline<240) {
         uint8_t *edge=mikeos_nes_left8[scanline];
-        if ((rendis&2) || M_NES_BG!=2) {
-            mikeos_nes_left8_valid[scanline]=0;
-        } else {
+        const int restore_bg=mikeos_nes_left8_valid[scanline] &&
+            !(rendis&2) && M_NES_BG==2;
+        const int restore_obj=SpriteON && spork && !(rendis&1) &&
+            M_NES_OBJ==2 && !(PPU[1]&4) && getenv("AZEEZ_EXPANDED_VIEWPORT");
+        mikeos_nes_left8_valid[scanline]=restore_bg || restore_obj;
+        if (restore_bg || restore_obj) {
+            /* Sprite-only clipping uses the actual pre-sprite background;
+             * no BG repair is performed when that layer is Native or Off. */
+            if (!restore_bg) memcpy(edge,target,8);
             if (SpriteON && spork && !(rendis&1) && M_NES_OBJ!=0 &&
                 ((PPU[1]&4) || M_NES_OBJ==2)) {
                 for (x=0;x<8;x++) {

@@ -70,25 +70,34 @@ def compare(base,patched):
    return cache[k]
   def pix(frame,x,y):
    w,h,b,p=frame;return p[(y*w+x)*b:(y*w+x+1)*b]
+  total=0
   for scroll in (0,3,7):
    for behind in (0,32):
-    old,osv=get(base,0x18,scroll,behind,1,10);fixed,fsv=get(patched,0x18,scroll,behind,1,10);unmasked,_=get(base,0x1e,scroll,behind,1,10)
-    assert old[:3]==fixed[:3]==unmasked[:3] and old[:2]==(320,240)
-    assert osv==fsv, 'Emulated savestate changed'
-    changes=0
-    for y in range(240):
-     for x in range(320):
-      if 32<=x<40 and 20<=y<220:
-       assert pix(fixed,x,y)==pix(unmasked,x,y),(scroll,behind,x,y,pix(fixed,x,y),pix(unmasked,x,y))
-       changes+=pix(old,x,y)!=pix(fixed,x,y)
-      elif not 32<=x<40:
-       assert pix(old,x,y)==pix(fixed,x,y),(scroll,behind,x,y)
-    assert changes>700,changes
-    for mode in (5,0,8):
-     a,ast=get(base,0x18,scroll,behind,1,mode);b,bst=get(patched,0x18,scroll,behind,1,mode);assert a==b and ast==bst,('layer mode',mode)
+    # Both hidden, BG-only clipped, OBJ-only clipped, neither clipped.
+    for mask in (0x18,0x1a,0x1c,0x1e):
+     for mode in (10,5,0,8,2,9,6):
+      old,osv=get(base,mask,scroll,behind,1,mode)
+      fixed,fsv=get(patched,mask,scroll,behind,1,mode)
+      expected_mask=mask | (2 if mode&3==2 else 0) | (4 if (mode>>2)&3==2 else 0)
+      expected,_=get(base,expected_mask,scroll,behind,1,mode)
+      assert old[:3]==fixed[:3]==expected[:3] and old[:2]==(320,240)
+      assert osv==fsv,'Emulated savestate changed'
+      changes=0
+      for y in range(240):
+       for x in range(320):
+        if 32<=x<40 and 20<=y<220:
+         assert pix(fixed,x,y)==pix(expected,x,y),(scroll,behind,mask,mode,x,y,pix(fixed,x,y),pix(expected,x,y))
+         changes+=pix(old,x,y)!=pix(fixed,x,y)
+        elif not 32<=x<40:
+         assert pix(old,x,y)==pix(fixed,x,y),(scroll,behind,mask,mode,x,y)
+      if mask==0x18 and mode==10:assert changes>700,changes
+      if mask==0x1a and mode==8:assert changes>0,changes
+      if expected_mask==mask:assert old==fixed
+      total+=1
     a,ast=get(base,0x18,scroll,behind,0,10);b,bst=get(patched,0x18,scroll,behind,0,10);assert a==b and ast==bst,'Native raster altered'
-    a,ast=get(base,0x1e,scroll,behind,1,10);b,bst=get(patched,0x1e,scroll,behind,1,10);assert a==b and ast==bst,'Already-unmasked game altered'
-    print(f'PASS fine X={scroll}, sprite priority={behind}: {changes} restored pixels; rest exact; native/off and emulation state exact')
+    a,ast=get(base,0,scroll,behind,1,10);b,bst=get(patched,0,scroll,behind,1,10);assert a==b and ast==bst,'Full-screen blanking altered'
+    print(f'PASS fine X={scroll}, sprite priority={behind}: all four edge mask combinations, seven layer modes, native and blanking exact')
+  print(f'PASS {total} expanded cases and native/blanking regessions')
 if __name__=='__main__':
  if sys.argv[1]=='run':
   args=sys.argv[2:];run(args[0],*map(int,args[1:6]),args[6])
