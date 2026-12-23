@@ -37,9 +37,13 @@ import os,sys,struct
 fd=os.open(sys.argv[1],os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
 os.write(fd,struct.pack('<II',0x52594c4d,1));os.close(fd)
 PY
-script="classicpanel $tmp/session; gshot before; gtouch 500 450; gtouch 230 105; gshot active; gtouch 100 448; gshot return"
+mirror=""; [ "${TEST_ALPHA_HUD:-0}" != 1 ] || mirror="classicmirror; "
+script="classicpanel $tmp/session; gshot before; ${mirror}gtouch 500 450; gtouch 230 105; gshot active; ${mirror}gtouch 100 448; gshot return"
 launch "$@" >"$tmp/ready.log" 2>&1
 cat "$tmp/ready.log"
+if [ "${TEST_ALPHA_HUD:-0}" = 1 ]; then
+  test "$(grep -c "classicmirror: RGBA footer text pixels [1-9]" "$tmp/ready.log")" -eq 2
+fi
 grep -F 'gtouch 500 450: action 0 keys 0 view layers' "$tmp/ready.log"
 grep -F 'gtouch 230 105: action 0 keys 0 view layers' "$tmp/ready.log"
 test -s "$tmp/test-active-bot.png"
