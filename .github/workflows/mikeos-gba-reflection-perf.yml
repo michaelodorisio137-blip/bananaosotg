@@ -1,12 +1,12 @@
-name: Verify MichaelAdvance default Extended layers and existing GPU water reflection
+name: Verify MichaelAdvance smooth cached alpha HUD
 on:
   push:
-    branches: [mikeos-gba-all-layers-extended]
+    branches: [mikeos-gba-smooth-alpha-menu]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: mikeos-gba-all-layers-extended
+  group: mikeos-gba-smooth-alpha-menu
   cancel-in-progress: true
 env:
   OTA_VERSION: 3.0.3
@@ -47,6 +47,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tools/ds-cpad-gba-cheats/gba-fix.py" frontend "$PWD"
           python3 "$GITHUB_WORKSPACE/tools/gba-bottom/integrate.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/tools/gba-bottom/perf.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/tools/gba-bottom/smooth-hud.py" "$PWD"
           sh -n tools/run-t2mgba
           cp "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py" tools/mgba-gles-preview.py
           python3 tools/tests/gba-motion-iio.py
@@ -60,7 +61,7 @@ jobs:
           s=p.read_text()
           a="$(eval $(cmake-package))"
           assert s.count(a)==1
-          hook=["LIBRETRO_MGBA_DEPENDENCIES += libegl libgles sdl2","define LIBRETRO_MGBA_GLES_PREVIEW"]
+          hook=["LIBRETRO_MGBA_DEPENDENCIES += libegl libgles sdl2 freetype","define LIBRETRO_MGBA_GLES_PREVIEW"]
           for cmd in ("mgba-gles-preview.py", "mgba-polygon-trace.py", "layers.py render", "gba-fix.py core", "t2mgba-integrate.py build"):
               hook.append("\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/libretro-mgba/"+cmd+" $(@D)")
           hook+=["endef","LIBRETRO_MGBA_POST_PATCH_HOOKS += LIBRETRO_MGBA_GLES_PREVIEW"]
@@ -73,7 +74,7 @@ jobs:
           install -m755 tools/run-t2mgba "$GITHUB_WORKSPACE/native-gba/run-t2mgba"
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-gba-all-layers-extended
+          name: mikeos-gba-smooth-alpha-menu
           path: native-gba/
           if-no-files-found: error
 
@@ -98,13 +99,14 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y build-essential cmake libgles-dev libegl-dev libsdl2-dev zlib1g-dev glslang-tools libgl1-mesa-dri libegl-mesa0
+          sudo apt-get install -y build-essential cmake libgles-dev libegl-dev libsdl2-dev zlib1g-dev glslang-tools libgl1-mesa-dri libegl-mesa0 libfreetype6-dev fonts-dejavu-core
           cd gba-recipes
           git apply "$GITHUB_WORKSPACE/tools/display-mask/gba-controls.patch"
           bash "$GITHUB_WORKSPACE/tools/t2mgba-update/apply.sh" "$GITHUB_WORKSPACE"
           python3 "$GITHUB_WORKSPACE/tools/ds-cpad-gba-cheats/gba-fix.py" frontend "$PWD"
           python3 "$GITHUB_WORKSPACE/tools/gba-bottom/integrate.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/tools/gba-bottom/perf.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/tools/gba-bottom/smooth-hud.py" "$PWD"
           sh -n tools/run-t2mgba
           cp "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py" tools/mgba-gles-preview.py
           python3 tools/tests/gba-motion-iio.py
@@ -195,6 +197,8 @@ jobs:
           assert "bottom_done" not in s and "top_ready" not in s
           print("PASS: producer never waits for the bottom GPU/SDL swap; bounded latest-frame snapshots")
           PYFAST
+          cc -std=c11 -Wall -Wextra $(pkg-config --cflags freetype2) "$GITHUB_WORKSPACE/tools/gba-bottom/test-smooth-hud.c" -o /tmp/smooth-hud $(pkg-config --libs freetype2)
+          MIKEOS_MENU_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/smooth-hud
           glslangValidator /tmp/fast.vert /tmp/fast.frag
           cc -std=c11 -Wall -Wextra "$GITHUB_WORKSPACE/tools/gba-bottom/test-perf-gl.c" -o /tmp/fast-water-test -lEGL -lGLESv2
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1 /tmp/fast-water-test
