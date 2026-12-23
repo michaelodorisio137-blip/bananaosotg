@@ -97,7 +97,7 @@ static void water_menu(struct water_ctx*w,int mode,struct gb_layers layers){mems
    water_label(w,x+10,243,names[i]);water_label(w,x+10,277,states[layers.state[i]]);}
  water_label(w,26,326,"Per game layers");}
 static uint64_t water_ms(void){return SDL_GetTicks64();}
-static bool water_visible(struct water_ctx*w,uint64_t now){if(w->shown&&now-w->last_activity>=10000)w->shown=false;return w->shown;}
+static bool water_visible(struct water_ctx*w,uint64_t now){if(w->shown&&now-w->last_activity>=5000)w->shown=false;return w->shown;}
 static void water_touch(struct water_ctx*w,int x,int y,uint64_t now,int*mode,bool*run,struct gb_layers*layers){
  if(!w->bottom)return;struct water_wave* v=&w->waves[w->wave_idx++%4];*v=(struct water_wave){(float)x,(float)y,now,true};
  if(!water_visible(w,now)){if(w->tapped&&now-w->last_tap<=350){w->shown=true;w->last_activity=now;w->tapped=false;}else{w->last_tap=now;w->tapped=true;}return;}

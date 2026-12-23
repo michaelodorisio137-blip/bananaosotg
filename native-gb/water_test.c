@@ -50,8 +50,8 @@ int main(int argc,char **argv){
  assert(w.skipped==1000&&w.published==3&&SDL_GetTicks64()-before<100);
  for(int i=0;i<WATER_SLOTS;i++){glDeleteSync(w.slots[i].fence);w.slots[i].fence=NULL;SDL_AtomicSet(&w.slots[i].state,WATER_FREE);}
  for(int i=0;i<26;i++)assert(memcmp(lower_glyphs[i],glyphs[i],7)!=0);
- w.shown=true;w.last_activity=100;assert(water_visible(&w,10099));assert(!water_visible(&w,10100));
- w.bottom=(SDL_Window*)1;int mode=240;bool run=true;water_touch(&w,50,100,11000,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,11100,&mode,&run,&layers);assert(w.shown);water_touch(&w,50,100,11200,&mode,&run,&layers);assert(mode==144);water_touch(&w,50,250,11250,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_OFF);assert(layers.state[LAYER_WIN]==LAYER_EXTEND);water_touch(&w,450,180,11300,&mode,&run,&layers);assert(!run);w.bottom=NULL;
+ w.shown=true;w.last_activity=100;assert(water_visible(&w,5099));assert(!water_visible(&w,5100));
+ w.bottom=(SDL_Window*)1;int mode=240;bool run=true;water_touch(&w,50,100,11000,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,11100,&mode,&run,&layers);assert(w.shown&&w.last_activity==11100);water_touch(&w,50,100,11200,&mode,&run,&layers);assert(mode==144&&w.last_activity==11200);assert(water_visible(&w,16199));assert(!water_visible(&w,16200));water_touch(&w,50,100,16300,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16700,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16800,&mode,&run,&layers);assert(w.shown&&run&&mode==144);water_touch(&w,50,250,16850,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_OFF);assert(layers.state[LAYER_WIN]==LAYER_EXTEND);water_touch(&w,450,180,16900,&mode,&run,&layers);assert(!run);w.bottom=NULL;
  glDeleteProgram(bottom);glDeleteVertexArrays(1,&vao);
  SDL_AtomicSet(&w.running,0);
  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,1);
