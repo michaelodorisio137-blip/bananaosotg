@@ -987,15 +987,6 @@
  	{
  		if (m_threaded_wrapper)
  			executeCommand(GlDisableCommand::get(cap));
-@@ -365,7 +374,7 @@
- 				executeCommand(GlDrawArraysCommand::get(mode, first, count));
- 			} else {
- 				const char* ptr = GlVertexAttribPointerManager::getSmallestPtr();
--				PoolBufferPointer buffer = OpenGlCommand::m_ringBufferPool.createPoolBuffer(ptr, (count + 1)*GlVertexAttribPointerManager::getStride());
-+				PoolBufferPointer buffer = OpenGlCommand::m_ringBufferPool.createPoolBuffer(ptr, (first + count)*GlVertexAttribPointerManager::getStride());
- 				executeCommand(GlDrawArraysUnbufferedCommand::get(mode, first, count, buffer));
- 			}
- 		} else {
 @@ -953,8 +962,9 @@
  	{
  		if (m_threaded_wrapper)
