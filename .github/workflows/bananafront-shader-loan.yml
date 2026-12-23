@@ -1,0 +1,105 @@
+name: Verify BananaFront completed shader scanout loan (no OTA)
+on:
+  push:
+    branches: [mikeos-nes-shader-reflection-fix]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: JorreFog/BananaFront
+          ref: a23fad993a8d29ea0d8394e176b8b91e22c39567
+          path: frontend
+          persist-credentials: false
+      - name: Exercise actual generated flip callback and socket on host and ARM64
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user squashfs-tools build-essential libdrm-dev libasound2-dev zlib1g-dev libfreetype-dev libgbm-dev libegl-dev libgles-dev
+          cp -a frontend /tmp/frontend-fixture
+          python3 tools/common-reflection/bananafront-producer.py /tmp/frontend-fixture
+          cc -std=gnu11 -I/usr/include/libdrm -fsyntax-only /tmp/frontend-fixture/src/kms.c
+          aarch64-linux-gnu-gcc -std=gnu11 -I/usr/include/libdrm -idirafter /usr/include -fsyntax-only /tmp/frontend-fixture/src/kms.c
+          python3 tools/common-reflection/extract-shader-loan-fixture.py /tmp/frontend-fixture/src/kms.c /tmp/frontend-fixture/src/rf-generated.inc
+          python3 - <<'PY'
+          from pathlib import Path
+          block=Path('/tmp/frontend-fixture/src/kms.c').read_text()
+          assert 'rf_pending_shader=submitted_shader;' in block
+          assert block.count('rf_choose(false,K.shown,K.pending)')==2
+          assert 'rf_choose(true,K.out_shown,K.out_pending)' in block
+          loan=block[block.index('static int rf_fd='):block.index('static uint32_t prop(')]
+          for text in ('glFinish(', 'glReadPixels(', 'glClientWaitSync(', 'glWaitSync(', 'poll(', 'sleep(', 'mmap(', 'memcpy('):
+              assert text not in loan, text
+          assert 'drmPrimeHandleToFD' in loan and 'rf_send(rf_fd,&msg,dma,-1)' in loan
+          print('PASS: no new top readback, wait, copy, shader render, or blocking transport')
+          PY
+          cc -std=gnu11 -Wall -Wextra -Werror -I/tmp/frontend-fixture/src tools/common-reflection/test-shader-loan.c -o /tmp/test-loan
+          /tmp/test-loan
+          aarch64-linux-gnu-gcc -static -std=gnu11 -Wall -Wextra -Werror -I/tmp/frontend-fixture/src tools/common-reflection/test-shader-loan.c -o /tmp/test-loan-arm
+          qemu-aarch64 /tmp/test-loan-arm
+      - name: Compile only BananaFront against exact published 28.9 sysroot
+        run: |
+          set -euxo pipefail
+          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.9"
+          curl -fsSL --retry 3 "$release/banana-rgds-3.0.28.9.update.tar" -o baseline.tar
+          printf '%s  baseline.tar\n' 6a53b5b592e10f279ccc4598841fc0a1f8b283b66fe73d47cb67338e00fafc42 | sha256sum -c -
+          mkdir baseline board-links
+          tar -xf baseline.tar -C baseline
+          mapfile -t roots < <(find baseline -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          boarddir="$(dirname "${roots[0]}")"
+          test "$(cat "$boarddir/board")" = rgds
+          test "$(cat "$boarddir/VERSION")" = 3.0.28.9
+          (cd "$boarddir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          (cd "$board"; sha256sum -c - <<'SUMS'
+          20350a2f87ac1d98d31209b8585d3b3e4d514506da3db0fef5b258b3f50ea519  usr/bin/bananafront
+          032f14e11c108beb70c82b0979a00e0bfce3a7d83784ded63835835bbb80a7b3  usr/libexec/banana/run-bananafront
+          1ae9287fef6385b1044c1597e272429775476ff9b44925622273b61d3c07ee55  usr/libexec/banana/run-retroarch
+          e96e2c1dd0bf2e54f628000d77e01b9998523679df6809aa30e8e0ac4a7109b8  etc/banana/systems.conf
+          SUMS
+          )
+          (cd "$board"; sha256sum usr/bin/bananafront usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch etc/banana/systems.conf) > BASE-SHA256SUMS
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            p=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$p"
+            real=$(realpath "$p")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          python3 tools/azeezos-reflection-producer.py frontend
+          cp tools/common-reflection/frame-transport.h frontend/src/az-reflection-transport.h
+          python3 tools/common-reflection/bananafront-producer.py frontend
+          mkdir -p corresponding-source
+          tar --exclude='./.git' --exclude='./build' -C frontend -cf - . | tar -xf - -C corresponding-source
+          mkdir -p corresponding-source/mikeos-build-recipe
+          cp tools/azeezos-reflection-producer.py tools/common-reflection/{bananafront-producer.py,frame-transport.h,test-shader-loan.c,extract-shader-loan-fixture.py} .github/workflows/bananafront-shader-loan.yml corresponding-source/mikeos-build-recipe/
+          printf '%s\n' "Upstream JorreFog/BananaFront a23fad993a8d29ea0d8394e176b8b91e22c39567" "MikeOS source commit $GITHUB_SHA" "Target: RG DS ARM64; build with exact verified OTA28.9 libraries as in included CI recipe." > corresponding-source/mikeos-build-recipe/BUILD-PROVENANCE
+          mkdir -p staging
+          tar -czf staging/bananafront-corresponding-source.tar.gz -C corresponding-source .
+          test -s staging/bananafront-corresponding-source.tar.gz
+          make -C frontend -j4 device OUT="$PWD/frontend/build/arm" CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar A55_CFLAGS="-mcpu=cortex-a55 -O2 -idirafter /usr/include" A55_DRM_CFLAGS=-I/usr/include/libdrm A55_LDFLAGS="$flags" VERSION=a23fad993a8d29ea0d8394e176b8b91e22c39567
+          install -Dm755 frontend/build/arm/bananafront staging/usr/bin/bananafront
+          readelf -h staging/usr/bin/bananafront | grep 'Machine:.*AArch64'
+          diff -u <(readelf -d "$board/usr/bin/bananafront" | grep NEEDED | sort) <(readelf -d staging/usr/bin/bananafront | grep NEEDED | sort)
+          printf '%s\n' usr/bin/bananafront | cmp - <(find staging/usr -type f | sed 's#^staging/##')
+          test -x staging/usr/bin/bananafront
+          printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
+          cp BASE-SHA256SUMS staging/
+          (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum bananafront-corresponding-source.tar.gz >> SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-bananafront-completed-shader-loan-not-ota
+          path: staging/
+          if-no-files-found: error
