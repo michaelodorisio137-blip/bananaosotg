@@ -1,0 +1,55 @@
+name: MikeOS Mupen-Next authentic 64DD component
+on:
+  push:
+    branches: [mikeos-mupen-dd]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build dependencies and pinned source
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl-dev libgles-dev build-essential squashfs-tools
+          mkdir source
+          curl -fsSL --retry 3 https://codeload.github.com/libretro/mupen64plus-libretro-nx/tar.gz/12edd2c74a517ff86dfa8cfc71ad75e4c10486d5 -o source.tar.gz
+          tar xf source.tar.gz --strip-components=1 -C source
+          python3 tools/mupen-dd/patch-core.py source
+          python3 tools/mupen-dd/make_launcher_ndd.py reset.ndd
+          printf '%s  %s\n' 6710e0711b29eba264816cea7a309f1f28561b904b56f933303ff074a14c74e4 reset.ndd | sha256sum -c
+      - name: Gate, launcher, native AArch64 core
+        run: |
+          python3 tools/mupen-dd/test-launch.py reset.ndd
+          cc -Itools/mupen-dd -O2 -Wall -Wextra -Werror tools/mupen-dd/test-gate.c -o test-gate
+          ./test-gate
+          make -C source -j2 platform=unix ARCH=aarch64 WITH_DYNAREC=aarch64 FORCE_GLES3=1 HAVE_PARALLEL_RSP=0 LLE=1
+          readelf -h source/mupen64plus_next_libretro.so | grep AArch64
+          # Verify the dedicated boot core's dependency and symbol-version requirements against live firmware.
+          curl -fsSL --retry 3 https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.13/banana-rgds-3.0.28.13.update.tar -o baseline.tar
+          printf '%s  %s\n' dbfde25bdf56ba85933f23dfb4287695e3971b37ee2a0c8e30eaedf89ae15aec baseline.tar | sha256sum -c
+          tar xf baseline.tar
+          sudo unsquashfs -d baseline banana-rgds-0.5.3.6.update/rootfs.squashfs >/dev/null
+          readelf -d source/mupen64plus_next_libretro.so
+          readelf -V source/mupen64plus_next_libretro.so
+          cp baseline/usr/libexec/banana/run-retroarch launch.sh
+          python3 tools/mupen-dd/patch-launch.py launch.sh
+          sh -n launch.sh
+          mkdir -p out/root-overlay/usr/lib/libretro out/root-overlay/usr/libexec/banana out/root-overlay/usr/share/banana/n64
+          install -m644 source/mupen64plus_next_libretro.so out/root-overlay/usr/lib/libretro/mikeos_mupen_dd_libretro.so
+          install -m755 tools/mupen-dd/mikeos-mupen-dd out/root-overlay/usr/libexec/banana/mikeos-mupen-dd
+          install -m644 reset.ndd out/root-overlay/usr/share/banana/n64/Michael64_Launcher.ndd
+          install -m755 tools/mupen-dd/patch-launch.py out/patch-launch.py
+          (cd out; find root-overlay -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          # GPL corresponding source includes only the exact public pin and the original gate; no IPL or game media.
+          make -C source clean >/dev/null
+          tar czf out/mupen-dd-corresponding-source.tar.gz source tools/mupen-dd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-mupen-dd-arm64-candidate
+          path: out/
+          compression-level: 0
+          retention-days: 14
