@@ -8,7 +8,7 @@ permissions:
   actions: read
 concurrency:
   group: classic-layer-ui-arm64
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   candidate:
     runs-on: ubuntu-24.04
@@ -123,7 +123,7 @@ jobs:
           aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ui/src" $flags tools/mods/native_test.cpp "$ui/src/json.cpp" -pthread -o /tmp/arm-mod-native
           qemu-aarch64 -L "$board" /tmp/arm-mod-native
           python3 layer-src/tools/classic-layers/test-session.py
-          bash layer-src/tools/classic-layers/test-panel.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
+          TEST_ALPHA_HUD=1 bash layer-src/tools/classic-layers/test-panel.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
           mkdir -p staging/etc/banana
           cp "$board/etc/banana/systems.conf" staging/etc/banana/
           chmod u+w staging/etc/banana/systems.conf
