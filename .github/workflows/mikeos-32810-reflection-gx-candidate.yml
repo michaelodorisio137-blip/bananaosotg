@@ -1,0 +1,172 @@
+name: Package verified MikeOS 3.0.28.10 reflection, font and Sega 8-bit GX corrections
+on:
+  push:
+    branches: [mikeos-3.0.28.10-reflection-gx-candidate]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.28.10
+concurrency:
+  group: mikeos-normal-rgds-release
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify all exact tested component artifacts
+        run: |
+          set -euo pipefail
+          wait_pass() {
+            local run=$1 sha=$2 deadline=$((SECONDS+2700)) state
+            while true; do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+              jq -e --arg sha "$sha" '.head_sha==$sha' <<< "$state" >/dev/null
+              if [ "$(jq -r .status <<< "$state")" = completed ]; then
+                test "$(jq -r .conclusion <<< "$state")" = success
+                break
+              fi
+              test "$SECONDS" -lt "$deadline"
+              sleep 20
+            done
+          }
+          wait_font_jobs() {
+            local run=$1 sha=$2 deadline=$((SECONDS+3600)) state jobs
+            while true; do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+              jq -e --arg sha "$sha" '.head_sha==$sha' <<< "$state" >/dev/null
+              jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100")
+              if jq -e '([.jobs[]|select(.name=="gba_gba" or .name=="gba_host" or .name=="ds_ds" or .name=="ds_visual")]|length)==4 and ([.jobs[]|select(.name=="gba_gba" or .name=="gba_host" or .name=="ds_ds" or .name=="ds_visual")]|all(.status=="completed" and .conclusion=="success"))' <<< "$jobs" > /dev/null; then break; fi
+              if jq -e '[.jobs[]|select(.name=="gba_gba" or .name=="gba_host" or .name=="ds_ds" or .name=="ds_visual")]|any(.status=="completed" and .conclusion!="success")' <<< "$jobs" >/dev/null; then exit 1; fi
+              test "$SECONDS" -lt "$deadline"; sleep 20
+            done
+          }
+          download() {
+            local run=$1 sha=$2 name=$3 out=$4 pin=$5 id digest
+            if [ "$run" = 51299646716 ]; then
+              wait_font_jobs "$run" "$sha"
+            else
+              wait_pass "$run" "$sha"
+            fi
+            read -r id digest < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" | jq -er --arg name "$name" '[.artifacts[] | select(.name==$name and .expired==false)] | if length==1 then .[0] | [.id,.digest] | @tsv else error("unexpected artifacts") end')
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            if [ "$pin" != dynamic ]; then test "$digest" = "sha256:$pin"; fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$out.zip"
+            printf '%s  %s.zip\n' "${digest#sha256:}" "$out" | sha256sum -c -
+            unzip -q "$out.zip" -d "$out"
+            if [ -f "$out/SHA256SUMS" ]; then (cd "$out"; sha256sum -c SHA256SUMS); fi
+          }
+          download 51300941425 9bdc6a76f216d85b22792f4adc8984c66fe967fe mikeos-ui-letter-reflection-fd-verified owner dynamic
+          download 51299646716 9a940ce2e98579d3b0a75df70bb68c9a9a08e9ac mikeos-gba-letter-rainbow gba dynamic
+          download 51299646716 9a940ce2e98579d3b0a75df70bb68c9a9a08e9ac mikeos-ds-letter-rainbow ds 4219be5bb4282f864d1110114a84c673ba80fce71bcba34cf8857a943c63936e
+          download 51299892924 fc8a265642bf44f3d6d8ed2339712cc41b73a145 mikeos-gameman-letter-rainbow-verified gb 691f1c1bc65d8426959f9ac9570cb45a10d6e7172a383c8a34fef4582fe6b63f
+          download 51300507201 5c648d1cb5ac5d02e466222d1d1b511998430e76 mikeos-bananafront-completed-shader-loan-not-ota bf 7441200532f75a08728b741ec70ad8eee7f16f5648893729c28341480fd49f53
+          download 51236954397 51e340f5598c4153a72a988b9e350cc8d8882b64 mikeos-reflection-five-sec-ui-only-not-ota oldowner dd75effb4c2b0066994aa08eee9952c20141b4badc18aa54cb3aa7ff0a6528c7
+          download 51234609425 8122e8487733080632bc1c07ac6ecb10fd357307 mikeos-gba-five-second-menu oldgba bf43570c29935988e994e4f8ddc49bc351893911a1094bc3af9a8681b62c6447
+          download 51236893305 6eadeabb8759fb4433fa0d158738e768d0712a55 mikeos-gameman-five-second-menu oldgb d1e0dfddcdcbe32053526242aa1999eb3235aa72bd43f05ec43002667837f8e8
+          download 51219388684 888aa2e5352faeb54e8e38f70d9884b7344b3cb5 mikeos-ds-smooth-pause-font oldds 741c9bc179e19d7c0bd1538e939cfa98b73f45b4c7cc78348e6265b7f6aca656
+          download 51301857589 83f9133b20df1665126cdd5c0d133d3d54d56370 mikeos-gxwide-sega8-verified-not-ota gx dynamic
+          printf '%s\n' etc/banana/systems.conf usr/bin/retroarch usr/lib/libretro/genesis_plus_gx_wide_libretro.so usr/libexec/banana/classic-layer-session usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch | sort | cmp - <(sort gx/INSTALL-MANIFEST)
+          printf '%s\n' usr/bin/banana-ui | cmp - <(find owner/usr -type f | sed 's#^owner/##' | sort)
+          wait_pass 51237477172 4fb9e4916f7d0ba6aa703302f6ad50b9b0cc59c0
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.9
+      - name: Package only verified reflection timeout code on the live firmware
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.9"
+          mkdir ota original
+          curl -fsSL --retry 4 "$url/banana-rgds-3.0.28.9.update.tar" -o baseline.tar
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v3.0.28.9" --jq '.assets[] | select(.name=="banana-rgds-3.0.28.9.update.tar") | .digest')
+          test "$digest" = sha256:6a53b5b592e10f279ccc4598841fc0a1f8b283b66fe73d47cb67338e00fafc42
+          printf '%s  baseline.tar\n' "${digest#sha256:}" | sha256sum -c -
+          for f in gliden64-corresponding-source.tar.gz gliden64-test-corresponding-source.tar.gz mupen64plus-input-sdl-corresponding-source.tar.gz gxwide-corresponding-source.tar.gz nes-corresponding-source.tar.gz pico-corresponding-source.tar.gz snes-corresponding-source.tar.gz; do
+            curl -fsSL --retry 4 "$url/$f" -o "ota/$f"
+          done
+          sha256sum -c - <<'SUMS'
+          46944b37ad01f7dc84fc61ca9c2dc974f4fbc078515f6a7332f7e888b86bc4c3  ota/gliden64-corresponding-source.tar.gz
+          31f97e48711dc2825aa53c70d8e148888ea92c3a7aa2e10f66540fe61f4a6c49  ota/gliden64-test-corresponding-source.tar.gz
+          5f23b93d14f7840c0a2d30ef47b3d50fade62d5f511622186d3f80436b904d41  ota/mupen64plus-input-sdl-corresponding-source.tar.gz
+          3ef13525ec2c6261f9d31d4943ccc5463c3041a3a63169ebfbb8440e4f863647  ota/gxwide-corresponding-source.tar.gz
+          56f9f52e93af01eba4755abd5379439a51c70174454705f5a1b33a2021b8499b  ota/nes-corresponding-source.tar.gz
+          564fbc422efd7df758df9e7785233bc9ec5d2a32dceed22dbf0dbb7574  ota/pico-corresponding-source.tar.gz
+          475d9ab8410eae756d6bfdd8e38647e5b6911a2759d3ffd97efc2a7baa813210  ota/snes-corresponding-source.tar.gz
+          SUMS
+          sudo tar --numeric-owner -xf baseline.tar -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.9
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          cmp rootfs/usr/bin/banana-ui oldowner/usr/bin/banana-ui
+          cmp rootfs/usr/bin/gameman oldgb/gameman
+          cmp rootfs/usr/bin/t2mgba oldgba/t2mgba
+          cmp rootfs/usr/bin/bananads oldds/bananads
+          (cd rootfs; sha256sum -c ../bf/BASE-SHA256SUMS)
+          # GX artifact is built from the exact firmware and tested original core SHA; confirm shipped binary.
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17601925411/zip" > oldgx.zip
+          printf '%s  oldgx.zip\n' d2203f4400849c3927766f742708eb3dad57fa36105f61d1155d8462520dff1f | sha256sum -c -
+          unzip -q oldgx.zip -d oldgx
+          cmp rootfs/usr/lib/libretro/genesis_plus_gx_wide_libretro.so oldgx/usr/lib/libretro/genesis_plus_gx_wide_libretro.so
+          replace() {
+            local source=$1 dest=$2
+            test -f "$source" && test ! -L "$source"
+            test -f "rootfs/$dest" && test ! -L "rootfs/$dest"
+            sudo sh -c 'cat "$1" > "$2"' sh "$source" "rootfs/$dest"
+            cmp "$source" "rootfs/$dest"
+            readelf -h "rootfs/$dest" | grep -F AArch64
+          }
+          replace owner/usr/bin/banana-ui usr/bin/banana-ui
+          replace gb/gameman usr/bin/gameman
+          replace gba/t2mgba usr/bin/t2mgba
+          replace ds/bananads usr/bin/bananads
+          replace bf/usr/bin/bananafront usr/bin/bananafront
+          cp bf/bananafront-corresponding-source.tar.gz ota/
+          replace gx/usr/lib/libretro/genesis_plus_gx_wide_libretro.so usr/lib/libretro/genesis_plus_gx_wide_libretro.so
+          for f in etc/banana/systems.conf usr/bin/retroarch usr/libexec/banana/classic-layer-session usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch; do
+            test -f "gx/$f" && test ! -L "gx/$f"
+            test -f "rootfs/$f" && test ! -L "rootfs/$f"
+            sudo sh -c 'cat "$1" > "$2"' sh "gx/$f" "rootfs/$f"
+            cmp "gx/$f" "rootfs/$f"
+          done
+          for f in rootfs/usr/bin/retroarch rootfs/usr/libexec/banana/run-bananafront rootfs/usr/libexec/banana/run-retroarch; do sh -n "$f"; done
+          python3 -c 'import ast; ast.parse(open("rootfs/usr/libexec/banana/classic-layer-session").read())'
+          cp gx/gxwide-corresponding-source.tar.gz ota/gxwide-corresponding-source.tar.gz
+          printf '%s\n' "$OTA_VERSION" | sudo tee rootfs/etc/banana/version "$dir/VERSION" >/dev/null
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          expected={"etc/banana/version","usr/bin/banana-ui","usr/bin/gameman","usr/bin/t2mgba","usr/bin/bananads","usr/bin/bananafront","etc/banana/systems.conf","usr/bin/retroarch","usr/lib/libretro/genesis_plus_gx_wide_libretro.so","usr/libexec/banana/classic-layer-session","usr/libexec/banana/run-bananafront","usr/libexec/banana/run-retroarch"}
+          assert changed==expected, changed
+          for p in changed:
+              assert a[p][:3]==b[p][:3],(p,a[p],b[p])
+          print("PASS: only exact approved candidate files and version changed; owners and modes preserved")
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          sudo tar --numeric-owner -cf "ota/$asset" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$asset"
+          test "$(stat -c %s "ota/$asset")" -le 268435456
+          (cd ota; sha256sum "$asset" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32810-reflection-gx-verified-candidate
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
