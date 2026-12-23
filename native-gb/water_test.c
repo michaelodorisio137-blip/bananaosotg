@@ -16,7 +16,14 @@ static void upload_mode(int mode){
  for(int y=0;y<he;y++)for(int x=0;x<wi;x++)rgb[y*wi+x]=y<he/2?0xffdc7844:0xff40dcb4;
  glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,w.frame);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,wi,he,0,GL_RGBA,GL_UNSIGNED_BYTE,rgb);
 }
-int main(void){
+int main(int argc,char **argv){
+ assert(argc==2&&hud_font_open(&w.font,argv[1]));
+ struct hud_label *label=hud_label_get(&w.font,"MichaelGB Controls");assert(label&&w.font.count==1);
+ assert(hud_label_get(&w.font,"MichaelGB Controls")==label&&w.font.count==1);
+ unsigned red=0,green=0,blue=0,black=0,fractional=0;
+ for(int i=0;i<label->w*label->h;i++){const uint8_t *p=label->rgba+i*4;if(p[3]>200){red+=p[0]>180&&p[1]<90&&p[2]<90;green+=p[1]>180&&p[0]<90&&p[2]<90;blue+=p[2]>180&&p[0]<90&&p[1]<90;} black+=p[3]>0&&p[0]==0&&p[1]==0&&p[2]==0;fractional+=p[3]>0&&p[3]<255;}
+ assert(red&&green&&blue&&black&&fractional);
+ uint8_t px[4]={22,57,100,143};hud_over(px,255,0,0,128);assert(px[3]>143&&px[0]>100&&px[1]<57&&px[2]<100);
  struct gb_layers layers=layers_default();
  assert(SDL_Init(SDL_INIT_VIDEO)==0);create_top();
  GLuint bottom=water_program(water_bottom_fs),vao=0;assert(bottom);glGenVertexArrays(1,&vao);

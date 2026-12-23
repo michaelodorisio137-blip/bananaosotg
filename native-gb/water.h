@@ -3,6 +3,7 @@
 #define GAMEMAN_WATER_H
 #include <GLES3/gl3.h>
 #include "layers.h"
+#include "hud-font.h"
 #include <math.h>
 #include <SDL2/SDL.h>
 #include <stdint.h>
@@ -70,7 +71,7 @@ enum { WATER_FREE,WATER_WRITING,WATER_READY,WATER_READING };
 enum { WATER_SLOTS=3,WATER_W=160,WATER_H=120 };
 struct water_wave{float x,y;uint64_t when;bool active;};
 struct water_slot{SDL_atomic_t state;GLuint frame,hud;GLsync fence;unsigned serial;int hudmode,overlay;float ripple[3];};
-struct water_ctx{SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height,mode;bool shown;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
+struct water_ctx{SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height,mode;bool shown;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
 static GLuint water_compile(GLenum type,const char* src){GLuint s=glCreateShader(type);glShaderSource(s,1,&src,NULL);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){char buf[2048];glGetShaderInfoLog(s,sizeof(buf),NULL,buf);fprintf(stderr,"GameMan shader %s\n",buf);glDeleteShader(s);return 0;}return s;}
 static GLuint water_program(const char* source){GLuint v=water_compile(GL_VERTEX_SHADER,water_vs),f=water_compile(GL_FRAGMENT_SHADER,source);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}GLuint p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);GLint ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(p);return 0;}return p;}
 static void water_rect(struct water_ctx *w,int x,int y,int a,int b,uint8_t r,uint8_t g,uint8_t blue,uint8_t alpha){
@@ -80,6 +81,7 @@ static void water_round(struct water_ctx*w,int x,int y,int a,int b,int rad,uint8
 static const unsigned char* water_glyph(unsigned char c){
  if(c>='a'&&c<='z') return lower_glyphs[c-'a'];if(c>='A'&&c<='Z')return glyphs[c-'A'];if(c>='0'&&c<='9')return glyphs[26+c-'0'];return NULL;}
 static void water_label(struct water_ctx*w,int x,int y,const char*s){
+ struct hud_label *label=hud_label_get(&w->font,s);if(label){hud_label_blit(w->ui,640,480,x,y-8,label);return;}
  for(;*s;s++,x+=12){const unsigned char *bits=water_glyph((unsigned char)*s);if(!bits)continue;for(int pass=0;pass<3;pass++)for(int row=0;row<7;row++)for(int col=0;col<5;col++)if(bits[row]&(16>>col)){int xx=x+2*col,yy=y+2*row;if(pass==0)water_rect(w,xx+2,yy+2,3,3,0,0,0,150);else if(pass==1)water_rect(w,xx-1,yy-1,4,4,4,8,14,230);else{float p=xx*.014f;water_rect(w,xx,yy,2,2,(uint8_t)(255*(.70+.30*cosf(p))),(uint8_t)(255*(.70+.30*cosf(p+2.0944f))),(uint8_t)(255*(.70+.30*cosf(p+4.1888f))),255);}}}}
 static void water_button(struct water_ctx*w,int x,int y,int a,const char* text,bool active){
  water_round(w,x+2,y+3,a,52,9,0,0,0,115);water_round(w,x,y,a,52,9,6,15,29,235);
@@ -166,6 +168,7 @@ static void water_close(struct water_ctx*w){
  }
  if(w->signal)SDL_DestroySemaphore(w->signal);if(w->bottomctx)SDL_GL_DeleteContext(w->bottomctx);if(w->bottom)SDL_DestroyWindow(w->bottom);
  if(w->topctx)SDL_GL_DeleteContext(w->topctx);if(w->top)SDL_DestroyWindow(w->top);
+ hud_font_close(&w->font);
  fprintf(stderr,"GameMan bottom snapshots published=%u skipped_busy=%u shown=%d\n",w->published,w->skipped,SDL_AtomicGet(&w->presented));memset(w,0,sizeof(*w));
 }
 static bool water_open(struct water_ctx*w,int display){
@@ -186,6 +189,10 @@ static bool water_open(struct water_ctx*w,int display){
  /* One-time startup qualification; no frame waits on the bottom worker. */
  uint64_t start=water_ms();while(!SDL_AtomicGet(&w->running)&&!SDL_AtomicGet(&w->failed)&&water_ms()-start<2000)SDL_Delay(1);
  if(!SDL_AtomicGet(&w->running))goto fail;
+ if(hud_font_open(&w->font,"/usr/share/banana/banana/fonts/Inter-Medium.ttf")){
+  static const char *labels[]={"MichaelGB Controls","144p","240p","480p","Close menu","Save and exit","BG","Window","OBJ","Off","On","Extend","Per game layers"};
+  for(unsigned i=0;i<sizeof(labels)/sizeof(*labels);i++)hud_label_get(&w->font,labels[i]);
+ }else fprintf(stderr,"GameMan Inter font unavailable, using original HUD fallback\n");
  w->shown=true;w->last_activity=water_ms();return true;
  fail:SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);water_close(w);return false;
 }
