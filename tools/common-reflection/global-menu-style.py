@@ -29,4 +29,14 @@ edit("src/carts.cpp",[
  ("rnds::TextBitmap tb = rnds::renderLine(l, st, s, asc);","rnds::TextBitmap tb = mikeos_menu_text::render(l, st, s, asc);"),
  ("(float)tt.tex->w, (float)tt.tex->h, rnds::Color::hex(rgb, alpha));","(float)tt.tex->w, (float)tt.tex->h, mikeos_menu_text::tint(rnds::Color::hex(rgb, alpha)));")
 ],"global-menu-text.h")
+p=ui/"rnds/RndsRaster.cpp"
+src=p.read_text()
+a='FILE* f = fopen(path.c_str(), "rb");'
+assert src.count(a)==1
+src=src.replace(a,'''FILE* f = nullptr;
+        if (path.find("PixelifySans-Regular.ttf") != std::string::npos ||
+            path.find("PixelifySans-Medium.ttf") != std::string::npos)
+            f = fopen("/usr/share/banana/fonts/Inter-Medium.ttf", "rb");
+        if (!f) f = fopen(path.c_str(), "rb");''',1)
+p.write_text(src)
 print("MikeOS: static native rainbow text for Pixel, layout, cart library and Settings; existing cache and glyph fallback.")

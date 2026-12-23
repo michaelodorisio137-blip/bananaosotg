@@ -1,13 +1,13 @@
-name: Verify shared reflection fade direction
+name: Verify smooth vivid static rainbow menu
 on:
   push:
-    branches: [mikeos-shared-hinge-fade]
+    branches: [mikeos-smooth-rainbow-menu]
     paths: [tools/common-reflection/**, .github/workflows/arm64-rainbow-menu.yml]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: shared-hinge-fade-arm64
+  group: smooth-rainbow-menu-arm64
   cancel-in-progress: false
 jobs:
   candidate:
@@ -81,6 +81,8 @@ jobs:
           (cd "$boarddir"; sha256sum -c sha256sums)
           sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
           board="$PWD/rootfs"
+          test -f "$board/usr/share/banana/fonts/Inter-Medium.ttf"
+          /tmp/menu-font "$board/usr/share/banana/fonts/Inter-Medium.ttf"
           links="$PWD/board-links"
           mapfile -t menu < <(find "$board/usr" -type f -name banana-ui)
           test "${#menu[@]}" -eq 1
@@ -117,6 +119,6 @@ jobs:
           (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: rgds-shared-hinge-fade-ui-only-not-ota
+          name: rgds-smooth-rainbow-menu-ui-only-not-ota
           path: staging/
           if-no-files-found: error

@@ -31,43 +31,22 @@ inline rnds::TextBitmap render(const rnds::TextLine& line,const rnds::TextStyle&
     if(tb.bmp.empty()||!tb.bmp.alpha||(size_t)tb.bmp.w*tb.bmp.h>1024u*1024u)return tb;
     auto& bmp=tb.bmp;
     std::vector<uint8_t> mask=std::move(bmp.px);
-    struct Glyph{const unsigned char* bits;int x,y,px,left,right;};
-    std::vector<Glyph> glyphs;glyphs.reserve(line.text.size());
-    bool compact=true;
-    const int y=tb.padY+(int)std::lround(fy+baseline*scale);
-    const int ideal=std::max(1,(int)std::floor(st.size*scale*.70f/7.f));
-    for(size_t i=0;i<line.text.size();++i){
-        if(line.text[i]==U' ')continue;
-        const auto* b=bits(line.text[i]);if(!b){compact=false;break;}
-        int left=5,right=-1;
-        for(int j=0;j<5;++j)for(int r=0;r<7;++r)if(b[r]&(16>>j)){left=std::min(left,j);right=std::max(right,j);}
-        if(left>right)continue;
-        const float advance=(i+1<line.text.size()?line.x[i+1]:line.width)-line.x[i];
-        int room=std::max(1,(int)std::floor(advance*scale));
-        // Stay within original CSS advance so grid, overflow, selections and
-        // all hit targets continue to match the original text metrics.
-        int px=std::min(ideal,room/(right-left+1));
-        if(px<1){compact=false;break;}
-        const int width=(right-left+1)*px;
-        int x=tb.padX+(int)std::lround(fx+line.x[i]*scale)+(room-width)/2;
-        glyphs.push_back({b,x,y-7*px,px,left,right});
+    // Keep antialiased native glyphs; add one soft pixel of weight at cache miss.
+    auto raw=mask;int left=bmp.w,right=-1,top=bmp.h,bottom=-1;
+    auto at=[&](int x,int y)->uint8_t{return x>=0&&y>=0&&x<bmp.w&&y<bmp.h?raw[(size_t)y*bmp.w+x]:0;};
+    for(int y=0;y<bmp.h;++y)for(int x=0;x<bmp.w;++x){
+        unsigned near=std::max({at(x-1,y),at(x+1,y),at(x,y-1),at(x,y+1)});
+        auto& v=mask[(size_t)y*bmp.w+x];v=std::max(v,(uint8_t)(near*115/255));
+        if(v){left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);}
     }
-    if(compact){
-        std::fill(mask.begin(),mask.end(),0);
-        for(const auto& g:glyphs)for(int ry=0;ry<7;++ry)for(int j=g.left;j<=g.right;++j)if(g.bits[ry]&(16>>j))
-            for(int dy=0;dy<g.px;++dy)for(int dx=0;dx<g.px;++dx){
-                int xx=g.x+(j-g.left)*g.px+dx,yy=g.y+ry*g.px+dy;
-                if(xx>=0&&xx<bmp.w&&yy>=0&&yy<bmp.h)mask[(size_t)yy*bmp.w+xx]=255;
-            }
-    }
-    // Fourier phase from MichaelAdvance's static rainbow is precomputed once.
-    // All pixels are then cached in the same existing bounded text caches.
-    static const auto hues=[]{
-        std::array<std::array<uint8_t,3>,449> colors{};
-        for(size_t x=0;x<colors.size();++x)for(unsigned c=0;c<3;++c)
-            colors[x][c]=(uint8_t)std::lround(255.f*(.70f+.30f*std::cos((x+.5f)*.014f+c*2.0944f)));
-        return colors;
-    }();
+    auto hue=[&](int x,int y){
+        float phase=6.f*float(x-left)/std::max(1,right-left+1),f=phase-std::floor(phase);
+        const float v=1,p=.035f,q=1-.965f*f,z=.035f+.965f*f;
+        std::array<float,3> c{};
+        switch((int)phase){case 0:c={v,z,p};break;case 1:c={q,v,p};break;case 2:c={p,v,z};break;case 3:c={p,q,v};break;case 4:c={z,p,v};break;default:c={v,p,q};}
+        float hi=.14f*std::max(0.f,1.f-float(y-top)/std::max(1,bottom-top)*2.8f);
+        std::array<uint8_t,3> out{};for(unsigned i=0;i<3;++i)out[i]=(uint8_t)std::lround(255.f*(c[i]+(1.f-c[i])*hi));return out;
+    };
     bmp.alpha=false;bmp.px.assign((size_t)bmp.w*bmp.h*4,0);
     auto paint=[&](int x,int y,uint8_t r,uint8_t g,uint8_t b,uint8_t a){
         if(x<0||y<0||x>=bmp.w||y>=bmp.h)return;
@@ -76,13 +55,13 @@ inline rnds::TextBitmap render(const rnds::TextLine& line,const rnds::TextStyle&
     };
     for(int pass=0;pass<3;++pass)for(int yy=0;yy<bmp.h;++yy)for(int xx=0;xx<bmp.w;++xx){
         uint8_t a=mask[(size_t)yy*bmp.w+xx];if(!a)continue;
-        if(pass==0)paint(xx+2,yy+3,5,6,13,(uint8_t)(a*160/255));
+        if(pass==0)paint(xx+3,yy+3,0,0,0,(uint8_t)(a*205/255));
         else if(pass==1){for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx)
-            paint(xx+dx,yy+dy,11,16,32,(uint8_t)(a*224/255));}
+            paint(xx+dx,yy+dy,0,0,0,(uint8_t)(a*245/255));}
         else{
-            const auto& hue=hues[(unsigned)xx%hues.size()];
+            const auto rgb=hue(xx,yy);
             auto* d=&bmp.px[((size_t)yy*bmp.w+xx)*4];
-            d[0]=hue[0];d[1]=hue[1];d[2]=hue[2];d[3]=a;
+            d[0]=rgb[0];d[1]=rgb[1];d[2]=rgb[2];d[3]=a;
         }
     }
     return tb;
@@ -92,6 +71,6 @@ inline rnds::TextBitmap render(const rnds::TextLine& line,const rnds::TextStyle&
 // Explicit offset-shadow calls stay dark. Non-text icons are untouched.
 inline rnds::Color tint(const rnds::Color& c){
     if(c.r<.02f&&c.g<.02f&&c.b<.02f&&c.a<.75f)return c;
-    return rnds::Color(.84f+.16f*c.r,.84f+.16f*c.g,.84f+.16f*c.b,c.a);
+    return rnds::Color(.96f+.04f*c.r,.96f+.04f*c.g,.96f+.04f*c.b,c.a);
 }
 }
