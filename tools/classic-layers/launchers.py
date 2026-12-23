@@ -30,3 +30,20 @@ if not all(x in m.group(1).split() for x in ('mastersystem','gamegear')):
  s=s[:m.end(1)]+' mastersystem gamegear'+s[m.end(1):]
  p.write_text(s)
 subprocess.run(['sh','-n',str(p)],check=True)
+
+# Native exact 320x240 raster requires the same integer scale/border policy as
+# the existing classic routes; only the two new actual PicoDrive identities.
+anchor='    megadrive:picodrive_libretro.so|megadrive:genesis_plus_gx_wide_libretro.so) AZ_CLASSIC_CORE=genesis_plus_gx_wide ;;'
+extra='    mastersystem:picodrive_libretro.so|gamegear:picodrive_libretro.so) AZ_CLASSIC_CORE=picodrive ;;'
+for name in ('run-bananafront','run-retroarch'):
+ p=root/name;s=p.read_text()
+ if s.count(anchor)!=1:raise RuntimeError('missing exact native expanded route policy: '+name)
+ p.write_text(s.replace(anchor,anchor+'\n'+extra,1))
+ subprocess.run(['sh','-n',str(p)],check=True)
+# Explicit RetroArch preference retains the shared reflection backend too.
+p=root.parent.parent/'bin/retroarch';s=p.read_text()
+anchor='megadrive:/usr/lib/libretro/picodrive_libretro.so|'
+extra='mastersystem:/usr/lib/libretro/picodrive_libretro.so|gamegear:/usr/lib/libretro/picodrive_libretro.so|'
+if s.count(anchor)!=1:raise RuntimeError('missing existing reflected PicoDrive route')
+p.write_text(s.replace(anchor,anchor+extra,1))
+subprocess.run(['sh','-n',str(p)],check=True)
