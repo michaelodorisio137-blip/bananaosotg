@@ -1,0 +1,36 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>MikeOS private assistance</title>
+<style>body{margin:0;padding:24px;background:#101822;color:#edf3fa;font:16px system-ui;max-width:880px;margin:auto}h1{font-size:24px}input,button{font:inherit;border:1px solid #73849a;border-radius:8px;padding:10px;margin:4px;background:#192b40;color:#fff}button:disabled{opacity:.4}#screens{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px}img{width:100%;aspect-ratio:4/3;background:#06080b;border:1px solid #41556f;border-radius:8px;object-fit:contain}pre{white-space:pre-wrap;max-height:180px;overflow:auto}legend{padding:6px}.small{color:#b6c6d8;font-size:14px}</style>
+<h1>Private RG DS assistance</h1><p class=small>Enter the one-time code from the handheld. Both screens and controller messages remain end-to-end encrypted. The service expires February 1, 2027 UTC.</p>
+<input id=code type=password autocomplete=off placeholder="One-time connection code" maxlength=30><button id=connect>Connect</button><button id=stop disabled>Disconnect</button><p role=status id=status>Disconnected</p>
+<section id=active hidden><div id=screens><div><b>Top screen</b><img id=top alt="Top screen: request image"></div><div><b>Bottom screen</b><img id=bottom alt="Bottom screen: request image"></div></div><button id=view>Refresh both screens</button><button id=live>Live view (slower)</button><fieldset><legend>Controller</legend><div id=pad></div><input id=text type=password autocomplete=off placeholder="Type into active entry" maxlength=128><button id=type>Type</button><button id=release>Release all</button></fieldset><h2>Latest numeric metrics</h2><pre id=metrics>Waiting...</pre></section>
+<script type=module>
+const $=id=>document.getElementById(id),te=new TextEncoder(),td=new TextDecoder();
+const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("");
+const b64=b=>{let a=new Uint8Array(b),s="";for(let i=0;i<a.length;i+=8192)s+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(s)};
+const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const nonce=n=>{let a=new Uint8Array(12);new DataView(a.buffer).setBigUint64(4,BigInt(n),false);return a};
+let session=null,timer=null,pulseTimer=null,live=null,busy=false,lastSeen=0;
+async function derive(k,label,n=256){return crypto.subtle.deriveBits({name:"HKDF",hash:"SHA-256",salt:te.encode("mikeos-assist-https-v1"),info:te.encode(label)},k,n)}
+async function make(code){
+ let secret=un64(code.replace(/-/g,"+").replace(/_/g,"/")+"==");if(secret.length!==16)throw Error("Invalid code");
+ const k=await crypto.subtle.importKey("raw",secret,"HKDF",false,["deriveBits"]);secret.fill(0);
+ const room=hex(await derive(k,"room",128)),auth=hex(await derive(k,"controller-auth"));
+ const keys={},seq={},seen={};for(const c of ["command","pulse","response","metrics"]){keys[c]=await crypto.subtle.importKey("raw",await derive(k,c+"-enc"),"AES-GCM",false,(c==="command"||c==="pulse")?["encrypt"]:["decrypt"]);seq[c]=0;seen[c]=0}
+ async function call(path,b){let r=await fetch("/api/v1/"+path,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+auth},body:JSON.stringify({...b,role:"controller",room}),cache:"no-store"});if(!r.ok)throw Error("Relay session "+r.status);return r.json()}
+ const send=async(c,v)=>{let n=++seq[c],bytes=await crypto.subtle.encrypt({name:"AES-GCM",iv:nonce(n),additionalData:te.encode(c+":"+room+":"+n)},keys[c],te.encode(JSON.stringify(v)));return call("send",{channel:c,seq:n,cipher:b64(bytes)})};
+ return {send:v=>send("command",v),pulse:()=>send("pulse",{heartbeat:true}),
+ receive:async()=>{let a=await call("receive",{}),out={};for(let x of a.slots){let c=x.channel,n=x.seq;if(!keys[c]||n<=seen[c])continue;let data=await crypto.subtle.decrypt({name:"AES-GCM",iv:nonce(n),additionalData:te.encode(c+":"+room+":"+n)},keys[c],un64(x.cipher));seen[c]=n;out[c]=JSON.parse(td.decode(data))}return out},close:()=>call("disconnect",{})}
+}
+let pending=null;
+async function poll(){if(!session||busy)return;busy=true;try{let r=await session.receive();if(r.metrics){$("metrics").textContent=JSON.stringify(r.metrics,null,2);lastSeen=Date.now()}if(r.response&&pending&&r.response.id===pending.id){let p=pending;pending=null;p.resolve(r.response.result)}if(Date.now()-lastSeen>20000)throw Error("Device not responding");}catch(e){reset("Disconnected: relay or device unavailable")}finally{busy=false}}
+function reset(msg){session=null;clearInterval(timer);clearInterval(pulseTimer);clearInterval(live);live=null;busy=false;if(pending){pending.reject(Error(msg));pending=null}$("code").value="";$("text").value="";$("top").removeAttribute("src");$("bottom").removeAttribute("src");$("metrics").textContent="";$("active").hidden=true;$("connect").disabled=false;$("stop").disabled=true;$("status").textContent=msg}
+async function cmd(action,body){if(!session||pending)throw Error("Wait for previous command");const id=crypto.randomUUID();let ret=new Promise((resolve,reject)=>{pending={id,resolve,reject}});try{await session.send({id,action,...(body===undefined?{}:{body})});return await Promise.race([ret,new Promise((_,reject)=>setTimeout(()=>reject(Error("Command timeout")),10000))])}finally{if(pending?.id===id)pending=null}}
+$("connect").onclick=async()=>{try{$("connect").disabled=true;let c=$("code").value.trim();$("code").value="";session=await make(c);c="";lastSeen=Date.now();timer=setInterval(poll,750);pulseTimer=setInterval(()=>session?.pulse().catch(()=>{}),4000);let r=await cmd("connect");if(!r||r.protocol!=="mikeos-assist-v1")throw Error("Pairing unavailable");$("active").hidden=false;$("stop").disabled=false;$("status").textContent="Connected – private session"}catch{reset("Connection failed; check code and handheld")}};
+$("stop").onclick=async()=>{try{if(session){await cmd("disconnect");await session.close()}}catch{}finally{reset("Disconnected")}};
+async function refresh(){if(!session||pending)return;try{await cmd("view");await new Promise(r=>setTimeout(r,300));for(let name of ["top","bottom"]){let r=await cmd(name);if(r?.image)$(name).src="data:image/jpeg;base64,"+r.image;await new Promise(r=>setTimeout(r,350))}}catch{$("status").textContent="Connected – screen sample unavailable"}}
+$("view").onclick=refresh;$("live").onclick=()=>{if(live){clearInterval(live);live=null;$("live").textContent="Live view (slower)"}else{refresh();live=setInterval(refresh,3500);$("live").textContent="Stop live view"}};
+for(let k of ["PAD_UP","PAD_LEFT","PAD_DOWN","PAD_RIGHT","PAD_A","PAD_B","PAD_X","PAD_Y","PAD_L","PAD_R","PAD_SELECT","PAD_START"]){let b=document.createElement("button");b.textContent=k.slice(4);b.onclick=async()=>{try{await cmd("input",{action:"key",key:k,down:true});await new Promise(r=>setTimeout(r,350));await cmd("input",{action:"key",key:k,down:false})}catch{try{await cmd("input",{action:"release"})}catch{}}};$("pad").append(b)}
+$("type").onclick=async()=>{let t=$("text").value;$("text").value="";try{await cmd("input",{action:"type",text:t})}catch{}};
+$("release").onclick=async()=>{try{await cmd("input",{action:"release"})}catch{}};
+window.addEventListener("pagehide",()=>{if(session)session.close().catch(()=>{})});
+</script>

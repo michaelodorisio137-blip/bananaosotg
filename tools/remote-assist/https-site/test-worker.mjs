@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";import test from "node:test";import {createHash} from "node:crypto";import {operate} from "./dist/server/index.js";import {database} from "./d1-fixture.mjs";
+test("auth, replay, slot bound, expiry and billing cutoff",async()=>{
+ const {db,sql}=database(),room="1".repeat(32),d="2".repeat(64),c="3".repeat(64),hash=x=>createHash("sha256").update(x).digest("hex");
+ const now=Date.UTC(2026,11,23,20),reg={room,role:"device",device_hash:hash(d),controller_hash:hash(c)};
+ assert.equal((await operate(db,"register",reg,d,now)).status,200);
+ assert.equal((await operate(db,"receive",{room,role:"controller"},"4".repeat(64),now)).status,401);
+ assert.equal((await operate(db,"send",{room,role:"controller",channel:"command",seq:1,cipher:"Q".repeat(24)},c,now+100)).status,200);
+ assert.equal((await operate(db,"send",{room,role:"controller",channel:"command",seq:1,cipher:"Q".repeat(24)},c,now+500)).status,409);
+ assert.equal((await operate(db,"send",{room,role:"controller",channel:"command",seq:2,cipher:"Q".repeat(24)},c,now+200)).status,409);
+ assert.equal((await operate(db,"send",{room,role:"controller",channel:"command",seq:2,cipher:"Q".repeat(24)},c,now+600)).status,200);
+ assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM slots").get().n,1);
+ assert.equal((await operate(db,"send",{room,role:"controller",channel:"metrics",seq:1,cipher:"Q".repeat(24)},c,now+900)).status,400);
+ assert.equal((await operate(db,"receive",{room,role:"device"},d,now+1000)).body.slots[0].seq,2);
+ assert.equal((await operate(db,"disconnect",{room,role:"device"},d,now+2000)).status,200);
+ assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM slots").get().n,0);
+ assert.equal((await operate(db,"receive",{room,role:"controller"},c,now+3000)).status,401);
+ assert.equal((await operate(db,"register",reg,d,Date.UTC(2027,1,1))).status,410);
+});
+test("expired ciphertext removed even without foreign-key cascades; bounded registration",async()=>{
+ const {db,sql}=database();sql.exec("PRAGMA foreign_keys=OFF");
+ const n=Date.UTC(2026,11,23,20),hash=x=>createHash("sha256").update(x).digest("hex");
+ const d="2".repeat(64),c="3".repeat(64);
+ const reg=(room)=>({room,role:"device",device_hash:hash(d),controller_hash:hash(c)});
+ const r="a".repeat(32);
+ assert.equal((await operate(db,"register",reg(r),d,n)).status,200);
+ assert.equal((await operate(db,"send",{room:r,role:"controller",channel:"command",seq:1,cipher:"Q".repeat(24)},c,n+1000)).status,200);
+ assert.equal((await operate(db,"register",reg("b".repeat(32)),d,n+2000)).status,200);
+ assert.equal((await operate(db,"register",reg("c".repeat(32)),d,n+3000)).status,409);
+ assert.equal((await operate(db,"register",reg("d".repeat(32)),d,n+4000)).status,409);
+ assert.equal((await operate(db,"register",reg("e".repeat(32)),d,n+5000)).status,429);
+ assert.equal((await operate(db,"receive",{room:r,role:"device"},d,n+23000)).status,401);
+ assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM slots").get().n,0);
+ assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM sessions").get().n,0);
+});
