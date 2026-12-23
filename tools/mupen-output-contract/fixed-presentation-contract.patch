@@ -1,0 +1,26 @@
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -1458,6 +1458,23 @@
+           }
+        }
+ 
++       // MikeOS's explicit 240p native-canvas launch contract targets the
++       // physical RG DS 640x480 panel. This is an output-surface dimension,
++       // NOT a guest rendering resolution: 240p is rendered natively at 1x,
++       // then doubled, while genuine 480-line guest storage remains 1:1.
++       // Honor only the existing opt-in launcher; external hosts, explicit
++       // 480p launch mode and non-GLideN64 backends retain previous options.
++       const char* mikeos_mode = getenv("AZEEZ_N64_MODE");
++       const char* mikeos_expand = getenv("AZEEZ_EXPANDED_VIEWPORT");
++       if(current_rdp_type == RDP_PLUGIN_GLIDEN64 &&
++          mikeos_mode && !strcmp(mikeos_mode,"240p") &&
++          mikeos_expand && !strcmp(mikeos_expand,"1")) {
++          retro_screen_width=640;
++          retro_screen_height=480;
++          retro_screen_aspect=4.0f/3.0f;
++          AspectRatio=1;
++       }
++
+        // If we use Angrylion, we force 640x480
+        // TODO: ?
+ #ifdef HAVE_THR_AL
