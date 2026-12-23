@@ -26,7 +26,7 @@ if mode=='shared-header':
         ('constexpr std::array<uint32_t,7> palette={0xff3030,0x4055ff,0xffe51e,0x24ee40,0xff851e,0xc036ff,0x10dfff};',''))
 elif mode=='shared-ui':
     edit(root/'rnds/RndsRaster.h',('std::vector<uint8_t> px;\n\t\tbool empty() const', 'std::vector<uint8_t> px;\n        bool rainbow = false;\n\t\tbool empty() const'))
-    edit(root/'rnds/RndsRaster.cpp',('#include "RndsRaster.h"','#include "RndsRaster.h"\n#include <cstdlib>'),('FILE* f = fopen(path.c_str(), "rb");\n\t\tif (!f)\n\t\t\treturn nullptr;\n\t\tstd::shared_ptr<Font> font(new Font());',f'''const bool menuFace=path.find("PixelifySans-")!=std::string::npos||path.find("/Inter-")!=std::string::npos;
+    edit(root/'rnds/RndsRaster.cpp',('#include "RndsRaster.h"','#include "RndsRaster.h"\n#include <cstdlib>'),('FILE* f = nullptr;\n        if (path.find("PixelifySans-Regular.ttf") != std::string::npos ||\n            path.find("PixelifySans-Medium.ttf") != std::string::npos)\n            f = fopen("/usr/share/banana/banana/fonts/Inter-Medium.ttf", "rb");\n        if (!f) f = fopen(path.c_str(), "rb");\n\t\tif (!f)\n\t\t\treturn nullptr;\n\t\tstd::shared_ptr<Font> font(new Font());',f'''const bool menuFace=path.find("PixelifySans-")!=std::string::npos||path.find("/Inter-")!=std::string::npos;
         FILE* f = nullptr;
         if(menuFace){{const char* custom=std::getenv("MIKEOS_MENU_FONT");if(custom)f=fopen(custom,"rb");if(!f)f=fopen("{impact}","rb");if(!f)f=fopen("{font_path}","rb");}}
         if(!f)f=fopen(path.c_str(),"rb");\n        if(!f)return nullptr;\n        std::shared_ptr<Font> font(new Font());'''))
