@@ -1,4 +1,4 @@
-name: MikeOS 28.18 combined live diagnostics
+name: MikeOS 28.18 combined diagnostics and 240p presentation policy
 on:
   push:
     branches: [mikeos-32818-combined]
@@ -48,12 +48,12 @@ jobs:
             test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha)" = "$2"
           }
           check_run 51457123721 0d17d55afe1fd5ba2a4cc9ae5502492f2c671884
-          check_run 51457406873 f4f4d0a16164def3b13198cbbbd9f5d5ef3d6d47
+          check_run 51458216576 07bea4e06942fe2dee266bc3b46f15835c2c0e6c
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17714751954/zip" > diag.zip
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17716090930/zip" > geo.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17715796659/zip" > geo.zip
           sha256sum -c - <<'SUMS'
           2aa63167287f41bf47bc46d89850d89c9119cb2ff88078dd3064dcbdff75ecd8  diag.zip
-          a3cca665db74c7f7ed36b30ef88bd711bf28247f8c0dba0add158cced2f025b0  geo.zip
+          8a649f6a511a009a18d7539ef12a1a45fdb7768ba01489855cfa382f67f1a52c  geo.zip
           SUMS
           unzip -q diag.zip -d diag
           unzip -q geo.zip -d geo
@@ -62,7 +62,7 @@ jobs:
           test -z "$(find diag geo -type l)"
           readelf -h diag/mikeos-assist-arm64 | grep AArch64
           readelf -h geo/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so | grep AArch64
-      - name: Package telemetry-only components and preserve all other paths
+      - name: Package verified diagnostics and native presentation contract
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -89,7 +89,7 @@ jobs:
           cmp diag/mikeos-assist-arm64 "rootfs/$assist"
           python3 tools/mupen-live-filter/verify-abi.py "rootfs/$core" rootfs
           python3 tools/mupen-live-filter/verify-features.py "before/$core" "rootfs/$core"
-          cp diag/mikeos-assist-live-diagnostics-corresponding-source.tar.gz geo/mupen-private-geometry-corresponding-source.tar.gz ota/
+          cp diag/mikeos-assist-live-diagnostics-corresponding-source.tar.gz geo/mupen-output-contract-corresponding-source.tar.gz ota/
           printf '%s\n' 3.0.28.18 | sudo tee "$dir/VERSION" rootfs/etc/banana/version >/dev/null
           sudo rm "$dir/rootfs.squashfs"
           sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
@@ -102,7 +102,7 @@ jobs:
           changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
           assert changed=={"usr/bin/mikeos-assist","usr/lib/libretro/mupen64plus_next_libretro.so","etc/banana/version"},changed
           for p in changed: assert a[p][:3]==b[p][:3],p
-          print("PASS: only diagnostic reader, instrumented N64 core and version changed")
+          print("PASS: only diagnostic reader, N64 presentation contract and instrumentation, and version changed")
           PY
           (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
           rm "ota/$old"
@@ -112,7 +112,7 @@ jobs:
           (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-32818-combined-verified
+          name: mikeos-32818-final-verified
           path: ota/*
           compression-level: 0
           if-no-files-found: error
