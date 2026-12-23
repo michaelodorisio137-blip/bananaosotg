@@ -14,6 +14,10 @@ SITE=HERE/"site"
 PROTOCOL="mikeos-assist-v1"
 CODE_RE=re.compile(r"^[0-9]{1,12}(?:-[A-Za-z]{1,24}){5}$")
 STOP=False
+LAST=pathlib.Path("/run/banana/mikeos-assist-last")
+class PairFailure(RuntimeError): pass
+def state(msg):
+    private_file(LAST,(msg+"\n").encode())
 def shutdown(*_):
     global STOP
     STOP=True
@@ -66,9 +70,23 @@ class Fowl:
         argv=list(runner)
         if test_mailbox:
             argv+=["--test-mailbox",test_mailbox,"--test-transit",test_transit]
-        self.p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0,env=env)
+        self.p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0,env=env)
+        self.problem=""
+        threading.Thread(target=self.stderr,daemon=True).start()
         self.q=queue.Queue(maxsize=256)
         self.th=threading.Thread(target=self.read,daemon=True);self.th.start()
+    def stderr(self):
+        # Store only closed-set diagnostic categories, NEVER raw stderr or secrets.
+        for raw in self.p.stderr:
+            x=raw[:8192].lower()
+            if any(z in x for z in (b"certificate_verify_failed",b"certificate verify failed",b"certificateerror",b"verif",b"certificate has expired")):
+                self.problem="TLS certificate or clock"
+            elif any(z in x for z in (b"dnslookuperror",b"name or service not known",b"temporary failure in name resolution",b"no address associated",b"hostname")):
+                self.problem="DNS lookup"
+            elif any(z in x for z in (b"connection refused",b"connectionrefusederror",b"network is unreachable",b"no route to host")):
+                self.problem="Network unreachable"
+            elif any(z in x for z in (b"timed out",b"timeouterror",b"timeout")):
+                self.problem="Network timeout"
     def read(self):
         try:
             for line in self.p.stdout:
@@ -122,7 +140,7 @@ def read_until_closed(s,max_len=2048):
         buf.extend(d)
         if len(buf)>max_len:raise RuntimeError("Pair payload limit")
     return bytes(buf)
-def device(core_cmd,runner,env,run,test_mailbox=None,test_transit=None):
+def device(core_cmd,runner,env,run,test_mailbox=None,test_transit=None,report=None):
     core=None;fowl=None;bp=None
     # A port only on device loopback. User's physical Connect action is the
     # sole trigger; this script is never started by boot or by a remote call.
@@ -133,16 +151,39 @@ def device(core_cmd,runner,env,run,test_mailbox=None,test_transit=None):
         while time.monotonic()<deadline and not STOP and core.poll() is None:
             try:pair=read_private(run/"pair.json");break
             except FileNotFoundError:time.sleep(.05)
-        if pair is None:raise RuntimeError("Local assistance service failed")
+        if pair is None:raise PairFailure("Local service failed to start")
         bp=loop_listener();bport=bp.getsockname()[1]
-        fowl=Fowl(runner,env,test_mailbox,test_transit)
-        fowl.expect("welcome",time.monotonic()+60,lambda:core.poll() is not None)
-        fowl.send({"kind":"allocate-code","length":5})
-        code=ensure_code(fowl.expect("code-allocated",time.monotonic()+30,lambda:core.poll() is not None)["code"])
+        # Retry only BEFORE the owner has a code. A displayed one-time code is
+        # never replaced silently. The local core stays armed throughout.
+        for attempt in range(2):
+            if core.poll() is not None or STOP or (run/"stop").exists():return
+            phase="Relay connect"
+            try:
+                if report:report(f"Connecting relay {attempt+1}/2")
+                private_file(run/"transport-status",f"Connecting relay {attempt+1}/2\n".encode())
+                fowl=Fowl(runner,env,test_mailbox,test_transit)
+                cancelled=lambda:core.poll() is not None or (run/"stop").exists()
+                fowl.expect("welcome",time.monotonic()+20,cancelled)
+                phase="Code allocation"
+                private_file(run/"transport-status",b"Generating private code...\n")
+                if report:report("Generating private code...")
+                fowl.send({"kind":"allocate-code","length":5})
+                code=ensure_code(fowl.expect("code-allocated",time.monotonic()+20,cancelled)["code"])
+                break
+            except Exception:
+                if core.poll() is not None or STOP or (run/"stop").exists():return
+                reason=(fowl.problem if fowl is not None else "") or "timeout or relay rejected"
+                if fowl is not None:fowl.close();fowl=None
+                if attempt==1:raise PairFailure(phase+": "+reason)
+                if report:report("Retrying relay connection...")
+                time.sleep(.5)
         private_file(run/"transport-code",(code+"\n").encode())
         private_file(run/"pair-qr.png",qr_png(code))
         private_file(run/"transport-status",b"Waiting for your one-time pairing code\n")
-        fowl.expect("peer-connected",time.monotonic()+180,lambda:core.poll() is not None)
+        try:fowl.expect("peer-connected",time.monotonic()+180,lambda:core.poll() is not None or (run/"stop").exists())
+        except Exception:
+            if core.poll() is not None or STOP or (run/"stop").exists():return
+            raise PairFailure("Pairing code expired")
         # Only these two services, on locally chosen loopback ports, are agreed.
         fowl.send({"kind":"remote","name":"mikeos-assistance","local_connect_port":port,"connect_address":"127.0.0.1"})
         fowl.send({"kind":"remote","name":"mikeos-pair-once","local_connect_port":bport,"connect_address":"127.0.0.1"})
@@ -161,7 +202,7 @@ def device(core_cmd,runner,env,run,test_mailbox=None,test_transit=None):
                 conn.settimeout(3);conn.sendall(pair);conn.shutdown(socket.SHUT_WR)
             sent=True;break
         bp.close();bp=None;pair=None
-        if not sent:raise RuntimeError("One-time pairing transfer failed")
+        if not sent:raise PairFailure("Private TLS setup failed")
         private_file(run/"transport-status",b"Private forwarding connected\n")
         # Drain only status signals. No screen or game data is logged.
         while not STOP and core.poll() is None and fowl.p.poll() is None:
@@ -248,7 +289,11 @@ def main():
     env=os.environ.copy();env["PYTHONPATH"]=str(SITE);env["PYTHONDONTWRITEBYTECODE"]="1"
     runner=[PYTHON,str(HERE/"headless-fowld.py")]
     core=[CORE]
-    if a.role=="device":device(core,runner,env,RUN)
+    if a.role=="device":
+        try:device(core,runner,env,RUN,report=state)
+        except PairFailure as e:state(str(e));raise
+        except Exception:state("Assistance failed during private setup");raise
+        else:state("Disconnected")
     else:
         if not all((a.code_file,a.pair_file,a.metrics_file)):raise RuntimeError("Private local client files required")
         client(core,runner,env,a.code_file,a.pair_file,a.metrics_file)

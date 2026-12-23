@@ -1,0 +1,67 @@
+name: MikeOS assistance connection recovery
+on:
+  push:
+    branches: [mikeos-assist-recovery]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test recovery without user data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user squashfs-tools unzip python3-venv
+          cd tools/remote-assist
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17704415723/zip" > prior.zip
+          printf '%s  prior.zip\n' 3602ac70ce04a8b51076f0fbe05f1904669c289c85f835f60b637cb9bda59f63 | sha256sum -c -
+          unzip -q prior.zip -d prior
+          curl -fsSL --retry 2 https://go.dev/dl/go1.27.5.linux-amd64.tar.gz -o go1.27.5.linux-amd64.tar.gz
+          sha256sum -c go-toolchain.txt
+          tar -xzf go1.27.5.linux-amd64.tar.gz
+          export CGO_ENABLED=0
+          ./go/bin/go test -buildvcs=false .
+          ./go/bin/go build -buildvcs=false -trimpath -o mikeos-assist .
+          GOARCH=arm64 ./go/bin/go build -buildvcs=false -trimpath -ldflags="-s -w -X main.runtimeDir=/tmp/mikeos-assist-fixture/run" -o assist-fowl-fixture-arm64 .
+          curl -fsSL --retry 2 https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.14/banana-rgds-3.0.28.14.update.tar -o baseline.tar
+          printf '%s  baseline.tar\n' 7835d4d5de6e64da3ccb0759a2e90683dd7848b19c5337fbfe17c3b639599494 | sha256sum -c -
+          mkdir baseline
+          tar -xf baseline.tar -C baseline
+          rootfs=$(find baseline -name rootfs.squashfs -print -quit)
+          sudo unsquashfs -no-progress -d rootfs "$rootfs" lib usr/lib usr/bin/python3.14 etc/ssl
+          board="$PWD/rootfs"
+          mkdir -p qemu/usr/bin arm-python/usr/bin arm-python/usr/lib arm-python/etc /tmp/mikeos-assist-fixture
+          ln -s "$(command -v qemu-aarch64)" qemu/usr/bin/qemu-aarch64
+          sudo cp -a "$board/lib" arm-python/
+          sudo cp -a "$board/usr/lib/"*.so* arm-python/usr/lib/
+          sudo cp -a "$board/usr/lib/python3.14" arm-python/usr/lib/
+          sudo cp -a "$board/usr/bin/python3.14" arm-python/usr/bin/
+          sudo cp -a "$board/etc/ssl" arm-python/etc/
+          cp -a prior/usr/libexec/banana/assist/site arm-python/assist-site
+          python3 -m venv /tmp/assist-venv
+          sed 's/ --hash=.*//' requirements-arm64.lock >/tmp/assist-host.txt
+          /tmp/assist-venv/bin/python -m pip install --target host-fowl -r /tmp/assist-host.txt
+          PYTHONPATH=host-fowl /tmp/assist-venv/bin/python test-fowl-persistent.py
+          sh -n mikeos-assist-control
+          mkdir staging
+          install -Dm644 fowlbridge.py staging/usr/libexec/banana/assist/fowlbridge.py
+          install -Dm755 mikeos-assist-control staging/usr/libexec/banana/mikeos-assist-control
+          (cd staging; printf '%s\n' usr/libexec/banana/assist/fowlbridge.py usr/libexec/banana/mikeos-assist-control > INSTALL-MANIFEST; xargs sha256sum < INSTALL-MANIFEST > SHA256SUMS; sha256sum -c SHA256SUMS)
+          # Test the actual public relay with a synthetic fixture only. No code printed.
+          set +e
+          PYTHONPATH=host-fowl timeout 220 /tmp/assist-venv/bin/python test-public-relay.py | tee staging/PUBLIC-PROBE.txt
+          rc=${PIPESTATUS[0]}
+          echo "synthetic public probe exit $rc" >> staging/PUBLIC-PROBE.txt
+          set -e
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-assist-recovery
+          path: tools/remote-assist/staging

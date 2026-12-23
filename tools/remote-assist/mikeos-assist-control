@@ -9,7 +9,7 @@ case "${1:-}" in
     [ ! -d "$R" ] || exit 0
     printf '%s\n' 'Starting encrypted assistance...' > "$L"
     /usr/bin/python3.14 "$D/fowlbridge.py" device </dev/null >/dev/null 2>&1 || {
-      printf '%s\n' 'Connection ended or failed; Connect again to retry.' > "$L"
+      if grep -Eq "^(Starting|Connecting|Generating|Retrying)" "$L" 2>/dev/null; then printf '%s\n' 'Local assistance runtime failed' > "$L"; fi
       exit 1
     }
     printf '%s\n' 'Disconnected' > "$L"
