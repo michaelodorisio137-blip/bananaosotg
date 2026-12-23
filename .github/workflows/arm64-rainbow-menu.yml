@@ -81,8 +81,8 @@ jobs:
           (cd "$boarddir"; sha256sum -c sha256sums)
           sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
           board="$PWD/rootfs"
-          test -f "$board/usr/share/banana/fonts/Inter-Medium.ttf"
-          /tmp/menu-font "$board/usr/share/banana/fonts/Inter-Medium.ttf"
+          test -f "$board/usr/share/banana/banana/fonts/Inter-Medium.ttf"
+          /tmp/menu-font "$board/usr/share/banana/banana/fonts/Inter-Medium.ttf"
           links="$PWD/board-links"
           mapfile -t menu < <(find "$board/usr" -type f -name banana-ui)
           test "${#menu[@]}" -eq 1
