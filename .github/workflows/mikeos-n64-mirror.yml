@@ -1,0 +1,230 @@
+name: MikeOS N64 resilient GPU reflection
+on:
+  push:
+    branches: [mikeos-n64-mirror-repair]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  shared_ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9a7bcbe9ae569d344c3df25c9c6caf26c198fb47
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 338cd5b0fd5f2e0cb5021e6b1f336e93639fa605
+          path: layer-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: fddd35aa0c2d1d68d531d486e3f153d6c0d914f0
+          path: ui-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: ui-recipes/BananaLinux
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: swap-src
+          persist-credentials: false
+      - name: Rebuild only exact shipped UI with scoped N64 panel and controls fix
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y g++-aarch64-linux-gnu gcc-aarch64-linux-gnu qemu-user squashfs-tools build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev python3-pil librsvg2-bin imagemagick xdelta3 libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0
+          python3 layer-src/letter-rainbow/tools/common-reflection/producer-orientation.py --native tools/common-reflection/native-session.c
+          python3 layer-src/impact-ui/ambient-water.py shared tools/common-reflection
+          python3 layer-src/impact-ui/rainbow-mask.py shared-water tools/common-reflection/water.frag
+          python3 layer-src/impact-ui/test-ambient-water.py tools/common-reflection/water.frag
+          cc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -Itools/common-reflection layer-src/letter-rainbow/tools/common-reflection/test-fast-water.c -lEGL -lGLESv2 -o /tmp/fast-water
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/fast-water tools/common-reflection/water.frag
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/fast-water tools/common-reflection/water.frag bottom-up
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/fast-water tools/common-reflection/water.frag bottom-up-blit
+          cd ui-recipes
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/native-vulkan-menu.py BananaLinux
+          python3 tools/wireless-display/menu.py BananaLinux
+          python3 tools/miracast/menu.py BananaLinux
+          python3 tools/wireless-display/feedback.py BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/bold-dark-settings-hook.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/n64-ota/ui.py" BananaLinux
+          git -C BananaLinux apply --recount --include=ui/src/kms.cpp --include=ui/src/kms.h --include=ui/src/main.cpp "$GITHUB_WORKSPACE/tools/display-mask/system-menu.patch"
+          python3 "$GITHUB_WORKSPACE/tools/display-mask/ui-settings.py" BananaLinux
+          git -C BananaLinux apply --check "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          git -C BananaLinux apply "$GITHUB_WORKSPACE/tools/genre-playlists/ui.patch"
+          python3 "$GITHUB_WORKSPACE/tools/genre-playlists/integrate.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/menu-cleanup/ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad/list-ui.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/mikeos/menu.py" BananaLinux
+          python3 "$GITHUB_WORKSPACE/tools/michael64-ota/list-ui.py" BananaLinux
+          cd "$GITHUB_WORKSPACE"
+          python3 tools/played-dot/apply.py "$GITHUB_WORKSPACE/ui-recipes/BananaLinux"
+          ui=$GITHUB_WORKSPACE/ui-recipes/BananaLinux/ui
+          python3 tools/mods/native-ui.py ui-recipes/BananaLinux
+          cp layer-src/tools/common-reflection/ui-lifecycle.h tools/common-reflection/ui-lifecycle.h
+          cc -std=c11 -Wall -Wextra -Werror -Itools/common-reflection layer-src/tools/common-reflection/test-five-sec.c -o /tmp/test-five
+          /tmp/test-five
+          aarch64-linux-gnu-gcc -static -std=c11 -Wall -Wextra -Werror -Itools/common-reflection layer-src/tools/common-reflection/test-five-sec.c -o /tmp/arm-five
+          qemu-aarch64 /tmp/arm-five
+          cp layer-src/letter-rainbow/tools/common-reflection/launch-link.h tools/common-reflection/launch-link.h
+          python3 tools/common-reflection/banana-ui-owner.py "$ui/src"
+          python3 layer-src/letter-rainbow/tools/common-reflection/producer-orientation.py --ui "$ui/src"
+          cp layer-src/letter-rainbow/tools/common-reflection/global-menu-text.h tools/common-reflection/global-menu-text.h
+          cp layer-src/impact-ui/test-menu-font.cpp tools/common-reflection/test-menu-font.cpp
+          python3 layer-src/impact-ui/rainbow-mask.py shared-header tools/common-reflection/global-menu-text.h
+          python3 layer-src/letter-rainbow/tools/common-reflection/per-letter-raster.py "$ui"
+          python3 tools/common-reflection/global-menu-style.py "$ui"
+          python3 tools/common-reflection/smooth-hud.py "$ui/src"
+          python3 layer-src/impact-ui/rainbow-mask.py shared-ui "$ui"
+          sh layer-src/impact-ui/fetch-font.sh
+          cc -std=c11 -Wall -Wextra -Werror tools/common-reflection/test-hud-compose.c -o /tmp/hud-compose
+          /tmp/hud-compose
+          menu_font=/tmp/mikeos-font/Anton-Regular.ttf
+          test -n "$menu_font"
+          c++ -std=c++17 -O2 -Wall -I"$ui/src" $(pkg-config --cflags freetype2) tools/common-reflection/test-menu-font.cpp "$ui/rnds/RndsRaster.cpp" $(pkg-config --libs freetype2) -pthread -o /tmp/menu-font
+          /tmp/menu-font "$menu_font"
+          python3 layer-src/tools/classic-layers/menu.py "$ui/src"
+          python3 swap-src/tools/mupen-input/patch.py "$ui/src"
+          python3 swap-src/tools/mupen-input/test-ui.py "$ui/src"
+          python3 swap-src/tools/n64-mirror/patch-owner.py "$ui/src"
+          cc -std=c11 -Wall -Wextra -Werror -I"$ui/src" swap-src/tools/n64-mirror/test-lifetime.c -o /tmp/test-lifetime
+          /tmp/test-lifetime
+          aarch64-linux-gnu-gcc -static -std=c11 -Wall -Wextra -Werror -I"$ui/src" swap-src/tools/n64-mirror/test-lifetime.c -o /tmp/test-lifetime-arm
+          qemu-aarch64 /tmp/test-lifetime-arm
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17691405653/zip" > shipped-native.zip
+          printf '%s  %s\n' 8047c55bd5589d1b2e44a535e5009251b0f7848e158ed4b2d01c22dbc37a20ee shipped-native.zip | sha256sum -c -
+          unzip -q shipped-native.zip -d shipped-native
+          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.14"
+          curl -fsSL --retry 3 "$release/banana-rgds-3.0.28.14.update.tar" -o baseline.tar
+          printf '%s  baseline.tar\n' 7835d4d5de6e64da3ccb0759a2e90683dd7848b19c5337fbfe17c3b639599494 | sha256sum -c -
+          mkdir baseline board-links
+          tar -xf baseline.tar -C baseline
+          mapfile -t roots < <(find baseline -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          boarddir="$(dirname "${roots[0]}")"
+          test "$(cat "$boarddir/board")" = rgds
+          test "$(cat "$boarddir/VERSION")" = 3.0.28.14
+          (cd "$boarddir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ui/src" layer-src/letter-rainbow/tools/common-reflection/test-link.cpp -o /tmp/link-test
+          python3 layer-src/letter-rainbow/tools/common-reflection/test-nes-launch.py
+          test -f "$board/usr/share/banana/banana/fonts/Inter-Medium.ttf"
+          /tmp/menu-font "$board/usr/share/banana/banana/fonts/Inter-Medium.ttf"
+          mapfile -t menu < <(find "$board/usr" -type f -name banana-ui)
+          test "${#menu[@]}" -eq 1
+          cmp "${menu[0]}" shipped-native/usr/bin/banana-ui
+          (cd "$board"; sha256sum usr/bin/banana-ui usr/bin/retroarch usr/libexec/banana/run-retroarch usr/libexec/banana/run-bananafront etc/banana/systems.conf) > BASE-SHA256SUMS
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            p=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$p"
+            real=$(realpath "$p")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            aarch64-linux-gnu-gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -idirafter /usr/include -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ CXXFLAGS="-O2 -mcpu=cortex-a55 -idirafter /usr/include" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          install -Dm755 "$ui/banana-ui" "staging/${menu[0]#"$board/"}"
+          readelf -h "$ui/banana-ui" | grep 'Machine:.*AArch64'
+          printf '%s\n' usr/bin/banana-ui | cmp - <(find staging/usr -type f | sed 's#^staging/##')
+          bash tools/played-dot/test.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
+          bash swap-src/tools/mupen-input/test-menu.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
+          aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ui/src" $flags tools/mods/native_test.cpp "$ui/src/json.cpp" -pthread -o /tmp/arm-mod-native
+          qemu-aarch64 -L "$board" /tmp/arm-mod-native
+          python3 layer-src/tools/classic-layers/test-session.py
+          TEST_ALPHA_HUD=1 bash layer-src/tools/classic-layers/test-panel.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
+          printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
+          printf '%s\n' 9a7bcbe9ae569d344c3df25c9c6caf26c198fb47 > staging/OWNER-COMMIT
+          cp BASE-SHA256SUMS staging/
+          printf "%s\n" usr/bin/banana-ui > staging/INSTALL-MANIFEST
+          (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-n64-resilient-owner
+          path: staging/
+          if-no-files-found: error
+  producer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact live stock frontend and build isolated N64 producer
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user squashfs-tools libegl-dev libgles-dev libgbm-dev libgl1-mesa-dri libegl-mesa0
+          cd tools/n64-mirror
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror test-transport.c -lEGL -lGLESv2 -lgbm -o /tmp/test-transport
+          /tmp/test-transport
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror test-copy.c -lEGL -lGLESv2 -lgbm -o /tmp/test-copy
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/test-copy
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror test-lifetime.c -o /tmp/test-lifetime
+          /tmp/test-lifetime
+          cd ../..
+          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.14"
+          curl -fsSL --retry 3 "$release/banana-rgds-3.0.28.14.update.tar" -o baseline.tar
+          printf '%s  baseline.tar\n' 7835d4d5de6e64da3ccb0759a2e90683dd7848b19c5337fbfe17c3b639599494 | sha256sum -c -
+          mkdir baseline board-links
+          tar -xf baseline.tar -C baseline
+          mapfile -t roots < <(find baseline -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          stock="$board/usr/libexec/banana/retroarch-vulkan-bin"
+          old="$board/usr/libexec/banana/retroarch-reflection-bin"
+          printf '%s  %s\n' 86ae1128051c7cbbc0ce52ff07f0d1960553b38f8a6f6669339f01b57cb114e4 "$stock" 02ffd3d8648335e00728f918a4f4f1fb3571a6cc55e6be8e98006e3f75a6c66f "$old" | sha256sum -c -
+          for symbol in gbm_create_device gbm_device_destroy eglSwapBuffers eglDestroyContext eglDestroySurface eglTerminate; do
+            readelf -Ws "$stock" | grep "$symbol" >/dev/null
+          done
+          qemu-aarch64 -L "$board" "$stock" --features > /tmp/stock-features
+          qemu-aarch64 -L "$board" "$old" --features > /tmp/old-features
+          cmp /tmp/stock-features /tmp/old-features
+          for pair in gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            p=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$p"
+            real=$(realpath "$p")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          mkdir -p staging/usr/lib/banana
+          aarch64-linux-gnu-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -mcpu=cortex-a55 -idirafter /usr/include -L"$links" -Wl,-rpath-link,"$board/usr/lib" -Wl,-rpath-link,"$board/lib" tools/n64-mirror/interposer.c -lEGL -lGLESv2 -lgbm -ldl -pthread -o staging/usr/lib/banana/mikeos-n64-mirror.so
+          readelf -h staging/usr/lib/banana/mikeos-n64-mirror.so | grep 'Machine:.*AArch64'
+          ! readelf -Ws staging/usr/lib/banana/mikeos-n64-mirror.so | grep glReadPixels >/dev/null
+          for symbol in eglSwapBuffers gbm_create_device gbm_device_destroy eglDestroyContext eglDestroySurface eglTerminate; do
+            readelf -Ws staging/usr/lib/banana/mikeos-n64-mirror.so | grep "$symbol"
+          done
+          mkdir -p launch/usr/bin launch/usr/libexec/banana
+          cp "$board/usr/bin/retroarch" launch/usr/bin/
+          cp "$board/usr/libexec/banana/run-retroarch" launch/usr/libexec/banana/
+          python3 tools/n64-mirror/patch-launch.py launch
+          sh -n launch/usr/bin/retroarch
+          sh -n launch/usr/libexec/banana/run-retroarch
+          cp tools/n64-mirror/patch-launch.py staging/
+          (cd "$board"; sha256sum usr/bin/retroarch usr/libexec/banana/run-retroarch usr/libexec/banana/retroarch-vulkan-bin usr/libexec/banana/retroarch-reflection-bin) > staging/BASE-SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
+          printf '%s\n' usr/lib/banana/mikeos-n64-mirror.so > staging/INSTALL-MANIFEST
+          (cd staging; sha256sum usr/lib/banana/mikeos-n64-mirror.so patch-launch.py > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-n64-resilient-producer
+          path: staging/
+          if-no-files-found: error

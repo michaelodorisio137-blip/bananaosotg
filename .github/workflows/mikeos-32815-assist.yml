@@ -1,0 +1,185 @@
+name: MikeOS 28.15 remote assistance candidate
+on:
+  push:
+    branches: [mikeos-32815-assist]
+    paths: [".github/workflows/mikeos-32815-assist.yml"]
+permissions:
+  contents: read
+  actions: read
+env:
+  OTA_VERSION: 3.0.28.15
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download exact published base and validated components
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.14
+          mkdir ota
+          gh release download v3.0.28.14 --repo "$GITHUB_REPOSITORY" --dir ota
+          (cd ota; sha256sum -c - <<'SUMS'
+          23a63f4867cd03d2a3b9c5627aa870eec8e06e75626a491a0c9fcbddfd473f90  SHA256SUMS-rgds.txt
+          7835d4d5de6e64da3ccb0759a2e90683dd7848b19c5337fbfe17c3b639599494  banana-rgds-3.0.28.14.update.tar
+          a1241ee642012f87c94a41f9053e52b706a37b893e9f85240cc78b55289c3cc5  bananafront-corresponding-source.tar.gz
+          46944b37ad01f7dc84fc61ca9c2dc974f4fbc078515f6a7332f7e888b86bc4c3  gliden64-corresponding-source.tar.gz
+          31f97e48711dc2825aa53c70d8e148888ea92c3a7aa2e10f66540fe61f4a6c49  gliden64-test-corresponding-source.tar.gz
+          c1d82da302581b1584d206803bde420be53d1bb00aaeeadd33c45d05b6c12dc0  gxwide-corresponding-source.tar.gz
+          5a7de84b0e205f050269083c6f26e167089e4d9d4339de21d150b35482507e38  mupen-dd-corresponding-source.tar.gz
+          2e0482445e227fb7cf5de6faf57166068a9ffbd4b00b4624cdfcf2d7e5573cc7  mupen-live-filter-corresponding-source.tar.gz
+          5f23b93d14f7840c0a2d30ef47b3d50fade62d5f511622186d3f80436b904d41  mupen64plus-input-sdl-corresponding-source.tar.gz
+          bdb5a30c2cd9b0943b34379e23aa294b56d1875c4b8f0b2ffdaf83456fcf40e1  nes-corresponding-source.tar.gz
+          564fbc422efd7df758df9e7785233bc9ec5d2a32dd8a42dceed22dbf0dbb7574  pico-corresponding-source.tar.gz
+          475d9ab8410eae756d6bfdd8e38647e5b6911a2759d3ffd97efc2a7baa813210  snes-corresponding-source.tar.gz
+          SUMS
+          )
+          test "$(find ota -type f |wc -l)" -eq 12
+          check_run() {
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .conclusion)" = success
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha)" = "$2"
+          }
+          check_run 51404830473 14ec6e4039e866f60933dbf6d39250a5bc057e12
+          check_run 51407234477 4d8296893670e3bb9d042b67283bb049d03c25c2
+          check_run 51428977967 af235533fb81afdea8bbcdb4886fccb342053f33
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17691814218/zip" > dd.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17693567346/zip" > producer.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17704415723/zip" > remote.zip
+          sha256sum -c - <<'SUMS'
+          7a178eb90ae7c608f71582704ac7cf0b2484383011cd49fc16483344677aab9b  dd.zip
+          5b296968cf54fb2442c712c6ae5b2ceb5e6409857200c6fc763007f480e5ae29  producer.zip
+          3602ac70ce04a8b51076f0fbe05f1904669c289c85f835f60b637cb9bda59f63  remote.zip
+          SUMS
+          for d in dd producer remote; do
+            unzip -q "$d.zip" -d "$d"
+            find "$d" -maxdepth 2 -type f
+            if [ "$d" = remote ]; then
+              # GitHub upload-artifact omits dotfiles. Restore only the eight
+              # known upstream non-runtime metadata files with exact hashes.
+              python3 - <<'PYMETA'
+          from pathlib import Path
+          import hashlib
+          base=Path("remote")
+          missing=[]
+          for line in (base/"SHA256SUMS").read_text().splitlines():
+              h,p=line.split("  ",1)
+              f=base/p
+              if not f.is_file():
+                  if p=="usr/libexec/banana/assist/site/setuptools/_vendor/.lock": b=b""
+                  elif p.startswith("usr/libexec/banana/assist/site/twisted/") and p.endswith("/newsfragments/.gitignore"): b=b"!.gitignore\n"
+                  else: raise ValueError(p)
+                  assert hashlib.sha256(b).hexdigest()==h,p
+                  f.parent.mkdir(parents=True,exist_ok=True)
+                  f.write_bytes(b)
+                  missing.append(p)
+          assert len(missing)==8,missing
+          print("PASS: restored exact eight omitted upstream package metadata files")
+          PYMETA
+            fi
+            (cd "$d"; sha256sum -c SHA256SUMS)
+          done
+          test "$(cat producer/INSTALL-MANIFEST)" = usr/lib/banana/mikeos-n64-mirror.so
+          test "$(cat remote/SOURCE-COMMIT)" = af235533fb81afdea8bbcdb4886fccb342053f33
+          (cd remote; find usr -type f -print | LC_ALL=C sort | cmp - INSTALL-MANIFEST)
+          test -z "$(find remote/usr -type l -print)"
+          for f in usr/bin/banana-ui usr/bin/mikeos-assist usr/libexec/banana/mikeos-assist-control usr/libexec/banana/plaza/phone-entry.py usr/libexec/banana/assist/fowlbridge.py usr/libexec/banana/assist/headless-fowld.py usr/libexec/banana/share; do grep -Fxq "$f" remote/INSTALL-MANIFEST; done
+          test "$(cat producer/SOURCE-COMMIT)" = 4d8296893670e3bb9d042b67283bb049d03c25c2
+      - name: Merge exact components and validate immutable base
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          asset=banana-rgds-$OTA_VERSION.update.tar
+          old=banana-rgds-3.0.28.14.update.tar
+          mkdir original
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.14
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          (cd before; sha256sum -c ../remote/BASE-SHA256SUMS; sha256sum -c ../producer/BASE-SHA256SUMS)
+          cmp producer/patch-launch.py tools/n64-mirror/patch-launch.py
+          cmp dd/root-overlay/usr/libexec/banana/mikeos-mupen-dd tools/mupen-dd-single/mikeos-mupen-dd
+          # Existing files are replaced without changing their metadata.
+          put() { test -f "$1" && test -f "rootfs/$2" && test ! -L "rootfs/$2"; sudo sh -c 'cat "$1" > "$2"' sh "$1" "rootfs/$2"; cmp "$1" "rootfs/$2"; }
+          corefile=dd/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so
+          readelf -h "$corefile" | grep AArch64
+          readelf -h remote/usr/bin/banana-ui | grep AArch64
+          readelf -h producer/usr/lib/banana/mikeos-n64-mirror.so | grep AArch64
+          # Remote/UI artifact may only replace the exact owner and share script;
+          # all assistance/phone paths are new and install only the tested files.
+          while IFS= read -r f; do
+            case "$f" in
+              usr/bin/banana-ui|usr/libexec/banana/share) put "remote/$f" "$f" ;;
+              usr/bin/mikeos-assist|usr/libexec/banana/mikeos-assist-control|usr/libexec/banana/plaza/phone-entry.py|usr/libexec/banana/assist/*|usr/share/licenses/mikeos-assist/*)
+                test ! -e "rootfs/$f" && test ! -L "rootfs/$f"
+                case "$f" in usr/bin/mikeos-assist|usr/libexec/banana/mikeos-assist-control|usr/libexec/banana/plaza/phone-entry.py) mode=755;; *) mode=644;; esac
+                sudo install -Dm"$mode" "remote/$f" "rootfs/$f"
+                cmp "remote/$f" "rootfs/$f" ;;
+              *) echo "Unexpected remote artifact file $f"; exit 1 ;;
+            esac
+          done < remote/INSTALL-MANIFEST
+          readelf -h rootfs/usr/bin/mikeos-assist | grep AArch64
+          sh -n rootfs/usr/libexec/banana/mikeos-assist-control
+          sh -n rootfs/usr/libexec/banana/share
+          # Tighten key veto to the same full-path wildcard already used
+          # by the shipped SMB server for other private key files.
+          sudo python3 - <<'PYVETO'
+          from pathlib import Path
+          p=Path("rootfs/usr/libexec/banana/share")
+          s=p.read_text()
+          assert s.count("/plaza.key/")==1
+          p.write_text(s.replace("/plaza.key/","/*plaza.key/",1))
+          PYVETO
+          grep -Fq '/*plaza.key/' rootfs/usr/libexec/banana/share
+          sh -n rootfs/usr/libexec/banana/share
+          put dd/root-overlay/usr/libexec/banana/mikeos-mupen-dd usr/libexec/banana/mikeos-mupen-dd
+          put "$corefile" usr/lib/libretro/mupen64plus_next_libretro.so
+          sudo install -m755 -o "$(stat -c %u rootfs/usr/lib/banana/banana-leaseshim.so)" -g "$(stat -c %g rootfs/usr/lib/banana/banana-leaseshim.so)" producer/usr/lib/banana/mikeos-n64-mirror.so rootfs/usr/lib/banana/mikeos-n64-mirror.so
+          sudo python3 producer/patch-launch.py rootfs
+          sh -n rootfs/usr/bin/retroarch
+          sh -n rootfs/usr/libexec/banana/run-retroarch
+          cp rootfs/usr/libexec/banana/mikeos-mupen-dd /tmp/mikeos-mupen-dd
+          python3 -m py_compile /tmp/mikeos-mupen-dd
+          python3 tools/mupen-live-filter/verify-abi.py rootfs/usr/lib/libretro/mupen64plus_next_libretro.so rootfs
+          python3 tools/mupen-live-filter/verify-features.py before/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          printf '%s\n' "$OTA_VERSION" | sudo tee "$dir/VERSION" rootfs/etc/banana/version >/dev/null
+          cp dd/mupen-dd-single-corresponding-source.tar.gz ota/
+          tar -czf ota/mikeos-remote-assist-corresponding-source.tar.gz tools/remote-assist tools/plaza-phone tools/n64-mirror
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          expected=set(Path("remote/INSTALL-MANIFEST").read_text().splitlines())|{"usr/bin/retroarch","usr/libexec/banana/run-retroarch","usr/libexec/banana/mikeos-mupen-dd","usr/lib/libretro/mupen64plus_next_libretro.so","usr/lib/banana/mikeos-n64-mirror.so","etc/banana/version"}
+          assert changed==expected,changed
+          for p in changed & a.keys(): assert a[p][:3]==b[p][:3],p
+          assert a["usr/share/banana/n64/Michael64_Launcher.ndd"]==b["usr/share/banana/n64/Michael64_Launcher.ndd"]
+          assert a["usr/lib/libretro/mikeos_mupen_dd_libretro.so"]==b["usr/lib/libretro/mikeos_mupen_dd_libretro.so"]
+          print("PASS: exact verified base; only scoped N64 reset/reflection, private remote+phone and version changed")
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$asset" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$asset"
+          test "$(stat -c %s "ota/$asset")" -le 268435456
+          (cd ota; sha256sum "$asset" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32815-assist-verified
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
