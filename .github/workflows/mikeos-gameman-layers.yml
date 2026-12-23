@@ -34,8 +34,8 @@ jobs:
           assert "SDL_GL_SwapWindow(w->bottom)" in s.split("static int water_worker(",1)[1].split("static bool water_slots_open(",1)[0]
           print("PASS: producer is bounded and never explicitly waits for bottom GPU or swaps")
           PYTEST
-          cc -O2 -Wall -Wextra native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o /tmp/water_test /tmp/Inter-Medium.ttf
-          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 /tmp/water_test
+          cc -O2 -Wall -Wextra native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o /tmp/water_test
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 /tmp/water_test /tmp/Inter-Medium.ttf
       - name: Execute actual SameBoy hardware layer mixer and profile fixture on host
         run: |
           git clone https://github.com/LIJI32/SameBoy.git /tmp/sameboy
@@ -60,8 +60,8 @@ jobs:
           curl -fsSL --retry 3 "$base/banana-rgds-3.0.28.7.update.tar" -o /tmp/banana-rgds-3.0.28.7.update.tar
           (cd /tmp; grep '  banana-rgds-3.0.28.7.update.tar and worker fixture
         run: |
-          clang -O2 native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o /tmp/water_test_arm /tmp/Inter-Medium.ttf
-          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 /tmp/water_test_arm
+          clang -O2 native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o /tmp/water_test_arm
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 /tmp/water_test_arm /tmp/Inter-Medium.ttf
       - name: Build pinned SameBoy and standalone GameMan
         run: |
           set -euo pipefail
