@@ -1,12 +1,12 @@
-name: Verify MichaelAdvance smooth cached alpha HUD
+name: Verify MichaelAdvance five-second menu inactivity
 on:
   push:
-    branches: [mikeos-gba-smooth-alpha-menu]
+    branches: [mikeos-gba-five-second-menu]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: mikeos-gba-smooth-alpha-menu
+  group: mikeos-gba-five-second-menu
   cancel-in-progress: true
 env:
   OTA_VERSION: 3.0.3
@@ -74,7 +74,7 @@ jobs:
           install -m755 tools/run-t2mgba "$GITHUB_WORKSPACE/native-gba/run-t2mgba"
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-gba-smooth-alpha-menu
+          name: mikeos-gba-five-second-menu
           path: native-gba/
           if-no-files-found: error
 

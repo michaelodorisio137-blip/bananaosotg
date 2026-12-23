@@ -54,7 +54,8 @@ rep('control_menu_open^=1;', 'control_menu_open^=1;overlay_touch=now();rewind_he
 rep('static void control_touch(struct mCore* c,const char* save,int x,int y){', '''static int overlay_double_tap(double t,int x,int y){
     return last_tap>=0&&t>=last_tap&&t-last_tap<=0.35&&abs(x-tap_x)<=40&&abs(y-tap_y)<=40;
 }
-static int overlay_expired(double t){return control_menu_open&&!rewind_held&&t-overlay_touch>=10.0;}
+static void overlay_activity(double t){overlay_touch=t;}
+static int overlay_expired(double t){return control_menu_open&&!rewind_held&&t-overlay_touch>=5.0;}
 static void control_touch(struct mCore* c,const char* save,int x,int y){''')
 rep('    if(!control_menu_open){toggle_control_menu();return;}',
 '''    const double t=now();
@@ -64,7 +65,7 @@ rep('    if(!control_menu_open){toggle_control_menu();return;}',
         waves[wave_next%4].x=x;waves[wave_next%4].y=480-y;waves[wave_next++%4].t=t;
         return;
     }
-    overlay_touch=t;
+    overlay_activity(t);
     if(panel_tab==0&&rewind_mem&&x>=16&&x<624&&y>=365&&y<423){rewind_held=1;panel_dirty=1;return;}''')
 rep('/* Independent UI context: no game texture sharing, no cross-context fences. */\n        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);','/* The guest texture is shared; the bottom VAO/FBO are context-local. */\n        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,1);')
 a=s.index('                if(screen_filter){\n                    if(scanout_init()');b=s.index('\n            }',a)
@@ -91,7 +92,7 @@ rep('            if(second&&e.type==SDL_WINDOWEVENT',
             }
             if(second&&e.type==SDL_FINGERMOTION&&(e.tfinger.windowID==SDL_GetWindowID(second)||
                 (!e.tfinger.windowID&&SDL_GetMouseFocus()==second))){
-                double t=now();if(control_menu_open)overlay_touch=t;
+                double t=now();if(control_menu_open)overlay_activity(t);
                 else if(t-drag_time>0.075){drag_time=t;waves[wave_next%4].x=e.tfinger.x*640.0f;
                     waves[wave_next%4].y=(1-e.tfinger.y)*480.0f;waves[wave_next++%4].t=t;}
             }
@@ -188,8 +189,10 @@ rep('    const bool native_cheat=cheat_fixture', r"""    unsigned char header[0x
     free(state);
     last_tap=1.0;tap_x=320;tap_y=240;control_menu_open=1;overlay_touch=1.0;
     const int timers=overlay_double_tap(1.2,328,235)&&!overlay_double_tap(1.4,320,240)&&
-        !overlay_double_tap(1.1,50,50)&&!overlay_expired(10.999)&&overlay_expired(11.0);
-    rewind_held=1;ok &= timers&&!overlay_expired(11.0);
+        !overlay_double_tap(1.1,50,50)&&!overlay_expired(5.999)&&overlay_expired(6.0);
+    overlay_activity(5.9);const int reset_timer=!overlay_expired(10.899)&&overlay_expired(10.9);
+    rewind_held=1;ok &= timers&&reset_timer&&!overlay_expired(11.0);
+    fprintf(stderr,"GBA five-second overlay timeout, touch reset and double tap: %s\\n",timers&&reset_timer?"PASS":"FAIL");
     rewind_held=control_menu_open=0;ok &= keyed&&rewind_ok;
     fprintf(stderr,"GBA header+CRC identity and native rewind state round-trip: %s\n",keyed&&rewind_ok?"PASS":"FAIL");
     const bool native_cheat=cheat_fixture""")
