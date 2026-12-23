@@ -1,0 +1,1032 @@
+--- /dev/null
++++ b/GLideN64/src/AzeezEdge.h
+@@ -0,0 +1,222 @@
++#pragma once
++
++namespace edge {
++struct Rect { float left, top, right, bottom; };
++constexpr float absf(float a) { return a < 0 ? -a : a; }
++
++// Require a single centered scene covering *more* than either split-screen
++// half in each direction. Do not key eligibility to near-stock image dimensions.
++constexpr bool centeredWindow(Rect r) {
++    return r.left >= 0 && r.top >= 0 && r.right <= 320 && r.bottom <= 240 &&
++           r.right-r.left > 160 && r.bottom-r.top > 120 &&
++           absf(r.left+r.right-320) <= 8 && absf(r.top+r.bottom-240) <= 8 &&
++           (r.left>0 || r.top>0 || r.right<320 || r.bottom<240);
++}
++constexpr bool outer(Rect r, Rect view) {
++    return centeredWindow(r) && view.right-view.left>160 && view.bottom-view.top>120 &&
++           absf(view.left+view.right-320)<=12 && absf(view.top+view.bottom-240)<=12;
++}
++constexpr bool exact(int srcW, int srcH, int dstW, int dstH) {
++    return dstW == 640 && dstH == 480 &&
++           ((srcW == 320 && srcH == 240) || (srcW == 640 && srcH == 480));
++}
++}
++
++
++#include <cstdlib>
++namespace edge {
++inline bool optIn(const char* key) {
++    auto s = std::getenv(key);
++    return s && s[0] == '1' && s[1] == '\0';
++}
++inline bool enabled() {
++    static const bool value = optIn("AZEEZ_N64_EDGE_PASS") || optIn("AZEEZ_EXPANDED_VIEWPORT");
++    return value;
++}
++}
++#pragma once
++
++#include <cstdio>
++#include <cstdlib>
++
++namespace edge {
++inline Rect parseProfile(const char* env) {
++    int l, t, r, b;
++    char extra;
++    if (!env || std::sscanf(env, "%d,%d,%d,%d%c", &l,&t,&r,&b,&extra) != 4 ||
++        !centeredWindow({float(l), float(t), float(r), float(b)}))
++        return {};
++    return {float(l),float(t),float(r),float(b)};
++}
++inline const Rect& profileRect() {
++    static const Rect rect = parseProfile(std::getenv("AZEEZ_N64_PROFILE_RECT"));
++    return rect;
++}
++constexpr bool equal(Rect a, Rect b) {
++    return a.left==b.left && a.top==b.top && a.right==b.right && a.bottom==b.bottom;
++}
++inline bool profileMatches(Rect r) {
++    const auto a=profileRect();
++    return a.right>0 && equal(a,r);
++}
++inline bool profileOrigin(unsigned pixelOffset) {
++    const auto a=profileRect();
++    return a.right>0 && (pixelOffset/320 <= unsigned(a.top)) &&
++           (pixelOffset%320 <= unsigned(a.left));
++}
++inline bool profileMatte(Rect a, Rect r) {
++    if (a.right <= 0 || r.left>=r.right || r.top>=r.bottom)
++        return false;
++    return (a.top>0 && equal(r,{0,0,320,a.top})) ||
++           (a.bottom<240 && equal(r,{0,a.bottom,320,240})) ||
++           (a.left>0 && (equal(r,{0,0,a.left,240}) || equal(r,{0,a.top,a.left,a.bottom}))) ||
++           (a.right<320 && (equal(r,{a.right,0,320,240}) || equal(r,{a.right,a.top,320,a.bottom})));
++}
++struct ClipPlanes {
++    float left, right, bottom, top;
++    bool valid;
++};
++// Same mapping used by the GLideN64 shader; only the clipping extent changes.
++// X,Y positions, W, depth and texture coordinates of interior vertices are
++// unchanged. Signed shader Y scale makes asymmetric margins unambiguous.
++inline ClipPlanes planes(float tx,float ty,float sx,float sy) {
++    if (sx <= 0 || sy >= 0) return {};
++    const float lx = -tx/sx, rx = (320-tx)/sx;
++    const float by = (240-ty)/sy, uy = -ty/sy;
++    return {lx,rx,by,uy,true};
++}
++inline float distance(ClipPlanes p,int side,float x,float y,float w) {
++    switch(side) {
++        case 1: return x-p.left*w;
++        case 2: return p.right*w-x;
++        case 3: return y-p.bottom*w;
++        case 4: return p.top*w-y;
++    }
++    return 0;
++}
++constexpr float crossing(float a,float b) {return a/(a-b);}
++extern thread_local ClipPlanes activeClip;
++struct ScopedClip {
++    ClipPlanes old;
++    explicit ScopedClip(ClipPlanes p):old(activeClip) {activeClip=p;}
++    ~ScopedClip(){activeClip=old;}
++};
++}
++
++#pragma once
++
++#include <array>
++#include <cstdint>
++
++namespace edge {
++struct LiveBounds {
++    Rect previous{};
++    Rect candidate{};
++    uint32_t frame=0;
++    unsigned streak=0;
++    bool seen=false, conflict=false;
++
++    bool observe(Rect bounds,uint32_t swap) {
++        // Accept integral bounds without rounding fractional viewport coordinates.
++        const auto whole=[](float v) {return v>=0 && v<=320 && v==float(unsigned(v));};
++        if (!whole(bounds.left)||!whole(bounds.top)||!whole(bounds.right)||!whole(bounds.bottom)||
++            !centeredWindow(bounds))
++            return false;
++        if (!seen || swap!=frame) {
++            streak = (seen && swap-frame<=3 && !conflict && equal(bounds,candidate)) ? streak+1 : 1;
++            if (streak>4) streak=4;
++            previous=candidate;
++            candidate=bounds;
++            frame=swap;
++            seen=true;
++            conflict=false;
++        } else if (!equal(candidate,bounds)) {
++            conflict=true;
++            streak=0;
++        }
++        // Wait for three completed consistent presents, then recheck the live
++        // bounds on the current draw. Never trust a match from another run.
++        return streak>=4 && !conflict && equal(previous,bounds);
++    }
++};
++inline bool liveEnabled() {
++    static const bool enabled=[] {
++        const auto* s=std::getenv("AZEEZ_N64_LIVE_GEOMETRY");
++        return (s && s[0]=='1' && !s[1]) || optIn("AZEEZ_EXPANDED_VIEWPORT");
++    }();
++    return enabled;
++}
++inline bool originWithin(Rect a,unsigned pixelOffset) {
++    return a.right>0 && pixelOffset/320<=unsigned(a.top) && pixelOffset%320<=unsigned(a.left);
++}
++inline void recordScanout(Rect bounds) {
++    static const auto* path=std::getenv("AZEEZ_N64_GEOMETRY_TRACE");
++    static std::array<Rect,32> recorded{};
++    static unsigned used=0;
++    if (!path || !*path || used==recorded.size()) return;
++    for (unsigned i=0;i<used;++i) if (equal(recorded[i],bounds)) return;
++    // An isolated launcher-owned path. At most 32 unique scanouts per process.
++    recorded[used++]=bounds;
++    if (auto* f=std::fopen(path,"a")) {
++        std::fprintf(f,"%u,%u,%u,%u\n",unsigned(bounds.left),unsigned(bounds.top),
++                     unsigned(bounds.right),unsigned(bounds.bottom));
++        std::fclose(f);
++    }
++}
++}
++
++
++namespace edge {
++constexpr unsigned xyBits=0x0f;
++constexpr bool displayListOutside(unsigned commonExpandedBits) {
++    return (commonExpandedBits & 0x1f) != 0;
++}
++inline unsigned sceneClipFlags(ClipPlanes p,unsigned native,float x,float y,float w,bool screenXY) {
++    if(!p.valid || screenXY) return native;
++    unsigned flags=native&~xyBits;
++    // Keep the original near-camera and depth decisions.
++    if(distance(p,1,x,y,w)<0)flags|=0x01;
++    if(distance(p,2,x,y,w)<0)flags|=0x02;
++    if(distance(p,3,x,y,w)<0)flags|=0x04;
++    if(distance(p,4,x,y,w)<0)flags|=0x08;
++    return flags;
++}
++}
++edge::ClipPlanes azN64SceneClip();
++
++namespace edge {
++// Runtime native framebuffer geometry, independent of game name.
++// Odd padding deliberately leaves the additional pixel at far edge.
++struct Canvas {
++    int width, height, x, y, targetWidth, targetHeight, scale;
++    int srcX, srcY, storageWidth;
++    bool valid;
++};
++inline Canvas canvas(int width, int height) {
++    const bool low=width<=320 && height<=240;
++    const int tw=low?320:640, th=low?240:480;
++    // Reject tiny pass-through textures, unsupported input and native-full.
++    // Wide progressive storage may have fewer than 240 lines; preserve them.
++    if (width <= 160 || height <= 120 || width > tw || height > th ||
++        (width==tw && height==th) || (!low && width<=320 && height<=240))
++        return {};
++    return {width,height,(tw-width)/2,(th-height)/2,tw,th,low?2:1,0,0,width,true};
++}
++extern thread_local Canvas activeCanvas;
++inline bool sameCanvas(Canvas a, Canvas b) {
++    return a.valid&&b.valid&&a.width==b.width&&a.height==b.height&&a.targetWidth==b.targetWidth&&a.targetHeight==b.targetHeight&&a.srcX==b.srcX&&a.srcY==b.srcY&&a.storageWidth==b.storageWidth;
++}
++inline bool completeFieldStorage(Canvas c,bool interlaced,unsigned height,unsigned origin) {
++    // A high-resolution interlace surface may contain both fields in one
++    // complete native raster. Reject single-field / split-image buffers.
++    return !interlaced || (c.valid && c.targetWidth==640 && c.storageWidth>320 &&
++        c.height>240 && height>=unsigned(c.srcY+c.height) &&
++        origin<=unsigned(c.storageWidth));
++}
++inline ClipPlanes canvasPlanes(Canvas c,float tx,float ty,float sx,float sy) {
++    if (!c.valid || sx<=0 || sy>=0) return {};
++    const int x=c.x-c.srcX, y=c.y-c.srcY;
++    return {(-x-tx)/sx,(c.targetWidth-x-tx)/sx,
++            (c.targetHeight-y-ty)/sy,(-y-ty)/sy,true};
++}
++}
+--- a/GLideN64/src/DepthBufferRender/ClipPolygon.cpp
++++ b/GLideN64/src/DepthBufferRender/ClipPolygon.cpp
+@@ -28,6 +28,7 @@
+ #include "gSP.h"
+ #include "Combiner.h"
+ #include "ClipPolygon.h"
++#include "AzeezEdge.h"
+ #include "DisplayWindow.h"
+ 
+ /*
+@@ -291,6 +292,10 @@
+ 	const bool usesTexture = pCurrCmb->usesTexture();
+ 	const float wScale = static_cast<float>(gSP.clipRatio);
+ 	const float xScale = dwnd().getAdjustScale();
++	const bool profiledXY = edge::activeClip.valid && _clipPlane >= 1 && _clipPlane <= 4;
++	const auto distance = [_clipPlane](const SPVertex& v) {
++		return edge::distance(edge::activeClip, _clipPlane, v.x, v.y, v.w);
++	};
+ 
+ 	auto clipVertex = [usesColor, usesTexture](SPVertex const* src, SPVertex * dst, float t)
+ 	{
+@@ -363,7 +368,9 @@
+ 		for (unsigned int i = 0; i < 3; i++) {
+ 			bool visible;
+ 
+-			switch (_clipPlane) {
++			if (profiledXY) {
++				visible = distance(*pVertex) >= 0;
++			} else switch (_clipPlane) {
+ 			case 1:
+ 				visible = -pVertex->w * wScale <= pVertex->x * xScale;
+ 				break;
+@@ -408,7 +415,10 @@
+ 			const float scaledW2 = Vertex2->w * wScale;
+ 			const float scaledW3 = Vertex3->w * wScale;
+ 
+-			switch (_clipPlane) {
++			if (profiledXY) {
++				t1 = edge::crossing(distance(*Vertex1), distance(*Vertex3));
++				t2 = edge::crossing(distance(*Vertex2), distance(*Vertex3));
++			} else switch (_clipPlane) {
+ 			case 1:
+ 			{
+ 				const float scaledX1 = Vertex1->x * xScale;
+@@ -472,7 +482,10 @@
+ 			const float scaledW2 = Vertex2->w * wScale;
+ 			const float scaledW3 = Vertex3->w * wScale;
+ 
+-			switch (_clipPlane) {
++			if (profiledXY) {
++				t1 = edge::crossing(distance(*Vertex3), distance(*Vertex1));
++				t2 = edge::crossing(distance(*Vertex3), distance(*Vertex2));
++			} else switch (_clipPlane) {
+ 			case 1:
+ 			{
+ 				const float scaledX1 = Vertex1->x * xScale;
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -3,6 +3,8 @@
+ #include <algorithm>
+ #include <vector>
+ #include "FrameBuffer.h"
++#include "AzeezEdge.h"
++#include <cstdio>
+ #include "DepthBuffer.h"
+ #include "N64.h"
+ #include "RSP.h"
+@@ -46,6 +48,7 @@
+ 
+ FrameBuffer::~FrameBuffer()
+ {
++    destroyCanvas();
+ 	gfxContext.deleteFramebuffer(m_FBO);
+ 	gfxContext.deleteFramebuffer(m_depthFBO);
+ 	gfxContext.deleteFramebuffer(m_resolveFBO);
+@@ -141,6 +144,55 @@
+ 	_setAndAttachBufferTexture(_fbo, _pTexture, _t, _multisampling);
+ }
+ 
++void FrameBuffer::destroyCanvas() {
++    if (m_canvasTexture) textureCache().removeFrameBufferTexture(m_canvasTexture);
++    m_canvasTexture = nullptr;
++    if (m_canvasFBO.isNotNull()) gfxContext.deleteFramebuffer(m_canvasFBO);
++    if (m_canvasDepth) textureCache().removeFrameBufferTexture(m_canvasDepth);
++    m_canvasFBO.reset(); m_canvasDepth=nullptr;
++    m_canvas = {};
++    m_canvasDrawn = false;
++}
++
++bool FrameBuffer::ensureCanvas(edge::Canvas canvas) {
++    if (m_canvasTexture && edge::sameCanvas(canvas,m_canvas)) return true;
++    destroyCanvas();
++    if (!canvas.valid) return false;
++    m_canvasTexture=textureCache().addFrameBufferTexture(textureTarget::TEXTURE_2D);
++    _initFrameBufferTexture(0,canvas.targetWidth,canvas.targetHeight,m_scale,m_pTexture->format,m_pTexture->size,m_canvasTexture);
++    m_canvasFBO=gfxContext.createFramebuffer();
++    _setAndAttachBufferTexture(m_canvasFBO,m_canvasTexture,0,false);
++    m_canvasDepth=textureCache().addFrameBufferTexture(textureTarget::TEXTURE_2D);
++    m_canvasDepth->width=m_canvasTexture->width;
++    m_canvasDepth->height=m_canvasTexture->height;
++    const auto& formats=gfxContext.getFramebufferTextureFormats();
++    m_canvasDepth->textureBytes=m_canvasDepth->width*m_canvasDepth->height*formats.depthFormatBytes;
++    Context::InitTextureParams storage;
++    storage.handle=m_canvasDepth->name;
++    storage.internalFormat=formats.depthInternalFormat;
++    storage.format=formats.depthFormat; storage.dataType=formats.depthType;
++    storage.width=m_canvasDepth->width; storage.height=m_canvasDepth->height;
++    gfxContext.init2DTexture(storage);
++    Context::FrameBufferRenderTarget attach;
++    attach.bufferHandle=m_canvasFBO; attach.bufferTarget=bufferTarget::FRAMEBUFFER;
++    attach.attachment=bufferAttachment::DEPTH_ATTACHMENT;
++    attach.textureHandle=m_canvasDepth->name; attach.textureTarget=textureTarget::TEXTURE_2D;
++    gfxContext.addFrameBufferRenderTarget(attach);
++    bool ok=!gfxContext.isFramebufferError();
++    if (ok) m_canvas=canvas;
++    else destroyCanvas();
++    frameBufferList().setCurrentDrawBuffer();
++    return ok;
++}
++
++void FrameBuffer::clearCanvas() {
++    gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,m_canvasFBO);
++    gfxContext.clearColorBuffer(0,0,0,0);
++    gfxContext.clearDepthBuffer();
++    m_canvasDrawn=true;
++    m_canvasSwap=dwnd().getBuffersSwapCount();
++}
++
+ bool FrameBuffer::isAuxiliary() const
+ {
+ 	return m_width != VI.width || m_size < G_IM_SIZ_16b;
+@@ -148,8 +200,11 @@
+ 
+ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _cfb)
+ {
++    destroyCanvas();
+ 	m_startAddress = _address;
+ 	m_width = _width;
++	m_edgeDrawn = false;
++	m_profileDrawn = false;
+ 	m_height = _cfb ? VI.height : 1;
+ //	m_height = VI.height;
+ 	m_size = _size;
+@@ -1583,6 +1638,57 @@
+ 						hOffset + dstX1,
+ 						vOffset + static_cast<s32>(dstY1*dstScaleY) };
+ 
++
++	// Match the two hardware modes with no scaling besides exact 2x.
++	// Retain the game's own VI on interlace, subimages and transition frames.
++	const bool profiled = pBuffer->m_profileDrawn && pBuffer->m_width == 320 &&
++		edge::originWithin(pBuffer->m_profileBounds, addrOffset);
++    const auto c=pBuffer->m_canvas;
++    const bool paddedEdge=c.valid && pBuffer->m_canvasDrawn && pBuffer->m_canvasTexture &&
++        wnd.getBuffersSwapCount()-pBuffer->m_canvasSwap <= 6 &&
++        pFilteredBuffer==pBuffer && pNextBuffer==nullptr && !rdpRes.vi_ispal &&
++        edge::completeFieldStorage(c,VI.interlaced,pBuffer->m_height,addrOffset) &&
++        !pBuffer->m_cfb && pBuffer->m_width==unsigned(c.storageWidth) && VI.width==unsigned(c.storageWidth) &&
++        srcY0<=1 && XoffsetLeft==0 && XoffsetRight==0 && hOffset==0 && vOffset==0 &&
++        config.frameBufferEmulation.enableOverscan==0 &&
++        m_overscan.getBufferWidth()==640 && m_overscan.getBufferHeight()==480 &&
++        pBufferTexture->width>=c.srcX+c.width && pBufferTexture->height>=c.srcY+c.height;
++    const int nativeW=pBuffer->m_width, nativeH=pBuffer->m_height;
++    const int outScale=(nativeW<=320 && nativeH<=240)?2:1;
++    const int targetW=640/outScale,targetH=480/outScale;
++    const bool nativeRaster=edge::enabled() && nativeW>160 && nativeH>120 &&
++        nativeW<=targetW && nativeH<=targetH && pBufferTexture->width==nativeW &&
++        pBufferTexture->height>=nativeH && pFilteredBuffer==pBuffer && pNextBuffer==nullptr &&
++        !rdpRes.vi_ispal && !VI.interlaced && !pBuffer->m_cfb &&
++        srcY0<=1 && XoffsetLeft==0 && XoffsetRight==0 && hOffset==0 && vOffset==0 &&
++        config.frameBufferEmulation.enableOverscan==0 &&
++        m_overscan.getBufferWidth()==640 && m_overscan.getBufferHeight()==480;
++	const bool exactEdge = pBuffer->m_edgeDrawn &&
++		wnd.getBuffersSwapCount() - pBuffer->m_edgeSwap <= 6 &&
++		pFilteredBuffer == pBuffer && pNextBuffer == nullptr &&
++		!rdpRes.vi_ispal && !VI.interlaced && !pBuffer->m_cfb &&
++		(profiled || (XoffsetLeft == 0 && XoffsetRight == 0 && srcY0 <= 1)) &&
++		hOffset == 0 && vOffset == 0 &&
++		config.frameBufferEmulation.enableOverscan == 0 &&
++		edge::exact(pBufferTexture->width, pBufferTexture->height,
++			m_overscan.getBufferWidth(), m_overscan.getBufferHeight());
++
++	if (exactEdge) {
++		if (profiled) edge::recordScanout(pBuffer->m_profileBounds);
++		srcCoord[0] = srcCoord[1] = dstCoord[0] = dstCoord[1] = 0;
++		srcCoord[2] = pBufferTexture->width;
++		srcCoord[3] = pBufferTexture->height;
++		dstCoord[2] = 640;
++		dstCoord[3] = 480;
++		static bool reported[2]{};
++		const unsigned mode = srcCoord[2] == 640 ? 1 : 0;
++		if (!reported[mode]) {
++			reported[mode] = true;
++			std::fprintf(stderr, "AZN64 edge: exact %dx%d -> 640x480 (%s)\n",
++				srcCoord[2], srcCoord[3], profiled ? "ROM profile" : "generic");
++		}
++	}
++
+ 	ObjectHandle readBuffer;
+ 
+ 	if (pFilteredBuffer->m_pTexture->frameBufferTexture == CachedTexture::fbMultiSample) {
+@@ -1615,7 +1721,7 @@
+ 	blitParams.mask = blitMask::COLOR_BUFFER;
+ 	blitParams.tex[0] = pBufferTexture;
+ 	const bool downscale = blitParams.srcWidth >= blitParams.dstWidth || blitParams.srcHeight >= blitParams.dstHeight;
+-	blitParams.filter = downscale || config.generalEmulation.enableHybridFilter > 0 ?
++	blitParams.filter = !exactEdge && (downscale || config.generalEmulation.enableHybridFilter > 0) ?
+ 		textureParameters::FILTER_LINEAR :
+ 		textureParameters::FILTER_NEAREST; //upscale; hybridFilter disabled
+ 	if (config.frameBufferEmulation.copyDepthToMainDepthBuffer != 0) {
+@@ -1631,7 +1737,52 @@
+ 	blitParams.readBuffer = readBuffer;
+ 	blitParams.invertY = config.frameBufferEmulation.enableOverscan == 0;
+ 
+-	drawer.copyTexturedRect(blitParams);
++    if (paddedEdge) {
++        // GLideN64 native FBO uses top-down logical rows; the existing scanout
++        // flips Y. Keep original pixels in the center regardless of fringe draw.
++        auto surround=blitParams;
++        surround.srcX0=surround.srcY0=0;
++        surround.srcX1=surround.srcWidth=c.targetWidth;
++        surround.srcY1=surround.srcHeight=c.targetHeight;
++        surround.dstX0=surround.dstY0=0;
++        surround.dstX1=640; surround.dstY1=480;
++        surround.tex[0]=pBuffer->m_canvasTexture;
++        surround.readBuffer=pBuffer->m_canvasFBO;
++        surround.drawBuffer=ObjectHandle::defaultFramebuffer;
++        surround.filter=textureParameters::FILTER_NEAREST;
++        surround.combiner=CombinerInfo::get().getTexrectUpscaleCopyProgram();
++        // Avoid hybrid filter by using hardware nearest framebuffer copy.
++        drawer.blitOrCopyTexturedRect(surround);
++        blitParams.srcX0=c.srcX; blitParams.srcY0=c.srcY;
++        blitParams.drawBuffer=ObjectHandle::defaultFramebuffer;
++        blitParams.srcX1=c.srcX+c.width; blitParams.srcY1=c.srcY+c.height;
++        blitParams.dstX0=c.scale*c.x; blitParams.dstX1=c.scale*(c.x+c.width);
++        blitParams.dstY0=480-c.scale*(c.y+c.height); blitParams.dstY1=480-c.scale*c.y;
++        blitParams.filter=textureParameters::FILTER_NEAREST;
++        blitParams.combiner=CombinerInfo::get().getTexrectUpscaleCopyProgram();
++        drawer.blitOrCopyTexturedRect(blitParams);
++        static bool reported=false;
++        if (!reported) {
++            reported=true;
++            std::fprintf(stderr,"MikeOS canvas: native %dx%d at (%d,%d) with real scene padding\n",c.width,c.height,c.x,c.y);
++        }
++    } else if (nativeRaster && !exactEdge) {
++        // Even if the display list does not provide exterior scene data,
++        // retain the entire native raster at the exact integer scale.
++        const int x=(targetW-nativeW)/2,y=(targetH-nativeH)/2;
++        blitParams.srcX0=blitParams.srcY0=0;
++        blitParams.srcX1=nativeW; blitParams.srcY1=nativeH;
++        blitParams.dstX0=outScale*x; blitParams.dstX1=outScale*(x+nativeW);
++        blitParams.dstY0=480-outScale*(y+nativeH); blitParams.dstY1=480-outScale*y;
++        blitParams.filter=textureParameters::FILTER_NEAREST;
++        blitParams.combiner=CombinerInfo::get().getTexrectUpscaleCopyProgram();
++        blitParams.drawBuffer=ObjectHandle::defaultFramebuffer;
++        drawer.blitOrCopyTexturedRect(blitParams);
++    } else if (exactEdge) {
++        blitParams.drawBuffer=ObjectHandle::defaultFramebuffer;
++        drawer.blitOrCopyTexturedRect(blitParams);
++    } else
++        drawer.copyTexturedRect(blitParams);
+ 
+ 	if (pNextBuffer != nullptr) {
+ 		pNextBuffer->m_isMainBuffer = true;
+--- a/GLideN64/src/FrameBuffer.h
++++ b/GLideN64/src/FrameBuffer.h
+@@ -6,6 +6,7 @@
+ #include <memory>
+ 
+ #include "gDP.h"
++#include "AzeezEdge.h"
+ #include "Textures.h"
+ #include "Graphics/ObjectHandle.h"
+ 
+@@ -56,6 +57,19 @@
+ 	bool m_isPauseScreen = false;
+ 	bool m_isOBScreen = false;
+ 	bool m_isMainBuffer = false;
++    edge::Canvas m_canvas{};
++    graphics::ObjectHandle m_canvasFBO;
++    CachedTexture* m_canvasDepth = nullptr;
++    CachedTexture* m_canvasTexture = nullptr;
++    u32 m_canvasSwap = 0;
++    bool m_canvasDrawn = false;
++    bool ensureCanvas(edge::Canvas canvas);
++    void clearCanvas();
++    void destroyCanvas();
++	bool m_edgeDrawn = false;
++	bool m_profileDrawn = false;
++	edge::Rect m_profileBounds{};
++	u32 m_edgeSwap = 0;
+ 	bool m_readable = false;
+ 	bool m_copied = false;
+ 
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+@@ -1,3 +1,4 @@
++#include "AzeezEdge.h"
+ #include "glsl_CombinerProgramUniformFactoryCommon.h"
+ 
+ #include <Config.h>
+@@ -488,7 +489,11 @@
+ 		}
+ 		uVTrans.set(gSP.viewport.vtrans[0], gSP.viewport.vtrans[1], _force);
+ 		uVScale.set(gSP.viewport.vscale[0], -gSP.viewport.vscale[1], _force);
+-		uAdjustTrans.set(adjustTrans[0], adjustTrans[1], _force);
++		if (edge::activeCanvas.valid) {
++            adjustTrans[0]+=edge::activeCanvas.x-edge::activeCanvas.srcX;
++            adjustTrans[1]+=edge::activeCanvas.y-edge::activeCanvas.srcY;
++        }
++        uAdjustTrans.set(adjustTrans[0], adjustTrans[1], _force);
+ 		uAdjustScale.set(adjustScale[0], adjustScale[1], _force);
+ 	}
+ 
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -16,6 +16,9 @@
+ #include "PaletteTexture.h"
+ #include "TextDrawer.h"
+ #include "FrameBuffer.h"
++#include "AzeezEdge.h"
++namespace edge { thread_local ClipPlanes activeClip{}; thread_local Canvas activeCanvas{}; }
++#include <cstdio>
+ #include "DepthBuffer.h"
+ #include "FrameBufferInfo.h"
+ #include "Config.h"
+@@ -877,6 +880,113 @@
+ 	return config.frameBufferEmulation.enable == 0 || frameBufferList().getCurrent() != nullptr;
+ }
+ 
++
++// Extend only a perspective draw into a known presentation buffer. Neither
++// the emulated RDP scissor nor the vertex projection is edited.
++static FrameBuffer* edgeCandidate()
++{
++	if (!edge::optIn("AZEEZ_N64_LEGACY_EDGE_PASS") || RSP.LLE || VI.PAL || VI.interlaced ||
++		VI.width != 320 || gDP.scissor.mode != 0 ||
++		std::abs(gSP.matrix.projection[2][3]) < 0.25f ||
++		std::abs(gSP.matrix.projection[3][3]) > 0.001f)
++		return nullptr;
++	auto* f = frameBufferList().getCurrent();
++	if (!f || !f->m_isMainBuffer || f->m_cfb || f->m_isDepthBuffer ||
++		f->m_originX || f->m_originY || f->m_width != 320 ||
++		(f->m_scale != 1.0f && f->m_scale != 2.0f))
++		return nullptr;
++	const auto& v = gSP.viewport;
++	const float x = std::abs(v.vscale[0]), y = std::abs(v.vscale[1]);
++	const edge::Rect scissor{gDP.scissor.ulx, gDP.scissor.uly, gDP.scissor.lrx, gDP.scissor.lry};
++	const edge::Rect view{v.vtrans[0] - x, v.vtrans[1] - y, v.vtrans[0] + x, v.vtrans[1] + y};
++	if (!edge::outer(scissor, view) || dwnd().isAdjustScreen())
++		return nullptr;
++	return f;
++}
++
++static edge::Rect currentBounds() {
++	return {gDP.scissor.ulx, gDP.scissor.uly, gDP.scissor.lrx, gDP.scissor.lry};
++}
++
++static FrameBuffer* profiledCandidate() {
++	if (gSP.viewport.vscale[0] <= 0 || gSP.viewport.vscale[1] <= 0)
++		return nullptr;
++	auto* f = edgeCandidate();
++	if (!f) return nullptr;
++	const auto bounds = currentBounds();
++	if (edge::profileMatches(bounds))
++		return f;
++	if (!edge::liveEnabled())
++		return nullptr;
++	static edge::LiveBounds detected;
++	return detected.observe(bounds, dwnd().getBuffersSwapCount()) ? f : nullptr;
++}
++
++
++static_assert(CLIP_NEGX==1 && CLIP_POSX==2 && CLIP_NEGY==4 && CLIP_POSY==8 && CLIP_W==16,
++              "azeez clip mask agrees with the game renderer");
++static edge::Canvas paddedCanvas(const FrameBuffer* f) {
++    if (!edge::enabled() || RSP.LLE || VI.PAL || !f ||
++        f->m_width!=VI.width || f->m_width>640 ||
++        f->m_cfb || f->m_isDepthBuffer || !f->m_isMainBuffer ||
++        f->m_originX || f->m_originY || f->m_scale!=1 ||
++        config.video.multisampling || config.frameBufferEmulation.N64DepthCompare!=Config::dcDisable ||
++        config.frameBufferEmulation.copyDepthToMainDepthBuffer || config.frameBufferEmulation.enableOverscan ||
++        dwnd().isAdjustScreen() || gDP.scissor.mode ||
++        std::abs(gSP.matrix.projection[2][3])<0.25f ||
++        std::abs(gSP.matrix.projection[3][3])>0.001f)
++        return {};
++    const auto r=currentBounds();
++    const auto integer=[](float v){return v>=0 && v<=640 && v==float(int(v));};
++    if (!integer(r.left)||!integer(r.top)||!integer(r.right)||!integer(r.bottom) ||
++        r.right>f->m_width || r.bottom>f->m_pTexture->height ||
++        std::abs(r.left+r.right-f->m_width)>12)
++        return {};
++    auto c=edge::canvas(int(r.right-r.left),int(r.bottom-r.top));
++    const auto& v=gSP.viewport;
++    if (!c.valid || (f->m_width>320 && c.targetWidth!=640) ||
++        std::abs(v.vtrans[0]-0.5f*(r.left+r.right))>8 ||
++        std::abs(v.vtrans[1]-0.5f*(r.top+r.bottom))>8 ||
++        std::abs(v.vscale[0])<0.4f*c.width ||
++        std::abs(v.vscale[1])<0.4f*c.height)
++        return {};
++    c.srcX=int(r.left); c.srcY=int(r.top); c.storageWidth=f->m_width;
++    if (VI.interlaced && (c.targetWidth!=640 || c.storageWidth<=320 || c.height<=240))
++        return {};
++    return c;
++}
++
++static edge::ClipPlanes scenePlanes() {
++    const auto& v=gSP.viewport;
++    return edge::planes(v.vtrans[0],v.vtrans[1],v.vscale[0],-v.vscale[1]);
++}
++edge::ClipPlanes azN64SceneClip() {
++    // Visibility feeds the presentation geometry only. SoftwareRender clips
++    // a separate copy against native bounds before writing emulated depth.
++        if (profiledCandidate()) return scenePlanes();
++    const auto c=paddedCanvas(frameBufferList().getCurrent());
++    const auto& v=gSP.viewport;
++    return edge::canvasPlanes(c,v.vtrans[0],v.vtrans[1],v.vscale[0],-v.vscale[1]);
++}
++static FrameBuffer* beginEdgeDraw(bool profile) {
++	auto* f = profile ? profiledCandidate() : edgeCandidate();
++	if (!f) return nullptr;
++	const bool first = !f->m_edgeDrawn;
++	if (profile) {
++		f->m_profileDrawn = true;
++		f->m_profileBounds = currentBounds();
++	}
++	if (!profile && f->m_edgeSwap != dwnd().getBuffersSwapCount())
++		f->m_profileDrawn = false;
++	f->m_edgeDrawn = true;
++	f->m_edgeSwap = dwnd().getBuffersSwapCount();
++	if (first)
++		std::fprintf(stderr, "AZN64 edge: main buffer %06X scale %.0f scissor %.1f %.1f %.1f %.1f\n",
++			f->m_startAddress, f->m_scale, gDP.scissor.ulx, gDP.scissor.uly, gDP.scissor.lrx, gDP.scissor.lry);
++	gfxContext.setScissor(0, 0, static_cast<s32>(320 * f->m_scale), static_cast<s32>(240 * f->m_scale));
++	return f;
++}
++
+ void GraphicsDrawer::drawTriangles()
+ {
+ 	if (triangles.num == 0 || !_canDraw()) {
+@@ -885,6 +995,11 @@
+ 		return;
+ 	}
+ 
++    auto* paddedTarget=frameBufferList().getCurrent();
++    const auto canvas=paddedCanvas(paddedTarget);
++    const bool needCanvas=canvas.valid && !edge::sameCanvas(paddedTarget->m_canvas,canvas);
++    const bool useCanvas=canvas.valid && paddedTarget->ensureCanvas(canvas);
++    if (useCanvas && needCanvas) gDP.changed |= CHANGED_TILE | CHANGED_COMBINE;
+ 	_prepareDrawTriangle(DrawingState::Triangle);
+ 	Context::DrawTriangleParameters triParams;
+ 	triParams.mode = drawmode::TRIANGLES;
+@@ -898,6 +1013,9 @@
+ 	g_debugger.addTriangles(triParams);
+ 
+ 	if (config.frameBufferEmulation.enable != 0) {
++		const bool profile = profiledCandidate() != nullptr;
++		auto* edgeBuffer = beginEdgeDraw(profile);
++		const edge::ScopedClip profileClip(profile ? scenePlanes() : edge::ClipPlanes{});
+ 		f32 maxY;
+ 		if (config.generalEmulation.enableClipping != 0) {
+ 			maxY = renderAndDrawTriangles(triangles.vertices.data(), triangles.elements.data(), triangles.num, m_bFlatColors, m_statistics);
+@@ -905,6 +1023,28 @@
+ 			gfxContext.drawTriangles(triParams);
+ 			maxY = renderTriangles(triangles.vertices.data(), triangles.elements.data(), triangles.num);
+ 		}
++        if (useCanvas) {
++            if (!paddedTarget->m_canvasDrawn || paddedTarget->m_canvasSwap!=dwnd().getBuffersSwapCount())
++                paddedTarget->clearCanvas();
++            else
++                gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,paddedTarget->m_canvasFBO);
++            _updateDepthUpdate();
++            gfxContext.setViewport(0,0,640,640);
++            edge::activeCanvas=canvas;
++            currentCombiner()->update(false);
++            gfxContext.setScissor(0,0,canvas.targetWidth,canvas.targetHeight);
++            const auto& v=gSP.viewport;
++            const edge::ScopedClip paddedClip(edge::canvasPlanes(canvas,v.vtrans[0],v.vtrans[1],v.vscale[0],-v.vscale[1]));
++            GraphicsDrawer::Statistics ignored{};
++            renderAndDrawTriangles(triangles.vertices.data(),triangles.elements.data(),triangles.num,m_bFlatColors,ignored,true);
++            edge::activeCanvas={};
++            currentCombiner()->update(false);
++            frameBufferList().setCurrentDrawBuffer();
++            _updateViewport(paddedTarget);
++            updateScissor(paddedTarget);
++        }
++		if (edgeBuffer)
++			updateScissor(edgeBuffer);
+ 		frameBufferList().setBufferChanged(maxY);
+ 		if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender &&
+ 			gDP.otherMode.depthUpdate != 0) {
+@@ -921,7 +1061,31 @@
+ 	dropRenderState();
+ }
+ 
+-void GraphicsDrawer::drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModeParam _mode)
++// Only real object commands request this pass. Internal texture and depth passes
++// retain the RDP scissor. No position, texture coordinate or TMEM state changes.
++static FrameBuffer* spriteEdgeBuffer()
++{
++    if (!edge::optIn("AZEEZ_N64_LEGACY_EDGE_PASS") || RSP.LLE || VI.PAL || VI.interlaced || VI.width != 320 ||
++        gDP.scissor.mode != 0 || dwnd().isAdjustScreen() ||
++        gDP.otherMode.depthUpdate != 0)
++        return nullptr;
++    auto* f = frameBufferList().getCurrent();
++    if (!f || !f->m_isMainBuffer || f->m_cfb || f->m_isDepthBuffer || !f->m_pTexture ||
++        f->m_originX || f->m_originY || f->m_width != 320 ||
++        (f->m_scale != 1.0f && f->m_scale != 2.0f) ||
++        f->m_pTexture->width != 320*f->m_scale || f->m_pTexture->height != 240*f->m_scale)
++        return nullptr;
++    const auto r = currentBounds();
++    if (!edge::outer(r, r))
++        return nullptr;
++    static edge::LiveBounds detected;
++    if (!edge::profileMatches(r) && (!edge::liveEnabled() ||
++        !detected.observe(r,dwnd().getBuffersSwapCount())))
++        return nullptr;
++    return f;
++}
++
++void GraphicsDrawer::drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModeParam _mode, bool _s2dexObject)
+ {
+ 	if (_numVtx == 0 || !_canDraw())
+ 		return;
+@@ -953,7 +1117,17 @@
+ 	triParams.verticesCount = _numVtx;
+ 	triParams.vertices = m_dmaVertices.data();
+ 	triParams.combiner = currentCombiner();
++    auto* spriteTarget = _s2dexObject ? spriteEdgeBuffer() : nullptr;
++    if (spriteTarget) {
++        spriteTarget->m_edgeDrawn = spriteTarget->m_profileDrawn = true;
++        spriteTarget->m_profileBounds = currentBounds();
++        spriteTarget->m_edgeSwap = dwnd().getBuffersSwapCount();
++        gfxContext.setScissor(0,0,static_cast<s32>(320*spriteTarget->m_scale),
++                                  static_cast<s32>(240*spriteTarget->m_scale));
++    }
+ 	gfxContext.drawTriangles(triParams);
++    if (spriteTarget)
++        updateScissor(spriteTarget);
+ 	g_debugger.addTriangles(triParams);
+ 	m_dmaVerticesNum = 0;
+ 
+@@ -992,6 +1166,7 @@
+ 	m_statistics.drawnTris += _numVtx / 3;
+ 
+ 	if (config.frameBufferEmulation.enable != 0) {
++		auto* edgeBuffer = beginEdgeDraw(false);
+ 		f32 maxY;
+ 		if (config.generalEmulation.enableClipping != 0) {
+ 			maxY = renderAndDrawTriangles(m_dmaVertices.data(), nullptr, _numVtx, m_bFlatColors, m_statistics);
+@@ -1000,6 +1175,8 @@
+ 			gfxContext.drawTriangles(triParams);
+ 			maxY = renderTriangles(m_dmaVertices.data(), nullptr, _numVtx);
+ 		}
++		if (edgeBuffer)
++			updateScissor(edgeBuffer);
+ 		frameBufferList().setBufferChanged(maxY);
+ 		if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender &&
+ 			gDP.otherMode.depthUpdate != 0) {
+@@ -1140,6 +1317,22 @@
+ void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
+ {
+ 	m_texrectDrawer.draw();
++	auto* f = frameBufferList().getCurrent();
++    if (f && f->m_canvas.valid && f->m_canvasSwap!=dwnd().getBuffersSwapCount() &&
++        _ulx<=f->m_canvas.srcX && _uly<=f->m_canvas.srcY &&
++        _lrx>=f->m_canvas.srcX+f->m_canvas.width &&
++        _lry>=f->m_canvas.srcY+f->m_canvas.height)
++        f->m_canvasDrawn=false;
++
++	if (f && f->m_profileDrawn &&
++		f->m_edgeSwap == dwnd().getBuffersSwapCount() && gDP.otherMode.cycleType == G_CYC_FILL && gDP.rectColor.a == 0.0f &&
++        gDP.scissor.ulx==0 && gDP.scissor.uly==0 && gDP.scissor.lrx==320 && gDP.scissor.lry==240 &&
++		gDP.rectColor.r == 0 && gDP.rectColor.g == 0 && gDP.rectColor.b == 0 &&
++		edge::profileMatte(f->m_profileBounds,{float(_ulx), float(_uly), float(_lrx), float(_lry)})) {
++        static int seen=0;
++        if (seen++<8) std::fprintf(stderr,"edge matte %d %d %d %d\n",_ulx,_uly,_lrx,_lry);
++        return;
++    }
+ 	m_statistics.fillRects++;
+ 
+ 	if (!_canDraw())
+@@ -1647,7 +1840,17 @@
+ 
+ bool GraphicsDrawer::isClipped(u32 _v0, u32 _v1, u32 _v2) const
+ {
+-	if ((triangles.vertices[_v0].clip & triangles.vertices[_v1].clip & triangles.vertices[_v2].clip) != 0) {
++	const auto &a = triangles.vertices[_v0], &b = triangles.vertices[_v1], &c = triangles.vertices[_v2];
++	const auto common = a.clip & b.clip & c.clip;
++	auto remaining = common;
++	if ((common & edge::xyBits) != 0 && ((a.modify | b.modify | c.modify) & MODIFY_XY) == 0) {
++		const auto p=azN64SceneClip();
++		if(p.valid)
++			remaining=edge::sceneClipFlags(p,a.clip,a.x,a.y,a.w,false)&
++			          edge::sceneClipFlags(p,b.clip,b.x,b.y,b.w,false)&
++			          edge::sceneClipFlags(p,c.clip,c.x,c.y,c.w,false);
++	}
++	if (remaining != 0) {
+ 		m_statistics.clippedTris++;
+ 		return true;
+ 	}
+--- a/GLideN64/src/GraphicsDrawer.h
++++ b/GLideN64/src/GraphicsDrawer.h
+@@ -49,7 +49,7 @@
+ 
+ 	void drawTriangles();
+ 
+-	void drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModeParam _mode = graphics::drawmode::TRIANGLE_STRIP);
++	void drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModeParam _mode = graphics::drawmode::TRIANGLE_STRIP, bool _s2dexObject = false);
+ 
+ 	void drawDMATriangles(u32 _numVtx);
+ 
+--- a/GLideN64/src/SoftwareRender.cpp
++++ b/GLideN64/src/SoftwareRender.cpp
+@@ -6,6 +6,7 @@
+ #include "gSP.h"
+ #include "RSP.h"
+ #include "SoftwareRender.h"
++#include "AzeezEdge.h"
+ #include "DepthBuffer.h"
+ #include "Config.h"
+ 
+@@ -356,7 +357,7 @@
+ 	const u16 *_pElements,
+ 	u32 _numElements,
+ 	bool _flatColors,
+-	GraphicsDrawer::Statistics & _statistics)
++	GraphicsDrawer::Statistics & _statistics, bool presentationOnly)
+ {
+ 	if (gDP.scissor.ulx > gDP.scissor.lrx || gDP.scissor.uly > gDP.scissor.lry)
+ 		return 0.0f;
+@@ -366,7 +367,7 @@
+ 	vResult.reserve(_numElements * 3);
+ 
+ 	//Current depth buffer can be null if we are loading from a save state
+-	const bool needResterise = (depthBufferList().getCurrent() != nullptr &&
++	const bool needResterise = (!presentationOnly && depthBufferList().getCurrent() != nullptr &&
+ 		config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender &&
+ 		gDP.otherMode.depthUpdate != 0);
+ 
+@@ -384,6 +385,10 @@
+ 		Rasterize(vdraw, 3, dzdx);
+ 	};
+ 
++	// Reuse clipping storage across this batch instead of allocating per primitive.
++	std::vector<vertexclip> vclip;
++	std::vector<SPVertex> nativeDepthVertices;
++	const bool splitDepth = needResterise && edge::activeClip.valid;
+ 	for (u32 i = 0; i < _numElements; i += 3) {
+ 		u32 orbits = 0;
+ 		u32 modify = 0;
+@@ -429,6 +434,24 @@
+ 				v.bc0 = (k % 3 == 0) ? 1.0f : 0.0f;
+ 				v.bc1 = (k % 3 == 1) ? 1.0f : 0.0f;
+ 			}
++			const bool cull = ((orbits & CLIP_W) == 0);
++			if (splitDepth) {
++				nativeDepthVertices.clear();
++				// The clipper mutates input vertices in place.
++				SPVertex depthCopy[3] = { vCopy[0], vCopy[1], vCopy[2] };
++				{
++					const edge::ScopedClip nativeClip(edge::ClipPlanes{});
++					clipInHomogeneousSpace(depthCopy, nativeDepthVertices);
++				}
++				if (!nativeDepthVertices.empty()) {
++					vclip.resize(nativeDepthVertices.size());
++					bool clockwise = true;
++					if (calcScreenCoordinates(nativeDepthVertices.data(), vclip.data(), vclip.size(), cull, clockwise)) {
++						for (size_t l = 0; l < vclip.size(); l += 3)
++							rasterise(vclip.data() + l, clockwise);
++					}
++				}
++			}
+ 			auto prevNumVtx = vResult.size();
+ 			clipInHomogeneousSpace(vCopy, vResult);
+ 			const size_t numVertex = vResult.size() - prevNumVtx;
+@@ -438,8 +461,7 @@
+ 				continue;
+ 			}
+ 
+-			std::vector<vertexclip> vclip(numVertex);
+-			const bool cull = ((orbits & CLIP_W) == 0);
++			vclip.resize(numVertex);
+ 			bool clockwise = true;
+ 			if (!calcScreenCoordinates(vResult.data() + prevNumVtx, vclip.data(), numVertex, cull, clockwise)) {
+ 				vResult.resize(prevNumVtx);
+@@ -449,8 +471,10 @@
+ 			}
+ 
+ 			if (needResterise) {
+-				for (size_t l = 0; l < numVertex; l += 3)
+-					rasterise(vclip.data() + l, clockwise);
++				if (!splitDepth) {
++					for (size_t l = 0; l < numVertex; l += 3)
++						rasterise(vclip.data() + l, clockwise);
++				}
+ 			} else {
+ 				for (const vertexclip& v : vclip)
+ 					maxY = std::max(maxY, v.y);
+--- a/GLideN64/src/SoftwareRender.h
++++ b/GLideN64/src/SoftwareRender.h
+@@ -26,6 +26,6 @@
+ 	const u16 *_pElements,
+ 	u32 _numElements,
+ 	bool _flatColors,
+-	GraphicsDrawer::Statistics & _statistics);
++	GraphicsDrawer::Statistics & _statistics, bool presentationOnly = false);
+ 
+ #endif // SOFTWARE_RENDER_H
+--- a/GLideN64/src/uCodes/S2DEX.cpp
++++ b/GLideN64/src/uCodes/S2DEX.cpp
+@@ -614,7 +614,7 @@
+ }
+ 
+ static
+-void gSPDrawObjRect(const ObjCoordinates & _coords)
++void gSPDrawObjRect(const ObjCoordinates & _coords, bool _extend = false)
+ {
+ 	GraphicsDrawer & drawer = dwnd().getDrawer();
+ 	drawer.setDMAVerticesSize(4);
+@@ -648,7 +648,7 @@
+ 	vtx3.s = _coords.lrs;
+ 	vtx3.t = _coords.lrt;
+ 
+-	drawer.drawScreenSpaceTriangle(4);
++	drawer.drawScreenSpaceTriangle(4, graphics::drawmode::TRIANGLE_STRIP, _extend);
+ }
+ 
+ static
+@@ -706,7 +706,7 @@
+ 	gSPSetSpriteTile(objSprite);
+ 
+ 	ObjCoordinates objCoords(objSprite, false);
+-	gSPDrawObjRect(objCoords);
++	gSPDrawObjRect(objCoords, objSprite->imageFmt != G_IM_FMT_YUV);
+ 	DebugMsg(DEBUG_NORMAL, "gSPObjRectangle\n");
+ }
+ 
+@@ -720,7 +720,7 @@
+ 
+ 	if (objSprite->imageFmt == G_IM_FMT_YUV && (config.generalEmulation.hacks&hack_Ogre64)) //Ogre Battle needs to copy YUV texture to frame buffer
+ 		_drawYUVImageToFrameBuffer(objCoords);
+-	gSPDrawObjRect(objCoords);
++	gSPDrawObjRect(objCoords, objSprite->imageFmt != G_IM_FMT_YUV);
+ 
+ 	DebugMsg(DEBUG_NORMAL, "gSPObjRectangleR\n");
+ }
+@@ -809,7 +809,7 @@
+ 	vtx3.s = lrs;
+ 	vtx3.t = lrt;
+ 
+-	drawer.drawScreenSpaceTriangle(4);
++	drawer.drawScreenSpaceTriangle(4, graphics::drawmode::TRIANGLE_STRIP, true);
+ 
+ 	DebugMsg(DEBUG_NORMAL, "gSPObjSprite\n");
+ }
+@@ -926,7 +926,11 @@
+ 		drawer.setBgDepthCopyMode(GraphicsDrawer::BgDepthCopyMode::eCopyDone);
+ 	}
+ 
+-	gSPDrawObjRect(objCoords);
++    // Image-backed background only. Do not expand a screenshot, render-to-texture
++    // operation, or title-specific depth-copy workaround.
++    const bool allowEdge = !_fbImage && gSP.bgImage.format != G_IM_FMT_YUV &&
++        (config.generalEmulation.hacks & (hack_ZeldaMM | hack_RE2)) == 0;
++    gSPDrawObjRect(objCoords, allowEdge);
+ 	drawer.setBgDepthCopyMode(GraphicsDrawer::BgDepthCopyMode::eNone);
+ 	DebugMsg(DEBUG_NORMAL, "BgRect1CycOnePiece\n");
+ }
+@@ -954,7 +958,11 @@
+ 		drawer.setBgDepthCopyMode(GraphicsDrawer::BgDepthCopyMode::eCopyDone);
+ 	}
+ 
+-	gSPDrawObjRect(objCoords);
++    // Image-backed background only. Do not expand a screenshot, render-to-texture
++    // operation, or title-specific depth-copy workaround.
++    const bool allowEdge = !_fbImage && gSP.bgImage.format != G_IM_FMT_YUV &&
++        (config.generalEmulation.hacks & (hack_ZeldaMM | hack_RE2)) == 0;
++    gSPDrawObjRect(objCoords, allowEdge);
+ 	drawer.setBgDepthCopyMode(GraphicsDrawer::BgDepthCopyMode::eNone);
+ 	DebugMsg(DEBUG_NORMAL, "BgRectCopyOnePiece\n");
+ }
+--- a/custom/GLideN64/mupenplus/Config_mupenplus.cpp
++++ b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
+@@ -1,3 +1,4 @@
++#include "AzeezEdge.h"
+ #include <mupen64plus-next_common.h>
+ #include "GLideN64_mupenplus.h"
+ #include "GLideN64_libretro.h"
+@@ -157,7 +158,7 @@
+ 	config.frameBufferEmulation.N64DepthCompare = EnableN64DepthCompare;
+ 
+ 	config.texture.bilinearMode = __atomic_load_n(&bilinearMode, __ATOMIC_ACQUIRE);
+-	config.generalEmulation.enableHybridFilter = EnableHybridFilter;
++	config.generalEmulation.enableHybridFilter = edge::enabled() ? 0 : EnableHybridFilter;
+ 	config.generalEmulation.enableInaccurateTextureCoordinates = EnableInaccurateTextureCoordinates;	
+ 	config.generalEmulation.enableDitheringPattern = EnableDitheringPattern;
+ 	config.generalEmulation.enableDitheringQuantization = EnableDitheringQuantization;
+@@ -197,7 +198,7 @@
+ 	config.video.multisampling = MultiSampling;
+ 	
+ 	// Overscan
+-	config.frameBufferEmulation.enableOverscan = EnableOverscan;
++	config.frameBufferEmulation.enableOverscan = edge::enabled() ? 0 : EnableOverscan;
+ 	// NTSC
+ 	config.frameBufferEmulation.overscanNTSC.left = OverscanLeft;
+ 	config.frameBufferEmulation.overscanNTSC.right = OverscanRight;
