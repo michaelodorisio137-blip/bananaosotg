@@ -1,0 +1,53 @@
+name: MikeOS safe sparse Mupen candidate (not OTA)
+on:
+  push:
+    branches: [mikeos-mupen-safe-sparse]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exact shipped Mupen source, existing patches, same-session gate
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl-dev libgles-dev libvulkan-dev libgl1-mesa-dri build-essential squashfs-tools
+          mkdir source
+          curl -fsSL --retry 3 https://codeload.github.com/libretro/mupen64plus-libretro-nx/tar.gz/12edd2c74a517ff86dfa8cfc71ad75e4c10486d5 -o source.tar.gz
+          tar xf source.tar.gz --strip-components=1 -C source
+          python3 tools/next-n64-source.py source
+          python3 tools/mupen-live-filter/live-filter.py source
+          patch -d source -p1 --fuzz=0 < tools/mupen-dd-single/single-session.patch
+          patch -d source -p1 --fuzz=0 < tools/mupen-adaptive-viewport/viewport.patch
+          patch -d source -p1 --fuzz=0 < tools/mupen-adaptive-viewport/safe-sparse-perf.patch
+          g++ -std=c++11 -I source/GLideN64/src tools/mupen-adaptive-viewport/canvas-test.cpp -o canvas-test
+          python3 tools/mupen-adaptive-viewport/canvas-raster-test.py ./canvas-test
+          python3 tools/mupen-live-filter/test-input.py source
+          python3 tools/mupen-dd-single/test-core.py source
+          python3 tools/mupen-dd-single/test-wrapper.py tools/mupen-dd-single/mikeos-mupen-dd
+      - name: Compile full gameplay core, verify shipped feature and ABI parity
+        run: |
+          make -C source -j2 platform=unix ARCH=aarch64 WITH_DYNAREC=aarch64 FORCE_GLES3=1 HAVE_PARALLEL_RSP=1 HAVE_PARALLEL_RDP=1 LLE=1
+          readelf -h source/mupen64plus_next_libretro.so | grep AArch64
+          curl -fsSL --retry 3 https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.14/banana-rgds-3.0.28.14.update.tar -o baseline.tar
+          printf '%s  %s\n' 7835d4d5de6e64da3ccb0759a2e90683dd7848b19c5337fbfe17c3b639599494 baseline.tar | sha256sum -c
+          tar xf baseline.tar
+          sudo unsquashfs -d baseline banana-rgds-0.5.3.6.update/rootfs.squashfs >/dev/null
+          python3 tools/mupen-live-filter/verify-abi.py source/mupen64plus_next_libretro.so baseline
+          python3 tools/mupen-live-filter/verify-features.py baseline/usr/lib/libretro/mupen64plus_next_libretro.so source/mupen64plus_next_libretro.so
+          mkdir -p out/root-overlay/usr/lib/libretro out/root-overlay/usr/libexec/banana
+          strip --strip-unneeded source/mupen64plus_next_libretro.so
+          install -m644 source/mupen64plus_next_libretro.so out/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so
+          install -m755 tools/mupen-dd-single/mikeos-mupen-dd out/root-overlay/usr/libexec/banana/mikeos-mupen-dd
+          (cd out; find root-overlay -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          make -C source clean >/dev/null
+          tar czf out/mupen-safe-sparse-corresponding-source.tar.gz source tools/mupen-dd-single tools/mupen-live-filter tools/mupen-adaptive-viewport tools/next-n64-source.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-mupen-safe-sparse-arm64-candidate
+          path: out/
+          compression-level: 0
+          retention-days: 14
