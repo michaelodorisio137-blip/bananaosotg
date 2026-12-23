@@ -32,11 +32,14 @@ edit("src/carts.cpp",[
 p=ui/"rnds/RndsRaster.cpp"
 src=p.read_text()
 a='FILE* f = fopen(path.c_str(), "rb");'
-assert src.count(a)==1
-src=src.replace(a,'''FILE* f = nullptr;
+start=src.index('std::shared_ptr<Font> Font::load(const std::string& path)')
+end=src.index('Font::~Font()',start)
+body=src[start:end]
+assert body.count(a)==1
+body=body.replace(a,'''FILE* f = nullptr;
         if (path.find("PixelifySans-Regular.ttf") != std::string::npos ||
             path.find("PixelifySans-Medium.ttf") != std::string::npos)
             f = fopen("/usr/share/banana/fonts/Inter-Medium.ttf", "rb");
         if (!f) f = fopen(path.c_str(), "rb");''',1)
-p.write_text(src)
+p.write_text(src[:start]+body+src[end:])
 print("MikeOS: static native rainbow text for Pixel, layout, cart library and Settings; existing cache and glyph fallback.")
