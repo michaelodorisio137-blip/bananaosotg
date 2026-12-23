@@ -60,7 +60,7 @@ replace('    for (int r = 0; r < n; r++) for (int col = 0; rows[r][col]; col++)\
 replace('static font *glyph_font(font *F, int cp, float px, float *sc) {','''static font *glyph_font(font *F, int cp, float px, float *sc) {
     if(mike_pause_style) {
         static font smooth; static int tried, ready;
-        if(!tried){ const char *paths[]={"/usr/share/banana/fonts/Inter-Medium.ttf"}; tried=1; ready=font_load(&smooth,paths,1); }
+        if(!tried){ const char *paths[]={"/usr/share/banana/banana/fonts/Inter-Medium.ttf"}; tried=1; ready=font_load(&smooth,paths,1); }
         if(ready) F=&smooth;
         px=fmaxf(9.0f,floorf(px*.87f+.5f));
     }''')
