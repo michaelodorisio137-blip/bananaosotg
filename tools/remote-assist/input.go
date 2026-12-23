@@ -27,7 +27,7 @@ const (
 )
 
 var keyboard = map[string]uint16{"ESC": 1, "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10, "0": 11, "MINUS": 12, "EQUAL": 13, "BACKSPACE": 14, "TAB": 15, "Q": 16, "W": 17, "E": 18, "R": 19, "T": 20, "Y": 21, "U": 22, "I": 23, "O": 24, "P": 25, "LEFTBRACE": 26, "RIGHTBRACE": 27, "ENTER": 28, "A": 30, "S": 31, "D": 32, "F": 33, "G": 34, "H": 35, "J": 36, "K": 37, "L": 38, "SEMICOLON": 39, "APOSTROPHE": 40, "GRAVE": 41, "BACKSLASH": 43, "Z": 44, "X": 45, "C": 46, "V": 47, "B": 48, "N": 49, "M": 50, "COMMA": 51, "DOT": 52, "SLASH": 53, "SPACE": 57, "UP": 103, "LEFT": 105, "RIGHT": 106, "DOWN": 108}
-var gamepad = map[string]uint16{"PAD_A": 304, "PAD_B": 305, "PAD_X": 307, "PAD_Y": 308, "PAD_L": 310, "PAD_R": 311, "PAD_L2": 312, "PAD_R2": 313, "PAD_SELECT": 314, "PAD_START": 315, "PAD_L3": 317, "PAD_R3": 318, "PAD_UP": 544, "PAD_DOWN": 545, "PAD_LEFT": 546, "PAD_RIGHT": 547}
+var gamepad = map[string]uint16{"PAD_A": 305, "PAD_B": 304, "PAD_X": 307, "PAD_Y": 308, "PAD_L": 310, "PAD_R": 311, "PAD_L2": 312, "PAD_R2": 313, "PAD_SELECT": 314, "PAD_START": 315, "PAD_L3": 317, "PAD_R3": 318, "PAD_UP": 544, "PAD_DOWN": 545, "PAD_LEFT": 546, "PAD_RIGHT": 547}
 var axes = map[string]uint16{"LX": 0, "LY": 1, "RX": 3, "RY": 4}
 
 type keyStroke struct {

@@ -223,14 +223,19 @@ def client(core_cmd,runner,env,code_path,pair_path,metrics_path,test_mailbox=Non
         # assistance server still exist. Explicit device Disconnect kills both.
         while not STOP and fowl.p.poll() is None:
             try:
-                b=call("metrics")
-                if len(b)>65536:raise RuntimeError("metrics limit")
-                json.loads(b);private_file(metrics_path,b)
-            except (subprocess.SubprocessError,ValueError,OSError,RuntimeError):
-                if fowl.p.poll() is not None:break
-                time.sleep(1)
-                with contextlib.suppress(Exception):call("connect")
-            time.sleep(.8)
+                # The Go watcher keeps one HTTP/TLS connection alive, avoiding
+                # an expensive TLS handshake for each numeric sample.
+                watch=subprocess.Popen(cmd+["watch"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+                while not STOP and fowl.p.poll() is None and watch.poll() is None:
+                    b=watch.stdout.readline(65537)
+                    if not b:break
+                    if len(b)>65536:raise RuntimeError("metrics limit")
+                    json.loads(b);private_file(metrics_path,b)
+            except (subprocess.SubprocessError,ValueError,OSError,RuntimeError):pass
+            finally:stop_child(watch);watch=None
+            if fowl.p.poll() is not None or STOP:break
+            time.sleep(1)
+            with contextlib.suppress(Exception):call("connect")
     finally:
         if fowl is not None:fowl.close()
         # This pairing and forwarded port are session-local, never reused after

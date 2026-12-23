@@ -99,6 +99,9 @@ jobs:
           python3 swap-src/tools/n64-mirror/patch-owner.py "$ui/src"
           python3 swap-src/tools/plaza-phone/patch-phone-ui.py "$ui/src"
           python3 swap-src/tools/remote-assist/patch-ui.py "$GITHUB_WORKSPACE/ui-recipes/BananaLinux"
+          python3 swap-src/tools/remote-assist/patch-typing.py "$ui/src"
+          c++ -std=c++17 -Wall -Wextra -Werror swap-src/tools/remote-assist/test-remote-key.cpp -o /tmp/test-remote-key
+          /tmp/test-remote-key
           python3 swap-src/tools/plaza-phone/test-phone.py
           cat >/tmp/fake-phone.py <<'PY'
           import time
@@ -166,6 +169,8 @@ jobs:
           MIKEOS_PHONE_ENTRY_TEST=1 qemu-aarch64 -L "$board" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'plazaphonetest; shot phone'
           test -s "$tmp/shot-phone-top.png"
           test -s "$tmp/shot-phone-bot.png"
+          MIKEOS_ASSIST_TEXT_TEST=1 qemu-aarch64 -L "$board" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'assistkeytest; shot assistkey'
+          test -s "$tmp/shot-assistkey-bot.png"
           install -Dm755 swap-src/tools/plaza-phone/phone-entry.py staging/usr/libexec/banana/plaza/phone-entry.py
           bash tools/played-dot/test.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
           bash swap-src/tools/mupen-input/test-menu.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
@@ -207,7 +212,7 @@ jobs:
           for w in pathlib.Path("fowl-arm-wheels").glob("*.whl"):
               with zipfile.ZipFile(w) as z:z.extractall("arm-python/assist-site")
           PY
-          /tmp/assist-venv/bin/python test-fowl.py
+          PYTHONPATH="$assist/host-fowl" /tmp/assist-venv/bin/python test-fowl.py
           install -Dm644 go/LICENSE candidate/root-overlay/usr/share/licenses/mikeos-assist/LICENSE
           cd "$GITHUB_WORKSPACE"
           cp -a "$assist/candidate/root-overlay/." staging/
