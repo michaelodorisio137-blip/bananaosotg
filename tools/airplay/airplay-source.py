@@ -34,6 +34,10 @@ def local_target(s):
     if 'via' in route or 'dev' not in route or route[route.index('dev')+1]!='wlan0':
         raise ValueError('Receiver must be on the current Wi-Fi LAN')
     return str(a)
+def speaker_route():
+    try:cfg=pathlib.Path('/run/banana/asound.conf').read_text()
+    except OSError:return False
+    return re.search(r'\btype\s+banana_eq\b',cfg) is not None
 def child_env():
     env=dict(os.environ)
     env.pop('LD_LIBRARY_PATH',None)
@@ -100,6 +104,7 @@ def cast(host,encoder,device_id,port):
     # AirPlay's first PIN needs an explicit separate pairing session; use only
     # saved verified credentials. No fallback to unencrypted UDP or password.
     host=local_target(host)
+    if not speaker_route():raise RuntimeError('Switch local sound to speakers for AirPlay audio')
     if not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12}',device_id):
         raise ValueError('Receiver requires its advertised AirPlay device ID')
     if not port.isdigit() or not 1<=int(port)<=65535: raise ValueError('Invalid AirPlay port')
@@ -141,6 +146,7 @@ def cast(host,encoder,device_id,port):
             if now>=checked:
                 if top()!=mapping: raise RuntimeError('Top panel changed; restart AirPlay')
                 if local_target(host)!=host:raise RuntimeError('Receiver route changed; restart AirPlay')
+                if not speaker_route():raise RuntimeError('Speaker audio route changed; restart AirPlay')
                 checked=now+1
             rr,_,_=select.select([tx.stdout],[],[],.25)
             if rr:
@@ -158,7 +164,7 @@ def cast(host,encoder,device_id,port):
             if 'timingProtocol' in output or 'PTP timing unavailable' in output:raise RuntimeError('TV timing negotiation failed; try again or use another compatible receiver')
             if 'pair-verify' in output and 'failed' in output:raise RuntimeError('Receiver identity verification failed; pair again')
             if 'stdin carries video' in output or 'receiver code/password cannot be empty' in output:raise RuntimeError('TV needs a code; choose Pair selected AirPlay TV then Enter AirPlay PIN')
-            raise RuntimeError('AirPlay or capture process exited')
+            raise RuntimeError('AirPlay stopped (capture '+str(cap.poll())+', sender '+str(tx.poll())+')')
         status('Stopped')
     finally:
         end.set()
