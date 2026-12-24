@@ -42,6 +42,7 @@ def filters(fmt):
     return 'hwdownload,format='+fmt+',scale=640:480:force_original_aspect_ratio=decrease:flags=neighbor,pad=640:480:(ow-iw)/2:(oh-ih)/2,format=yuv420p'
 def probe(card,crtc,encoder):
     for fmt in ('bgr0','rgb0','bgra','rgba','rgb565le'):
+        if (D/'stop').exists(): raise RuntimeError('Stopped')
         cmd=video_args(card,crtc,fmt)+['-vf',filters(fmt),'-an','-c:v',encoder,
             '-frames:v','15','-f','null','-']
         try:
@@ -97,7 +98,8 @@ def cast(host,encoder,device_id,port):
     mapping=top()
     status('Testing top panel raw capture')
     fmt=probe(*mapping,encoder)
-    stop=D/'stop'; stop.unlink(missing_ok=True)
+    stop=D/'stop'
+    if stop.exists(): status('Stopped');return
     s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
     end=threading.Event(); cap=None; tx=None; t=None; afd=None; wfd=None
     path=D/'audio.sock'; path.unlink(missing_ok=True)
@@ -167,6 +169,7 @@ def main():
         signal.signal(signal.SIGTERM,sigstop)
         signal.signal(signal.SIGINT,sigstop)
         signal.signal(signal.SIGHUP,sigstop)
+        (D/'stop').unlink(missing_ok=True)
         try: cast(sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5])
         except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as exc:
             status(str(exc) if isinstance(exc,(ValueError,RuntimeError)) else 'Capture or receiver setup failed')
