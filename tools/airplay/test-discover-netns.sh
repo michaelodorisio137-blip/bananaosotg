@@ -19,8 +19,10 @@ sudo ip link set aptest2 netns "$NS2"
 sudo ip -n "$NS1" link set aptest1 name wlan0
 sudo ip -n "$NS1" addr add 192.0.2.2/24 dev wlan0
 sudo ip -n "$NS1" link set wlan0 up
+sudo ip -n "$NS1" route add 224.0.0.0/4 dev wlan0
 sudo ip -n "$NS2" addr add 192.0.2.1/24 dev aptest2
 sudo ip -n "$NS2" link set aptest2 up
+sudo ip -n "$NS2" route add 224.0.0.0/4 dev aptest2
 sudo ip netns exec "$NS2" python3 -u - "$src" <<'PY' &
 import sys,socket,struct
 sys.path.insert(0,sys.argv[1]);import discover
