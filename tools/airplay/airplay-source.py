@@ -157,6 +157,7 @@ def cast(host,encoder,device_id,port):
         if not stop.exists():
             if 'timingProtocol' in output or 'PTP timing unavailable' in output:raise RuntimeError('TV timing negotiation failed; try again or use another compatible receiver')
             if 'pair-verify' in output and 'failed' in output:raise RuntimeError('Receiver identity verification failed; pair again')
+            if 'stdin carries video' in output or 'receiver code/password cannot be empty' in output:raise RuntimeError('TV needs a code; choose Pair selected AirPlay TV then Enter AirPlay PIN')
             raise RuntimeError('AirPlay or capture process exited')
         status('Stopped')
     finally:
