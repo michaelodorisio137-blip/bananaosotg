@@ -62,6 +62,8 @@ jobs:
           sudo install -m755 /bin/true /usr/bin/azeez-cast
           sudo install -m755 /bin/true /usr/libexec/banana/airplay/control.py
           sudo install -m755 /bin/true /usr/libexec/banana/airplay/doubletake
+          sudo install -m755 /bin/true /usr/libexec/banana/airplay/display
+          sudo install -m755 /bin/true /usr/libexec/banana/airplay/grab
           sudo chown "$(id -u):$(id -g)" /run/banana/mikeos-airplay
           printf '%s\n' 'Enter the code displayed on your TV' > /run/banana/mikeos-airplay/status
           tmp=$(mktemp -d)
@@ -73,7 +75,10 @@ jobs:
           test "$(stat -c %a /run/banana/mikeos-airplay/pair.pin)" = 600
           rm /run/banana/mikeos-airplay/pair.pin
           cp "$tmp/shot-pin-top.png" "$tmp/shot-pin-bot.png" staging/
-          tar -czf staging/mikeos-airplay-ui-corresponding-source.tar.gz -C src source
+          mkdir -p src/recipe
+          cp -a tools/airplay src/recipe/
+          cp .github/workflows/mikeos-airplay-menu.yml src/recipe/
+          tar -czf staging/mikeos-airplay-ui-corresponding-source.tar.gz -C src source recipe
           (cd staging; find usr -type f -print |LC_ALL=C sort |xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
