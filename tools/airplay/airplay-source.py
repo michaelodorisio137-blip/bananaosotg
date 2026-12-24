@@ -101,8 +101,10 @@ def terminate(p):
             except ProcessLookupError: pass
             p.wait()
 def cast(host,encoder,device_id,port):
-    # AirPlay's first PIN needs an explicit separate pairing session; use only
-    # saved verified credentials. No fallback to unencrypted UDP or password.
+    # The user explicitly selected this advertised receiver. PIN-needed TVs
+    # require the separate private pairing action; no-PIN TVs can authenticate
+    # transiently. Upstream refuses downgrading saved receiver identities.
+    # No fallback to unencrypted UDP.
     host=local_target(host)
     if not speaker_route():raise RuntimeError('Switch local sound to speakers for AirPlay audio')
     if not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12}',device_id):
