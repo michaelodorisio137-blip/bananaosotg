@@ -45,7 +45,7 @@ def pair(command,env,credentials,pin_path,status,stop,timeout=90):
                     status('Verifying TV pairing')
                 finally:pin_path.unlink(missing_ok=True)
         if not paired:
-            status('Pairing ended; check TV and try again')
+            status('Stopped' if stop() else 'Pairing ended; check TV and try again')
             return False
         status('TV paired; ready to start AirPlay')
         return True
