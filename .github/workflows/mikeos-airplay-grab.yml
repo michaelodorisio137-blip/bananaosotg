@@ -21,7 +21,7 @@ jobs:
           test "$(git -C ffmpeg rev-parse refs/tags/n6.1.1)" = 6f4048827982a8f48f71f551a6e1ed2362816eec
           git -C ffmpeg checkout --detach 'refs/tags/n6.1.1^{}'
           cd ffmpeg
-          ./configure --disable-autodetect --disable-everything --disable-network --disable-doc --disable-debug --disable-shared --enable-static --enable-small --disable-programs --enable-ffmpeg --enable-pthreads --enable-libdrm --enable-avdevice --enable-avfilter --enable-swscale --enable-swresample --enable-indev=kmsgrab --enable-demuxer=rawvideo,pcm_s16le --enable-decoder=rawvideo,pcm_s16le,wrapped_avframe --enable-encoder=rawvideo,pcm_s16le,wrapped_avframe --enable-muxer=matroska,null --enable-protocol=file,pipe --enable-filter=hwdownload,format,crop,transpose,hflip,vflip,scale,pad,buffer,buffersink,abuffer,abuffersink,anull,null,aformat,aresample --extra-cflags=-mcpu=cortex-a55
+          ./configure --disable-autodetect --disable-everything --disable-network --disable-doc --disable-debug --disable-shared --enable-static --enable-small --disable-programs --enable-ffmpeg --enable-pthreads --enable-libdrm --enable-avdevice --enable-avfilter --enable-swscale --enable-swresample --enable-indev=kmsgrab --enable-demuxer=rawvideo,pcm_s16le --enable-decoder=rawvideo,pcm_s16le,wrapped_avframe --enable-encoder=rawvideo,pcm_s16le,wrapped_avframe --enable-muxer=matroska,null --enable-protocol=file,pipe,fd --enable-filter=hwdownload,format,crop,transpose,hflip,vflip,scale,pad,buffer,buffersink,abuffer,abuffersink,anull,null,aformat,aresample --extra-cflags=-mcpu=cortex-a55
           make -j4 ffmpeg
           ./ffmpeg -encoders | grep -E 'rawvideo|pcm_s16le'
           ./ffmpeg -devices | grep kmsgrab
@@ -36,7 +36,7 @@ jobs:
           ldd staging/usr/libexec/banana/airplay/grab | tee report/capture-dependencies.txt
           # The actual grab binary ingests raw frames and silence, muxes them
           # without H.264/AAC encoding, and host ffprobe verifies dimensions/rate.
-          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=640x480:rate=30 -t 2 -pix_fmt yuv420p -f rawvideo pipe:1 | staging/usr/libexec/banana/airplay/grab -hide_banner -loglevel error -f rawvideo -pix_fmt yuv420p -video_size 640x480 -framerate 30 -i - -f s16le -ar 48000 -ac 2 -i /dev/zero -t 2 -c:v rawvideo -pix_fmt yuv420p -c:a pcm_s16le -f matroska report/capture.mkv
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=640x480:rate=30 -t 2 -pix_fmt yuv420p -f rawvideo pipe:1 | staging/usr/libexec/banana/airplay/grab -hide_banner -loglevel error -f rawvideo -pix_fmt yuv420p -video_size 640x480 -framerate 30 -i pipe:0 -f s16le -ar 48000 -ac 2 -i /dev/zero -t 2 -c:v rawvideo -pix_fmt yuv420p -c:a pcm_s16le -f matroska report/capture.mkv
           ffprobe -hide_banner -loglevel error -show_streams -of json report/capture.mkv > report/probe.json
           python3 - <<'PY'
           import json
