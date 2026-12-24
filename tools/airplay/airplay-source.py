@@ -148,13 +148,16 @@ def cast(host,encoder,device_id,port):
                     b=os.read(tx.stdout.fileno(),4096)
                     output=(output+b.decode('utf8','replace'))[-8192:]
                 except BlockingIOError: pass
-            if not ready and 'FairPlay setup complete' in output and '[CAPTURE] using ' in output:
+            if not ready and 'MIKEOS_AIRPLAY_MEDIA_READY' in output:
                 ready=True
                 codec='software' if 'software encoding' in output else 'configured encoder'
-                status('Encrypted AirPlay active; 640x480 top panel, '+codec)
+                status('AirPlay connected; media initialized, '+codec)
             if not ready and now-started>35:
                 raise RuntimeError('Receiver connection timed out')
-        if not stop.exists(): raise RuntimeError('AirPlay or capture process exited')
+        if not stop.exists():
+            if 'timingProtocol' in output or 'PTP timing unavailable' in output:raise RuntimeError('TV timing negotiation failed; try again or use another compatible receiver')
+            if 'pair-verify' in output and 'failed' in output:raise RuntimeError('Receiver identity verification failed; pair again')
+            raise RuntimeError('AirPlay or capture process exited')
         status('Stopped')
     finally:
         end.set()
