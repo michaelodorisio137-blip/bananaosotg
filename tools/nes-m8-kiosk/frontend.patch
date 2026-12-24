@@ -1,0 +1,288 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -34,6 +34,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/resource.h>
++#include <sys/stat.h>
++#include "unzip.h"
++#include "third_party/rcheevos/src/rhash/md5.h"
+ #include <time.h>
+ #include <unistd.h>
+ #include <zlib.h>
+@@ -53,6 +56,7 @@
+ extern const char* bf_env_system_dir;
+ extern const char* bf_env_save_dir;
+ extern bool bf_env_fastforward;
++extern bool bf_env_kiosk;
+ 
+ static struct {
+     const char* core;
+@@ -90,6 +94,60 @@
+ // the core's last picture (its own buffer, valid until the next retro_run): thumbnails and screenshots
+ static struct { const void* data; unsigned w, h; size_t pitch; } last;
+ static bool frame_new, frame_dupe;
++static uint32_t kiosk_pixels[320*240];
++static bool kiosk_prompt, kiosk_m8;
++static unsigned kiosk_frames;
++static bool kiosk_frame(const void* data, unsigned w, unsigned h, size_t pitch)
++{
++    if (!data || data == RETRO_HW_FRAME_BUFFER_VALID || w != 256 || h != 240) return false;
++    const size_t bpp = g_core.fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
++    if (pitch < w*bpp) return false;
++    for(unsigned y=0;y<240;y++) {
++        uint32_t* d=kiosk_pixels+y*320;
++        memset(d,0,320*4);
++        for(unsigned x=0;x<256;x++) {
++            const uint8_t* row=(const uint8_t*)data+y*pitch;
++            uint32_t v;
++            if(bpp==4) v=((const uint32_t*)row)[x] & 0xffffffu;
++            else {
++                unsigned p=((const uint16_t*)row)[x], r,g,b;
++                if(g_core.fmt==RETRO_PIXEL_FORMAT_RGB565) {r=(p>>11)*255/31;g=((p>>5)&63)*255/63;}
++                else {r=((p>>10)&31)*255/31;g=((p>>5)&31)*255/31;}
++                b=(p&31)*255/31;
++                v=(r<<16)|(g<<8)|b;
++            }
++            d[x+32]=v;
++        }
++    }
++    kiosk_frames++;
++    // Recognize the original M8 instruction boxes, not a timer or generated imitation.
++    // The exact authorized M8 program and neutral palette have these blue horizontal borders.
++    if(kiosk_m8 && !kiosk_prompt && kiosk_frames>=300) {
++        unsigned hits=0;
++        const unsigned ys[]={56,110,120,174};
++        for(unsigned i=0;i<4;i++)for(unsigned x=40;x<=200;x+=40) {
++            uint32_t v=kiosk_pixels[ys[i]*320+x+32];
++            if ((v&255)>80 && ((v>>8)&255)<32 && ((v>>16)&255)<32) hits++;
++        }
++        if(hits==20) {kiosk_prompt=true;bf_log("M8: real instruction prompt visible at frame %u",kiosk_frames);}
++    }
++    return true;
++}
++static bool kiosk_draw(unsigned light)
++{
++    int pitch=0;
++    uint32_t* d=bf_video_begin(320,240,RETRO_PIXEL_FORMAT_XRGB8888,4.0f/3.0f,&pitch);
++    if(!d)return false;
++    for(unsigned y=0;y<240;y++){
++        uint32_t* row=(uint32_t*)((uint8_t*)d+y*pitch);
++        for(unsigned x=0;x<320;x++){
++            uint32_t p=kiosk_pixels[y*320+x];
++            unsigned r=((p>>16)&255)*light/255,g=((p>>8)&255)*light/255,b=(p&255)*light/255;
++            row[x]=0xff000000u|(r<<16)|(g<<8)|b;
++        }
++    }
++    return true;
++}
+ 
+ // ---- stats -------------------------------------------------------------------------------------------------------
+ #define NSAMP 1200
+@@ -191,6 +249,7 @@
+ static int direct_on = -1;
+ bool bf_direct_framebuffer(struct retro_framebuffer* fb)
+ {
++    if (bf_env_kiosk) return false;
+     if (direct_on < 0) direct_on = !getenv("BANANAFRONT_DIRECT") || atoi(getenv("BANANAFRONT_DIRECT"));
+     if (!direct_on || bf_video_wants_xrgb() || g_core.fmt == RETRO_PIXEL_FORMAT_0RGB1555) return false;
+     int pitch = 0;
+@@ -214,6 +273,7 @@
+ }
+ static void video_frame_(const void* data, unsigned w, unsigned h, size_t pitch)
+ {
++    if (bf_env_kiosk) {frame_new = kiosk_frame(data,w,h,pitch) && kiosk_draw(255);return;}
+     if (!data || data == RETRO_HW_FRAME_BUFFER_VALID) { frame_dupe = true; return; }
+     if (data == direct_buf) {  // drawn in place: nothing to copy
+         last.data = data; last.w = w; last.h = h; last.pitch = pitch;
+@@ -537,6 +597,7 @@
+ // (called from input reading, between frames)
+ static void on_button(int id, bool down, bool f)
+ {
++    if (bf_env_kiosk) {if(f && down && id==RETRO_DEVICE_ID_JOYPAD_START) quit=true;return;}
+     if (!down) {
+         if (id == RETRO_DEVICE_ID_JOYPAD_R2 && ff_hold) { ff = false; ff_hold = false; }
+         return;
+@@ -664,6 +725,111 @@
+     return start_next + frame_ms + 1.5 < next_vbl + p;
+ }
+ 
++// Only the built-in FCEUmm route, not NSF/FDS or any alternative core.
++static bool kiosk_cart(void)
++{
++    if (!A.system || strcmp(A.system,"nes") || !g_core.sys.library_name || strcmp(g_core.sys.library_name,"FCEUmm") || !getenv("AZEEZ_EXPANDED_VIEWPORT") || A.resume_load) return false;
++    unsigned char h[4]; 
++    if(g_core.rom_data && g_core.rom_size>=4) memcpy(h,g_core.rom_data,4);
++    else {FILE* f=fopen(g_core.rom_path,"rb");if(!f)return false;size_t n=fread(h,1,4,f);fclose(f);if(n!=4)return false;}
++    return !memcmp(h,"NES\x1a",4)||!memcmp(h,"UNIF",4);
++}
++static bool kiosk_digest(const unsigned char* d,size_t n,const char* expected)
++{
++    md5_state_t m; unsigned char out[16];char hex[33];
++    md5_init(&m);md5_append(&m,d,(int)n);md5_finish(&m,out);
++    for(unsigned i=0;i<16;i++)snprintf(hex+2*i,3,"%02x",out[i]);
++    return !strcmp(hex,expected);
++}
++static bool kiosk_source(char* tmp,size_t n)
++{
++    static const char* files[]={"M8.nes","M8-Kiosk-Bios.zip","M82.nes","M82-Kiosk-Bios.zip"};
++    for(unsigned i=0;i<sizeof(files)/sizeof(files[0]);i++){
++        char path[1200],member[512];size_t len=0;struct stat st;
++        snprintf(path,sizeof path,"%s/%s",g_paths.system_dir,files[i]);
++        if(stat(path,&st)||!S_ISREG(st.st_mode)||st.st_size>1024*1024) continue;
++        // Recognize the exact private uploaded archive before running the general ZIP parser.
++        if(strstr(files[i],".zip")){
++            size_t zlen=0;unsigned char* z=bf_read_file(path,&zlen);
++            bool valid=z&&zlen==11637&&kiosk_digest(z,zlen,"2f6533fb6dedd8d7743b7dbe0336db61");
++            free(z);if(!valid)continue;
++        }
++        unsigned char* d=strstr(files[i],".zip")?bf_unzip_first(path,"nes",member,sizeof member,&len):bf_read_file(path,&len);
++        if(!d)continue;
++        bool header=len==16+0x4000+0x2000 && !memcmp(d,"NES\x1a",4) && d[4]==1 && d[5]==1 && !(d[6]&0xfe) && !(d[7]&0xf3);
++        unsigned long p=header?crc32(0,d+16,0x4000):0,c=header?crc32(0,d+16+0x4000,0x2000):0;
++        kiosk_m8=header && p==0x15a0d398 && c==0x7a7ad128 && kiosk_digest(d+16,0x6000,"aa073443f3a32a6995f28a67460a2e13");
++        bool m82=p==0x7d56840a && c==0x8e19c2b1;
++        if(!header||(!kiosk_m8&&!m82)){free(d);bf_log("NES kiosk: firmware identity not recognized");continue;}
++        // The M82 variant is recognized but its different prompt still needs an original-ROM test.
++        if(!kiosk_m8){free(d);bf_log("NES kiosk: M82 set present, awaiting variant-specific interactive verification");continue;}
++        const unsigned char canonical[16]={'N','E','S',0x1a,1,1,1,8};
++        memcpy(d,canonical,16);
++        snprintf(tmp,n,"/tmp/mikeos-kiosk-XXXXXX.nes");
++        int fd=mkstemps(tmp,4); bool good=false;
++        if(fd>=0){FILE* f=fdopen(fd,"wb");if(f){bool w= fwrite(d,1,len,f)==len;good=fclose(f)==0&&w;}else close(fd);}
++        free(d);
++        if(good){bf_log("NES kiosk: verified uploaded M8 variant");return true;}
++        if(fd>=0)unlink(tmp);
++    }
++    return false;
++}
++static void kiosk_events(void)
++{
++    struct pollfd p[20];int n=0;const int v=bf_video_fd();if(v>=0)p[n++]=(struct pollfd){v,POLLIN,0};
++    int in[16],ni=bf_input_fds(in,16);for(int i=0;i<ni;i++)p[n++]=(struct pollfd){in[i],POLLIN,0};
++    int r=poll(p,n,bf_video_flip_pending()?100:0);
++    if(r>0)for(int i=0;i<n;i++)if(p[i].revents&(POLLIN|POLLERR|POLLHUP)){
++        if(p[i].fd==v)bf_video_events();else bf_input_read(p[i].fd);
++    }
++    bf_input_hotplug_tick();bf_input_poll();
++}
++// The DRM lease/reflector and input are kept open across the handoff. Boot never has a save path of its own.
++static bool kiosk_run(const char* path,double refresh)
++{
++    // Caller has loaded the selected cart only to establish real content type. No save or frontend has been touched.
++    bf_core_close();
++    char* expanded=getenv("AZEEZ_EXPANDED_VIEWPORT")?strdup(getenv("AZEEZ_EXPANDED_VIEWPORT")):NULL;
++    char* layer=getenv("MIKEOS_LAYER_CONTROL")?strdup(getenv("MIKEOS_LAYER_CONTROL")):NULL;
++    unsetenv("AZEEZ_EXPANDED_VIEWPORT");unsetenv("MIKEOS_LAYER_CONTROL");bf_env_kiosk=true;
++    bool opened=bf_core_open(A.core);
++    bool loaded=opened && bf_core_load_game(path);
++    bool handoff=false,armed=false,prev=false;unsigned fade=0;
++    if(loaded){
++        bf_audio_set_rate(g_core.av.timing.sample_rate,bf_core_fps(),refresh,true);
++        bf_video_set_scale(BF_SCALE_INTEGER);
++        while(!quit&&!sig_quit){
++            kiosk_events();
++            if(bf_video_flip_pending())continue;
++            bool pressed=bf_input_state(0,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_START);
++#ifdef BF_KIOSK_TEST
++            if(kiosk_frames>=930)pressed=true;
++#endif
++            if(kiosk_prompt&&!pressed)armed=true;
++            if(kiosk_prompt&&armed&&pressed&&!prev){fade=1;bf_audio_mute(true);bf_audio_pause(true);}
++            prev=pressed;
++            if(fade){
++                if(kiosk_draw((12-fade)*255/12) && bf_video_commit(false) && ++fade>12){handoff=true;break;}
++            }else{
++                frame_new=false;g_core.run();bf_audio_flush();bf_video_commit(!frame_new);
++            }
++        }
++    }
++    // No held START leaks into the selected cartridge. Also wait for the final black flip.
++    while(!quit&&!sig_quit&&(bf_video_flip_pending()||(handoff&&bf_input_state(0,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_START)))){kiosk_events();usleep(1000);}
++    if(opened)bf_core_close();
++    unlink(path);bf_env_kiosk=false;memset(&last,0,sizeof last);direct_buf=NULL;
++    if(expanded){setenv("AZEEZ_EXPANDED_VIEWPORT",expanded,1);free(expanded);}
++    if(layer){setenv("MIKEOS_LAYER_CONTROL",layer,1);free(layer);}
++    bf_audio_mute(false);bf_audio_pause(false);bf_video_set_scale(A.scale);
++    if(quit||sig_quit)return false;
++    if(!bf_core_open(A.core))return false;
++    bf_core_options_load(A.config,g_paths.game);
++    if(!bf_core_load_game(A.rom))return false;
++    bf_log("NES kiosk: %s, selected cartridge restored",handoff?"START handoff finished":"intro load failed; normal cart fallback");
++    return true;
++}
++
+ int main(int argc, char** argv)
+ {
+     if (!parse_args(argc, argv)) return 2;
+@@ -684,8 +850,9 @@
+     const double t_core = bf_now_ms();
+     if (!bf_core_load_game(A.rom)) { bf_core_close(); return 1; }
+     const double t_game = bf_now_ms();
+-    bf_mmap_refresh();
+-    sram_load();
++    char kiosk_path[128];
++    const bool launch_kiosk = kiosk_cart() && kiosk_source(kiosk_path,sizeof kiosk_path);
++    if (!launch_kiosk) {bf_mmap_refresh();sram_load();}
+ 
+     const char* top = getenv("BANANA_TOP");
+     // the picture size Quick settings last gave this system (#219: kept per system, any game of it), over the
+@@ -698,18 +865,30 @@
+                s >= 0 ? (A.system && *A.system ? A.system : "no system") : "");
+     }
+     bf_video_opts vo = { .screen = A.screen, .top_conn = top ? top : "DSI-2", .scale = A.scale };
+-    if (!bf_video_open(&vo)) { sram_save(true); bf_core_close(); return 1; }
+-    if (A.shader && *A.shader) bf_video_shader(A.shader);
++    if (!bf_video_open(&vo)) {
++        if(launch_kiosk)unlink(kiosk_path);else sram_save(true);
++        bf_core_close();return 1;
++    }
+     const double refresh = bf_video_refresh();
++    if (launch_kiosk) {
++        if (!bf_audio_open(A.audio_dev,A.audio_ms)) bf_log("audio: none, the kiosk runs silent");
++        bf_input_open(on_button);
++        if (!kiosk_run(kiosk_path,refresh)) {
++            bf_input_close();bf_audio_close();bf_video_close();return quit||sig_quit?0:1;
++        }
++        bf_mmap_refresh();sram_load();
++        memset(&S,0,sizeof S);
++    }
++    if (A.shader && *A.shader) bf_video_shader(A.shader);
+     // one core frame per refresh when the rates are within 2 % (59.73-60.10 Hz games on a 60.005 Hz panel), the
+     // sound scaled to match; else (a 50 Hz game) frames are paced by time and some refreshes repeat one
+     const double fps = bf_core_fps();
+     const bool locked = fabs(fps - refresh) / refresh < 0.02;
+     const double t_video = bf_now_ms();
+-    if (!bf_audio_open(A.audio_dev, A.audio_ms)) bf_log("audio: none, the game runs silent");
++    if (!launch_kiosk && !bf_audio_open(A.audio_dev, A.audio_ms)) bf_log("audio: none, the game runs silent");
+     const double t_audio = bf_now_ms();
+     bf_audio_set_rate(g_core.av.timing.sample_rate, fps, refresh, locked);
+-    bf_input_open(on_button);
++    if (!launch_kiosk) bf_input_open(on_button);
+     if (getenv("BANANAFRONT_LOWLAT") && atoi(getenv("BANANAFRONT_LOWLAT"))) A.lowlat = true;
+     if (A.cpugov || (getenv("BANANAFRONT_CPUGOV") && atoi(getenv("BANANAFRONT_CPUGOV")))) bf_cpugov_start(g_paths.game, refresh);
+     else if (!getenv("BANANAFRONT_FLOOR") || atoi(getenv("BANANAFRONT_FLOOR"))) bf_cpugov_start_floor(refresh);  // (the default)
+--- a/src/core.c
++++ b/src/core.c
+@@ -25,6 +25,7 @@
+ const char* bf_env_username = "Banana";
+ unsigned bf_env_language = RETRO_LANGUAGE_ENGLISH;
+ bool bf_env_fastforward = false;
++bool bf_env_kiosk = false;
+ 
+ // ---- options -----------------------------------------------------------------------------------------------------
+ typedef struct {
+@@ -247,6 +248,13 @@
+     case RETRO_ENVIRONMENT_GET_VARIABLE: {
+         struct retro_variable* v = data;
+         v->value = v->key ? bf_core_option(v->key) : NULL;
++        if (bf_env_kiosk && v->key) {
++            opt_t* o = opt_find(v->key);
++            v->value = o ? o->def : NULL;
++            if (!strcmp(v->key,"fceumm_aspect")) v->value = "4:3";
++            else if (!strcmp(v->key,"fceumm_region")) v->value = "NTSC";
++            else if (!strncmp(v->key,"fceumm_overscan_",16)) v->value = "0";
++        }
+         return v->value != NULL;
+     }
+     case RETRO_ENVIRONMENT_SET_VARIABLE: {
