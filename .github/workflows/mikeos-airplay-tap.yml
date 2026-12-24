@@ -26,4 +26,5 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -O2 -Itools/airplay tools/airplay/test-audio-tap.c -o tap-test -lasound
           timeout 4 ./tap-test
           python3 tools/airplay/test-source.py
-          echo 'PASS: absent/full local receiver never blocks and exact 48k stereo samples retained.'
+          python3 tools/airplay/test-discover.py
+          echo 'PASS: absent/full local receiver never blocks and exact 48k interleaved/planar stereo sample bytes retained.'
