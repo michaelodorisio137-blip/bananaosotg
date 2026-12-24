@@ -16,7 +16,8 @@ def status(msg):
 def top():
     panel=os.environ.get('BANANA_TOP','DSI-2')
     if panel not in ('DSI-1','DSI-2'): raise ValueError('Unknown top panel')
-    rows=[s.split() for s in subprocess.check_output([LAYOUT,panel],text=True,timeout=3).splitlines()]
+    try:rows=[s.split() for s in subprocess.check_output([LAYOUT,panel],text=True,timeout=3).splitlines()]
+    except (OSError,subprocess.SubprocessError):raise RuntimeError('Top panel geometry unavailable') from None
     if len(rows)!=1 or len(rows[0])!=10: raise ValueError('Top panel geometry unavailable')
     card,*vals=rows[0]
     if not card.startswith('/dev/dri/card') or not card[13:].isdigit() or not all(v.isdigit() for v in vals):
