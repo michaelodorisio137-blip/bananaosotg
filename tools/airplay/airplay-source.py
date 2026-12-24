@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Experimental MikeOS sender bridge. Requires built/pinned doubletake and GStreamer.
+Does not start automatically, modify DRM mode/clock or capture a microphone.
+Only works with the PCM speaker tap. Never log TV credentials or pairing keys.
+Do not expose to the menu until protocol, runtime ABI and physical tests pass.
+"""
+import ipaddress, os, pathlib, select, signal, socket, subprocess, sys, threading, time
+BASE=pathlib.Path('/usr/libexec/banana')
+D=pathlib.Path('/run/banana/mikeos-airplay')
+STATE=pathlib.Path('/data/banana/airplay-private')
+FF=BASE/'cast/ffmpeg'
+DT=BASE/'airplay/doubletake'
+LAYOUT=BASE/'cast/display-list'
+def status(msg):
+    p=D/'status.new'; p.write_text(msg+'\n'); p.replace(D/'status')
+def top():
+    panel=os.environ.get('BANANA_TOP','DSI-2')
+    if panel not in ('DSI-1','DSI-2'): raise ValueError('Unknown top panel')
+    rows=[s.split() for s in subprocess.check_output([LAYOUT],text=True,timeout=3).splitlines()]
+    rows=[r for r in rows if len(r)>=3 and r[1]==panel and r[2].startswith('CRTC=')]
+    if len(rows)!=1: raise ValueError('Top panel unavailable')
+    card=rows[0][0]; crtc=rows[0][2][5:]
+    if not card.startswith('/dev/dri/card') or not card[13:].isdigit() or not crtc.isdigit():
+        raise ValueError('Malformed DRM mapping')
+    return card,crtc
+def local_target(s):
+    a=ipaddress.IPv4Address(s)
+    if a.is_multicast or a.is_unspecified or a.is_loopback or a.is_reserved or a.is_link_local:
+        raise ValueError('Receiver must be LAN IPv4')
+    route=subprocess.check_output(['ip','-4','route','get',str(a)],text=True,timeout=3).split()
+    if 'via' in route or 'dev' not in route or route[route.index('dev')+1]!='wlan0':
+        raise ValueError('Receiver must be on the current Wi-Fi LAN')
+    return str(a)
+def child_env():
+    env=dict(os.environ)
+    env['LD_LIBRARY_PATH']=str(BASE/'cast/lib')
+    return env
+def video_args(card,crtc,fmt):
+    return [str(FF),'-nostdin','-hide_banner','-loglevel','error','-f','kmsgrab','-device',card,
+            '-crtc_id',crtc,'-framerate','30','-i','-']
+def filters(fmt):
+    return 'hwdownload,format='+fmt+',scale=640:480:force_original_aspect_ratio=decrease:flags=neighbor,pad=640:480:(ow-iw)/2:(oh-ih)/2,format=nv12'
+def probe(card,crtc,encoder):
+    for fmt in ('bgr0','rgb0','bgra','rgba','rgb565le'):
+        cmd=video_args(card,crtc,fmt)+['-vf',filters(fmt),'-an','-c:v',encoder,
+            '-frames:v','15','-f','null','-']
+        try:
+            if subprocess.run(cmd,env=child_env(),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8).returncode==0:
+                return fmt
+        except subprocess.TimeoutExpired: pass
+    raise RuntimeError('No working screen capture and requested encoder')
+def pump(s,fd,end):
+    # Produce fixed 10 ms PCM intervals; silence fills intervals in which the
+    # speaker has no stream. Don't accumulate audio latency if the consumer stalls.
+    os.set_blocking(fd,False); s.setblocking(False)
+    pending=bytearray(); next_tick=time.monotonic()
+    try:
+        while not end.is_set():
+            now=time.monotonic()
+            if now<next_tick:
+                ready,_,_=select.select([s],[],[],min(next_tick-now,.02))
+                if ready:
+                    try:
+                        data=s.recv(1920)
+                        if len(data)%4==0:
+                            pending.extend(data)
+                            if len(pending)>9600: del pending[:-9600]
+                    except BlockingIOError: pass
+                continue
+            frame=bytes(pending[:1920]); del pending[:1920]
+            frame+=bytes(1920-len(frame))
+            try: os.write(fd,frame)
+            except BlockingIOError: pass
+            except BrokenPipeError: return
+            next_tick=max(next_tick+.01, now)
+    finally: os.close(fd)
+def terminate(p):
+    if p and p.poll() is None:
+        try: os.killpg(p.pid,signal.SIGTERM)
+        except ProcessLookupError: pass
+        try: p.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try: os.killpg(p.pid,signal.SIGKILL)
+            except ProcessLookupError: pass
+            p.wait()
+def cast(host,encoder):
+    # AirPlay's first PIN needs an explicit separate pairing session; use only
+    # saved verified credentials. No fallback to unencrypted UDP or password.
+    host=local_target(host)
+    cred=STATE/'credentials.json'
+    if not cred.is_file(): raise RuntimeError('Receiver needs pairing first')
+    if cred.stat().st_mode&0o077: raise RuntimeError('Receiver credentials permissions unsafe')
+    if encoder not in ('h264_v4l2m2m','libx264'): raise ValueError('Unsupported capture encoder')
+    mapping=top()
+    status('Testing top panel and capture encoder')
+    fmt=probe(*mapping,encoder)
+    stop=D/'stop'; stop.unlink(missing_ok=True)
+    s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
+    end=threading.Event(); cap=None; tx=None; t=None; afd=None; wfd=None
+    path=D/'audio.sock'; path.unlink(missing_ok=True)
+    try:
+        s.bind(str(path)); path.chmod(0o600)
+        afd,wfd=os.pipe()
+        t=threading.Thread(target=pump,args=(s,wfd,end),daemon=True); t.start();wfd=None
+        enc=['-c:v',encoder,'-b:v','3M','-g','30']
+        if encoder=='libx264': enc+=['-preset','ultrafast','-tune','zerolatency','-threads','2']
+        cap=subprocess.Popen(video_args(*mapping,fmt)+['-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
+             '-map','0:v:0','-map','1:a:0','-vf',filters(fmt),*enc,'-c:a','aac','-b:a','128k',
+             '-f','mpegts','-muxdelay','0','-muxpreload','0','pipe:1'],stdout=subprocess.PIPE,
+             env=child_env(),pass_fds=(afd,),start_new_session=True,stderr=subprocess.DEVNULL)
+        os.close(afd);afd=None
+        env=os.environ.copy()
+        env['HOME']=str(STATE)
+        env.pop('DOUBLETAKE_CODE',None)
+        # Sender and its GStreamer runtime are a separate isolated install.
+        tx=subprocess.Popen([str(DT),'-target',host,'-creds',str(cred),'-video-source','-',
+              '-s','640x480@30','-hwaccel','auto','-video-codec','h264'],stdin=cap.stdout,
+              env=env,start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        cap.stdout.close()
+        status('Connecting to paired AirPlay receiver')
+        while not stop.exists() and cap.poll() is None and tx.poll() is None:
+            if top()!=mapping: raise RuntimeError('Top panel changed; restart AirPlay')
+            time.sleep(1)
+        if not stop.exists(): raise RuntimeError('AirPlay or capture process exited')
+        status('Stopped')
+    finally:
+        end.set()
+        terminate(tx); terminate(cap)
+        if t: t.join(timeout=1)
+        if afd is not None: os.close(afd)
+        if wfd is not None: os.close(wfd)
+        s.close(); path.unlink(missing_ok=True)
+def main():
+    os.umask(0o077)
+    D.mkdir(parents=True,exist_ok=True)
+    if D.stat().st_mode&0o077: raise RuntimeError('Unsafe runtime folder')
+    action=sys.argv[1] if len(sys.argv)>1 else 'status'
+    if action=='status':
+        print((D/'status').read_text() if (D/'status').exists() else 'Stopped');return
+    if action=='stop':
+        (D/'stop').touch();return
+    if action!='start' or len(sys.argv)!=4: raise ValueError('start TV_IP encoder | stop | status')
+    import fcntl
+    with (D/'lock').open('a') as lock:
+        try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: return
+        try: cast(sys.argv[2],sys.argv[3])
+        except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as exc:
+            status(str(exc) if isinstance(exc,(ValueError,RuntimeError)) else 'Capture or receiver setup failed')
+            raise SystemExit(1)
+if __name__=='__main__': main()
