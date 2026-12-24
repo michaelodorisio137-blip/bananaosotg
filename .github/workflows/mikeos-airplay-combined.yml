@@ -28,12 +28,12 @@ jobs:
             test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha)" = "$2"
           }
           check_run 51683980081 98fa5f9114d4d92a24f7180e89628720e6cc64d9
-          check_run 51684091851 d276393355b1f71b92bad2c6bd5360bdd1c10fd1
-          check_run 51684316178 57a11f7e9ea5bca101310e040c7da0ccd20ec15b
+          check_run 51685712039 a096ee9f7022591c6269267a4e772a5ddb73f64f
+          check_run 51685485911 e16709ebfbb459a80a8a6975a8dc4b0faf4fa15d
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17807824302/zip" > grab.zip
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17807987701/zip" > menu.zip
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17808677275/zip" > runtime.zip
-          printf '%s  %s\n' 61b337bafbd0021a98afd6a7193a6a8eaf1baaacc9cd27f6bcb920329e4a5136 grab.zip 2f4cc0a650ea898bc29466d1b6b2cdc0f9adacc0490f03cc9b7133bc1a965c24 menu.zip 13007aa48fa98d7b7a72965cdf153d8b7dcc9f3eff4d06930e287a2af33fc921 runtime.zip | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17807904911/zip" > menu.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17808137945/zip" > runtime.zip
+          printf '%s  %s\n' 61b337bafbd0021a98afd6a7193a6a8eaf1baaacc9cd27f6bcb920329e4a5136 grab.zip d22b8f86a811396a411411135c477bc0e98814ea18474b676a451cc42a189672 menu.zip 8a39cd8f9dee63e41f4e438f0661c97103e2e8cb20ed45fd08bdd1f916a runtime.zip | sha256sum -c -
           unzip -q grab.zip -d grab
           unzip -q menu.zip -d menu
           unzip -q runtime.zip -d runtime
@@ -47,12 +47,16 @@ jobs:
           (cd menu; find usr -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
           python3 tools/airplay/test-discover.py
           python3 tools/airplay/test-source.py
+          bash tools/airplay/test-discover-netns.sh
+          python3 -m py_compile tools/airplay/*.py
           cc -std=c11 -Wall -Wextra -Werror -O2 -Itools/airplay tools/airplay/test-audio-tap.c -o tap-test -lasound
           timeout 4 ./tap-test
           git init upstream
           git -C upstream remote add origin https://github.com/omarroth/doubletake.git
           git -C upstream fetch --depth=1 origin 3c768321b21e56b6a2581a498f1be56a98670e4d
           git -C upstream checkout --detach FETCH_HEAD
+          python3 tools/airplay/patch-doubletake.py upstream sender
+          python3 tools/airplay/patch-doubletake.py upstream receiver
           make -C upstream
           make -C upstream doubletake-test-receiver
           python3 tools/airplay/test-pair.py upstream/bin/doubletake upstream/bin/doubletake-test-receiver
@@ -82,7 +86,7 @@ jobs:
           tar -czf candidate/mikeos-airplay-integration-corresponding-source.tar.gz -C final-source .
           printf '%s\n' "$GITHUB_SHA" > candidate/SOURCE-COMMIT
           mkdir -p candidate/tests
-          cp sender.log receiver.log candidate/tests/
+          cp sender-*.log receiver-*.log candidate/tests/
           cp menu/shot-pin-top.png menu/shot-pin-bot.png candidate/tests/
           (cd candidate; find root-overlay -type f | LC_ALL=C sort > INSTALL-MANIFEST; find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
           # Overlay size only: rootfs repack and updater cap remain parent OTA checks.
