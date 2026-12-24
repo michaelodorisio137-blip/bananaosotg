@@ -1,0 +1,155 @@
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -927,23 +927,35 @@
+ 
+ static_assert(CLIP_NEGX==1 && CLIP_POSX==2 && CLIP_NEGY==4 && CLIP_POSY==8 && CLIP_W==16,
+               "azeez clip mask agrees with the game renderer");
+-static edge::Canvas paddedCanvas(const FrameBuffer* f) {
+-    if (!edge::enabled() || RSP.LLE || VI.PAL || !f ||
+-        f->m_width!=VI.width || f->m_width>640 ||
++// The projected position is transformed by the RSP's combined matrix.
++// gSPForceMatrix can load it directly while leaving projection unchanged.
++// Only accept the additional case if no recombination is pending and W
++// varies with vertex position; an affine/HUD matrix has constant W.
++static unsigned matrixPerspectiveFlags() {
++    const auto& p=gSP.matrix.projection;
++    const auto& m=gSP.matrix.combined;
++    return (std::abs(p[2][3])>=0.25f && std::abs(p[3][3])<=0.001f ? 1u:0u) |
++           (std::max({std::abs(m[0][3]),std::abs(m[1][3]),std::abs(m[2][3])})>=0.25f ? 2u:0u) |
++           (!(gSP.changed&CHANGED_MATRIX)?4u:0u);
++}
++
++static edge::Canvas paddedCanvas(const FrameBuffer* f,unsigned* rejected=nullptr) {
++    auto reject=[&](unsigned why)->edge::Canvas {if(rejected)*rejected=why;return {};};
++    if (!edge::enabled() || RSP.LLE || VI.PAL || !f) return reject(1);
++    if (f->m_width!=VI.width || f->m_width>640 ||
+         f->m_cfb || f->m_isDepthBuffer || !f->m_isMainBuffer ||
+-        f->m_originX || f->m_originY || f->m_scale!=1 ||
+-        config.video.multisampling || config.frameBufferEmulation.N64DepthCompare!=Config::dcDisable ||
++        f->m_originX || f->m_originY || f->m_scale!=1 || !f->m_pTexture) return reject(2);
++    if (config.video.multisampling || config.frameBufferEmulation.N64DepthCompare!=Config::dcDisable ||
+         config.frameBufferEmulation.copyDepthToMainDepthBuffer || config.frameBufferEmulation.enableOverscan ||
+-        dwnd().isAdjustScreen() || gDP.scissor.mode ||
+-        std::abs(gSP.matrix.projection[2][3])<0.25f ||
+-        std::abs(gSP.matrix.projection[3][3])>0.001f)
+-        return {};
++        dwnd().isAdjustScreen() || gDP.scissor.mode) return reject(4);
++    const auto matrix=matrixPerspectiveFlags();
++    if (!(matrix&1) && ((matrix&6)!=6 || gSP.matrix.billboard)) return reject(8);
+     const auto r=currentBounds();
+     const auto integer=[](float v){return v>=0 && v<=640 && v==float(int(v));};
+     if (!integer(r.left)||!integer(r.top)||!integer(r.right)||!integer(r.bottom) ||
+         r.right>f->m_width || r.bottom>f->m_pTexture->height ||
+         std::abs(r.left+r.right-f->m_width)>12)
+-        return {};
++        return reject(16);
+     auto c=edge::canvas(int(r.right-r.left),int(r.bottom-r.top));
+     const auto& v=gSP.viewport;
+     if (!c.valid || (f->m_width>320 && c.targetWidth!=640) ||
+@@ -951,13 +963,37 @@
+         std::abs(v.vtrans[1]-0.5f*(r.top+r.bottom))>8 ||
+         std::abs(v.vscale[0])<0.4f*c.width ||
+         std::abs(v.vscale[1])<0.4f*c.height)
+-        return {};
++        return reject(32);
+     c.srcX=int(r.left); c.srcY=int(r.top); c.storageWidth=f->m_width;
+     if (VI.interlaced && (c.targetWidth!=640 || c.storageWidth<=320 || c.height<=240))
+-        return {};
++        return reject(64);
++    if(rejected)*rejected=0;
+     return c;
+ }
+ 
++namespace edge {
++thread_local bool gateActive=false;
++thread_local GateTrace gateTrace{};
++}
++static void recordGate(const FrameBuffer* f,unsigned reason) {
++    if(!edge::gateActive || !f) return;
++    const auto r=currentBounds();
++    // Sample potential exterior scenes, not full-screen or small HUD draws.
++    if(r.right-r.left<=160 || r.bottom-r.top<=120 ||
++       r.left<0 || r.top<0 || r.right>640 || r.bottom>480 ||
++       std::abs(r.left+r.right-float(f->m_width))>12 ||
++       (r.left==0 && r.top==0 && r.right==320 && r.bottom==240)) return;
++    auto& t=edge::gateTrace;
++    if(t.attempts<1000000) ++t.attempts;
++    if(!reason && t.accepted<1000000) ++t.accepted;
++    t.mask|=reason;
++    const auto q4=[](float v)->int {return v>=-4095 && v<=4095 ? int(v*4+(v<0?-0.5f:0.5f)) : -32768;};
++    const auto& v=gSP.viewport;
++    t.bounds[0]=q4(r.left);t.bounds[1]=q4(r.top);t.bounds[2]=q4(r.right);t.bounds[3]=q4(r.bottom);
++    t.view[0]=q4(v.vtrans[0]);t.view[1]=q4(v.vtrans[1]);t.view[2]=q4(v.vscale[0]);t.view[3]=q4(v.vscale[1]);
++    t.matrix=matrixPerspectiveFlags();
++}
++
+ static bool directViewport(FrameBuffer* f,edge::Canvas c) {
+     if (!f || !f->directEligible(c)) return false;
+     const auto& v=gSP.viewport;
+@@ -1007,7 +1043,9 @@
+ 	}
+ 
+     auto* paddedTarget=frameBufferList().getCurrent();
+-    const auto canvas=paddedCanvas(paddedTarget);
++    unsigned gateReason=0;
++    const auto canvas=paddedCanvas(paddedTarget,edge::gateActive?&gateReason:nullptr);
++    if(edge::gateActive) recordGate(paddedTarget,gateReason);
+     const bool prototype=FrameBuffer::physicalEnabled();
+     if (prototype && paddedTarget && (!canvas.valid || (paddedTarget->m_physicalActive && !edge::sameCanvas(canvas,paddedTarget->m_canvas)))) paddedTarget->endPhysical();
+     const bool wantDirect=directViewport(paddedTarget,canvas);
+@@ -1057,6 +1095,7 @@
+     if (useCanvas && needCanvas) gDP.changed |= CHANGED_TILE | CHANGED_COMBINE;
+ 	_prepareDrawTriangle(DrawingState::Triangle);
+     bool usePhysical=prototype && canvas.valid && paddedTarget->beginPhysical(canvas);
++    if(edge::gateActive && prototype && canvas.valid && !usePhysical) edge::gateTrace.mask|=128;
+     if(usePhysical){
+         gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,paddedTarget->m_canvasFBO);
+         gfxContext.setViewport(atlas?0:canvas.x-canvas.srcX,atlas?0:canvas.y-canvas.srcY,640,640);
+--- a/GLideN64/src/AzeezEdge.h
++++ b/GLideN64/src/AzeezEdge.h
+@@ -220,3 +220,9 @@
+             (c.targetHeight-y-ty)/sy,(-y-ty)/sy,true};
+ }
+ }
++
++namespace edge {
++struct GateTrace {unsigned mask,attempts,accepted; int bounds[4],view[4]; unsigned matrix;};
++extern thread_local bool gateActive;
++extern thread_local GateTrace gateTrace;
++}
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -1772,8 +1772,15 @@
+         if(now && now>=nextCheck) {
+             nextCheck=now+1000;
+             const int dir=mikeos_trace_open_active();
+-            if(dir<0) havePrevious=false;
++            if(dir<0) {havePrevious=false;edge::gateActive=false;edge::gateTrace={};}
+             else {
++                edge::gateActive=true;
++                auto t=edge::gateTrace;edge::gateTrace={};
++                char gate[256];
++                const int gn=snprintf(gate,sizeof gate,"1 %lld %ld %u %u %u %d %d %d %d %d %d %d %d %u\n",
++                    (long long)time(nullptr),(long)getpid(),t.mask,t.attempts,t.accepted,
++                    t.bounds[0],t.bounds[1],t.bounds[2],t.bounds[3],t.view[0],t.view[1],t.view[2],t.view[3],t.matrix);
++                if(gn>0 && gn<(int)sizeof gate) mikeos_trace_write(dir,"n64-gate-v1",gate,gn);
+                 int branch=paddedEdge?1:(nativeRaster&&!exactEdge)?2:exactEdge?3:0;
+                 const int flags=(edge::enabled()?1:0)|(rdpRes.vi_ispal?2:0)|
+                     (VI.interlaced?4:0)|(pNextBuffer?8:0)|(pBuffer->m_cfb?16:0)|
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -2145,6 +2145,14 @@
+           g_dev.vi.expected_refresh_rate);
+         if(n>0 && n<(int)sizeof output) mikeos_trace_write(dir,"n64-timing-v1",output,n);
+     }
++    {
++        char clockData[192];
++        const int n=snprintf(clockData,sizeof clockData,"1 %lld %ld %u %u %u %u %u %u %u %u\n",
++          (long long)time(NULL),(long)getpid(),EnableFullspeed,CountPerOp,CountPerOpDenomPot,
++          g_dev.r4300.cp0.count_per_op,g_dev.r4300.cp0.count_per_op_denom_pot,
++          CountPerScanlineOverride,g_dev.vi.count_per_scanline,EnableFrameDuping);
++        if(n>0 && n<(int)sizeof clockData) mikeos_trace_write(dir,"n64-clock-v1",clockData,n);
++    }
+     active=true;previousTime=now;previousVi=viTotal;previousVideo=videoTotal;
+     close(dir);
+ }
