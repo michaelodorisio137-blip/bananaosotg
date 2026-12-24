@@ -13,6 +13,13 @@ class TestBridge(unittest.TestCase):
         m=('/dev/dri/card0','7','99',4,6,480,640,2,640,480)
         self.assertEqual(sender.filters('bgr0',m),'hwdownload,format=bgr0,crop=480:640:4:6,transpose=cclock,format=yuv420p')
         self.assertIn('-plane_id',sender.video_args(m))
+    def test_speaker_audio_route(self):
+        with patch.object(pathlib.Path,'read_text',return_value='pcm.!default { type asym playback.pcm { type plug slave { pcm { type banana_eq slave.pcm "hw:1" } } } }'):
+            self.assertTrue(sender.speaker_route())
+        with patch.object(pathlib.Path,'read_text',return_value='pcm.!default { type hw }'):
+            self.assertFalse(sender.speaker_route())
+        with patch.object(pathlib.Path,'read_text',side_effect=OSError):
+            self.assertFalse(sender.speaker_route())
     def test_target(self):
         with patch.object(sender.subprocess,'check_output',return_value='192.168.1.5 dev wlan0 src 192.168.1.10'):
             self.assertEqual(sender.local_target('192.168.1.5'),'192.168.1.5')
