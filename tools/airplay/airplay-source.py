@@ -8,7 +8,7 @@ import ipaddress, os, pathlib, re, select, signal, socket, subprocess, sys, thre
 BASE=pathlib.Path('/usr/libexec/banana')
 D=pathlib.Path('/run/banana/mikeos-airplay')
 STATE=pathlib.Path('/run/banana/mikeos-airplay/private')
-FF=BASE/'cast/ffmpeg'
+FF=BASE/'airplay/grab'
 DT=BASE/'airplay/doubletake'
 LAYOUT=BASE/'cast/display-list'
 def status(msg):
@@ -33,7 +33,7 @@ def local_target(s):
     return str(a)
 def child_env():
     env=dict(os.environ)
-    env['LD_LIBRARY_PATH']=str(BASE/'cast/lib')
+    env.pop('LD_LIBRARY_PATH',None)
     return env
 def video_args(card,crtc,fmt):
     return [str(FF),'-nostdin','-hide_banner','-loglevel','error','-f','kmsgrab','-device',card,
