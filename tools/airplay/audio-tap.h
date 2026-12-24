@@ -8,10 +8,12 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <string.h>
+#ifndef MIKEOS_AIRPLAY_TAP
 #define MIKEOS_AIRPLAY_TAP "/run/banana/mikeos-airplay/audio.sock"
+#endif
 struct mikeos_airplay_tap { int fd; unsigned check_frames; };
 static void mikeos_airplay_init(struct mikeos_airplay_tap *t) {
-    t->fd=-1; t->check_frames=0;
+    t->fd=-1; t->check_frames=4800;
 }
 static void mikeos_airplay_close(struct mikeos_airplay_tap *t) {
     if(t->fd>=0) close(t->fd);
@@ -32,7 +34,7 @@ static void mikeos_airplay_pcm(struct mikeos_airplay_tap *t,
         snd_pcm_uframes_t frames,unsigned rate,unsigned channels) {
     if(rate!=48000 || channels!=2) return;
     t->check_frames+=frames;
-    if(t->check_frames>=4800 || t->check_frames==frames) {
+    if(t->check_frames>=4800) {
         mikeos_airplay_poll(t); t->check_frames=0;
     }
     if(t->fd<0) return;
