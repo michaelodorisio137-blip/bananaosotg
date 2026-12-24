@@ -7,7 +7,7 @@ Do not expose to the menu until protocol, runtime ABI and physical tests pass.
 import ipaddress, os, pathlib, re, select, signal, socket, subprocess, sys, threading, time
 BASE=pathlib.Path('/usr/libexec/banana')
 D=pathlib.Path('/run/banana/mikeos-airplay')
-STATE=pathlib.Path('/data/banana/airplay-private')
+STATE=pathlib.Path('/run/banana/mikeos-airplay/private')
 FF=BASE/'cast/ffmpeg'
 DT=BASE/'airplay/doubletake'
 LAYOUT=BASE/'cast/display-list'
