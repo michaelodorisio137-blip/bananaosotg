@@ -32,8 +32,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: af235533fb81afdea8bbcdb4886fccb342053f33
           path: swap-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: pair-src
           persist-credentials: false
       - name: Rebuild verified owner UI and integrate private local phone entry
         env:
@@ -100,13 +105,13 @@ jobs:
           python3 swap-src/tools/plaza-phone/patch-phone-ui.py "$ui/src"
           python3 swap-src/tools/remote-assist/patch-ui.py "$GITHUB_WORKSPACE/ui-recipes/BananaLinux"
           python3 swap-src/tools/remote-assist/patch-typing.py "$ui/src"
-          python3 swap-src/tools/pairing-contrast/patch-pair-code.py "$ui/src"
-          python3 swap-src/tools/pairing-contrast/patch-owner-start-hidden.py "$ui/src"
-          cc -std=c11 -Wall -Wextra -Werror -I"$ui/src" swap-src/tools/pairing-contrast/test-start-hidden.c -o /tmp/start-hidden
+          python3 pair-src/tools/pairing-contrast/patch-pair-code.py "$ui/src"
+          python3 pair-src/tools/pairing-contrast/patch-owner-start-hidden.py "$ui/src"
+          cc -std=c11 -Wall -Wextra -Werror -I"$ui/src" pair-src/tools/pairing-contrast/test-start-hidden.c -o /tmp/start-hidden
           /tmp/start-hidden
-          aarch64-linux-gnu-gcc -static -std=c11 -Wall -Wextra -Werror -I"$ui/src" swap-src/tools/pairing-contrast/test-start-hidden.c -o /tmp/start-hidden-arm
+          aarch64-linux-gnu-gcc -static -std=c11 -Wall -Wextra -Werror -I"$ui/src" pair-src/tools/pairing-contrast/test-start-hidden.c -o /tmp/start-hidden-arm
           qemu-aarch64 /tmp/start-hidden-arm
-          (cd swap-src/tools/pairing-contrast; c++ -std=c++17 -Wall -Wextra -Werror test-pair-code.cpp -o /tmp/pair-code; /tmp/pair-code; aarch64-linux-gnu-g++ -static -std=c++17 -Wall -Wextra -Werror test-pair-code.cpp -o /tmp/pair-code-arm; qemu-aarch64 /tmp/pair-code-arm)
+          (cd pair-src/tools/pairing-contrast; c++ -std=c++17 -Wall -Wextra -Werror test-pair-code.cpp -o /tmp/pair-code; /tmp/pair-code; aarch64-linux-gnu-g++ -static -std=c++17 -Wall -Wextra -Werror test-pair-code.cpp -o /tmp/pair-code-arm; qemu-aarch64 /tmp/pair-code-arm)
           c++ -std=c++17 -Wall -Wextra -Werror swap-src/tools/remote-assist/test-remote-key.cpp -o /tmp/test-remote-key
           /tmp/test-remote-key
           python3 swap-src/tools/plaza-phone/test-phone.py
@@ -195,7 +200,7 @@ jobs:
           from PIL import Image
           img=Image.open(sys.argv[1]).convert('RGB')
           old=Image.open(sys.argv[2]).convert('RGB')
-          exp=Image.open('swap-src/tools/pairing-contrast/pair-code.pgm').convert('RGB')
+          exp=Image.open('pair-src/tools/pairing-contrast/pair-code.pgm').convert('RGB')
           expected=exp.tobytes()
           assert img.size==(640,480),img.size
           assert img.crop((44,208,596,260)).tobytes()==expected, 'actual Settings strip differs from plain-white/black fixture'
