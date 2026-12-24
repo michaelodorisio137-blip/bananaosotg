@@ -58,3 +58,11 @@ for p in packaged:
 receipts=subprocess.check_output(['dpkg-query','-W','-f=${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n',*sorted(packages)],text=True)
 (stage/'PACKAGE-SOURCES.tsv').write_text(receipts)
 
+
+notices=stage/'licenses'
+notices.mkdir(exist_ok=True)
+for pkg in sorted(packages):
+    n=pkg.split(':',1)[0]
+    doc=pathlib.Path('/usr/share/doc')/n/'copyright'
+    if not doc.is_file():raise RuntimeError('Missing copyright notice: '+pkg)
+    shutil.copy2(doc,notices/(n+'.copyright'))
