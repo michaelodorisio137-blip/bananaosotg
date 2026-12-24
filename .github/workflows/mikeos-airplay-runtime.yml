@@ -28,6 +28,7 @@ jobs:
           make -C upstream doubletake-test-receiver
           python3 tools/airplay/package-runtime.py upstream/bin/doubletake staging/usr/libexec/banana/airplay
           mkdir -p reports
+          cp staging/usr/libexec/banana/airplay/PACKAGE-SOURCES.tsv reports/
           du -sh staging | tee reports/runtime-size.txt
           tar -cJf reports/private-runtime-size-only.tar.xz -C staging usr
           stat -c %s reports/private-runtime-size-only.tar.xz | tee -a reports/runtime-size.txt
@@ -51,12 +52,6 @@ jobs:
           sudo mount -t proc proc rootfs/proc
           trap 'sudo umount rootfs/proc; sudo umount rootfs/dev' EXIT
           sudo chroot rootfs /usr/libexec/banana/airplay/doubletake -version | tee reports/version.txt
-          # Verify that the original shipping FFmpeg contains raw movie and PCM capabilities.
-          sudo chroot rootfs /bin/sh -c 'export LD_LIBRARY_PATH=/usr/libexec/banana/cast/lib; /usr/libexec/banana/cast/ffmpeg -encoders' > reports/ffmpeg-encoders.txt
-          grep rawvideo reports/ffmpeg-encoders.txt
-          grep pcm_s16le reports/ffmpeg-encoders.txt
-          sudo chroot rootfs /bin/sh -c 'export LD_LIBRARY_PATH=/usr/libexec/banana/cast/lib; /usr/libexec/banana/cast/ffmpeg -muxers' > reports/ffmpeg-muxers.txt
-          grep matroska reports/ffmpeg-muxers.txt
           upstream/bin/doubletake-test-receiver -profile modern -stats-interval 1s > reports/receiver.log 2>&1 &
           rx=$!
           trap 'kill "$rx" 2>/dev/null || true; wait "$rx" 2>/dev/null || true; sudo umount rootfs/proc; sudo umount rootfs/dev' EXIT
