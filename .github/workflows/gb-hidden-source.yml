@@ -1,0 +1,53 @@
+name: MichaelGB hidden-start exact corresponding source
+on:
+  push:
+    branches: [mikeos-gameman-hidden-start]
+    paths: [".github/workflows/gb-hidden-source.yml"]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6eadeabb8759fb4433fa0d158738e768d0712a55
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: bfd223831a2f7ad0cac6ac0039618f8c69425256
+          path: letter-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0755a31ec73c770ca540853b8e240c948e78f903
+          path: hidden-src
+          persist-credentials: false
+      - name: Reproduce exact candidate source and build scripts
+        run: |
+          set -euo pipefail
+          patch -p1 < letter-src/tools/gb-clean-frame/clean.patch
+          cp letter-src/tools/gb-clean-frame/world-cache.h native-gb/world-cache.h
+          cp letter-src/letter-rainbow/native-gb/hud-font.h native-gb/hud-font.h
+          cp letter-src/impact-ui/gb-water-test.c native-gb/water_test.c
+          python3 letter-src/impact-ui/rainbow-mask.py gb-header native-gb/hud-font.h
+          python3 letter-src/impact-ui/ambient-water.py gb native-gb/water.h
+          python3 letter-src/impact-ui/rainbow-mask.py gb-water native-gb/water.h
+          python3 hidden-src/overlay-start/gb-hidden.py native-gb
+          git clone https://github.com/LIJI32/SameBoy.git /tmp/sameboy
+          git -C /tmp/sameboy checkout ea667ad79aa28409f034b1fd6da7304e1844750d
+          python3 native-gb/patch.py /tmp/sameboy
+          mkdir -p out package/recipe
+          cp -a native-gb package/
+          cp -a /tmp/sameboy package/SameBoy
+          rm -rf package/SameBoy/.git
+          cp -a letter-src/tools/gb-clean-frame letter-src/letter-rainbow letter-src/impact-ui hidden-src/overlay-start package/recipe/
+          cp hidden-src/.github/workflows/gb-hidden-start.yml package/recipe/
+          (cd package; tar -czf ../out/gameman-hidden-start-corresponding-source.tar.gz .)
+          printf '%s\n' 0755a31ec73c770ca540853b8e240c948e78f903 > out/SOURCE-COMMIT
+          (cd out; sha256sum gameman-hidden-start-corresponding-source.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-gameman-hidden-start-source
+          path: out/
+          if-no-files-found: error
