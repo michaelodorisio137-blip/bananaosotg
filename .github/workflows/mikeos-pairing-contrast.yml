@@ -101,6 +101,11 @@ jobs:
           python3 swap-src/tools/remote-assist/patch-ui.py "$GITHUB_WORKSPACE/ui-recipes/BananaLinux"
           python3 swap-src/tools/remote-assist/patch-typing.py "$ui/src"
           python3 swap-src/tools/pairing-contrast/patch-pair-code.py "$ui/src"
+          python3 swap-src/tools/pairing-contrast/patch-owner-start-hidden.py "$ui/src"
+          cc -std=c11 -Wall -Wextra -Werror -I"$ui/src" swap-src/tools/pairing-contrast/test-start-hidden.c -o /tmp/start-hidden
+          /tmp/start-hidden
+          aarch64-linux-gnu-gcc -static -std=c11 -Wall -Wextra -Werror -I"$ui/src" swap-src/tools/pairing-contrast/test-start-hidden.c -o /tmp/start-hidden-arm
+          qemu-aarch64 /tmp/start-hidden-arm
           (cd swap-src/tools/pairing-contrast; c++ -std=c++17 -Wall -Wextra -Werror test-pair-code.cpp -o /tmp/pair-code; /tmp/pair-code; aarch64-linux-gnu-g++ -static -std=c++17 -Wall -Wextra -Werror test-pair-code.cpp -o /tmp/pair-code-arm; qemu-aarch64 /tmp/pair-code-arm)
           c++ -std=c++17 -Wall -Wextra -Werror swap-src/tools/remote-assist/test-remote-key.cpp -o /tmp/test-remote-key
           /tmp/test-remote-key
