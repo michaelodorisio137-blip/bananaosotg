@@ -1,0 +1,82 @@
+name: MikeOS AirPlay menu ARM64 candidate
+on:
+  push:
+    branches: [mikeos-airplay-sender]
+    paths: ['.github/workflows/mikeos-airplay-menu.yml']
+permissions:
+  contents: read
+jobs:
+  menu:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build from exact live 28.22 and published source
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential squashfs-tools pkg-config libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libegl-mesa0
+          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.22"
+          curl -fsSL --retry 2 "$release/banana-rgds-3.0.28.22.update.tar" -o baseline.tar
+          printf '%s  baseline.tar\n' 056f5f0c52894eb0695b74a9e94f8d868ccfb4d7a7c23b4ab5966e624f1b45a3 | sha256sum -c -
+          curl -fsSL --retry 2 "$release/mikeos-ui-corresponding-source.tar.gz" -o ui.tar.gz
+          printf '%s  ui.tar.gz\n' 5eedfd4fa7493a4ee3f1a0e1537feb24b4b4619f01c72b45dcb016bc9e336468 | sha256sum -c -
+          mkdir baseline src board-links
+          tar -xf baseline.tar -C baseline
+          tar -xzf ui.tar.gz -C src
+          root=$(find baseline -type f -name rootfs.squashfs -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.22
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          printf '%s  %s\n' 986ebf4586d06524ccddaef983eeba950dd947519c0f412bdba0a4cc37116cbd rootfs/usr/bin/banana-ui 19b5dbe295bdaddc22e9a19d40dcb481f6aff7fef337f176d308b5f7641c1129 rootfs/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so | sha256sum -c -
+          ui="$PWD/src/source/ui"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          python3 tools/airplay/patch-settings.py "$ui"
+          cp tools/airplay/audio-tap.h "$ui/src/eq/"
+          python3 tools/airplay/patch-audio-tap.py "$ui/src/eq/pcm_banana_eq.c"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            p=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$p"
+            real=$(realpath "$p")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          make -C "$ui" libasound_module_pcm_banana_eq.so CC=gcc CFLAGS="-mcpu=cortex-a55" LDFLAGS="$flags"
+          install -Dm755 "$ui/banana-ui" staging/usr/bin/banana-ui
+          install -Dm755 "$ui/libasound_module_pcm_banana_eq.so" staging/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          for f in airplay-source.py control.py discover.py pair.py; do install -Dm755 tools/airplay/"$f" staging/usr/libexec/banana/airplay/"$f"; done
+          python3 tools/airplay/test-discover.py
+          python3 tools/airplay/test-source.py
+          # Host paths merely enable the same menu conditions; backend is exercised
+          # in independent live protocol CI, not stubbed as a firmware release.
+          sudo mkdir -p /usr/libexec/banana/airplay /run/banana/mikeos-airplay
+          sudo install -m755 /bin/true /usr/bin/azeez-cast
+          sudo install -m755 /bin/true /usr/libexec/banana/airplay/control.py
+          sudo install -m755 /bin/true /usr/libexec/banana/airplay/doubletake
+          sudo chown "$(id -u):$(id -g)" /run/banana/mikeos-airplay
+          printf '%s\n' 'Enter the code displayed on your TV' > /run/banana/mikeos-airplay/status
+          tmp=$(mktemp -d)
+          mkdir -p "$tmp"/{data,roms/gba}
+          touch "$tmp/roms/gba/Fixture.gba"
+          printf '[gba]\nname = Game Boy Advance\nfolder = gba\next = gba\nrun = /usr/libexec/banana/run-gba %%ROM%%\n' > "$tmp/systems.conf"
+          MIKEOS_AIRPLAY_UI_TEST=1 "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'airplaypintest; shot pin; airplaypinsubmit'
+          test "$(cat /run/banana/mikeos-airplay/pair.pin)" = 1234
+          test "$(stat -c %a /run/banana/mikeos-airplay/pair.pin)" = 600
+          rm /run/banana/mikeos-airplay/pair.pin
+          cp "$tmp/shot-pin-top.png" "$tmp/shot-pin-bot.png" staging/
+          tar -czf staging/mikeos-airplay-ui-corresponding-source.tar.gz -C src source
+          (cd staging; find usr -type f -print |LC_ALL=C sort |xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-airplay-menu-arm64-not-ota
+          path: staging/
+          if-no-files-found: error
