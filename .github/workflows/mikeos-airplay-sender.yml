@@ -1,0 +1,65 @@
+name: MikeOS AirPlay sender feasibility and protocol validation
+on:
+  push:
+    branches: [mikeos-airplay-sender]
+    paths: ['.github/workflows/mikeos-airplay-sender.yml']
+permissions:
+  contents: read
+jobs:
+  protocol:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Install linked and headless decode dependencies
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav libfdk-aac-dev ffmpeg
+      - name: Fetch pinned upstream
+        run: |
+          set -eux
+          git init upstream
+          git -C upstream remote add origin https://github.com/omarroth/doubletake.git
+          git -C upstream fetch --depth=1 origin 3c768321b21e56b6a2581a498f1be56a98670e4d
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 3c768321b21e56b6a2581a498f1be56a98670e4d
+      - name: Run actual encrypted receiver protocol and decode matrix
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          mkdir -p ../report
+          CGO_ENABLED=1 go test -tags fdk_aac ./internal/airplay -run '^TestReceiverHeadless' -count=1 -v 2>&1 | tee ../report/headless.log
+          grep -q -- '--- PASS: TestReceiverHeadless' ../report/headless.log
+          CGO_ENABLED=1 go test -tags fdk_aac ./internal/airplay -run 'Test(Receiver|LegacyTransientPairing|RawPairVerify)' -count=1 -v 2>&1 | tee ../report/protocol.log
+          make
+          make doubletake-test-receiver
+          file bin/doubletake bin/doubletake-test-receiver | tee ../report/arch.txt
+          readelf -h bin/doubletake | grep AArch64
+          ldd bin/doubletake | tee ../report/runtime-dependencies.txt
+          bin/doubletake -help > ../report/sender-help.txt 2>&1 || true
+          bin/doubletake-test-receiver -help > ../report/receiver-help.txt 2>&1 || true
+      - name: Validate actual stdin stream transport with synthetic video and silence
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          bin/doubletake-test-receiver -profile modern -stats-interval 1s > ../report/receiver.log 2>&1 &
+          rx=$!
+          trap 'kill "$rx" 2>/dev/null || true; wait "$rx" 2>/dev/null || true' EXIT
+          sleep 2
+          kill -0 "$rx"
+          ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=640x480:rate=30 -f lavfi -i anullsrc=r=48000:cl=stereo -t 14 -c:v libx264 -preset ultrafast -tune zerolatency -g 30 -c:a aac -f mpegts pipe:1 | timeout 60 bin/doubletake -target 127.0.0.1 -port 7000 -creds "$RUNNER_TEMP/airplay-smoke-creds.json" -video-source - -s 640x480@30 -hwaccel none -video-codec h264 2>&1 | tee ../report/sender.log
+          sleep 2
+          cat ../report/receiver.log
+          kill -INT "$rx"
+          wait "$rx"
+          trap - EXIT
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: airplay-protocol-arm64-diagnostic-only
+          path: report/
+          if-no-files-found: error
