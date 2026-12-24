@@ -119,7 +119,7 @@ def cast(host,encoder,device_id,port):
         afd,wfd=os.pipe()
         t=threading.Thread(target=pump,args=(s,wfd,end),daemon=True); t.start();wfd=None
         enc=['-c:v','rawvideo','-pix_fmt','yuv420p','-threads','1']
-        cap=subprocess.Popen(video_args(mapping)+['-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
+        cap=subprocess.Popen(['nice','-n','5']+video_args(mapping)+['-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
              '-map','0:v:0','-map','1:a:0','-vf',filters(fmt,mapping),*enc,'-c:a','pcm_s16le',
              '-f','matroska','pipe:1'],stdout=subprocess.PIPE,
              env=child_env(),pass_fds=(afd,),start_new_session=True,stderr=subprocess.DEVNULL)
@@ -128,7 +128,7 @@ def cast(host,encoder,device_id,port):
         env['HOME']=str(STATE)
         env.pop('DOUBLETAKE_CODE',None)
         # Sender and its GStreamer runtime are a separate isolated install.
-        tx=subprocess.Popen([str(DT),'-target',host,'-device-id',device_id,'-port',port,'-creds',str(cred),'-video-source','-',
+        tx=subprocess.Popen(['nice','-n','5',str(DT),'-target',host,'-device-id',device_id,'-port',port,'-creds',str(cred),'-video-source','-',
               '-s','640x480@30','-hwaccel','auto','-video-codec','h264'],stdin=cap.stdout,
               env=env,start_new_session=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
         cap.stdout.close()
