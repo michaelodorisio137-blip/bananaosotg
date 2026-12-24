@@ -1,0 +1,28 @@
+name: MikeOS AirPlay PIN pairing verification
+on:
+  push:
+    branches: [mikeos-airplay-sender]
+    paths: ['.github/workflows/mikeos-airplay-pair.yml']
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.25.x
+          cache: false
+      - run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav libfdk-aac-dev
+          git init upstream
+          git -C upstream remote add origin https://github.com/omarroth/doubletake.git
+          git -C upstream fetch --depth=1 origin 3c768321b21e56b6a2581a498f1be56a98670e4d
+          git -C upstream checkout --detach FETCH_HEAD
+          make -C upstream
+          make -C upstream doubletake-test-receiver
+          python3 tools/airplay/test-pair.py upstream/bin/doubletake upstream/bin/doubletake-test-receiver
