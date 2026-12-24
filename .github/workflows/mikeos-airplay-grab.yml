@@ -1,0 +1,55 @@
+name: MikeOS minimal AirPlay raw DRM capture
+on:
+  push:
+    branches: [mikeos-airplay-sender]
+    paths: ['.github/workflows/mikeos-airplay-grab.yml']
+permissions:
+  contents: read
+jobs:
+  grab:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libdrm-dev ffmpeg
+          git init ffmpeg
+          git -C ffmpeg remote add origin https://github.com/FFmpeg/FFmpeg.git
+          git -C ffmpeg fetch --depth=1 origin refs/tags/n6.1.1:refs/tags/n6.1.1
+          test "$(git -C ffmpeg rev-parse refs/tags/n6.1.1)" = 6f4048827982a8f48f71f551a6e1ed2362816eec
+          git -C ffmpeg checkout --detach 'refs/tags/n6.1.1^{}'
+          cd ffmpeg
+          ./configure --disable-autodetect --disable-everything --disable-network --disable-doc --disable-debug --disable-shared --enable-static --enable-small --disable-programs --enable-ffmpeg --enable-pthreads --enable-libdrm --enable-avdevice --enable-avfilter --enable-swscale --enable-swresample --enable-indev=kmsgrab --enable-demuxer=rawvideo,pcm_s16le --enable-decoder=rawvideo,pcm_s16le,wrapped_avframe --enable-encoder=rawvideo,pcm_s16le,wrapped_avframe --enable-muxer=matroska,null --enable-protocol=file,pipe --enable-filter=hwdownload,format,scale,pad,buffer,buffersink,abuffer,abuffersink,anull,null,aformat,aresample --extra-cflags=-mcpu=cortex-a55
+          make -j4 ffmpeg
+          ./ffmpeg -encoders | grep -E 'rawvideo|pcm_s16le'
+          ./ffmpeg -devices | grep kmsgrab
+          ./ffmpeg -muxers | grep matroska
+          cd ..
+          mkdir -p staging/usr/libexec/banana/airplay report
+          install -m755 ffmpeg/ffmpeg staging/usr/libexec/banana/airplay/grab
+          strip staging/usr/libexec/banana/airplay/grab
+          readelf -h staging/usr/libexec/banana/airplay/grab |grep AArch64
+          ldd staging/usr/libexec/banana/airplay/grab | tee report/capture-dependencies.txt
+          # The actual grab binary ingests raw frames and silence, muxes them
+          # without H.264/AAC encoding, and host ffprobe verifies dimensions/rate.
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=640x480:rate=30 -t 2 -pix_fmt yuv420p -f rawvideo pipe:1 | staging/usr/libexec/banana/airplay/grab -hide_banner -loglevel error -f rawvideo -pix_fmt yuv420p -video_size 640x480 -framerate 30 -i - -f s16le -ar 48000 -ac 2 -i /dev/zero -t 2 -c:v rawvideo -pix_fmt yuv420p -c:a pcm_s16le -f matroska report/capture.mkv
+          ffprobe -hide_banner -loglevel error -show_streams -of json report/capture.mkv > report/probe.json
+          python3 - <<'PY'
+          import json
+          v,a=json.load(open('report/probe.json'))['streams']
+          assert (v['codec_name'],v['width'],v['height'],v['r_frame_rate'])==('rawvideo',640,480,'30/1'),v
+          assert a['codec_name']=='pcm_s16le' and a['sample_rate']=='48000' and a['channels']==2,a
+          PY
+          rm report/capture.mkv
+          (cd ffmpeg; git archive --format=tar.gz --prefix=FFmpeg-6.1.1/ HEAD) > staging/ffmpeg-airplay-corresponding-source.tar.gz
+          cp ffmpeg/ffbuild/config.mak report/ffmpeg-config.mak
+          (cd staging; sha256sum usr/libexec/banana/airplay/grab ffmpeg-airplay-corresponding-source.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: mikeos-airplay-minimal-grab-arm64
+          path: |
+            staging/
+            report/
