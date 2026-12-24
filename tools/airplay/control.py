@@ -5,7 +5,7 @@ import importlib.util, json, os,pathlib,signal,sys,fcntl
 import discover
 from pair import pair
 DIR=pathlib.Path('/run/banana/mikeos-airplay')
-STATE=pathlib.Path('/data/banana/airplay-private')
+STATE=pathlib.Path('/run/banana/mikeos-airplay/private')
 BIN=pathlib.Path('/usr/libexec/banana/airplay/doubletake')
 spec=importlib.util.spec_from_file_location('bridge',pathlib.Path(__file__).with_name('airplay-source.py'))
 bridge=importlib.util.module_from_spec(spec); spec.loader.exec_module(bridge)
