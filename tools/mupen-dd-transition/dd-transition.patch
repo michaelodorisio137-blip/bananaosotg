@@ -1,0 +1,391 @@
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -159,6 +159,36 @@
+ char* retro_dd_path_rom = NULL;
+ static enum rsp_plugin_type mike_cart_rsp;
+ static unsigned mike_single;
++/* Presentation state: idle, hidden reset, then eight valid cart frames. */
++static unsigned mike_transition;
++void mike_transition_begin(void) { __atomic_store_n(&mike_transition,16,__ATOMIC_RELEASE); }
++void mike_transition_fade_tick(unsigned remaining) {
++    __atomic_store_n(&mike_transition,remaining?10+remaining:1,__ATOMIC_RELEASE);
++}
++void mike_transition_cart(void) {
++    unsigned was=1;
++    __atomic_compare_exchange_n(&mike_transition,&was,2,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
++}
++static void mike_transition_clear(void) { __atomic_store_n(&mike_transition,0,__ATOMIC_RELEASE); }
++static float mike_transition_gain(unsigned s) {
++    if(!s) return 1.f;
++    if(s>10) {
++        float x=(float)(s-10)/6.f;
++        return x*x*(3.f-2.f*x);
++    }
++    if(s<=2) return 0.f;
++    float x=(float)(s-2)/8.f;
++    return x*x*(3.f-2.f*x);
++}
++float mike_transition_audio_gain(void) { return mike_transition_gain(__atomic_load_n(&mike_transition,__ATOMIC_ACQUIRE)); }
++float mike_transition_present_gain(void) {
++    unsigned s=__atomic_load_n(&mike_transition,__ATOMIC_ACQUIRE);
++    if(s<=1 || s>10) return mike_transition_gain(s);
++    unsigned next=s==10?0:s+1;
++    if(!__atomic_compare_exchange_n(&mike_transition,&s,next,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
++        return mike_transition_audio_gain();
++    return mike_transition_gain(s);
++}
+ static void* mike_deferred_state;
+ static size_t mike_deferred_size;
+ extern int mike_validate_savestate_header(const void*, size_t);
+@@ -2003,6 +2033,7 @@
+     }
+     mike_discard_state();
+     const char* mike_disk = getenv("MIKE64_DD_SINGLE");
++    mike_transition_clear();
+     mike_finish_boot();
+     if (!retro_dd_path_img && !retro_transferpak_rom_path && mike_disk && *mike_disk) {
+         retro_dd_path_img = strdup(mike_disk);
+@@ -2110,6 +2141,7 @@
+ 
+     cleanup_global_paths();
+     mike_discard_state();
++    mike_transition_clear();
+     mike_finish_boot();
+     
+     emu_initialized = false;
+--- a/mupen64plus-core/src/main/main.c
++++ b/mupen64plus-core/src/main/main.c
+@@ -41,6 +41,9 @@
+ extern void mike_restore_rsp(void);
+ extern bool mike_dd_boot_active(void);
+ extern bool mike_dd_boot_handoff(void);
++extern void mike_transition_begin(void);
++extern void mike_transition_fade_tick(unsigned remaining);
++extern void mike_transition_cart(void);
+ extern void mike_finish_boot(void);
+ static void mike_restore_cart_storage(void);
+ #include "api/config.h"
+@@ -850,6 +853,14 @@
+             mike_restore_rsp();
+             hard_reset_device(&g_dev);
+             DebugMessage(M64MSG_STATUS, "Michael64 guest NDD reset switched PIF to already loaded cartridge");
++        } else if (state->fade_wait) {
++            --state->fade_wait;
++            mike_transition_fade_tick(state->fade_wait);
++            if (!state->fade_wait) {
++                mike_insert_reset_disk(&g_dev.dd);
++                hard_reset_device(&g_dev);
++                DebugMessage(M64MSG_STATUS, "Michael64 Start inserted the dummy reset disk");
++            }
+         } else if (!state->inserted) {
+             BUTTONS keys;
+             keys.Value = 0;
+@@ -857,14 +868,16 @@
+             mike_reset_scanout(state, (g_dev.vi.regs[VI_STATUS_REG] & 3) >= 2 &&
+                                g_dev.vi.regs[VI_ORIGIN_REG] && g_dev.vi.regs[VI_WIDTH_REG]);
+             if (mike_reset_start(state, keys.START_BUTTON)) {
+-                mike_insert_reset_disk(&g_dev.dd);
+-                hard_reset_device(&g_dev);
+-                DebugMessage(M64MSG_STATUS, "Michael64 Start inserted the dummy reset disk");
++                state->fade_wait=6;
++                mike_transition_begin();
+             }
+         }
+     } else if (mike_dd_boot_handoff()) {
+         mike_finish_boot();
+     }
++    if (!mike_dd_boot_active() && (g_dev.vi.regs[VI_STATUS_REG]&3)>=2 &&
++        g_dev.vi.regs[VI_ORIGIN_REG] && g_dev.vi.regs[VI_WIDTH_REG])
++        mike_transition_cart();
+     netplay_check_sync(&g_dev.r4300.cp0);
+     retro_return();
+ }
+--- a/mupen64plus-core/src/device/dd/mike_reset.h
++++ b/mupen64plus-core/src/device/dd/mike_reset.h
+@@ -6,7 +6,7 @@
+ #define MIKE_RESET_ADDRESS UINT32_C(0x05ff0000)
+ #define MIKE_RESET_MAGIC UINT32_C(0x4d363442)
+ #define MIKE_RESET_MESSAGE "Michael64 dummy disk requested cartridge reset"
+-struct mike_reset { unsigned fields, seen_empty, release, inserted, handoff; };
++struct mike_reset { unsigned fields, seen_empty, release, inserted, handoff, fade_wait; };
+ static inline void mike_reset_scanout(struct mike_reset* s, int visible)
+ {
+     if (s->seen_empty && visible && s->fields < MIKE_RESET_FIELDS) ++s->fields;
+@@ -21,7 +21,7 @@
+ }
+ static inline int mike_reset_write(struct mike_reset* s, uint32_t address, uint32_t value, uint32_t mask)
+ {
+-    if (!s->inserted || s->handoff || address != MIKE_RESET_ADDRESS ||
++    if (!s->inserted || s->fade_wait || s->handoff || address != MIKE_RESET_ADDRESS ||
+         value != MIKE_RESET_MAGIC || mask != UINT32_MAX) return 0;
+     s->handoff = 1;
+     return 1;
+--- a/custom/mupen64plus-core/plugin/audio_libretro/audio_backend_libretro.c
++++ b/custom/mupen64plus-core/plugin/audio_libretro/audio_backend_libretro.c
+@@ -45,6 +45,12 @@
+ #endif
+ 
+ extern retro_audio_sample_batch_t audio_batch_cb;
++extern float mike_transition_audio_gain(void);
++static void mike_transition_audio(int16_t* samples,size_t frames) {
++   float gain=mike_transition_audio_gain();
++   if(gain==1.f) return;
++   for(size_t i=0;i<frames*2;++i) samples[i]=gain==0.f?0:(int16_t)(samples[i]*gain);
++}
+ 
+ static unsigned MAX_AUDIO_FRAMES = 2048;
+ 
+@@ -350,6 +356,7 @@
+       }
+ 
+       out = audio_out_buffer_s16;
++      mike_transition_audio(out,output_frames);
+       while (output_frames)
+       {
+          size_t ret     = audio_batch_cb(out, output_frames);
+@@ -386,6 +393,7 @@
+    convert_float_to_s16(audio_out_buffer_s16, audio_out_buffer_float, data.output_frames * 2);
+ 
+    out                    = audio_out_buffer_s16;
++   mike_transition_audio(out,data.output_frames);
+ 
+    while (data.output_frames)
+    {
+--- a/GLideN64/src/Graphics/CombinerProgram.h
++++ b/GLideN64/src/Graphics/CombinerProgram.h
+@@ -13,6 +13,7 @@
+ 		virtual void update(bool _force) = 0;
+         virtual void setCanvasOffset(float x,float y) {}
+         virtual void setNativeFragOffset(float x,float y) {}
++        virtual void setPresentationGain(float) {}
+ 
+ 		virtual const CombinerKey & getKey() const = 0;
+ 
+--- a/GLideN64/src/GraphicsDrawer.h
++++ b/GLideN64/src/GraphicsDrawer.h
+@@ -103,6 +103,7 @@
+ 		u32 dstHeight;
+ 		bool invertX = false;
+ 		bool invertY = false;
++        float presentationGain = 1.f;
+ 		typedef std::array<CachedTexture *, 2> Textures;
+ 		Textures tex = Textures{ { nullptr, nullptr } };
+ 		graphics::CombinerProgram * combiner = nullptr;
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -2123,6 +2123,7 @@
+ 	rectParams.vertices = m_rect;
+ 	rectParams.combiner = _params.combiner;
+ 	_params.combiner->activate();
++    _params.combiner->setPresentationGain(_params.presentationGain);
+ 	gfxContext.enable(enable::SCISSOR_TEST, false);
+ 	gfxContext.drawRects(rectParams);
+ 	gfxContext.enable(enable::SCISSOR_TEST, true);
+@@ -2153,7 +2154,7 @@
+ 		std::swap(blitParams.dstY0, blitParams.dstY1);
+ 	}
+ 
+-	if (gfxContext.blitFramebuffers(blitParams))
++	if (_params.presentationGain == 1.f && gfxContext.blitFramebuffers(blitParams))
+ 		return;
+ 
+ 	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, _params.readBuffer);
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_SpecialShadersFactory.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_SpecialShadersFactory.cpp
+@@ -438,22 +438,26 @@
+ 			if (config.generalEmulation.enableHybridFilter) {
+ 				m_part = getHybridTextureFilter();
+ 				m_part +=
+-					"IN mediump vec2 vTexCoord0;						\n"
++					"uniform lowp float uMikePresentationGain;\n"
++                    "IN mediump vec2 vTexCoord0;						\n"
+ 					"OUT lowp vec4 fragColor;							\n"
+ 					"													\n"
+ 					"void main()										\n"
+ 					"{													\n"
+ 					"	fragColor = hybridFilter(vTexCoord0);	        \n"
++                    "fragColor.rgb *= uMikePresentationGain;\n"
+ 					;
+ 			} else {
+ 				m_part =
+-					"IN mediump vec2 vTexCoord0;							\n"
++					"uniform lowp float uMikePresentationGain;\n"
++                    "IN mediump vec2 vTexCoord0;							\n"
+ 					"uniform sampler2D uTex0;								\n"
+ 					"OUT lowp vec4 fragColor;								\n"
+ 					"														\n"
+ 					"void main()											\n"
+ 					"{														\n"
+ 					"	fragColor = texture2D(uTex0, vTexCoord0);			\n"
++                    "fragColor.rgb *= uMikePresentationGain;\n"
+ 					;
+ 			}
+ 		}
+@@ -465,13 +469,15 @@
+ 		TexrectDownscaleCopy(const opengl::GLInfo & _glinfo)
+ 		{
+ 			m_part =
+-				"IN mediump vec2 vTexCoord0;							\n"
++				"uniform lowp float uMikePresentationGain;\n"
++                    "IN mediump vec2 vTexCoord0;							\n"
+ 				"uniform sampler2D uTex0;								\n"
+ 				"OUT lowp vec4 fragColor;								\n"
+ 				"														\n"
+ 				"void main()											\n"
+ 				"{														\n"
+ 				"	fragColor = texture2D(uTex0, vTexCoord0);			\n"
++                    "fragColor.rgb *= uMikePresentationGain;\n"
+ 				;
+ 		}
+ 	};
+@@ -486,18 +492,21 @@
+ 			if (config.generalEmulation.enableHybridFilter) {
+ 				m_part = getHybridTextureFilter();
+ 				m_part +=
+-					"IN mediump vec2 vTexCoord0;						\n"
++					"uniform lowp float uMikePresentationGain;\n"
++                    "IN mediump vec2 vTexCoord0;						\n"
+ 					"uniform sampler2D uTex1;							\n"
+ 					"OUT lowp vec4 fragColor;							\n"
+ 					"													\n"
+ 					"void main()										\n"
+ 					"{													\n"
+ 					"	fragColor = hybridFilter(vTexCoord0);	        \n"
++                    "fragColor.rgb *= uMikePresentationGain;\n"
+ 					"	gl_FragDepth = texture2D(uTex1, vTexCoord0).r;	\n"
+ 					;
+ 			} else {
+ 				m_part =
+-					"IN mediump vec2 vTexCoord0;							\n"
++					"uniform lowp float uMikePresentationGain;\n"
++                    "IN mediump vec2 vTexCoord0;							\n"
+ 					"uniform sampler2D uTex0;								\n"
+ 					"uniform sampler2D uTex1;								\n"
+ 					"OUT lowp vec4 fragColor;								\n"
+@@ -505,6 +514,7 @@
+ 					"void main()											\n"
+ 					"{														\n"
+ 					"	fragColor = texture2D(uTex0, vTexCoord0);			\n"
++                    "fragColor.rgb *= uMikePresentationGain;\n"
+ 					"	gl_FragDepth = texture2D(uTex1, vTexCoord0).r;		\n"
+ 					;
+ 			}
+@@ -517,7 +527,8 @@
+ 		TexrectColorAndDepthDownscaleCopy(const opengl::GLInfo & _glinfo)
+ 		{
+ 			m_part =
+-				"IN mediump vec2 vTexCoord0;							\n"
++				"uniform lowp float uMikePresentationGain;\n"
++                    "IN mediump vec2 vTexCoord0;							\n"
+ 				"uniform sampler2D uTex0;								\n"
+ 				"uniform sampler2D uTex1;								\n"
+ 				"OUT lowp vec4 fragColor;								\n"
+@@ -525,6 +536,7 @@
+ 				"void main()											\n"
+ 				"{														\n"
+ 				"	fragColor = texture2D(uTex0, vTexCoord0);			\n"
++                    "fragColor.rgb *= uMikePresentationGain;\n"
+ 				"	gl_FragDepth = texture2D(uTex1, vTexCoord0).r;		\n"
+ 				;
+ 		}
+@@ -599,6 +611,12 @@
+ 
+ 			m_program =
+ 				graphics::ObjectHandle(Utils::createRectShaderProgram(ssVertexShader.str().data(), ssFragmentShader.str().data()));
++            m_gainLoc=glGetUniformLocation(GLuint(m_program),"uMikePresentationGain");
++            if(m_gainLoc>=0) {
++                m_useProgram->useProgram(m_program);
++                glUniform1f(m_gainLoc,1.f);
++                m_useProgram->useProgram(graphics::ObjectHandle::null);
++            }
+ 		}
+ 
+ 		~SpecialShader()
+@@ -612,6 +630,15 @@
+ 			gDP.changed |= CHANGED_COMBINE;
+ 		}
+ 
++        void setPresentationGain(float gain) override {
++            if(m_gainLoc>=0 && gain!=m_gain) {
++                glUniform1f(m_gainLoc,gain);
++                m_gain=gain;
++            }
++        }
++    private:
++        int m_gainLoc=-1;
++        float m_gain=1.f;
+ 	protected:
+ 		graphics::ObjectHandle m_program;
+ 		opengl::CachedUseProgram * m_useProgram;
+--- a/GLideN64/src/FrameBuffer.h
++++ b/GLideN64/src/FrameBuffer.h
+@@ -199,7 +199,7 @@
+ 
+ 		void setInputBuffer(const FrameBuffer *  _pBuffer);
+ 		void activate();
+-		void draw(u32 _fullHeight, bool _PAL);
++		void draw(u32 _fullHeight, bool _PAL, float presentationGain);
+ 
+ 		s32 getHOffset() const;
+ 		s32 getVOffset() const;
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -1205,6 +1205,8 @@
+ 	frameBufferList().destroy();
+ }
+ 
++extern "C" float mike_transition_present_gain(void);
++
+ void FrameBufferList::_renderScreenSizeBuffer()
+ {
+ 	if (m_list.empty())
+@@ -1257,6 +1259,7 @@
+ 		CombinerInfo::get().getTexrectUpscaleCopyProgram();
+ 	blitParams.readBuffer = pFilteredBuffer->m_FBO;
+ 
++	blitParams.presentationGain=mike_transition_present_gain();
+ 	drawer.blitOrCopyTexturedRect(blitParams);
+ 
+ 	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+@@ -1545,7 +1548,7 @@
+ 	gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_FBO);
+ }
+ 
+-void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
++void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL, float presentationGain)
+ {
+ 	if (!m_enabled)
+ 		return;
+@@ -1597,6 +1600,7 @@
+ 
+ 	gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
+ //	drawer.blitOrCopyTexturedRect(blitParams);
++	blitParams.presentationGain=presentationGain;
+ 	drawer.copyTexturedRect(blitParams);
+ }
+ 
+@@ -1856,6 +1860,7 @@
+ 		readBuffer = pFilteredBuffer->m_FBO;
+ 	}
+ 
++    const float presentationGain=mike_transition_present_gain();
+ 	m_overscan.activate();
+ 	gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
+ #if defined(OS_WINDOWS)
+@@ -1891,6 +1896,7 @@
+ 		blitParams.combiner = downscale ? CombinerInfo::get().getTexrectDownscaleCopyProgram() :
+ 			CombinerInfo::get().getTexrectUpscaleCopyProgram();
+ 	}
++    blitParams.presentationGain=config.frameBufferEmulation.enableOverscan ? 1.f : presentationGain;
+ 	blitParams.readBuffer = readBuffer;
+ 	blitParams.invertY = config.frameBufferEmulation.enableOverscan == 0;
+ 
+@@ -1975,7 +1981,7 @@
+ 	}
+ 
+ 	gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+-	m_overscan.draw(vFullHeight, rdpRes.vi_ispal);
++	m_overscan.draw(vFullHeight, rdpRes.vi_ispal, presentationGain);
+ 
+ 	wnd.swapBuffers();
+ 	if (m_pCurrent != nullptr) {
