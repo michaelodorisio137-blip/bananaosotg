@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Native settings backend: discover, select, pair, start, stop, status.
 Each action is explicit. No automatic scans, starts, or remote control."""
-import importlib.util, json, os,pathlib,signal,sys,fcntl
+import importlib.util, json, os,pathlib,signal,sys,fcntl,subprocess
 import discover
 from pair import pair
 DIR=pathlib.Path('/run/banana/mikeos-airplay')
