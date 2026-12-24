@@ -95,7 +95,23 @@
      if (!data || data == RETRO_HW_FRAME_BUFFER_VALID) { frame_dupe = true; return; }
      if (data == direct_buf) {  // drawn in place: nothing to copy
          last.data = data; last.w = w; last.h = h; last.pitch = pitch;
-@@ -537,6 +597,7 @@
+@@ -463,6 +523,15 @@
+     sscanf(line, "%63s", w);
+     const char* sp = strchr(line, ' ');
+     if (sp) arg = sp + 1;
++    if (bf_env_kiosk) {
++        // Never queue boot-time game commands against the selected cartridge or save kiosk RAM.
++        if (!strcmp(w,"QUIT")) quit=true;
++        else if(!strcmp(w,"AUDIO_REINIT")){
++            bf_audio_close();bf_audio_open(A.audio_dev,A.audio_ms);
++            bf_audio_set_rate(g_core.av.timing.sample_rate,bf_core_fps(),bf_video_refresh(),true);
++        }
++        return;
++    }
+     if (!strcmp(w, "QUIT")) quit = true;
+     else if (!strcmp(w, "SAVE_STATE")) bf_state_save(slot);
+     else if (!strcmp(w, "LOAD_STATE")) bf_state_load(slot);
+@@ -537,6 +606,7 @@
  // (called from input reading, between frames)
  static void on_button(int id, bool down, bool f)
  {
@@ -103,7 +119,7 @@
      if (!down) {
          if (id == RETRO_DEVICE_ID_JOYPAD_R2 && ff_hold) { ff = false; ff_hold = false; }
          return;
-@@ -664,6 +725,111 @@
+@@ -664,6 +734,112 @@
      return start_next + frame_ms + 1.5 < next_vbl + p;
  }
  
@@ -160,9 +176,10 @@
 +{
 +    struct pollfd p[20];int n=0;const int v=bf_video_fd();if(v>=0)p[n++]=(struct pollfd){v,POLLIN,0};
 +    int in[16],ni=bf_input_fds(in,16);for(int i=0;i<ni;i++)p[n++]=(struct pollfd){in[i],POLLIN,0};
++    if(cmd_fd>=0)p[n++]=(struct pollfd){cmd_fd,POLLIN,0};
 +    int r=poll(p,n,bf_video_flip_pending()?100:0);
 +    if(r>0)for(int i=0;i<n;i++)if(p[i].revents&(POLLIN|POLLERR|POLLHUP)){
-+        if(p[i].fd==v)bf_video_events();else bf_input_read(p[i].fd);
++        if(p[i].fd==v)bf_video_events();else if(p[i].fd==cmd_fd)bf_commands_poll();else bf_input_read(p[i].fd);
 +    }
 +    bf_input_hotplug_tick();bf_input_poll();
 +}
@@ -215,7 +232,7 @@
  int main(int argc, char** argv)
  {
      if (!parse_args(argc, argv)) return 2;
-@@ -684,8 +850,9 @@
+@@ -684,8 +860,9 @@
      const double t_core = bf_now_ms();
      if (!bf_core_load_game(A.rom)) { bf_core_close(); return 1; }
      const double t_game = bf_now_ms();
@@ -227,7 +244,7 @@
  
      const char* top = getenv("BANANA_TOP");
      // the picture size Quick settings last gave this system (#219: kept per system, any game of it), over the
-@@ -698,18 +865,30 @@
+@@ -698,18 +875,32 @@
                 s >= 0 ? (A.system && *A.system ? A.system : "no system") : "");
      }
      bf_video_opts vo = { .screen = A.screen, .top_conn = top ? top : "DSI-2", .scale = A.scale };
@@ -239,6 +256,8 @@
 +    }
      const double refresh = bf_video_refresh();
 +    if (launch_kiosk) {
++        if (isatty(0)==0) {cmd_fd=0;fcntl(0,F_SETFL,fcntl(0,F_GETFL)|O_NONBLOCK);}
++        reply_out=stdout;
 +        if (!bf_audio_open(A.audio_dev,A.audio_ms)) bf_log("audio: none, the kiosk runs silent");
 +        bf_input_open(on_button);
 +        if (!kiosk_run(kiosk_path,refresh)) {
@@ -262,6 +281,15 @@
      if (getenv("BANANAFRONT_LOWLAT") && atoi(getenv("BANANAFRONT_LOWLAT"))) A.lowlat = true;
      if (A.cpugov || (getenv("BANANAFRONT_CPUGOV") && atoi(getenv("BANANAFRONT_CPUGOV")))) bf_cpugov_start(g_paths.game, refresh);
      else if (!getenv("BANANAFRONT_FLOOR") || atoi(getenv("BANANAFRONT_FLOOR"))) bf_cpugov_start_floor(refresh);  // (the default)
+@@ -719,7 +910,7 @@
+     if (A.border && A.brect[2] > 0) frontend_border(A.border, A.brect[0], A.brect[1], A.brect[2], A.brect[3]);
+ 
+     // the command pipe: stdin when it's a pipe/FIFO (run-bananafront: < $BANANA_RA_CMD)
+-    if (isatty(0) == 0) {
++    if (!launch_kiosk && isatty(0) == 0) {
+         cmd_fd = 0;
+         fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+     }
 --- a/src/core.c
 +++ b/src/core.c
 @@ -25,6 +25,7 @@
