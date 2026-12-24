@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: mikeos-gameman-hidden-start
+  cancel-in-progress: true
 jobs:
   gb_host:
     runs-on: ubuntu-24.04
@@ -16,9 +19,20 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: bfd223831a2f7ad0cac6ac0039618f8c69425256
           path: letter-src
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: hidden-src
+          persist-credentials: false
+      - name: Apply clean frame mode to exact GameMan source
+        run: |
+          patch -p1 < letter-src/tools/gb-clean-frame/clean.patch
+          cp letter-src/tools/gb-clean-frame/world-cache.h native-gb/world-cache.h
+          cc -O2 -Wall -Wextra -Werror -fsanitize=undefined -I native-gb letter-src/tools/gb-clean-frame/test-cache.c -o /tmp/world-cache-test
+          /tmp/world-cache-test
       - name: Install exact per-letter glyph source
         run: |
           cp letter-src/letter-rainbow/native-gb/hud-font.h native-gb/hud-font.h
@@ -26,7 +40,7 @@ jobs:
           python3 letter-src/impact-ui/rainbow-mask.py gb-header native-gb/hud-font.h
           python3 letter-src/impact-ui/ambient-water.py gb native-gb/water.h
           python3 letter-src/impact-ui/rainbow-mask.py gb-water native-gb/water.h
-          python3 letter-src/overlay-start/gb-hidden.py native-gb
+          python3 hidden-src/overlay-start/gb-hidden.py native-gb
       - run: sudo apt-get update -qq && sudo apt-get install -y libsdl2-dev libgles-dev libegl-dev libgl1-mesa-dri libfreetype6-dev squashfs-tools
       - name: Extract exact shipped Inter font
         run: |
@@ -78,9 +92,20 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: bfd223831a2f7ad0cac6ac0039618f8c69425256
           path: letter-src
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: hidden-src
+          persist-credentials: false
+      - name: Apply clean frame mode to exact GameMan source
+        run: |
+          patch -p1 < letter-src/tools/gb-clean-frame/clean.patch
+          cp letter-src/tools/gb-clean-frame/world-cache.h native-gb/world-cache.h
+          cc -O2 -Wall -Wextra -Werror -fsanitize=undefined -I native-gb letter-src/tools/gb-clean-frame/test-cache.c -o /tmp/world-cache-test
+          /tmp/world-cache-test
       - name: Install exact per-letter glyph source
         run: |
           cp letter-src/letter-rainbow/native-gb/hud-font.h native-gb/hud-font.h
@@ -88,7 +113,7 @@ jobs:
           python3 letter-src/impact-ui/rainbow-mask.py gb-header native-gb/hud-font.h
           python3 letter-src/impact-ui/ambient-water.py gb native-gb/water.h
           python3 letter-src/impact-ui/rainbow-mask.py gb-water native-gb/water.h
-          python3 letter-src/overlay-start/gb-hidden.py native-gb
+          python3 hidden-src/overlay-start/gb-hidden.py native-gb
       - run: sudo apt-get update -qq && sudo apt-get install -y clang libsdl2-dev libgles-dev libegl-dev libgl1-mesa-dri libfreetype6-dev pkg-config squashfs-tools
       - name: Extract exact shipped Inter font
         run: |
@@ -126,19 +151,15 @@ jobs:
           code=$?
           set -e
           test "$code" = 2
-      - name: Verify exact shipped GameMan on OTA28.8 and candidate ABI
+      - name: Verify exact shipped GameMan on OTA28.18 and candidate ABI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p original
           root=$(find /tmp/gb-board -name rootfs.squashfs -type f -print -quit)
-          run=51336366140
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .head_sha)" = 338cd5b0fd5f2e0cb5021e6b1f336e93639fa605
-          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.name=="mikeos-gameman-impact-stream") | .id')
-          test -n "$id"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > previous.zip
-          echo '20983d237781f0c163d93a726b4fdb6bd7a659bf7ed6639bf891284e1e82344d  previous.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17679409598/zip" > previous.zip
+          echo 'd46a7e4417a7a09477e666286b0532883699cbb72eec5ca5d57d206a907c30ab  previous.zip' | sha256sum -c -
           unzip -q previous.zip -d previous
           (cd previous; sha256sum -c SHA256SUMS)
           unsquashfs -cat "$root" usr/bin/gameman > original/gameman
@@ -160,7 +181,7 @@ jobs:
           while read -r name; do grep -wFq "$name" /tmp/board-versions; done < /tmp/needed
           printf '%s\n' 'usr/bin/gameman' > out/INSTALL-MANIFEST
           printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
-          printf '%s\n' 'Source: GameMan impact stream 338cd5b0fd5f2e0cb5021e6b1f336e93639fa605, exact OTA28.18, SameBoy ea667ad79aa28409f034b1fd6da7304e1844750d.' > out/PROVENANCE
+          printf '%s\n' 'Source: GameMan clean-frame bfd223831a2f7ad0cac6ac0039618f8c69425256, exact OTA28.18, SameBoy ea667ad79aa28409f034b1fd6da7304e1844750d.' > out/PROVENANCE
           (cd out; sha256sum gameman > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
