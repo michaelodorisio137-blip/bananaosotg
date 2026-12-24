@@ -21,7 +21,7 @@ jobs:
           test "$(git -C ffmpeg rev-parse refs/tags/n6.1.1)" = 6f4048827982a8f48f71f551a6e1ed2362816eec
           git -C ffmpeg checkout --detach 'refs/tags/n6.1.1^{}'
           cd ffmpeg
-          ./configure --disable-autodetect --disable-everything --disable-network --disable-doc --disable-debug --disable-shared --enable-static --enable-small --disable-programs --enable-ffmpeg --enable-pthreads --enable-libdrm --enable-avdevice --enable-avfilter --enable-swscale --enable-swresample --enable-indev=kmsgrab --enable-demuxer=rawvideo,pcm_s16le --enable-decoder=rawvideo,pcm_s16le,wrapped_avframe --enable-encoder=rawvideo,pcm_s16le,wrapped_avframe --enable-muxer=matroska,null --enable-protocol=file,pipe --enable-filter=hwdownload,format,scale,pad,buffer,buffersink,abuffer,abuffersink,anull,null,aformat,aresample --extra-cflags=-mcpu=cortex-a55
+          ./configure --disable-autodetect --disable-everything --disable-network --disable-doc --disable-debug --disable-shared --enable-static --enable-small --disable-programs --enable-ffmpeg --enable-pthreads --enable-libdrm --enable-avdevice --enable-avfilter --enable-swscale --enable-swresample --enable-indev=kmsgrab --enable-demuxer=rawvideo,pcm_s16le --enable-decoder=rawvideo,pcm_s16le,wrapped_avframe --enable-encoder=rawvideo,pcm_s16le,wrapped_avframe --enable-muxer=matroska,null --enable-protocol=file,pipe --enable-filter=hwdownload,format,crop,transpose,hflip,vflip,scale,pad,buffer,buffersink,abuffer,abuffersink,anull,null,aformat,aresample --extra-cflags=-mcpu=cortex-a55
           make -j4 ffmpeg
           ./ffmpeg -encoders | grep -E 'rawvideo|pcm_s16le'
           ./ffmpeg -devices | grep kmsgrab
@@ -30,6 +30,8 @@ jobs:
           mkdir -p staging/usr/libexec/banana/airplay report
           install -m755 ffmpeg/ffmpeg staging/usr/libexec/banana/airplay/grab
           strip staging/usr/libexec/banana/airplay/grab
+          cc -O2 -mcpu=cortex-a55 -Wall -Wextra -Werror $(pkg-config --cflags libdrm) tools/airplay/airplay-display.c $(pkg-config --libs libdrm) -o staging/usr/libexec/banana/airplay/display
+          strip staging/usr/libexec/banana/airplay/display
           readelf -h staging/usr/libexec/banana/airplay/grab |grep AArch64
           ldd staging/usr/libexec/banana/airplay/grab | tee report/capture-dependencies.txt
           # The actual grab binary ingests raw frames and silence, muxes them
@@ -45,7 +47,7 @@ jobs:
           rm report/capture.mkv
           (cd ffmpeg; git archive --format=tar.gz --prefix=FFmpeg-6.1.1/ HEAD) > staging/ffmpeg-airplay-corresponding-source.tar.gz
           cp ffmpeg/ffbuild/config.mak report/ffmpeg-config.mak
-          (cd staging; sha256sum usr/libexec/banana/airplay/grab ffmpeg-airplay-corresponding-source.tar.gz > SHA256SUMS)
+          (cd staging; sha256sum usr/libexec/banana/airplay/grab usr/libexec/banana/airplay/display ffmpeg-airplay-corresponding-source.tar.gz > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: success()
         with:
