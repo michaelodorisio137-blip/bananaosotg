@@ -1,0 +1,95 @@
+name: MikeOS AirPlay exact combined component candidate
+on:
+  push:
+    branches: [mikeos-airplay-sender]
+    paths: ['.github/workflows/mikeos-airplay-combined.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  combined:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.25.x
+          cache: false
+      - name: Verify exact independent ARM64 candidates
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav libfdk-aac-dev libasound2-dev ffmpeg squashfs-tools
+          check_run() {
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .conclusion)" = success
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha)" = "$2"
+          }
+          check_run 51683980081 98fa5f9114d4d92a24f7180e89628720e6cc64d9
+          check_run 51684091851 d276393355b1f71b92bad2c6bd5360bdd1c10fd1
+          check_run 51684316178 57a11f7e9ea5bca101310e040c7da0ccd20ec15b
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17807824302/zip" > grab.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17807987701/zip" > menu.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17808677275/zip" > runtime.zip
+          printf '%s  %s\n' 61b337bafbd0021a98afd6a7193a6a8eaf1baaacc9cd27f6bcb920329e4a5136 grab.zip 2f4cc0a650ea898bc29466d1b6b2cdc0f9adacc0490f03cc9b7133bc1a965c24 menu.zip 13007aa48fa98d7b7a72965cdf153d8b7dcc9f3eff4d06930e287a2af33fc921 runtime.zip | sha256sum -c -
+          unzip -q grab.zip -d grab
+          unzip -q menu.zip -d menu
+          unzip -q runtime.zip -d runtime
+          (cd grab/staging; sha256sum -c SHA256SUMS)
+          (cd menu; sha256sum -c SHA256SUMS)
+          (cd runtime; sha256sum -c SHA256SUMS)
+          test -z "$(find grab menu runtime -type l)"
+          # Native compiled menu/tap are unchanged. Integrate final Python-only
+          # lifecycle fixes and retest them on this exact component commit.
+          for f in airplay-source.py control.py discover.py pair.py; do install -m755 tools/airplay/"$f" menu/usr/libexec/banana/airplay/"$f"; done
+          (cd menu; find usr -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+          python3 tools/airplay/test-discover.py
+          python3 tools/airplay/test-source.py
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Itools/airplay tools/airplay/test-audio-tap.c -o tap-test -lasound
+          timeout 4 ./tap-test
+          git init upstream
+          git -C upstream remote add origin https://github.com/omarroth/doubletake.git
+          git -C upstream fetch --depth=1 origin 3c768321b21e56b6a2581a498f1be56a98670e4d
+          git -C upstream checkout --detach FETCH_HEAD
+          make -C upstream
+          make -C upstream doubletake-test-receiver
+          python3 tools/airplay/test-pair.py upstream/bin/doubletake upstream/bin/doubletake-test-receiver
+      - name: Validate assembled stage against exact normal 28.22 firmware
+        run: |
+          set -euxo pipefail
+          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.22"
+          curl -fsSL --retry 2 "$release/banana-rgds-3.0.28.22.update.tar" -o baseline.tar
+          printf '%s  baseline.tar\n' 056f5f0c52894eb0695b74a9e94f8d868ccfb4d7a7c23b4ab5966e624f1b45a3 | sha256sum -c -
+          mkdir baseline
+          tar -xf baseline.tar -C baseline
+          root=$(find baseline -type f -name rootfs.squashfs -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.22
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          bash tools/airplay/verify-candidate.sh rootfs grab/staging menu runtime upstream/bin/doubletake-test-receiver
+      - name: Assemble verified private overlay and corresponding sources
+        run: |
+          set -eux
+          mkdir -p candidate/root-overlay
+          cp -a grab/staging/usr menu/usr runtime/usr candidate/root-overlay/
+          cp grab/staging/ffmpeg-airplay-corresponding-source.tar.gz menu/mikeos-airplay-ui-corresponding-source.tar.gz runtime/mikeos-airplay-runtime-corresponding-source.tar.gz candidate/
+          mkdir final-source
+          cp -a tools/airplay final-source/
+          cp .github/workflows/mikeos-airplay-*.yml final-source/
+          cp grab/report/ffmpeg-config.mak final-source/
+          tar -czf candidate/mikeos-airplay-integration-corresponding-source.tar.gz -C final-source .
+          printf '%s\n' "$GITHUB_SHA" > candidate/SOURCE-COMMIT
+          mkdir -p candidate/tests
+          cp sender.log receiver.log candidate/tests/
+          cp menu/shot-pin-top.png menu/shot-pin-bot.png candidate/tests/
+          (cd candidate; find root-overlay -type f | LC_ALL=C sort > INSTALL-MANIFEST; find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+          # Overlay size only: rootfs repack and updater cap remain parent OTA checks.
+          tar -cJf overlay-size.tar.xz -C candidate root-overlay
+          stat -c %s overlay-size.tar.xz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-airplay-combined-arm64-not-ota
+          path: candidate/
+          if-no-files-found: error
