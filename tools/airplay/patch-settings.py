@@ -56,10 +56,12 @@ one('\t\tcase ENTRY_CAST_TOP_HOST:', '''        case ENTRY_AIRPLAY_PIN:
             for(char c:pw) if(c<'0'||c>'9') ok=false;
             if(!ok) { message="Enter a 4–8 digit code from the TV."; return MOVED; }
             const char* path="/run/banana/mikeos-airplay/pair.pin";
-            int fd=::open(path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+            const char* temp="/run/banana/mikeos-airplay/pair.pin.new";
+            int fd=::open(temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
             ok=fd>=0 && write(fd,pw.data(),pw.size())==(ssize_t)pw.size();
             if(fd>=0) ::close(fd);
-            if(!ok && fd>=0) unlink(path);
+            if(ok) ok=rename(temp,path)==0;
+            if(!ok && fd>=0) unlink(temp);
             pw.clear();page=entryBack;
             message=ok?"Verifying TV pairing.":"Couldn't submit code (pairing may have ended).";
             return MOVED;
