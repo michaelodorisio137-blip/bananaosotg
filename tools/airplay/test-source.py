@@ -5,10 +5,14 @@ spec=importlib.util.spec_from_file_location('sender',p)
 sender=importlib.util.module_from_spec(spec); spec.loader.exec_module(sender)
 class TestBridge(unittest.TestCase):
     def test_top(self):
-        with patch.dict(os.environ,{'BANANA_TOP':'DSI-2'}),patch.object(sender.subprocess,'check_output',return_value='/dev/dri/card0 DSI-1 CRTC=2\n/dev/dri/card0 DSI-2 CRTC=7\n'):
-            self.assertEqual(sender.top(),('/dev/dri/card0','7'))
-        with patch.object(sender.subprocess,'check_output',return_value='/dev/dri/card0 DSI-2 CRTC=7\n/dev/dri/card1 DSI-2 CRTC=9\n'):
+        with patch.dict(os.environ,{'BANANA_TOP':'DSI-2'}),patch.object(sender.subprocess,'check_output',return_value='/dev/dri/card0 7 99 0 0 640 480 1 640 480\n'):
+            self.assertEqual(sender.top(),('/dev/dri/card0','7','99',0,0,640,480,1,640,480))
+        with patch.object(sender.subprocess,'check_output',return_value='/dev/dri/card0 7 99 0 0 640 480 1 640 480\n/dev/dri/card1 9 100 0 0 640 480 1 640 480\n'):
             with self.assertRaises(ValueError): sender.top()
+    def test_rotation(self):
+        m=('/dev/dri/card0','7','99',4,6,480,640,2,640,480)
+        self.assertEqual(sender.filters('bgr0',m),'hwdownload,format=bgr0,crop=480:640:4:6,transpose=cclock,format=yuv420p')
+        self.assertIn('-plane_id',sender.video_args(m))
     def test_target(self):
         with patch.object(sender.subprocess,'check_output',return_value='192.168.1.5 dev wlan0 src 192.168.1.10'):
             self.assertEqual(sender.local_target('192.168.1.5'),'192.168.1.5')
