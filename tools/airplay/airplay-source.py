@@ -39,7 +39,7 @@ def video_args(card,crtc,fmt):
     return [str(FF),'-nostdin','-hide_banner','-loglevel','error','-f','kmsgrab','-device',card,
             '-crtc_id',crtc,'-framerate','30','-i','-']
 def filters(fmt):
-    return 'hwdownload,format='+fmt+',scale=640:480:force_original_aspect_ratio=decrease:flags=neighbor,pad=640:480:(ow-iw)/2:(oh-ih)/2,format=nv12'
+    return 'hwdownload,format='+fmt+',scale=640:480:force_original_aspect_ratio=decrease:flags=neighbor,pad=640:480:(ow-iw)/2:(oh-ih)/2,format=yuv420p'
 def probe(card,crtc,encoder):
     for fmt in ('bgr0','rgb0','bgra','rgba','rgb565le'):
         cmd=video_args(card,crtc,fmt)+['-vf',filters(fmt),'-an','-c:v',encoder,
@@ -93,9 +93,9 @@ def cast(host,encoder,device_id,port):
     cred=STATE/'credentials.json'
     if not cred.is_file() or cred.is_symlink(): raise RuntimeError('Receiver needs pairing first')
     if cred.stat().st_mode&0o077 or cred.stat().st_uid!=os.geteuid(): raise RuntimeError('Receiver credentials permissions unsafe')
-    if encoder not in ('h264_v4l2m2m','libx264'): raise ValueError('Unsupported capture encoder')
+    if encoder!='rawvideo': raise ValueError('Use raw local transport to avoid duplicate encoding')
     mapping=top()
-    status('Testing top panel and capture encoder')
+    status('Testing top panel raw capture')
     fmt=probe(*mapping,encoder)
     stop=D/'stop'; stop.unlink(missing_ok=True)
     s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
@@ -105,11 +105,10 @@ def cast(host,encoder,device_id,port):
         s.bind(str(path)); path.chmod(0o600)
         afd,wfd=os.pipe()
         t=threading.Thread(target=pump,args=(s,wfd,end),daemon=True); t.start();wfd=None
-        enc=['-c:v',encoder,'-b:v','3M','-g','30']
-        if encoder=='libx264': enc+=['-preset','ultrafast','-tune','zerolatency','-threads','2']
+        enc=['-c:v','rawvideo','-pix_fmt','yuv420p','-threads','1']
         cap=subprocess.Popen(video_args(*mapping,fmt)+['-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
-             '-map','0:v:0','-map','1:a:0','-vf',filters(fmt),*enc,'-c:a','aac','-b:a','128k',
-             '-f','mpegts','-muxdelay','0','-muxpreload','0','pipe:1'],stdout=subprocess.PIPE,
+             '-map','0:v:0','-map','1:a:0','-vf',filters(fmt),*enc,'-c:a','pcm_s16le',
+             '-f','matroska','pipe:1'],stdout=subprocess.PIPE,
              env=child_env(),pass_fds=(afd,),start_new_session=True,stderr=subprocess.DEVNULL)
         os.close(afd);afd=None
         env=os.environ.copy()
