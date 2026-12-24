@@ -10,19 +10,21 @@ D=pathlib.Path('/run/banana/mikeos-airplay')
 STATE=pathlib.Path('/run/banana/mikeos-airplay/private')
 FF=BASE/'airplay/grab'
 DT=BASE/'airplay/doubletake'
-LAYOUT=BASE/'cast/display-list'
+LAYOUT=BASE/'airplay/display'
 def status(msg):
     p=D/'status.new'; p.write_text(msg+'\n'); p.replace(D/'status')
 def top():
     panel=os.environ.get('BANANA_TOP','DSI-2')
     if panel not in ('DSI-1','DSI-2'): raise ValueError('Unknown top panel')
-    rows=[s.split() for s in subprocess.check_output([LAYOUT],text=True,timeout=3).splitlines()]
-    rows=[r for r in rows if len(r)>=3 and r[1]==panel and r[2].startswith('CRTC=')]
-    if len(rows)!=1: raise ValueError('Top panel unavailable')
-    card=rows[0][0]; crtc=rows[0][2][5:]
-    if not card.startswith('/dev/dri/card') or not card[13:].isdigit() or not crtc.isdigit():
+    rows=[s.split() for s in subprocess.check_output([LAYOUT,panel],text=True,timeout=3).splitlines()]
+    if len(rows)!=1 or len(rows[0])!=10: raise ValueError('Top panel geometry unavailable')
+    card,*vals=rows[0]
+    if not card.startswith('/dev/dri/card') or not card[13:].isdigit() or not all(v.isdigit() for v in vals):
         raise ValueError('Malformed DRM mapping')
-    return card,crtc
+    crtc,plane,sx,sy,sw,sh,rotation,mw,mh=map(int,vals)
+    if not crtc or not plane or min(sw,sh,mw,mh)<1 or rotation not in (1,2,4,8) or max(sx+sw,sy+sh)>4096 or max(mw,mh)>2048:
+        raise ValueError('Unsupported DRM geometry')
+    return card,str(crtc),str(plane),sx,sy,sw,sh,rotation,mw,mh
 def local_target(s):
     a=ipaddress.IPv4Address(s)
     if a.is_multicast or a.is_unspecified or a.is_loopback or a.is_reserved or a.is_link_local:
@@ -35,21 +37,30 @@ def child_env():
     env=dict(os.environ)
     env.pop('LD_LIBRARY_PATH',None)
     return env
-def video_args(card,crtc,fmt):
+def video_args(mapping):
+    card,crtc,plane,*_=mapping
     return [str(FF),'-nostdin','-hide_banner','-loglevel','error','-f','kmsgrab','-device',card,
-            '-crtc_id',crtc,'-framerate','30','-i','-']
-def filters(fmt):
-    return 'hwdownload,format='+fmt+',scale=640:480:force_original_aspect_ratio=decrease:flags=neighbor,pad=640:480:(ow-iw)/2:(oh-ih)/2,format=yuv420p'
-def probe(card,crtc,encoder):
+            '-crtc_id',crtc,'-plane_id',plane,'-framerate','30','-i','-']
+def filters(fmt,mapping):
+    _,_,_,sx,sy,sw,sh,rotation,mw,mh=mapping
+    out='hwdownload,format='+fmt+f',crop={sw}:{sh}:{sx}:{sy}'
+    if rotation==2: out+=',transpose=cclock'
+    if rotation==4: out+=',hflip,vflip'
+    if rotation==8: out+=',transpose=clock'
+    ow,oh=(sh,sw) if rotation in (2,8) else (sw,sh)
+    if (ow,oh)!=(mw,mh):out+=f',scale={mw}:{mh}:flags=neighbor'
+    if (mw,mh)!=(640,480):out+=',scale=640:480:force_original_aspect_ratio=decrease:flags=neighbor,pad=640:480:(ow-iw)/2:(oh-ih)/2'
+    return out+',format=yuv420p'
+def probe(mapping,encoder):
     for fmt in ('bgr0','rgb0','bgra','rgba','rgb565le'):
         if (D/'stop').exists(): raise RuntimeError('Stopped')
-        cmd=video_args(card,crtc,fmt)+['-vf',filters(fmt),'-an','-c:v',encoder,
+        cmd=video_args(mapping)+['-vf',filters(fmt,mapping),'-an','-c:v',encoder,
             '-frames:v','15','-f','null','-']
         try:
             if subprocess.run(cmd,env=child_env(),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8).returncode==0:
                 return fmt
         except subprocess.TimeoutExpired: pass
-    raise RuntimeError('No working screen capture and requested encoder')
+    raise RuntimeError('No working top-panel raw capture')
 def pump(s,fd,end):
     # Produce fixed 10 ms PCM intervals; silence fills intervals in which the
     # speaker has no stream. Don't accumulate audio latency if the consumer stalls.
@@ -97,7 +108,7 @@ def cast(host,encoder,device_id,port):
     if encoder!='rawvideo': raise ValueError('Use raw local transport to avoid duplicate encoding')
     mapping=top()
     status('Testing top panel raw capture')
-    fmt=probe(*mapping,encoder)
+    fmt=probe(mapping,encoder)
     stop=D/'stop'
     if stop.exists(): status('Stopped');return
     s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
@@ -108,8 +119,8 @@ def cast(host,encoder,device_id,port):
         afd,wfd=os.pipe()
         t=threading.Thread(target=pump,args=(s,wfd,end),daemon=True); t.start();wfd=None
         enc=['-c:v','rawvideo','-pix_fmt','yuv420p','-threads','1']
-        cap=subprocess.Popen(video_args(*mapping,fmt)+['-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
-             '-map','0:v:0','-map','1:a:0','-vf',filters(fmt),*enc,'-c:a','pcm_s16le',
+        cap=subprocess.Popen(video_args(mapping)+['-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
+             '-map','0:v:0','-map','1:a:0','-vf',filters(fmt,mapping),*enc,'-c:a','pcm_s16le',
              '-f','matroska','pipe:1'],stdout=subprocess.PIPE,
              env=child_env(),pass_fds=(afd,),start_new_session=True,stderr=subprocess.DEVNULL)
         os.close(afd);afd=None
