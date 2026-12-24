@@ -74,11 +74,11 @@ def main():
                 env['HOME']=str(STATE);env.pop('DOUBLETAKE_CODE',None)
                 command=[BIN,'-pair','-test','-no-audio','-target',host,'-device-id',d['device_id'],'-port',str(d['port']),'-creds',cred,'-s','640x480@30']
                 ok=pair(command,env,cred,pin,status,stop.exists)
-                if ok:write('paired-id',d['device_id'])
+                if ok:
+                    p=STATE/'paired-id.new';p.write_text(d['device_id']);p.replace(STATE/'paired-id')
                 return
-            if not (DIR/'paired-id').exists() or (DIR/'paired-id').read_text()!=d['device_id']:
-                # A saved receiver is private persistent state below; this
-                # marker is regenerated only on successful known-ID pairing.
+            if not (STATE/'paired-id').exists() or (STATE/'paired-id').read_text()!=d['device_id']:
+                # Only the last explicitly paired receiver may be started.
                 raise RuntimeError('Pair the selected TV first')
             bridge.cast(host,'libx264',d['device_id'],str(d['port']))
         except (RuntimeError,ValueError) as e:status(str(e));raise SystemExit(1)
