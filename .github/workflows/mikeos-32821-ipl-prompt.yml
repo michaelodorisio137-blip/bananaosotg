@@ -1,0 +1,79 @@
+name: MikeOS 28.21 native IPL Press Start
+on:
+  push:
+    branches: [mikeos-32821-ipl-prompt]
+    paths: [".github/workflows/mikeos-32821-ipl-prompt.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact 28.20 N64 artifact and layer native guest prompt
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl-dev libgles-dev libvulkan-dev libgl1-mesa-dri build-essential squashfs-tools
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51554071528" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51554071528" --jq .head_sha)" = 0ba9f0735d994aab387cb12902339ebf84dd25e5
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17755305631/zip" > prior.zip
+          printf '%s  %s\n' 6261bc800242ad84368f41ab656a23caae3642a956ffd97945cf797303e4ffab prior.zip | sha256sum -c -
+          mkdir prior work
+          unzip -q prior.zip -d prior
+          (cd prior; sha256sum -c SHA256SUMS)
+          test -z "$(find prior -type l)"
+          sha256sum prior/mupen-32820-n64-corresponding-source.tar.gz
+          tar xf prior/mupen-32820-n64-corresponding-source.tar.gz -C work
+          patch -d work/source -p1 --fuzz=0 < tools/mupen-ipl-prompt/ipl-press-start.patch
+          mkdir -p work/tools/mupen-ipl-prompt
+          cp tools/mupen-ipl-prompt/* work/tools/mupen-ipl-prompt/
+          python3 work/tools/mupen-ipl-prompt/check-ipl-prompt.py work/source
+          python3 work/tools/mupen-ipl-clock/check-ipl-cpu-timing.py work/source
+          python3 work/tools/mupen-aki-exterior/test.py work/source
+          python3 work/tools/mupen-gate-repair/check.py work/source
+          python3 work/tools/mupen-gate-repair/gamma-raster-test.py work/source
+          python3 work/tools/mupen-gate-repair/clock-test.py work/source
+          python3 work/tools/mupen-dd-transition/test-transition.py work/source
+          python3 work/tools/mupen-output-contract/check-contract.py work/source
+          cc -Wall -Wextra -Werror -O2 -o trace-test work/tests/test-trace.c
+          ./trace-test
+          g++ -std=c++11 -I work/source/GLideN64/src work/tools/mupen-adaptive-viewport/canvas-test.cpp -o canvas-test
+          python3 work/tools/mupen-adaptive-viewport/canvas-raster-test.py ./canvas-test
+          python3 work/tools/mupen-adaptive-viewport/disjoint-atlas-raster-test.py ./canvas-test
+          python3 work/tools/mupen-live-filter/test-input.py work/source
+          python3 work/tools/mupen-dd-single/test-core.py work/source
+          python3 work/tools/mupen-dd-single/test-wrapper.py work/tools/mupen-dd-single/mikeos-mupen-dd
+      - name: Compile ARM64, verify prior core ABI, ship only core and complete source
+        run: |
+          set -euo pipefail
+          make -C work/source -j2 platform=unix ARCH=aarch64 WITH_DYNAREC=aarch64 FORCE_GLES3=1 HAVE_PARALLEL_RSP=1 HAVE_PARALLEL_RDP=1 LLE=1
+          readelf -h work/source/mupen64plus_next_libretro.so | grep AArch64
+          for f in n64-geometry-v1 n64-timing-v1 n64-gate-v1 n64-clock-v1; do strings work/source/mupen64plus_next_libretro.so | grep -Fx "$f"; done
+          strings work/source/mupen64plus_next_libretro.so | grep -F 'Michael64 authentic live IPL prompt customized'
+          curl -fsSL --retry 3 https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.19/banana-rgds-3.0.28.19.update.tar -o baseline.tar
+          printf '%s  %s\n' fcae0c34960118ef12094266d6e287f6e830940cf30d4cad8058c8e79c849bd4 baseline.tar | sha256sum -c -
+          tar xf baseline.tar
+          sudo unsquashfs -d baseline banana-rgds-0.5.3.6.update/rootfs.squashfs >/dev/null
+          python3 work/tools/mupen-live-filter/verify-abi.py work/source/mupen64plus_next_libretro.so baseline
+          python3 work/tools/mupen-live-filter/verify-features.py prior/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so work/source/mupen64plus_next_libretro.so
+          mkdir -p out/root-overlay/usr/lib/libretro
+          strip --strip-unneeded work/source/mupen64plus_next_libretro.so
+          install -m644 work/source/mupen64plus_next_libretro.so out/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so
+          test "$(find out/root-overlay -type f | wc -l)" -eq 1
+          make -C work/source clean >/dev/null
+          test -z "$(find work -type f \( -iname '*.n64' -o -iname '*.z64' -o -iname '*.v64' -o -iname '*.ndd' -o -iname 'ram.bin' \) -print)"
+          (cd work; tar czf ../out/mupen-32821-ipl-prompt-corresponding-source.tar.gz source tools tests/test-trace.c)
+          (cd out; sha256sum root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so mupen-32821-ipl-prompt-corresponding-source.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32821-ipl-prompt-arm64-candidate
+          path: out/
+          compression-level: 0
+          retention-days: 14

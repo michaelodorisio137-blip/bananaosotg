@@ -1,0 +1,170 @@
+--- a/mupen64plus-core/src/main/main.c
++++ b/mupen64plus-core/src/main/main.c
+@@ -86,6 +86,9 @@
+ #include "profile.h"
+ #endif
+ #include "rom.h"
++#include "mike_ipl_prompt.h"
++static bool mike_ipl_prompt_pending;
++static unsigned mike_ipl_prompt_attempts;
+ #include "savestates.h"
+ #include "screenshot.h"
+ #include "util.h"
+@@ -868,6 +871,17 @@
+                 DebugMessage(M64MSG_STATUS, "Michael64 Start inserted the dummy reset disk");
+             }
+         } else if (!state->inserted) {
++            // Only after the authentic IPL has observed the empty DD drive.
++            // Its unmodified ROM and startup integrity are already complete.
++            if(mike_ipl_prompt_pending && state->seen_empty && mike_ipl_prompt_attempts++<240 &&
++               mike_ipl_prompt_patch_ram((uint8_t*)g_dev.rdram.dram,g_dev.rdram.dram_size,S8)) {
++                const uint32_t page = MIKE_PROMPT_RAM_HI & ~UINT32_C(0xfff);
++                invalidate_r4300_cached_code(&g_dev.r4300,0x80000000u+page,0x1000);
++                invalidate_r4300_cached_code(&g_dev.r4300,0xa0000000u+page,0x1000);
++                mike_ipl_prompt_pending=false;
++                DebugMessage(M64MSG_INFO, "Michael64 authentic live IPL prompt customized");
++            }
++            if(mike_ipl_prompt_attempts>=240) mike_ipl_prompt_pending=false;
+             BUTTONS keys;
+             keys.Value = 0;
+             if (Controls[0].Present) input.getKeys(0, &keys);
+@@ -1059,6 +1073,15 @@
+         | ((uint32_t)rom[1] << 16)
+         | ((uint32_t)rom[2] <<  8)
+         | ((uint32_t)rom[3] <<  0);
++
++    // Private cartridge splash only. Unknown IPL revisions and ordinary disk
++    // boot stay entirely authentic; do not write the user-provided ROM file.
++    if (mike_ipl && *mike_ipl && g_rom_size != 0 && mike_dd_boot_active()) {
++        const unsigned order = pi_bsd_dom1_config == 0x80270740 ? 0 :
++                               pi_bsd_dom1_config == 0x27804007 ? 1 :
++                               pi_bsd_dom1_config == 0x40072780 ? 3 : 4;
++        mike_ipl_prompt_pending = mike_ipl_prompt_matches(rom, *rom_size, order);
++    }
+ 
+     switch (pi_bsd_dom1_config)
+     {
+@@ -1485,6 +1508,8 @@
+     uint32_t flashram_type = MX29L1100_ID;
+     
+     mike_boot_cpu_pending = false;
++    mike_ipl_prompt_pending = false;
++    mike_ipl_prompt_attempts = 0;
+     emumode = r4300_emumode;
+     randomize_interrupt = 0; // We don't want this right now
+     no_compiled_jump = 0;
+--- /dev/null
++++ b/mupen64plus-core/src/main/mike_ipl_prompt.h
+@@ -0,0 +1,112 @@
++#ifndef MIKE_IPL_PROMPT_H
++#define MIKE_IPL_PROMPT_H
++/*
++ * Native I4 prompt for a user-provided, matched 64DD IPL revision.
++ * This newly rasterized "Press Start" artwork is independent of the original
++ * firmware asset (Liberation Sans Bold 17px, centered in the 151px draw rect).
++ * No firmware bytes are bundled. The original BIOS file is never written.
++ */
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++#include "md5.h"
++
++static const char mike_press_start_i4[16][91] = {
++    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
++    "0dfffffd9200000000000000000000000000000000000000000005befed9100000000000000000000000000000",
++    "0dfeeeeffe2000000000000000000000000000000000000000006ffdbdffc001ea00000000000000000001ea00",
++    "0df90005ff800000000000000000000000000000000000000000dfa0005ec305fa00000000000000000005fa00",
++    "0df90000cfb0df69e5006cfea20018dfea200018dfea20000000ef80000000cffff5007deea200df69e5cffff5",
++    "0df90000cfa0cfbff507fe8afe10bfc9afe100bfc9afe1000000bff95100007dfd9309fe8cfd00cfbff57dfd93",
++    "0df90005ff70cff4001ef500af80ff300ad500ff300ad50000002dffffc8100afa000ab502ff30cff4000afa00",
++    "0dfeddeffd10cfa0004ff988bfb0dfea620000dfea62000000000049cfffd10afa00000001ff50cfa0000afa00",
++    "0dfffffd9100cf80005ffeeeeec03cffffb1003cffffb10000000000017ff70afa0005ceffff50cf80000afa00",
++    "0df900000000cf80004ff300000000258ef90000258ef9000004be10000bfa0afa003ff844ff50cf80000afa00",
++    "0df900000000cf80001ef700ae73cc0007fb03cc0007fb000002ffa1003ef80afb007ff005ff50cf80000afb00",
++    "0df900000000cf800007ffaafe20dfc99ef600dfc99ef60000007fffddffd108ffa54ffcbebfc4cf800008ffa5",
++    "0df900000000cf8000006cfea20019dfeb500019dfeb5000000004adfec81002cfe508deb33cd7cf800002cfe5",
++    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
++    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
++    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
++};
++
++static unsigned mike_prompt_nibble(char c)
++{
++    return c <= '9' ? (unsigned)(c - '0') : (unsigned)(c - 'a' + 10);
++}
++
++
++static void mike_prompt_digest(const uint8_t *bytes, size_t size, unsigned byte_xor,
++                               uint8_t digest[16])
++{
++    md5_state_t state;
++    md5_init(&state);
++    if (!byte_xor)
++        md5_append(&state, bytes, (int)size);
++    else {
++        uint8_t canonical[4096];
++        for(size_t offset=0;offset<size;offset+=sizeof(canonical)) {
++            const size_t count=size-offset<sizeof(canonical)?size-offset:sizeof(canonical);
++            for(size_t i=0;i<count;i++)
++                canonical[i]=bytes[(offset+i)^byte_xor];
++            md5_append(&state,canonical,(int)count);
++        }
++    }
++    md5_finish(&state,digest);
++}
++
++static bool mike_ipl_prompt_matches(const uint8_t *rom,size_t size,unsigned byte_xor)
++{
++    // Exact authorized US region-free IPL revision, canonical big-endian digest.
++    static const uint8_t known_digest[16] =
++        {0xe0,0xe9,0xef,0x93,0x68,0xab,0x0e,0x0c,0xac,0x15,0x58,0x52,0x6a,0x57,0xc7,0x75};
++    uint8_t digest[16];
++    if(!rom || size!=0x400000 || (byte_xor!=0 && byte_xor!=1 && byte_xor!=3))
++        return false;
++    mike_prompt_digest(rom,size,byte_xor,digest);
++    return memcmp(digest,known_digest,16)==0;
++}
++
++enum {MIKE_PROMPT_RAM_HI=0x263ed8, MIKE_PROMPT_RAM_LO=0x263eec,
++      MIKE_PROMPT_RAM_TEXTURE=0x344300, MIKE_PROMPT_TEXTURE_BYTES=1280};
++
++static bool mike_ipl_prompt_patch_ram(uint8_t *ram,size_t size,unsigned byte_xor)
++{
++    static const uint8_t old_hi[4] = {0x3c,0x01,0x31,0x9d};
++    static const uint8_t old_lo[4] = {0x34,0x21,0x47,0x00};
++    static const uint8_t new_hi[4] = {0x3c,0x01,0xd0,0x10};
++    static const uint8_t new_lo[4] = {0x34,0x21,0x20,0x00};
++    static const uint8_t code_digest[16] =
++        {0x85,0x63,0x78,0x4f,0x82,0xd7,0xc3,0xaa,0x5f,0x79,0x00,0x3c,0x3c,0x47,0x91,0x83};
++    static const uint8_t texture_digest[16] =
++        {0x5a,0x17,0x6e,0xb2,0x98,0xc2,0x7c,0x0b,0xac,0x6a,0xa5,0xb9,0xa9,0x3e,0x15,0xd5};
++    uint8_t digest[16];
++    if(!ram || size<MIKE_PROMPT_RAM_TEXTURE+MIKE_PROMPT_TEXTURE_BYTES || (byte_xor!=0 && byte_xor!=3))
++        return false;
++    for(unsigned i=0;i<4;i++)
++        if(ram[(MIKE_PROMPT_RAM_HI+i)^byte_xor]!=old_hi[i] ||
++           ram[(MIKE_PROMPT_RAM_LO+i)^byte_xor]!=old_lo[i])
++            return false;
++    mike_prompt_digest(ram+MIKE_PROMPT_RAM_HI-4,40,byte_xor,digest);
++    if(memcmp(digest,code_digest,16)!=0)
++        return false;
++    mike_prompt_digest(ram+MIKE_PROMPT_RAM_TEXTURE,MIKE_PROMPT_TEXTURE_BYTES,byte_xor,digest);
++    if(memcmp(digest,texture_digest,16)!=0)
++        return false;
++    // Authentic guest code supplies its own blink alpha; only RGB changes.
++    for(unsigned i=0;i<4;i++) {
++        ram[(MIKE_PROMPT_RAM_HI+i)^byte_xor]=new_hi[i];
++        ram[(MIKE_PROMPT_RAM_LO+i)^byte_xor]=new_lo[i];
++    }
++    for(unsigned i=0;i<MIKE_PROMPT_TEXTURE_BYTES;i++)
++        ram[(MIKE_PROMPT_RAM_TEXTURE+i)^byte_xor]=0;
++    for(unsigned y=0;y<16;y++)
++        for(unsigned x=0;x<90;x+=2) {
++            unsigned index=MIKE_PROMPT_RAM_TEXTURE+y*80+15+x/2;
++            ram[index^byte_xor]=(uint8_t)((mike_prompt_nibble(mike_press_start_i4[y][x])<<4)
++                |mike_prompt_nibble(mike_press_start_i4[y][x+1]));
++        }
++    return true;
++}
++#endif
