@@ -73,3 +73,24 @@ one('else if (it.key=="miracast_status" || it.key=="cast_top_status") {','else i
 one('static std::string oldMir,oldUdp;', 'static std::string oldMir,oldUdp,oldAir;')
 one('if(mir!=oldMir || udp!=oldUdp) { oldMir=mir; oldUdp=udp; message.clear(); changed0=true; }','auto air=readLine("/run/banana/mikeos-airplay/status");\n                if(mir!=oldMir || udp!=oldUdp || air!=oldAir) { oldMir=mir; oldUdp=udp; oldAir=air; message.clear(); changed0=true; }')
 p.write_text(s)
+
+# The existing headless frontend script mechanism exercises real settings navigation.
+m=root/'src/main.cpp'
+s=m.read_text()
+one('        else if (op == "assistpairtest" && getenv("MIKEOS_ASSIST_PAIR_TEST"))', '''        else if(op=="airplaypintest" && getenv("MIKEOS_AIRPLAY_UI_TEST"))
+        {
+            settings.openSection("Wireless display");
+            settings.press(Key::DOWN);settings.press(Key::DOWN);settings.press(Key::DOWN);
+            settings.press(Key::A);
+            if(!settings.typing())return 51;
+            settings.typeText("1234");
+        }
+        else if(op=="airplaypinsubmit" && getenv("MIKEOS_AIRPLAY_UI_TEST"))
+        {
+            if(!settings.typing())return 52;
+            settings.press(Key::START);
+            if(settings.typing())return 53;
+            logf("PASS real AirPlay PIN keyboard submitted");
+        }
+        else if (op == "assistpairtest" && getenv("MIKEOS_ASSIST_PAIR_TEST"))''')
+m.write_text(s)
