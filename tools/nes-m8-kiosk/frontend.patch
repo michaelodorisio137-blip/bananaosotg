@@ -18,58 +18,73 @@
  
  static struct {
      const char* core;
-@@ -90,6 +94,60 @@
+@@ -90,6 +94,75 @@
  // the core's last picture (its own buffer, valid until the next retro_run): thumbnails and screenshots
  static struct { const void* data; unsigned w, h; size_t pitch; } last;
  static bool frame_new, frame_dupe;
-+static uint32_t kiosk_pixels[320*240];
-+static bool kiosk_prompt, kiosk_m8;
++static uint32_t kiosk_pixels[640*480];
++static unsigned kiosk_width=320, kiosk_height=240;
++static bool kiosk_prompt, kiosk_m8, kiosk_sdisc, kiosk_bad_frame;
 +static unsigned kiosk_frames;
++static uint32_t kiosk_read_pixel(const uint8_t* row,unsigned x)
++{
++    if(g_core.fmt==RETRO_PIXEL_FORMAT_XRGB8888)return ((const uint32_t*)row)[x]&0xffffffu;
++    unsigned p=((const uint16_t*)row)[x], r,g,b;
++    if(g_core.fmt==RETRO_PIXEL_FORMAT_RGB565){r=(p>>11)*255/31;g=((p>>5)&63)*255/63;}
++    else {r=((p>>10)&31)*255/31;g=((p>>5)&31)*255/31;}
++    b=(p&31)*255/31;
++    return (r<<16)|(g<<8)|b;
++}
 +static bool kiosk_frame(const void* data, unsigned w, unsigned h, size_t pitch)
 +{
-+    if (!data || data == RETRO_HW_FRAME_BUFFER_VALID || w != 256 || h != 240) return false;
-+    const size_t bpp = g_core.fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
-+    if (pitch < w*bpp) return false;
-+    for(unsigned y=0;y<240;y++) {
-+        uint32_t* d=kiosk_pixels+y*320;
-+        memset(d,0,320*4);
-+        for(unsigned x=0;x<256;x++) {
-+            const uint8_t* row=(const uint8_t*)data+y*pitch;
-+            uint32_t v;
-+            if(bpp==4) v=((const uint32_t*)row)[x] & 0xffffffu;
-+            else {
-+                unsigned p=((const uint16_t*)row)[x], r,g,b;
-+                if(g_core.fmt==RETRO_PIXEL_FORMAT_RGB565) {r=(p>>11)*255/31;g=((p>>5)&63)*255/63;}
-+                else {r=((p>>10)&31)*255/31;g=((p>>5)&31)*255/31;}
-+                b=(p&31)*255/31;
-+                v=(r<<16)|(g<<8)|b;
-+            }
-+            d[x+32]=v;
-+        }
++    if(!data)return false;
++    if(data==RETRO_HW_FRAME_BUFFER_VALID){kiosk_bad_frame=true;return false;}
++    const size_t bpp=g_core.fmt==RETRO_PIXEL_FORMAT_XRGB8888?4:2;
++    if(pitch<w*bpp||(!kiosk_sdisc&&(w!=256||h!=240))||
++        (kiosk_sdisc&&((w!=256&&w!=512)||h!=224))){kiosk_bad_frame=true;return false;}
++    // Native hires extends to 640x480 by doubling rows only. No resample
++    // or discard of any horizontal source pixel, even when pairs coincide.
++    const bool hires=kiosk_sdisc&&w==512;
++    kiosk_width=hires?640:320;kiosk_height=hires?480:240;
++    const unsigned nw=w, nx=(kiosk_width-nw)/2;
++    const unsigned repeat=hires?2:1, ny=(kiosk_height-h*repeat)/2;
++    memset(kiosk_pixels,0,kiosk_width*kiosk_height*sizeof(uint32_t));
++    for(unsigned y=0;y<h;y++){
++        uint32_t* d=kiosk_pixels+(y*repeat+ny)*kiosk_width+nx;
++        const uint8_t* row=(const uint8_t*)data+y*pitch;
++        for(unsigned x=0;x<nw;x++)d[x]=kiosk_read_pixel(row,x);
++        if(hires)memcpy(d+kiosk_width,d,nw*sizeof(uint32_t));
 +    }
 +    kiosk_frames++;
-+    // Recognize the original M8 instruction boxes, not a timer or generated imitation.
-+    // The exact authorized M8 program and neutral palette have these blue horizontal borders.
-+    if(kiosk_m8 && !kiosk_prompt && kiosk_frames>=300) {
-+        unsigned hits=0;
-+        const unsigned ys[]={56,110,120,174};
-+        for(unsigned i=0;i<4;i++)for(unsigned x=40;x<=200;x+=40) {
++    if(kiosk_m8&&!kiosk_prompt&&kiosk_frames>=300){
++        unsigned hits=0;const unsigned ys[]={56,110,120,174};
++        for(unsigned i=0;i<4;i++)for(unsigned x=40;x<=200;x+=40){
 +            uint32_t v=kiosk_pixels[ys[i]*320+x+32];
-+            if ((v&255)>80 && ((v>>8)&255)<32 && ((v>>16)&255)<32) hits++;
++            if((v&255)>80&&((v>>8)&255)<32&&((v>>16)&255)<32)hits++;
 +        }
-+        if(hits==20) {kiosk_prompt=true;bf_log("M8: real instruction prompt visible at frame %u",kiosk_frames);}
++        if(hits==20){kiosk_prompt=true;bf_log("M8: real instruction prompt visible at frame %u",kiosk_frames);}
++    }
++    if(kiosk_sdisc&&!kiosk_prompt){
++        // Match actual original red NO CD-ROM SYSTEM status, not an elapsed timer.
++        const unsigned xs[]={66,78,100,120,145,161,180}, ys[]={180,181,178,181,179,179,178};
++        unsigned hits=0;
++        for(unsigned j=0;j<7;j++){
++            uint32_t v=kiosk_pixels[(ys[j]*repeat+ny)*kiosk_width+nx+xs[j]*(hires?2:1)];
++            if(((v>>16)&255)>200&&((v>>8)&255)<60&&(v&255)<60)hits++;
++        }
++        if(hits==7){kiosk_prompt=true;bf_log("Super Disc: real no-CD status visible at frame %u",kiosk_frames);}
 +    }
 +    return true;
 +}
 +static bool kiosk_draw(unsigned light)
 +{
 +    int pitch=0;
-+    uint32_t* d=bf_video_begin(320,240,RETRO_PIXEL_FORMAT_XRGB8888,4.0f/3.0f,&pitch);
++    uint32_t* d=bf_video_begin(kiosk_width,kiosk_height,RETRO_PIXEL_FORMAT_XRGB8888,4.0f/3.0f,&pitch);
 +    if(!d)return false;
-+    for(unsigned y=0;y<240;y++){
++    for(unsigned y=0;y<kiosk_height;y++){
 +        uint32_t* row=(uint32_t*)((uint8_t*)d+y*pitch);
-+        for(unsigned x=0;x<320;x++){
-+            uint32_t p=kiosk_pixels[y*320+x];
++        for(unsigned x=0;x<kiosk_width;x++){
++            uint32_t p=kiosk_pixels[y*kiosk_width+x];
 +            unsigned r=((p>>16)&255)*light/255,g=((p>>8)&255)*light/255,b=(p&255)*light/255;
 +            row[x]=0xff000000u|(r<<16)|(g<<8)|b;
 +        }
@@ -79,7 +94,7 @@
  
  // ---- stats -------------------------------------------------------------------------------------------------------
  #define NSAMP 1200
-@@ -191,6 +249,7 @@
+@@ -191,6 +264,7 @@
  static int direct_on = -1;
  bool bf_direct_framebuffer(struct retro_framebuffer* fb)
  {
@@ -87,7 +102,7 @@
      if (direct_on < 0) direct_on = !getenv("BANANAFRONT_DIRECT") || atoi(getenv("BANANAFRONT_DIRECT"));
      if (!direct_on || bf_video_wants_xrgb() || g_core.fmt == RETRO_PIXEL_FORMAT_0RGB1555) return false;
      int pitch = 0;
-@@ -214,6 +273,7 @@
+@@ -214,6 +288,7 @@
  }
  static void video_frame_(const void* data, unsigned w, unsigned h, size_t pitch)
  {
@@ -95,7 +110,7 @@
      if (!data || data == RETRO_HW_FRAME_BUFFER_VALID) { frame_dupe = true; return; }
      if (data == direct_buf) {  // drawn in place: nothing to copy
          last.data = data; last.w = w; last.h = h; last.pitch = pitch;
-@@ -463,6 +523,15 @@
+@@ -463,6 +538,15 @@
      sscanf(line, "%63s", w);
      const char* sp = strchr(line, ' ');
      if (sp) arg = sp + 1;
@@ -111,7 +126,7 @@
      if (!strcmp(w, "QUIT")) quit = true;
      else if (!strcmp(w, "SAVE_STATE")) bf_state_save(slot);
      else if (!strcmp(w, "LOAD_STATE")) bf_state_load(slot);
-@@ -537,6 +606,7 @@
+@@ -537,6 +621,7 @@
  // (called from input reading, between frames)
  static void on_button(int id, bool down, bool f)
  {
@@ -119,14 +134,26 @@
      if (!down) {
          if (id == RETRO_DEVICE_ID_JOYPAD_R2 && ff_hold) { ff = false; ff_hold = false; }
          return;
-@@ -664,6 +734,112 @@
+@@ -664,6 +749,151 @@
      return start_next + frame_ms + 1.5 < next_vbl + p;
  }
  
 +// Only the built-in FCEUmm route, not NSF/FDS or any alternative core.
 +static bool kiosk_cart(void)
 +{
-+    if (!A.system || strcmp(A.system,"nes") || !g_core.sys.library_name || strcmp(g_core.sys.library_name,"FCEUmm") || !getenv("AZEEZ_EXPANDED_VIEWPORT") || A.resume_load) return false;
++    if(!A.system||!g_core.sys.library_name||!getenv("AZEEZ_EXPANDED_VIEWPORT")||A.resume_load)return false;
++    if(!strcmp(A.system,"snes")&&!strcmp(g_core.sys.library_name,"Snes9x")&&strstr(A.core,"bananasnes_libretro.so")){
++        const char* ext=strrchr(g_core.rom_path,'.');
++        if(!ext||(strcasecmp(ext,".sfc")&&strcasecmp(ext,".smc")))return false;
++        const unsigned char* d=g_core.rom_data;size_t len=g_core.rom_size;
++        if(!d||len<32768)return false;
++        size_t off=(len%0x8000)==512?512:0;
++        if(len>=off+0x7fc0+21&&!memcmp(d+off+0x7fc0,"Satellaview BS-X     ",21))return false;
++        if(len==0x20000+off&&crc32(0,d+off,0x20000)==0x3b64a370)return false;
++        kiosk_sdisc=true;
++        return true;
++    }
++    if(strcmp(A.system,"nes")||strcmp(g_core.sys.library_name,"FCEUmm"))return false;
 +    unsigned char h[4]; 
 +    if(g_core.rom_data && g_core.rom_size>=4) memcpy(h,g_core.rom_data,4);
 +    else {FILE* f=fopen(g_core.rom_path,"rb");if(!f)return false;size_t n=fread(h,1,4,f);fclose(f);if(n!=4)return false;}
@@ -139,8 +166,35 @@
 +    for(unsigned i=0;i<16;i++)snprintf(hex+2*i,3,"%02x",out[i]);
 +    return !strcmp(hex,expected);
 +}
++static bool kiosk_superdisc_source(char* tmp,size_t n)
++{
++    static const char* files[]={"SDBR_v0.95.sfc","SDBR_v0.95_unheadered.sfc","SDBR_v0.95.zip"};
++    for(unsigned i=0;i<3;i++){
++        char path[1200],member[512];size_t len=0;struct stat st;
++        snprintf(path,sizeof path,"%s/%s",g_paths.system_dir,files[i]);
++        if(stat(path,&st)||!S_ISREG(st.st_mode)||st.st_size>1024*1024)continue;
++        if(i==2){
++            size_t zlen=0;unsigned char* z=bf_read_file(path,&zlen);
++            bool valid=z&&zlen==66269&&kiosk_digest(z,zlen,"0d1f46a8fcd27d4aad48406e277910e8");
++            free(z);if(!valid)continue;
++        }
++        unsigned char* d=i==2?bf_unzip_first(path,"sfc",member,sizeof member,&len):bf_read_file(path,&len);
++        if(!d)continue;
++        size_t off=len==131584?512:0;
++        if(len!=131072+off||crc32(0,d+off,131072)!=0x3b64a370||!kiosk_digest(d+off,131072,"865d9f3208dd32d8ccf8f5d85b3e18bc")){
++            free(d);continue;
++        }
++        snprintf(tmp,n,"/tmp/mikeos-superdisc-XXXXXX.sfc");
++        int fd=mkstemps(tmp,4);bool good=false;
++        if(fd>=0){FILE* f=fdopen(fd,"wb");if(f){bool w=fwrite(d+off,1,131072,f)==131072;good=fclose(f)==0&&w;}else close(fd);}
++        free(d);if(good){bf_log("Super Disc: verified uploaded SDBR v0.95");return true;}
++        if(fd>=0)unlink(tmp);
++    }
++    return false;
++}
 +static bool kiosk_source(char* tmp,size_t n)
 +{
++    if(kiosk_sdisc)return kiosk_superdisc_source(tmp,n);
 +    static const char* files[]={"M8.nes","M8-Kiosk-Bios.zip","M82.nes","M82-Kiosk-Bios.zip"};
 +    for(unsigned i=0;i<sizeof(files)/sizeof(files[0]);i++){
 +        char path[1200],member[512];size_t len=0;struct stat st;
@@ -197,12 +251,12 @@
 +    if(loaded){
 +        bf_audio_set_rate(g_core.av.timing.sample_rate,bf_core_fps(),refresh,true);
 +        bf_video_set_scale(BF_SCALE_INTEGER);
-+        while(!quit&&!sig_quit){
++        while(!quit&&!sig_quit&&!kiosk_bad_frame){
 +            kiosk_events();
 +            if(bf_video_flip_pending())continue;
 +            bool pressed=bf_input_state(0,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_START);
 +#ifdef BF_KIOSK_TEST
-+            if(kiosk_frames>=930)pressed=true;
++            if(kiosk_frames>=(kiosk_sdisc?240:930))pressed=true;
 +#endif
 +            if(kiosk_prompt&&!pressed)armed=true;
 +            if(kiosk_prompt&&armed&&pressed&&!prev){fade=1;bf_audio_mute(true);bf_audio_pause(true);}
@@ -225,14 +279,14 @@
 +    if(!bf_core_open(A.core))return false;
 +    bf_core_options_load(A.config,g_paths.game);
 +    if(!bf_core_load_game(A.rom))return false;
-+    bf_log("NES kiosk: %s, selected cartridge restored",handoff?"START handoff finished":"intro load failed; normal cart fallback");
++    bf_log("%s: %s, selected cartridge restored",kiosk_sdisc?"Super Disc":"NES kiosk",handoff?"START handoff finished":"intro load failed; normal cart fallback");
 +    return true;
 +}
 +
  int main(int argc, char** argv)
  {
      if (!parse_args(argc, argv)) return 2;
-@@ -684,8 +860,9 @@
+@@ -684,8 +914,9 @@
      const double t_core = bf_now_ms();
      if (!bf_core_load_game(A.rom)) { bf_core_close(); return 1; }
      const double t_game = bf_now_ms();
@@ -244,7 +298,7 @@
  
      const char* top = getenv("BANANA_TOP");
      // the picture size Quick settings last gave this system (#219: kept per system, any game of it), over the
-@@ -698,18 +875,32 @@
+@@ -698,18 +929,32 @@
                 s >= 0 ? (A.system && *A.system ? A.system : "no system") : "");
      }
      bf_video_opts vo = { .screen = A.screen, .top_conn = top ? top : "DSI-2", .scale = A.scale };
@@ -281,7 +335,7 @@
      if (getenv("BANANAFRONT_LOWLAT") && atoi(getenv("BANANAFRONT_LOWLAT"))) A.lowlat = true;
      if (A.cpugov || (getenv("BANANAFRONT_CPUGOV") && atoi(getenv("BANANAFRONT_CPUGOV")))) bf_cpugov_start(g_paths.game, refresh);
      else if (!getenv("BANANAFRONT_FLOOR") || atoi(getenv("BANANAFRONT_FLOOR"))) bf_cpugov_start_floor(refresh);  // (the default)
-@@ -719,7 +910,7 @@
+@@ -719,7 +964,7 @@
      if (A.border && A.brect[2] > 0) frontend_border(A.border, A.brect[0], A.brect[1], A.brect[2], A.brect[3]);
  
      // the command pipe: stdin when it's a pipe/FIFO (run-bananafront: < $BANANA_RA_CMD)
