@@ -80,7 +80,7 @@ def main():
             if not (STATE/'paired-id').exists() or (STATE/'paired-id').read_text()!=d['device_id']:
                 # Only the last explicitly paired receiver may be started.
                 raise RuntimeError('Pair the selected TV first')
-            bridge.cast(host,'libx264',d['device_id'],str(d['port']))
+            bridge.cast(host,'rawvideo',d['device_id'],str(d['port']))
         except (RuntimeError,ValueError) as e:status(str(e));raise SystemExit(1)
         except (OSError,KeyError) as e:status('AirPlay action failed');raise SystemExit(1)
 if __name__=='__main__':main()
