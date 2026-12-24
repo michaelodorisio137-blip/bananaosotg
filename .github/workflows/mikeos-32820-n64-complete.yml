@@ -1,0 +1,67 @@
+name: MikeOS 28.20 combined N64 repairs
+on:
+  push:
+    branches: [mikeos-32820-n64-complete]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact published 28.19 core source and patch
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl-dev libgles-dev libvulkan-dev libgl1-mesa-dri build-essential squashfs-tools
+          mkdir work
+          curl -fsSL --retry 3 https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.19/mupen-gate-dd-transition-corresponding-source.tar.gz -o source.tgz
+          printf '%s  %s\n' a28cceeca1efb048d5e5a27bdaad01c4e03f464cd81231ebf982182b1e678c68 source.tgz | sha256sum -c
+          tar xf source.tgz -C work
+          patch -d work/source -p1 --fuzz=0 < tools/mupen-gamma-viewport/gamma.patch
+          cp tools/mupen-gamma-viewport/{check.py,gamma-raster-test.py} work/tools/mupen-gate-repair/
+          cp tools/mupen-gamma-viewport/gamma.patch work/tools/mupen-gate-repair/
+          patch -d work/source -p1 --fuzz=0 < tools/mupen-ipl-clock/ipl-cpu-timing.patch
+          patch -d work/source -p1 --fuzz=0 < tools/mupen-aki-exterior/aki-no-depth-exterior.patch
+          mkdir -p work/tools/mupen-ipl-clock work/tools/mupen-aki-exterior
+          cp tools/mupen-ipl-clock/* work/tools/mupen-ipl-clock/
+          cp tools/mupen-aki-exterior/* work/tools/mupen-aki-exterior/
+          python3 work/tools/mupen-ipl-clock/check-ipl-cpu-timing.py work/source
+          python3 work/tools/mupen-aki-exterior/test.py work/source
+          python3 work/tools/mupen-gate-repair/check.py work/source
+          python3 work/tools/mupen-gate-repair/gamma-raster-test.py work/source
+          python3 work/tools/mupen-gate-repair/clock-test.py work/source
+          python3 work/tools/mupen-dd-transition/test-transition.py work/source
+          python3 work/tools/mupen-output-contract/check-contract.py work/source
+          cc -Wall -Wextra -Werror -O2 -o trace-test work/tests/test-trace.c
+          ./trace-test
+          g++ -std=c++11 -I work/source/GLideN64/src work/tools/mupen-adaptive-viewport/canvas-test.cpp -o canvas-test
+          python3 work/tools/mupen-adaptive-viewport/canvas-raster-test.py ./canvas-test
+          python3 work/tools/mupen-adaptive-viewport/disjoint-atlas-raster-test.py ./canvas-test
+          python3 work/tools/mupen-live-filter/test-input.py work/source
+          python3 work/tools/mupen-dd-single/test-core.py work/source
+          python3 work/tools/mupen-dd-single/test-wrapper.py work/tools/mupen-dd-single/mikeos-mupen-dd
+      - name: Compile ARM64 and preserve shipped ABI
+        run: |
+          make -C work/source -j2 platform=unix ARCH=aarch64 WITH_DYNAREC=aarch64 FORCE_GLES3=1 HAVE_PARALLEL_RSP=1 HAVE_PARALLEL_RDP=1 LLE=1
+          readelf -h work/source/mupen64plus_next_libretro.so | grep AArch64
+          for f in n64-geometry-v1 n64-timing-v1 n64-gate-v1 n64-clock-v1; do strings work/source/mupen64plus_next_libretro.so | grep -Fx "$f"; done
+          curl -fsSL --retry 3 https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.19/banana-rgds-3.0.28.19.update.tar -o baseline.tar
+          printf '%s  %s\n' fcae0c34960118ef12094266d6e287f6e830940cf30d4cad8058c8e79c849bd4 baseline.tar | sha256sum -c
+          tar xf baseline.tar
+          sudo unsquashfs -d baseline banana-rgds-0.5.3.6.update/rootfs.squashfs >/dev/null
+          python3 work/tools/mupen-live-filter/verify-abi.py work/source/mupen64plus_next_libretro.so baseline
+          python3 work/tools/mupen-live-filter/verify-features.py baseline/usr/lib/libretro/mupen64plus_next_libretro.so work/source/mupen64plus_next_libretro.so
+          mkdir -p out/root-overlay/usr/lib/libretro
+          strip --strip-unneeded work/source/mupen64plus_next_libretro.so
+          install -m644 work/source/mupen64plus_next_libretro.so out/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so
+          (cd out; find root-overlay -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          make -C work/source clean >/dev/null
+          (cd work; tar czf ../out/mupen-32820-n64-corresponding-source.tar.gz source tools tests/test-trace.c)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32820-n64-arm64-candidate
+          path: out/
+          compression-level: 0
+          retention-days: 14

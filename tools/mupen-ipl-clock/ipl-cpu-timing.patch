@@ -1,0 +1,84 @@
+--- a/mupen64plus-core/src/main/main.c
++++ b/mupen64plus-core/src/main/main.c
+@@ -46,6 +46,12 @@
+ extern void mike_transition_cart(void);
+ extern void mike_finish_boot(void);
+ static void mike_restore_cart_storage(void);
++// Cartridge CountPerOp is a ROM-specific compatibility policy, not an IPL
++// setting. Hold it until the already-required cartridge hard reset.
++static unsigned mike_cart_count_per_op;
++static unsigned mike_cart_count_per_op_denom;
++static bool mike_boot_cpu_pending;
++
+ #include "api/config.h"
+ #include "api/debugger.h"
+ #include "api/m64p_config.h"
+@@ -1436,6 +1442,17 @@
+            mike_mpks[i].data = saved_memory.mempack + i * MEMPAK_SIZE;
+     mike_eep = mike_fla = mike_sra = mike_mpk = mike_mpks = NULL;
+ }
++void mike_restore_cart_cpu_timing(struct device* dev)
++{
++    if (!mike_boot_cpu_pending || !mike_dd_boot_handoff())
++        return;
++    dev->r4300.cp0.count_per_op = mike_cart_count_per_op;
++    dev->r4300.cp0.count_per_op_denom_pot = mike_cart_count_per_op_denom;
++    mike_boot_cpu_pending = false;
++    DebugMessage(M64MSG_INFO, "Michael64 cartridge CPU timing restored (%u/%u)",
++        mike_cart_count_per_op, mike_cart_count_per_op_denom);
++}
++
+ m64p_error main_run(void)
+ {
+     size_t i, k;
+@@ -1467,6 +1484,7 @@
+     /* XXX: select type of flashram from db */
+     uint32_t flashram_type = MX29L1100_ID;
+     
++    mike_boot_cpu_pending = false;
+     emumode = r4300_emumode;
+     randomize_interrupt = 0; // We don't want this right now
+     no_compiled_jump = 0;
+@@ -1763,6 +1781,19 @@
+     for (i = GAME_CONTROLLERS_COUNT; i < PIF_CHANNELS_COUNT; ++i) {
+         joybus_devices[i] = &g_dev.cart;
+         ijoybus_devices[i] = &g_ijoybus_device_cart;
++    }
++
++    if (mike_reset_boot && dd_rom_size && dd_idisk && !netplay_is_init()) {
++        // The unmodified US/JPN IPL ROM entries use Mupen's normal CountPerOp=2
++        // with no fractional divider. A cartridge override can otherwise double
++        // the emulated instruction workload during each boot VI.
++        mike_cart_count_per_op = count_per_op;
++        mike_cart_count_per_op_denom = count_per_op_denom_pot;
++        mike_boot_cpu_pending = true;
++        count_per_op = 2;
++        count_per_op_denom_pot = 0;
++        DebugMessage(M64MSG_INFO, "Michael64 IPL CPU timing isolated (%u/%u), pending cartridge (%u/%u)",
++            count_per_op, count_per_op_denom_pot, mike_cart_count_per_op, mike_cart_count_per_op_denom);
+     }
+ 
+     init_device(&g_dev,
+--- a/mupen64plus-core/src/main/main.h
++++ b/mupen64plus-core/src/main/main.h
+@@ -61,6 +61,8 @@
+ 
+ void new_frame(void);
+ void new_vi(void);
++struct device;
++void mike_restore_cart_cpu_timing(struct device* dev);
+ 
+ void main_switch_next_pak(int control_id);
+ void main_switch_plugin_pak(int control_id);
+--- a/mupen64plus-core/src/device/r4300/interrupt.c
++++ b/mupen64plus-core/src/device/r4300/interrupt.c
+@@ -491,6 +491,9 @@
+ #endif
+ #endif
+ 
++    // Restore cartridge timing before power-on and dynarec cache rebuild.
++    // The disk insertion reset still uses IPL timing.
++    mike_restore_cart_cpu_timing(dev);
+     poweron_device(dev);
+ 
+     pif_bootrom_hle_execute(r4300);

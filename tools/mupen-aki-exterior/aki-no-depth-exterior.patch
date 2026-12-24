@@ -1,0 +1,47 @@
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -1095,6 +1095,16 @@
+     if (useCanvas && needCanvas) gDP.changed |= CHANGED_TILE | CHANGED_COMBINE;
+ 	_prepareDrawTriangle(DrawingState::Triangle);
+     bool usePhysical=prototype && canvas.valid && paddedTarget->beginPhysical(canvas);
++    // Some wide progressive color targets have no matching native depth
++    // attachment. The disjoint atlas does not need that attachment to draw
++    // *exterior* geometry. Draw the entire native pass to its original FBO,
++    // then render solely into the four disjoint atlas margins using the
++    // presentation-local depth attachment. No color/depth blit back to the
++    // guest framebuffer is allowed on this route.
++    const bool useExteriorOnly=prototype && atlas && canvas.valid && !usePhysical &&
++        Context::BlitFramebuffer && !paddedTarget->m_pDepthBuffer &&
++        !paddedTarget->m_physicalActive && paddedTarget->m_canvasTexture &&
++        edge::sameCanvas(canvas,paddedTarget->m_canvas) && !exterior.empty();
+     if(edge::gateActive && prototype && canvas.valid && !usePhysical) edge::gateTrace.mask|=128;
+     if(usePhysical){
+         gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,paddedTarget->m_canvasFBO);
+@@ -1128,10 +1138,16 @@
+ 			maxY = renderTriangles(triangles.vertices.data(), triangles.elements.data(), triangles.num);
+ 		}
+         if (useDirect) updateScissor(paddedTarget);
+-        if (usePhysical) {
++        if (usePhysical || useExteriorOnly) {
+             const u32 physicalSPChanged=gSP.changed,physicalDPChanged=gDP.changed;
+             if(atlas && !exterior.empty()) {
+                 const u32 nativeSPChanged=gSP.changed,nativeDPChanged=gDP.changed;
++                if(useExteriorOnly) {
++                    if(!paddedTarget->m_canvasDrawn || paddedTarget->m_canvasSwap!=dwnd().getBuffersSwapCount())
++                        paddedTarget->clearCanvas();
++                    else
++                        gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,paddedTarget->m_canvasFBO);
++                }
+                 const int dx=canvas.x-canvas.srcX,dy=canvas.y-canvas.srcY;
+                 gfxContext.setViewport(atlas,0,640,640);
+                 currentCombiner()->setCanvasOffset(float(dx),float(dy));
+@@ -1164,6 +1180,9 @@
+                 gSP.changed=nativeSPChanged;gDP.changed=nativeDPChanged;
+             }
+             currentCombiner()->setNativeFragOffset(0,0);
++            // Restore the actual native FBO before any subsequent guest work.
++            // Unlike the physical route this path never moved native pixels.
++            if(useExteriorOnly) frameBufferList().setCurrentDrawBuffer();
+             // Native raster coordinates are restored at every emulated stage
+             // boundary. Physical drawing uses an integer translation only.
+             gfxContext.setViewport(0,0,640,640);
