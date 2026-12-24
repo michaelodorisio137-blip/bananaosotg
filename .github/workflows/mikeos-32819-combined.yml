@@ -1,0 +1,161 @@
+name: MikeOS 28.19 combined guest timing, viewport, boot and startup polish
+on:
+  push:
+    branches: [mikeos-32819-combined]
+    paths: [".github/workflows/mikeos-32819-combined.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify published 28.18 and exact CI components
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.18
+          mkdir ota original
+          gh release download v3.0.28.18 --repo "$GITHUB_REPOSITORY" --dir ota
+          (cd ota; sha256sum -c - <<'SUMS'
+          407550df387add0232982510a5b4a16770db7e7b23e981c93d647a8148f6dc9d  SHA256SUMS-rgds.txt
+          9aaa72582679595e6ed4f7b0d46f569be738810c25d6b93659b5644b0515cba7  banana-rgds-3.0.28.18.update.tar
+          a1241ee642012f87c94a41f9053e52b706a37b893e9f85240cc78b55289c3cc5  bananafront-corresponding-source.tar.gz
+          46944b37ad01f7dc84fc61ca9c2dc974f4fbc078515f6a7332f7e888b86bc4c3  gliden64-corresponding-source.tar.gz
+          31f97e48711dc2825aa53c70d8e148888ea92c3a7aa2e10f66540fe61f4a6c49  gliden64-test-corresponding-source.tar.gz
+          c1d82da302581b1584d206803bde420be53d1bb00aaeeadd33c45d05b6c12dc0  gxwide-corresponding-source.tar.gz
+          f09659fa206a230361f05a3b0f5036f6af837662eaca324887f4755b94f4ff7f  mikeos-assist-capture-corresponding-source.tar.gz
+          3017354d7976e5b516108c31e18e6349bc0597ed3d093581cb6de4f8a9b034ef  mikeos-assist-live-diagnostics-corresponding-source.tar.gz
+          c1b93abf30fae982ab9fd5467fa6346033529cf20e6ad752dcea505544f32ef8  mikeos-https-assist-corresponding-source.tar.gz
+          f5c4d565113c024089d06c0de971aa1e310f069c918cbb9d4bdff929f72d221c  mikeos-remote-assist-corresponding-source.tar.gz
+          5a7de84b0e205f050269083c6f26e167089e4d9d4339de21d150b35482507e38  mupen-dd-corresponding-source.tar.gz
+          168606a2b88b4e8e592eed745fb1193f62fc1e6d376761b48967eff854181e9a  mupen-dd-single-corresponding-source.tar.gz
+          376e3802332feddbdedf64ef8464d5821ef604f9e48f132e3a8f6f1843e3f56d  mupen-disjoint-atlas-corresponding-source.tar.gz
+          2e0482445e227fb7cf5de6faf57166068a9ffbd4b00b4624cdfcf2d7e5573cc7  mupen-live-filter-corresponding-source.tar.gz
+          989e92f2ef74407b6d1def08ba2a830459b100f343ec21de11ab95191b7e2be3  mupen-output-contract-corresponding-source.tar.gz
+          5f23b93d14f7840c0a2d30ef47b3d50fade62d5f511622186d3f80436b904d41  mupen64plus-input-sdl-corresponding-source.tar.gz
+          bdb5a30c2cd9b0943b34379e23aa294b56d1875c4b8f0b2ffdaf83456fcf40e1  nes-corresponding-source.tar.gz
+          564fbc422efd7df758df9e7785233bc9ec5d2a32dd8a42dceed22dbf0dbb7574  pico-corresponding-source.tar.gz
+          475d9ab8410eae756d6bfdd8e38647e5b6911a2759d3ffd97efc2a7baa813210  snes-corresponding-source.tar.gz
+          SUMS
+          )
+          test "$(find ota -type f | wc -l)" -eq 19
+          check_run() {
+           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .conclusion)" = success
+           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha)" = "$2"
+          }
+          check_run 51474889955 535769c0ceff71f714a04de8e77a7b661f290cfe
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17722731175/zip" > diagnostics.zip
+          printf '%s  %s\n' a4ef5eba9fd2ad4759fef7b7225683139f39491599a4c2016a861333a7c9bae7 diagnostics.zip | sha256sum -c -
+          unzip -q diagnostics.zip -d diagnostics
+          (cd diagnostics; sha256sum -c SHA256SUMS)
+          test -z "$(find diagnostics -type l)"
+          check_run 51475813244 8cf7330588fab2010ad25bf1cf850923c67e9cf8
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17723008217/zip" > core.zip
+          printf '%s  %s\n' 538e92f538c9ba8bbfebe5e8b28d735fcece618d596859caed29972d6cc55a80 core.zip | sha256sum -c -
+          unzip -q core.zip -d core
+          (cd core; sha256sum -c SHA256SUMS)
+          test -z "$(find core -type l)"
+          check_run 51476178156 0755a31ec73c770ca540853b8e240c948e78f903
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17722653141/zip" > gameman.zip
+          printf '%s  %s\n' bae7fe816b249c5ffb51e4f06a9081eda18140d783ef4f71b7b1d0ae4c070773 gameman.zip | sha256sum -c -
+          unzip -q gameman.zip -d gameman
+          (cd gameman; sha256sum -c SHA256SUMS)
+          test -z "$(find gameman -type l)"
+          check_run 51476390775 c6f177c90799f3392c48d46d58ff8062002c0d60
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17723197896/zip" > gbsrc.zip
+          printf '%s  %s\n' 39885ba3b15839be5942814c5ac0595456919b8e2b7e7410ebd0c705070798bf gbsrc.zip | sha256sum -c -
+          unzip -q gbsrc.zip -d gbsrc
+          (cd gbsrc; sha256sum -c SHA256SUMS)
+          test -z "$(find gbsrc -type l)"
+          check_run 51476048546 bcb827794f835a5da7a0cd4698a777e85a495241
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17723856573/zip" > ui.zip
+          printf '%s  %s\n' d02bca14a87c2e6f3ef8ded808b8595ab5c617a198bed045e08ea97300d0fcae ui.zip | sha256sum -c -
+          unzip -q ui.zip -d ui
+          (cd ui; sha256sum -c SHA256SUMS)
+          test -z "$(find ui -type l)"
+          check_run 51476822356 fa6cd3b423d863b7518ebe7ad26e392e8614e407
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17721919212/zip" > uisrc.zip
+          printf '%s  %s\n' 2e113369a982d6f28c5e93e84274a82713151b89ebf4121db9567bd7294a3648 uisrc.zip | sha256sum -c -
+          unzip -q uisrc.zip -d uisrc
+          (cd uisrc; sha256sum -c source-sha256.txt)
+          test -z "$(find uisrc -type l)"
+      - name: Assemble and verify exact firmware delta
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          old=banana-rgds-3.0.28.18.update.tar
+          new=banana-rgds-3.0.28.19.update.tar
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.18
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          cmp core/root-overlay/usr/libexec/banana/mikeos-mupen-dd before/usr/libexec/banana/mikeos-mupen-dd
+          test -f rootfs/usr/bin/mikeos-assist && test ! -L rootfs/usr/bin/mikeos-assist
+          test -f diagnostics/root-overlay/usr/bin/mikeos-assist
+          readelf -h diagnostics/root-overlay/usr/bin/mikeos-assist | grep AArch64
+          sudo sh -c 'cat "$1" > "$2"' sh diagnostics/root-overlay/usr/bin/mikeos-assist rootfs/usr/bin/mikeos-assist
+          cmp diagnostics/root-overlay/usr/bin/mikeos-assist rootfs/usr/bin/mikeos-assist
+          test -f rootfs/usr/libexec/banana/mikeos-mupen-dd && test ! -L rootfs/usr/libexec/banana/mikeos-mupen-dd
+          test -f diagnostics/root-overlay/usr/libexec/banana/mikeos-mupen-dd
+          sudo sh -c 'cat "$1" > "$2"' sh diagnostics/root-overlay/usr/libexec/banana/mikeos-mupen-dd rootfs/usr/libexec/banana/mikeos-mupen-dd
+          cmp diagnostics/root-overlay/usr/libexec/banana/mikeos-mupen-dd rootfs/usr/libexec/banana/mikeos-mupen-dd
+          test -f rootfs/usr/lib/libretro/mupen64plus_next_libretro.so && test ! -L rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          test -f core/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so
+          readelf -h core/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so | grep AArch64
+          sudo sh -c 'cat "$1" > "$2"' sh core/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          cmp core/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          test -f rootfs/usr/bin/gameman && test ! -L rootfs/usr/bin/gameman
+          test -f gameman/gameman
+          readelf -h gameman/gameman | grep AArch64
+          sudo sh -c 'cat "$1" > "$2"' sh gameman/gameman rootfs/usr/bin/gameman
+          cmp gameman/gameman rootfs/usr/bin/gameman
+          test -f rootfs/usr/bin/banana-ui && test ! -L rootfs/usr/bin/banana-ui
+          test -f ui/usr/bin/banana-ui
+          readelf -h ui/usr/bin/banana-ui | grep AArch64
+          sudo sh -c 'cat "$1" > "$2"' sh ui/usr/bin/banana-ui rootfs/usr/bin/banana-ui
+          cmp ui/usr/bin/banana-ui rootfs/usr/bin/banana-ui
+          python3 tools/mupen-live-filter/verify-abi.py rootfs/usr/lib/libretro/mupen64plus_next_libretro.so rootfs
+          python3 tools/mupen-live-filter/verify-features.py before/usr/lib/libretro/mupen64plus_next_libretro.so rootfs/usr/lib/libretro/mupen64plus_next_libretro.so
+          test ! -e ota/mikeos-assist-n64-trace-corresponding-source.tar.gz; cp diagnostics/mikeos-assist-n64-trace-corresponding-source.tar.gz ota/
+          test ! -e ota/mupen-gate-dd-transition-corresponding-source.tar.gz; cp core/mupen-gate-dd-transition-corresponding-source.tar.gz ota/
+          test ! -e ota/gameman-hidden-start-corresponding-source.tar.gz; cp gbsrc/gameman-hidden-start-corresponding-source.tar.gz ota/
+          test ! -e ota/mikeos-ui-corresponding-source.tar.gz; cp uisrc/mikeos-ui-corresponding-source.tar.gz ota/
+          printf '%s\n' 3.0.28.19 | sudo tee "$dir/VERSION" rootfs/etc/banana/version >/dev/null
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY2'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          assert changed=={'usr/lib/libretro/mupen64plus_next_libretro.so', 'usr/bin/mikeos-assist', 'usr/libexec/banana/mikeos-mupen-dd', 'usr/bin/gameman', 'usr/bin/banana-ui', 'etc/banana/version'},changed
+          for p in changed: assert a[p][:3]==b[p][:3],p
+          print("PASS exact intended delta:",sorted(changed))
+          PY2
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(find ota -type f | wc -l)" -eq 23
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32819-final-verified
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
