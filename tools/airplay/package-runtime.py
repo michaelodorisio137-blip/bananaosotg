@@ -13,7 +13,6 @@ for n in wanted:
     p=base/f'libgst{n}.so'
     if not p.exists():raise SystemExit('Required plugin missing '+str(p))
     shutil.copy2(p,plugins/p.name);rootfiles.append(p)
-scanner=pathlib.Path(subprocess.check_output(['dpkg','-L','libgstreamer1.0-0'],text=True).split('gst-plugin-scanner\n')[0].splitlines()[-1]+'gst-plugin-scanner')
 # Resolve from the complete package list, not an assumed Debian path.
 paths=subprocess.check_output(['dpkg','-L','libgstreamer1.0-0'],text=True).splitlines()
 scanner=next(pathlib.Path(p) for p in paths if p.endswith('/gst-plugin-scanner'))
