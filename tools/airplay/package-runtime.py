@@ -7,7 +7,7 @@ binary=pathlib.Path(sys.argv[1]);stage=pathlib.Path(sys.argv[2])
 lib=stage/'lib';plugins=stage/'plugins'
 lib.mkdir(parents=True);plugins.mkdir()
 base=pathlib.Path('/usr/lib/aarch64-linux-gnu/gstreamer-1.0')
-wanted=['coreelements','app','playback','matroska','typefindfunctions','videoconvertscale','audioconvert','audioresample','videorate','audiorate','rawparse','audioparsers','x264','video4linux2','videoparsersbad']
+wanted=['coreelements','app','playback','matroska','typefindfunctions','videoconvertscale','audioconvert','audioresample','videorate','audiorate','rawparse','audioparsers','x264','video4linux2','videoparsersbad','rtp','rtpmanager','rtponvif']
 rootfiles=[]
 packaged=[]
 for n in wanted:
