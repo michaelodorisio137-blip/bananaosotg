@@ -24,6 +24,7 @@ jobs:
           git -C upstream remote add origin https://github.com/omarroth/doubletake.git
           git -C upstream fetch --depth=1 origin 3c768321b21e56b6a2581a498f1be56a98670e4d
           git -C upstream checkout --detach FETCH_HEAD
+          python3 tools/airplay/patch-doubletake.py upstream sender
           make -C upstream
           make -C upstream doubletake-test-receiver
           python3 tools/airplay/package-runtime.py upstream/bin/doubletake staging/usr/libexec/banana/airplay
@@ -63,6 +64,7 @@ jobs:
           wait "$rx"
           cat reports/receiver.log
           grep 'final stats:' reports/receiver.log
+          grep MIKEOS_AIRPLAY_MEDIA_READY reports/sender.log
       - name: Retain exact redistributable source, licenses and recipe
         run: |
           set -euxo pipefail
@@ -76,9 +78,11 @@ jobs:
           (cd upstream; go mod vendor)
           mkdir -p corresponding-source/doubletake
           git -C upstream archive HEAD | tar -xf - -C corresponding-source/doubletake
+          cp upstream/cmd/doubletake/main.go corresponding-source/doubletake/cmd/doubletake/main.go
+          git -C upstream diff > corresponding-source/doubletake-mikeos-status.patch
           cp -a upstream/vendor corresponding-source/doubletake/
           cp upstream/LICENSE upstream/COPYING.GPL staging/usr/libexec/banana/airplay/licenses/
-          cp tools/airplay/package-runtime.py .github/workflows/mikeos-airplay-runtime.yml corresponding-source/
+          cp tools/airplay/package-runtime.py tools/airplay/patch-doubletake.py .github/workflows/mikeos-airplay-runtime.yml corresponding-source/
           cp staging/usr/libexec/banana/airplay/PACKAGE-SOURCES.tsv corresponding-source/
           cp reports/runtime-size.txt corresponding-source/
           tar -czf staging/mikeos-airplay-runtime-corresponding-source.tar.gz -C corresponding-source .
