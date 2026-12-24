@@ -70,6 +70,7 @@ def main():
                 cred=STATE/'credentials.json'
                 pin=DIR/'pair.pin'
                 pin.unlink(missing_ok=True)
+                (DIR/'pair.pin.new').unlink(missing_ok=True)
                 env=os.environ.copy()
                 env['HOME']=str(STATE);env.pop('DOUBLETAKE_CODE',None)
                 command=[BIN,'-pair','-test','-no-audio','-target',host,'-device-id',d['device_id'],'-port',str(d['port']),'-creds',cred,'-s','640x480@30']
