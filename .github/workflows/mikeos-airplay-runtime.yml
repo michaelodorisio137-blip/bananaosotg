@@ -1,4 +1,4 @@
-name: MikeOS private AirPlay runtime ARM64 candidate
+name: MikeOS private AirPlay runtime ARM64 with RTP timestamps
 on:
   push:
     branches: [mikeos-airplay-sender]
