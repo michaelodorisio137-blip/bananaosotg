@@ -78,9 +78,10 @@ def main():
                 if ok:
                     p=STATE/'paired-id.new';p.write_text(d['device_id']);p.replace(STATE/'paired-id')
                 return
-            if not (STATE/'paired-id').exists() or (STATE/'paired-id').read_text()!=d['device_id']:
-                # Only the last explicitly paired receiver may be started.
-                raise RuntimeError('Pair the selected TV first')
+            safe_dir(STATE)
+            # Direct transient pairing is permitted for the selected advertised
+            # identity. Upstream refuses replacing any previously saved identity
+            # with transient pairing. PIN-required TVs ask for the Pair action.
             bridge.cast(host,'rawvideo',d['device_id'],str(d['port']))
         except (RuntimeError,ValueError) as e:status(str(e));raise SystemExit(1)
         except (OSError,KeyError,subprocess.SubprocessError) as e:status('AirPlay capture, Wi-Fi or receiver setup failed');raise SystemExit(1)
