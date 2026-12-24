@@ -117,12 +117,28 @@ def cast(host,encoder,device_id,port):
         # Sender and its GStreamer runtime are a separate isolated install.
         tx=subprocess.Popen([str(DT),'-target',host,'-device-id',device_id,'-port',port,'-creds',str(cred),'-video-source','-',
               '-s','640x480@30','-hwaccel','auto','-video-codec','h264'],stdin=cap.stdout,
-              env=env,start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              env=env,start_new_session=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
         cap.stdout.close()
         status('Connecting to paired AirPlay receiver')
+        os.set_blocking(tx.stdout.fileno(),False)
+        output=''; ready=False; checked=0.; started=time.monotonic()
         while not stop.exists() and cap.poll() is None and tx.poll() is None:
-            if top()!=mapping: raise RuntimeError('Top panel changed; restart AirPlay')
-            time.sleep(1)
+            now=time.monotonic()
+            if now>=checked:
+                if top()!=mapping: raise RuntimeError('Top panel changed; restart AirPlay')
+                checked=now+1
+            rr,_,_=select.select([tx.stdout],[],[],.25)
+            if rr:
+                try:
+                    b=os.read(tx.stdout.fileno(),4096)
+                    output=(output+b.decode('utf8','replace'))[-8192:]
+                except BlockingIOError: pass
+            if not ready and 'FairPlay setup complete' in output and '[CAPTURE] using ' in output:
+                ready=True
+                codec='software' if 'software encoding' in output else 'configured encoder'
+                status('Encrypted AirPlay active; 640x480 top panel, '+codec)
+            if not ready and now-started>35:
+                raise RuntimeError('Receiver connection timed out')
         if not stop.exists(): raise RuntimeError('AirPlay or capture process exited')
         status('Stopped')
     finally:
