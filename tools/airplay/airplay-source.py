@@ -104,8 +104,8 @@ def cast(host,encoder,device_id,port):
         raise ValueError('Receiver requires its advertised AirPlay device ID')
     if not port.isdigit() or not 1<=int(port)<=65535: raise ValueError('Invalid AirPlay port')
     cred=STATE/'credentials.json'
-    if not cred.is_file() or cred.is_symlink(): raise RuntimeError('Receiver needs pairing first')
-    if cred.stat().st_mode&0o077 or cred.stat().st_uid!=os.geteuid(): raise RuntimeError('Receiver credentials permissions unsafe')
+    if cred.is_symlink() or (cred.exists() and not cred.is_file()): raise RuntimeError('Receiver credentials path unsafe')
+    if cred.exists() and (cred.stat().st_mode&0o077 or cred.stat().st_uid!=os.geteuid()): raise RuntimeError('Receiver credentials permissions unsafe')
     if encoder!='rawvideo': raise ValueError('Use raw local transport to avoid duplicate encoding')
     mapping=top()
     status('Testing top panel raw capture')
