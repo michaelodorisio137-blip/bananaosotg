@@ -1,0 +1,102 @@
+name: MikeOS local authentic M8 kiosk component
+on:
+  push:
+    branches: [mikeos-32821-m8-kiosk]
+    paths: ['tools/nes-m8-kiosk/**', '.github/workflows/mikeos-32821-m8-kiosk.yml']
+permissions:
+  contents: read
+jobs:
+  component:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate exact released source and target sysroot; build component
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user squashfs-tools build-essential libdrm-dev libasound2-dev zlib1g-dev libfreetype-dev libgbm-dev libegl-dev libgles-dev
+          rel="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.19"
+          curl -fsSL --retry 3 "$rel/banana-rgds-3.0.28.19.update.tar" -o baseline.tar
+          curl -fsSL --retry 3 "$rel/bananafront-corresponding-source.tar.gz" -o baseline-source.tar.gz
+          sha256sum -c - <<'SUMS'
+          fcae0c34960118ef12094266d6e287f6e830940cf30d4cad8058c8e79c849bd4  baseline.tar
+          a1241ee642012f87c94a41f9053e52b706a37b893e9f85240cc78b55289c3cc5  baseline-source.tar.gz
+          SUMS
+          mkdir baseline frontend staging board-links
+          tar xf baseline.tar -C baseline
+          tar xzf baseline-source.tar.gz -C frontend
+          mapfile -t roots < <(find baseline -type f -name rootfs.squashfs)
+          test "${#roots[@]}" = 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.19
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          (cd "$board"; sha256sum usr/bin/bananafront usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch usr/lib/libretro/fceumm_libretro.so etc/banana/systems.conf) > staging/BASE-SHA256SUMS
+          (cd frontend; patch --batch --fuzz=0 -p1 < ../tools/nes-m8-kiosk/frontend.patch)
+          grep -q 'AZEEZ_EXPANDED_VIEWPORT=1' "$board/usr/libexec/banana/run-bananafront"
+          grep -q 'fceumm_libretro.so' "$board/usr/libexec/banana/run-bananafront"
+          grep -q 'BANANAFRONT_BORDER=off BANANAFRONT_PLANE_SCALE=0' "$board/usr/libexec/banana/run-bananafront"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            p=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$p"
+            real=$(realpath "$p")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          cp tools/nes-m8-kiosk/frontend.patch .github/workflows/mikeos-32821-m8-kiosk.yml frontend/mikeos-build-recipe/
+          printf '%s\n' "M8 kiosk component: $GITHUB_SHA" "Target: exact verified 28.19 ARM64 source and libraries. No firmware media bundled." >> frontend/mikeos-build-recipe/BUILD-PROVENANCE
+          tar --exclude='./build' --exclude='./.git' -czf staging/bananafront-corresponding-source.tar.gz -C frontend .
+          make -C frontend -j4 device OUT="$PWD/frontend/build/arm" CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar A55_CFLAGS="-mcpu=cortex-a55 -O2 -idirafter /usr/include" A55_DRM_CFLAGS=-I/usr/include/libdrm A55_LDFLAGS="$flags" VERSION=mikeos-m8-kiosk
+          install -Dm755 frontend/build/arm/bananafront staging/usr/bin/bananafront
+          readelf -h staging/usr/bin/bananafront | grep 'Machine:.*AArch64'
+          diff -u <(readelf -d "$board/usr/bin/bananafront" | grep NEEDED | sort) <(readelf -d staging/usr/bin/bananafront | grep NEEDED | sort)
+          test "$(find staging/usr -type f | wc -l)" = 1
+          # ARM64 headless build of identical common frontend, using null video/audio for lifecycle tests.
+          (
+            cd frontend
+            aarch64-linux-gnu-gcc -O2 -mcpu=cortex-a55 -std=gnu11 -Isrc -Isrc/third_party/rcheevos/include -DRC_DISABLE_LUA -DRC_CLIENT_SUPPORTS_HASH '-DBF_VERSION="mikeos-m8-test"' -o build/arm/kiosk-null src/{main,core,util,resample,statefile,unzip,memmap,input,frontend,cpugov,gpufloor,archive,ra,menu,menu_host,lang,video_null,audio_null}.c src/third_party/bcomp/bcomp.c build/arm/librc.a $flags -lz -lm -ldl -lpthread
+          )
+          mkdir -p test/{bios,save,state,shot,config,dat}
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          # Independent synthetic test cartridge, no game/BIOS data.
+          p=bytearray([0xEA])*16384
+          p[:12]=bytes([0xA9,0x5A,0x8D,0x00,0x60,0xA9,0xC3,0x85,0x12,0x4C,0x09,0xC0])
+          p[-6:]=bytes([0,0xC0,0,0xC0,0,0xC0])
+          rom=b'NES\x1a'+bytes([1,1,3,0])+bytes(8)+p+bytes(8192)
+          Path('test/cart.nes').write_bytes(rom)
+          Path('test/bios/M8.nes').write_bytes(rom)
+          with zipfile.ZipFile('test/cart.zip','w',zipfile.ZIP_DEFLATED) as z:z.writestr('cart.nes',rom)
+          b=bytearray([0xEA])*8192
+          b[:12]=bytes([0xAD,0x32,0x40,0x29,0x07,0x85,0x10,0xA9,0xA7,0x85,0x11,0x4C])
+          b[12:14]=bytes([0x0B,0xE0])
+          b[-6:]=bytes([0,0xE0,0,0xE0,0,0xE0])
+          Path('test/bios/disksys.rom').write_bytes(b)
+          disk=bytearray(65500);disk[0]=1;disk[1:15]=b'*NINTENDO-HVC*'
+          Path('test/disk.fds').write_bytes(b'FDS\x1a'+bytes([1])+bytes(11)+disk)
+          PY
+          export AZEEZ_EXPANDED_VIEWPORT=1 BANANAFRONT_NULL_HZ=0 BANANAFRONT_FLOOR=0 BANANAFRONT_INPUT=/nonexistent BANANAFRONT_DATA="$PWD/test/dat"
+          for content in cart.nes cart.zip disk.fds; do
+            timeout 60 qemu-aarch64 -L "$board" -E LD_LIBRARY_PATH="$board/usr/lib:$board/lib" frontend/build/arm/kiosk-null --system nes --bios "$PWD/test/bios" --saves "$PWD/test/save" --states "$PWD/test/state" --shots "$PWD/test/shot" --config "$PWD/test/config" --scale integer --frames 30 "$board/usr/lib/libretro/fceumm_libretro.so" "$PWD/test/$content" </dev/null 2>&1 | tee "test/$content.log"
+            grep -q 'quit after 30 frames' "test/$content.log"
+            ! grep -q 'verified uploaded M8 variant' "test/$content.log"
+          done
+          grep -q 'firmware identity not recognized' test/cart.nes.log
+          ! grep -q 'NES kiosk:' test/disk.fds.log
+          grep -q '320x240' test/cart.nes.log
+          printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
+          (cd staging; sha256sum usr/bin/bananafront bananafront-corresponding-source.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-m8-kiosk-component-not-ota
+          path: staging/
+          if-no-files-found: error
