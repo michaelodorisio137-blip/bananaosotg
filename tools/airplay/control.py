@@ -83,5 +83,5 @@ def main():
                 raise RuntimeError('Pair the selected TV first')
             bridge.cast(host,'rawvideo',d['device_id'],str(d['port']))
         except (RuntimeError,ValueError) as e:status(str(e));raise SystemExit(1)
-        except (OSError,KeyError) as e:status('AirPlay action failed');raise SystemExit(1)
+        except (OSError,KeyError,subprocess.SubprocessError) as e:status('AirPlay capture, Wi-Fi or receiver setup failed');raise SystemExit(1)
 if __name__=='__main__':main()
