@@ -1,0 +1,98 @@
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -1733,9 +1733,21 @@
+ 	const bool profiled = pBuffer->m_profileDrawn && pBuffer->m_width == 320 &&
+ 		edge::originWithin(pBuffer->m_profileBounds, addrOffset);
+     const auto c=pBuffer->m_canvas;
++    // The existing gamma pass changes the buffer pointer but not its
++    // geometry. Preserve the filtered native centre and apply the same
++    // pointwise gamma shader to the real exterior during final scanout.
++    // Spatial postprocessing is deliberately excluded from this fast path.
++    auto* gammaPresentation=pFilteredBuffer!=pBuffer ?
++        postProcessor.getGammaPresentationShader() : nullptr;
++    const bool presentationCompatible=pFilteredBuffer==pBuffer ||
++        (gammaPresentation && pBuffer->m_pTexture &&
++         pBufferTexture->width==pBuffer->m_pTexture->width &&
++         pBufferTexture->height==pBuffer->m_pTexture->height &&
++         pFilteredBuffer->m_scale==pBuffer->m_scale);
++
+     const bool paddedEdge=c.valid && pBuffer->m_canvasDrawn && pBuffer->m_canvasTexture &&
+         wnd.getBuffersSwapCount()-pBuffer->m_canvasSwap <= 6 &&
+-        pFilteredBuffer==pBuffer && pNextBuffer==nullptr && !rdpRes.vi_ispal &&
++        presentationCompatible && pNextBuffer==nullptr && !rdpRes.vi_ispal &&
+         edge::completeFieldStorage(c,VI.interlaced,pBuffer->m_height,addrOffset) &&
+         !pBuffer->m_cfb && pBuffer->m_width==unsigned(c.storageWidth) && VI.width==unsigned(c.storageWidth) &&
+         srcY0<=1 && XoffsetLeft==0 && XoffsetRight==0 && hOffset==0 && vOffset==0 &&
+@@ -1747,14 +1759,14 @@
+     const int targetW=640/outScale,targetH=480/outScale;
+     const bool nativeRaster=edge::enabled() && nativeW>160 && nativeH>120 &&
+         nativeW<=targetW && nativeH<=targetH && pBufferTexture->width==nativeW &&
+-        pBufferTexture->height>=nativeH && pFilteredBuffer==pBuffer && pNextBuffer==nullptr &&
++        pBufferTexture->height>=nativeH && presentationCompatible && pNextBuffer==nullptr &&
+         !rdpRes.vi_ispal && !VI.interlaced && !pBuffer->m_cfb &&
+         srcY0<=1 && XoffsetLeft==0 && XoffsetRight==0 && hOffset==0 && vOffset==0 &&
+         config.frameBufferEmulation.enableOverscan==0 &&
+         m_overscan.getBufferWidth()==640 && m_overscan.getBufferHeight()==480;
+ 	const bool exactEdge = pBuffer->m_edgeDrawn &&
+ 		wnd.getBuffersSwapCount() - pBuffer->m_edgeSwap <= 6 &&
+-		pFilteredBuffer == pBuffer && pNextBuffer == nullptr &&
++		presentationCompatible && pNextBuffer == nullptr &&
+ 		!rdpRes.vi_ispal && !VI.interlaced && !pBuffer->m_cfb &&
+ 		(profiled || (XoffsetLeft == 0 && XoffsetRight == 0 && srcY0 <= 1)) &&
+ 		hOffset == 0 && vOffset == 0 &&
+@@ -1920,7 +1932,7 @@
+         surround.readBuffer=pBuffer->m_canvasFBO;
+         surround.drawBuffer=ObjectHandle::defaultFramebuffer;
+         surround.filter=textureParameters::FILTER_NEAREST;
+-        surround.combiner=CombinerInfo::get().getTexrectUpscaleCopyProgram();
++        surround.combiner=gammaPresentation ? gammaPresentation : CombinerInfo::get().getTexrectUpscaleCopyProgram();
+         // Avoid hybrid filter by using hardware nearest framebuffer copy.
+         drawer.copyTexturedRect(surround);
+         blitParams.srcX0=c.srcX; blitParams.srcY0=c.srcY;
+--- a/GLideN64/src/PostProcessor.cpp
++++ b/GLideN64/src/PostProcessor.cpp
+@@ -87,6 +87,14 @@
+ 	return m_postprocessingList;
+ }
+ 
++graphics::ShaderProgram * PostProcessor::getGammaPresentationShader() const
++{
++    if (config.video.fxaa != 0 ||
++        (((*REG.VI_STATUS & VI_STATUS_GAMMA_ENABLED) | config.gammaCorrection.force) == 0))
++        return nullptr;
++    return m_gammaCorrectionProgram.get();
++}
++
+ PostProcessor & PostProcessor::get()
+ {
+ 	static PostProcessor processor;
+--- a/GLideN64/src/PostProcessor.h
++++ b/GLideN64/src/PostProcessor.h
+@@ -23,6 +23,10 @@
+ 	using PostprocessingList = std::list<PostprocessingFunc>;
+ 	const PostprocessingList & getPostprocessingList() const;
+ 
++	// Gamma is pointwise and can be applied to the atlas at final scanout.
++	// FXAA samples neighbours, so do not use this shortcut when enabled.
++	graphics::ShaderProgram * getGammaPresentationShader() const;
++
+ 	static PostProcessor & get();
+ 
+ private:
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_SpecialShadersFactory.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_SpecialShadersFactory.cpp
+@@ -552,12 +552,14 @@
+ 			m_part =
+ 				"IN mediump vec2 vTexCoord0;													\n"
+ 				"uniform sampler2D uTex0;													\n"
++				"uniform lowp float uMikePresentationGain;\n"
+ 				"uniform lowp float uGammaCorrectionLevel;									\n"
+ 				"OUT lowp vec4 fragColor;													\n"
+ 				"void main()																\n"
+ 				"{																			\n"
+ 				"    fragColor = texture2D(uTex0, vTexCoord0);								\n"
+ 				"    fragColor.rgb = pow(fragColor.rgb, vec3(1.0 / uGammaCorrectionLevel));	\n"
++                "    fragColor.rgb *= uMikePresentationGain;\n"
+ 				;
+ 		}
+ 	};
