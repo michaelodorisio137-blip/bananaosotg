@@ -1,0 +1,71 @@
+name: MikeOS N64 gate, guest clock, and 64DD transition
+on:
+  push:
+    branches: [mikeos-n64-gate-dd-transition]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify previous ARM64 source, transition, and measured viewport/timing gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl-dev libgles-dev libvulkan-dev libgl1-mesa-dri build-essential squashfs-tools
+          mkdir work
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17722906041/zip" > exact-gate.zip
+          printf '%s  %s\n' c7eecb3241c7179794efbfe3c698bddecfc71eed4e33713a5a0ce34e84a74c3e exact-gate.zip | sha256sum -c
+          unzip -q exact-gate.zip -d gate
+          (cd gate; sha256sum -c SHA256SUMS)
+          printf '%s  %s\n' 0f22245030184d4f454d8cd0809cd0c376eadd56c683e58a9e598976f52de2f7 gate/mupen-gate-repair-corresponding-source.tar.gz | sha256sum -c
+          tar xf gate/mupen-gate-repair-corresponding-source.tar.gz -C work
+          patch -d work/source -p1 --fuzz=0 < tools/mupen-dd-transition/dd-transition.patch
+          mkdir -p work/tools/mupen-dd-transition
+          cp tools/mupen-dd-transition/* work/tools/mupen-dd-transition/
+          python3 work/tools/mupen-dd-transition/test-transition.py work/source
+          python3 tools/mupen-gate-repair/check.py work/source
+          python3 tools/mupen-gate-repair/clock-test.py work/source
+          python3 work/tools/mupen-output-contract/check-contract.py work/source
+          cc -Wall -Wextra -Werror -O2 -o trace-test work/tests/test-trace.c
+          ./trace-test
+          g++ -std=c++11 -I work/source/GLideN64/src work/tools/mupen-adaptive-viewport/canvas-test.cpp -o canvas-test
+          python3 work/tools/mupen-adaptive-viewport/canvas-raster-test.py ./canvas-test
+          python3 work/tools/mupen-adaptive-viewport/disjoint-atlas-raster-test.py ./canvas-test
+          python3 work/tools/mupen-live-filter/test-input.py work/source
+          python3 work/tools/mupen-dd-single/test-core.py work/source
+          python3 work/tools/mupen-dd-single/test-wrapper.py work/tools/mupen-dd-single/mikeos-mupen-dd
+      - name: Compile ARM64 core and preserve shipped ABI and launcher
+        run: |
+          make -C work/source -j2 platform=unix ARCH=aarch64 WITH_DYNAREC=aarch64 FORCE_GLES3=1 HAVE_PARALLEL_RSP=1 HAVE_PARALLEL_RDP=1 LLE=1
+          readelf -h work/source/mupen64plus_next_libretro.so | grep AArch64
+          strings work/source/mupen64plus_next_libretro.so | grep -Fx n64-geometry-v1
+          strings work/source/mupen64plus_next_libretro.so | grep -Fx n64-timing-v1
+          strings work/source/mupen64plus_next_libretro.so | grep -Fx n64-gate-v1
+          strings work/source/mupen64plus_next_libretro.so | grep -Fx n64-clock-v1
+          curl -fsSL --retry 3 https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.18/banana-rgds-3.0.28.18.update.tar -o baseline.tar
+          printf '%s  %s\n' 9aaa72582679595e6ed4f7b0d46f569be738810c25d6b93659b5644b0515cba7 baseline.tar | sha256sum -c
+          tar xf baseline.tar
+          sudo unsquashfs -d baseline banana-rgds-0.5.3.6.update/rootfs.squashfs >/dev/null
+          python3 work/tools/mupen-live-filter/verify-abi.py work/source/mupen64plus_next_libretro.so baseline
+          python3 work/tools/mupen-live-filter/verify-features.py baseline/usr/lib/libretro/mupen64plus_next_libretro.so work/source/mupen64plus_next_libretro.so
+          cmp work/tools/mupen-dd-single/mikeos-mupen-dd baseline/usr/libexec/banana/mikeos-mupen-dd
+          cmp work/tools/mupen-dd-single/mikeos-mupen-dd gate/root-overlay/usr/libexec/banana/mikeos-mupen-dd
+          mkdir -p out/root-overlay/usr/lib/libretro out/root-overlay/usr/libexec/banana
+          strip --strip-unneeded work/source/mupen64plus_next_libretro.so
+          install -m644 work/source/mupen64plus_next_libretro.so out/root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so
+          install -m755 work/tools/mupen-dd-single/mikeos-mupen-dd out/root-overlay/usr/libexec/banana/mikeos-mupen-dd
+          (cd out; find root-overlay -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          make -C work/source clean >/dev/null
+          (cd work; tar czf ../out/mupen-gate-dd-transition-corresponding-source.tar.gz source tools tests/test-trace.c)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-mupen-gate-dd-transition-arm64-candidate
+          path: out/
+          compression-level: 0
+          retention-days: 14
