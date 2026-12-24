@@ -19,10 +19,10 @@ hs=hs.replace('ENTRY_CAST_TOP_HOST } entry','ENTRY_CAST_TOP_HOST, ENTRY_AIRPLAY_
 h.write_text(hs)
 anchor='            const char* WC = "Wireless display";'
 one(anchor,anchor+'''
-            if(access("/usr/libexec/banana/airplay/control.py",X_OK)==0 && access("/usr/libexec/banana/airplay/doubletake",X_OK)==0) {
+            if(access("/usr/libexec/banana/airplay/control.py",X_OK)==0 && access("/usr/libexec/banana/airplay/doubletake",X_OK)==0 && access("/usr/libexec/banana/airplay/grab",X_OK)==0 && access("/usr/libexec/banana/airplay/display",X_OK)==0) {
                 add(WC, "phone", "Scan for AirPlay TVs", "Scan your current Wi-Fi network for AirPlay televisions.", "", "airplay_scan", { "" }, { "" }, Item::ACTION);
                 add(WC, "phone", "Select next AirPlay TV", "Cycle through discovered TVs. The selected name is shown in the status.", "", "airplay_next", { "" }, { "" }, Item::ACTION);
-                add(WC, "phone", "Pair selected AirPlay TV", "Start pairing. If your TV displays a code, choose Enter AirPlay PIN below.", "", "airplay_pair", { "" }, { "" }, Item::ACTION);
+                add(WC, "phone", "Pair selected AirPlay TV", "Start pairing. Enter the code from your TV below if asked. Pairing lasts until reboot.", "", "airplay_pair", { "" }, { "" }, Item::ACTION);
                 add(WC, "phone", "Enter AirPlay PIN", "Enter the numeric code from the selected television. It is not stored on the card.", "", "airplay_pin", { "" }, { "" }, Item::ACTION);
                 add(WC, "phone", "Start AirPlay", "Send the top panel and speaker audio to the last paired TV. The bottom screen stays local.", "", "airplay_start", { "" }, { "" }, Item::ACTION);
                 add(WC, "phone", "Stop AirPlay", "Stop capture and disconnect the encrypted AirPlay session.", "", "airplay_stop", { "" }, { "" }, Item::ACTION);
