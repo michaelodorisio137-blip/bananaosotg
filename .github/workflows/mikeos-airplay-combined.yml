@@ -72,8 +72,8 @@ jobs:
       - name: Assemble verified private overlay and corresponding sources
         run: |
           set -eux
-          mkdir -p candidate/root-overlay
-          cp -a grab/staging/usr menu/usr runtime/usr candidate/root-overlay/
+          mkdir -p candidate/root-overlay/usr
+          for d in grab/staging menu runtime; do cp -a "$d/usr/." candidate/root-overlay/usr/; done
           cp grab/staging/ffmpeg-airplay-corresponding-source.tar.gz menu/mikeos-airplay-ui-corresponding-source.tar.gz runtime/mikeos-airplay-runtime-corresponding-source.tar.gz candidate/
           mkdir final-source
           cp -a tools/airplay final-source/
