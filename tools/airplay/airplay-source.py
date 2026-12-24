@@ -139,6 +139,7 @@ def cast(host,encoder,device_id,port):
             now=time.monotonic()
             if now>=checked:
                 if top()!=mapping: raise RuntimeError('Top panel changed; restart AirPlay')
+                if local_target(host)!=host:raise RuntimeError('Receiver route changed; restart AirPlay')
                 checked=now+1
             rr,_,_=select.select([tx.stdout],[],[],.25)
             if rr:
