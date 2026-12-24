@@ -1,0 +1,62 @@
+name: MikeOS VI-aware wide progressive candidate
+on:
+  push:
+    branches: [mikeos-32822-vi-wide]
+    paths: [".github/workflows/mikeos-32822-vi-wide.yml"]
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify published 28.21 source and test geometry
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl-dev libgles-dev libvulkan-dev libgl1-mesa-dri build-essential squashfs-tools
+          curl -fsSL --retry 3 https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.21/mupen-32821-ipl-prompt-corresponding-source.tar.gz -o source.tar.gz
+          printf '%s  %s\n' 3afa5f901c18d88bd626d8b091a474dd6a6d32d6d0d41b0f39c66d904f44a078 source.tar.gz | sha256sum -c -
+          mkdir work
+          tar xf source.tar.gz -C work
+          patch -d work -p1 --fuzz=0 < tools/mupen-vi-wide/vi-wide-progressive.patch
+          cp tools/mupen-vi-wide/vi-wide-raster-test.py work/tools/mupen-adaptive-viewport/
+          g++ -std=c++11 -I work/source/GLideN64/src work/tools/mupen-adaptive-viewport/canvas-test.cpp -o canvas-test
+          ./canvas-test
+          python3 work/tools/mupen-adaptive-viewport/canvas-raster-test.py ./canvas-test
+          python3 work/tools/mupen-adaptive-viewport/disjoint-atlas-raster-test.py ./canvas-test
+          python3 work/tools/mupen-adaptive-viewport/vi-wide-raster-test.py work/source
+          python3 work/tools/mupen-aki-exterior/test.py work/source
+          python3 work/tools/mupen-gate-repair/gamma-raster-test.py work/source
+          python3 work/tools/mupen-gate-repair/clock-test.py work/source
+          python3 work/tools/mupen-ipl-prompt/check-ipl-prompt.py work/source
+          python3 work/tools/mupen-ipl-clock/check-ipl-cpu-timing.py work/source
+          python3 work/tools/mupen-dd-transition/test-transition.py work/source
+          python3 work/tools/mupen-live-filter/test-input.py work/source
+      - name: Compile ARM64 and verify exact published ABI
+        run: |
+          set -euo pipefail
+          make -C work/source -j2 platform=unix ARCH=aarch64 WITH_DYNAREC=aarch64 FORCE_GLES3=1 HAVE_PARALLEL_RSP=1 HAVE_PARALLEL_RDP=1 LLE=1
+          readelf -h work/source/mupen64plus_next_libretro.so | grep AArch64
+          for f in n64-geometry-v1 n64-timing-v1 n64-gate-v1 n64-clock-v1; do strings work/source/mupen64plus_next_libretro.so | grep -Fx "$f"; done
+          curl -fsSL --retry 3 https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.21/banana-rgds-3.0.28.21.update.tar -o baseline.tar
+          printf '%s  %s\n' e6e0595f0641d58df07991a61e87e03d3106ec3b826ba7a9b985bf79229d0f0f baseline.tar | sha256sum -c -
+          tar xf baseline.tar
+          sudo unsquashfs -d baseline banana-rgds-0.5.3.6.update/rootfs.squashfs >/dev/null
+          python3 work/tools/mupen-live-filter/verify-abi.py work/source/mupen64plus_next_libretro.so baseline
+          python3 work/tools/mupen-live-filter/verify-features.py baseline/usr/lib/libretro/mupen64plus_next_libretro.so work/source/mupen64plus_next_libretro.so
+          mkdir -p out/root-overlay/usr/lib/libretro
+          strip --strip-unneeded work/source/mupen64plus_next_libretro.so
+          install -m644 work/source/mupen64plus_next_libretro.so out/root-overlay/usr/lib/libretro/
+          make -C work/source clean >/dev/null
+          test -z "$(find work -type f \( -iname '*.n64' -o -iname '*.z64' -o -iname '*.v64' -o -iname '*.ndd' -o -iname 'ram.bin' \) -print)"
+          (cd work; tar czf ../out/mupen-vi-wide-corresponding-source.tar.gz source tools tests/test-trace.c)
+          (cd out; sha256sum root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so mupen-vi-wide-corresponding-source.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-vi-wide-arm64-candidate-not-ota
+          path: out/
+          retention-days: 14
