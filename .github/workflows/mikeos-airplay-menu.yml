@@ -1,4 +1,4 @@
-name: MikeOS AirPlay menu ARM64 candidate
+name: MikeOS AirPlay direct-or-PIN menu ARM64 candidate
 on:
   push:
     branches: [mikeos-airplay-sender]
