@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Add actual AirPlay controls to the exact currently shipped native Settings source."""
+import pathlib,sys
+root=pathlib.Path(sys.argv[1])
+h=root/'src/settings.h'
+p=root/'src/settings.cpp'
+s=p.read_text()
+def one(a,b):
+    global s
+    if s.count(a)!=1:raise SystemExit('unexpected Settings anchor '+repr(a))
+    s=s.replace(a,b)
+def many(a,b,n):
+    global s
+    if s.count(a)!=n:raise SystemExit('unexpected Settings multi anchor '+repr(a))
+    s=s.replace(a,b)
+hs=h.read_text()
+assert hs.count('ENTRY_CAST_TOP_HOST } entry')==1
+hs=hs.replace('ENTRY_CAST_TOP_HOST } entry','ENTRY_CAST_TOP_HOST, ENTRY_AIRPLAY_PIN } entry')
+h.write_text(hs)
+anchor='            const char* WC = "Wireless display";'
+one(anchor,anchor+'''
+            if(access("/usr/libexec/banana/airplay/control.py",X_OK)==0 && access("/usr/libexec/banana/airplay/doubletake",X_OK)==0) {
+                add(WC, "phone", "Scan for AirPlay TVs", "Scan your current Wi-Fi network for AirPlay televisions.", "", "airplay_scan", { "" }, { "" }, Item::ACTION);
+                add(WC, "phone", "Select next AirPlay TV", "Cycle through discovered TVs. The selected name is shown in the status.", "", "airplay_next", { "" }, { "" }, Item::ACTION);
+                add(WC, "phone", "Pair selected AirPlay TV", "Start pairing. If your TV displays a code, choose Enter AirPlay PIN below.", "", "airplay_pair", { "" }, { "" }, Item::ACTION);
+                add(WC, "phone", "Enter AirPlay PIN", "Enter the numeric code from the selected television. It is not stored on the card.", "", "airplay_pin", { "" }, { "" }, Item::ACTION);
+                add(WC, "phone", "Start AirPlay", "Send the top panel and speaker audio to the last paired TV. The bottom screen stays local.", "", "airplay_start", { "" }, { "" }, Item::ACTION);
+                add(WC, "phone", "Stop AirPlay", "Stop capture and disconnect the encrypted AirPlay session.", "", "airplay_stop", { "" }, { "" }, Item::ACTION);
+                add(WC, "phone", "AirPlay status", "Current scan, pairing and streaming state.", "", "airplay_status", { "" }, { "" }, Item::ACTION);
+            }''')
+anchor='        if(dir>0) {\nif (it.key == "miracast_scan"'
+one(anchor,'''        if(dir>0 && it.key.compare(0,8,"airplay_")==0) {
+            armed=-1;
+            auto st=readLine("/run/banana/mikeos-airplay/status");
+            if(it.key=="airplay_status") {
+                message=st.empty()?"Stopped":st;
+            } else if(it.key=="airplay_pin") {
+                if(st!="Enter the code displayed on your TV") { message="Start TV pairing first."; return MOVED; }
+                startEntry(ENTRY_AIRPLAY_PIN,"Enter AirPlay PIN","Code from selected TV",LIST,"");
+            } else {
+                if(it.key!="airplay_stop" && !wifiOn()) { message="Enable Wi-Fi first."; return MOVED; }
+                std::string action=it.key.substr(8);
+                spawn("/usr/libexec/banana/airplay/control.py",action.c_str());
+                message="Request sent; check AirPlay status.";
+            }
+            return MOVED;
+        }
+'''+anchor)
+many("entry == ENTRY_MOD_KEY ? std::string(pw.size(),'*') : pw","(entry == ENTRY_MOD_KEY || entry == ENTRY_AIRPLAY_PIN) ? std::string(pw.size(),'*') : pw",2)
+one('\t\tcase ENTRY_CAST_TOP_HOST:', '''        case ENTRY_AIRPLAY_PIN:
+        {
+            if(readLine("/run/banana/mikeos-airplay/status")!="Enter the code displayed on your TV") {
+                pw.clear(); page=entryBack; message="Pairing is no longer waiting for a code."; return MOVED;
+            }
+            bool ok=pw.size()>=4 && pw.size()<=8;
+            for(char c:pw) if(c<'0'||c>'9') ok=false;
+            if(!ok) { message="Enter a 4–8 digit code from the TV."; return MOVED; }
+            const char* path="/run/banana/mikeos-airplay/pair.pin";
+            int fd=::open(path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+            ok=fd>=0 && write(fd,pw.data(),pw.size())==(ssize_t)pw.size();
+            if(fd>=0) ::close(fd);
+            if(!ok && fd>=0) unlink(path);
+            pw.clear();page=entryBack;
+            message=ok?"Verifying TV pairing.":"Couldn't submit code (pairing may have ended).";
+            return MOVED;
+        }
+'''+ '\t\tcase ENTRY_CAST_TOP_HOST:')
+one('items[i].key.compare(0,9,"miracast_")==0 || items[i].key.compare(0,9,"cast_top_")==0','items[i].key.compare(0,8,"airplay_")==0 || items[i].key.compare(0,9,"miracast_")==0 || items[i].key.compare(0,9,"cast_top_")==0')
+one('const bool mir=cur.key.compare(0,9,"miracast_")==0;', 'const bool air=cur.key.compare(0,8,"airplay_")==0;\n            const bool mir=cur.key.compare(0,9,"miracast_")==0;')
+one('std::string live=readLine(mir?"/run/banana/miracast/status":"/run/banana/azeez-cast-top/status");','std::string live=readLine(air?"/run/banana/mikeos-airplay/status":mir?"/run/banana/miracast/status":"/run/banana/azeez-cast-top/status");')
+one('help=help+" | "+(mir?"Miracast: ":"UDP: ")+live;', 'help=help+" | "+(air?"AirPlay: ":mir?"Miracast: ":"UDP: ")+live;')
+one('else if (it.key=="miracast_status" || it.key=="cast_top_status") {','else if (it.key=="airplay_next") { v=readLine("/run/banana/mikeos-airplay/target"); if(v.empty()) v="None"; }\n            else if(it.key=="airplay_status") { v=readLine("/run/banana/mikeos-airplay/status"); if(v.empty())v="Stopped"; }\n            else if (it.key=="miracast_status" || it.key=="cast_top_status") {')
+one('static std::string oldMir,oldUdp;', 'static std::string oldMir,oldUdp,oldAir;')
+one('if(mir!=oldMir || udp!=oldUdp) { oldMir=mir; oldUdp=udp; message.clear(); changed0=true; }','auto air=readLine("/run/banana/mikeos-airplay/status");\n                if(mir!=oldMir || udp!=oldUdp || air!=oldAir) { oldMir=mir; oldUdp=udp; oldAir=air; message.clear(); changed0=true; }')
+p.write_text(s)
