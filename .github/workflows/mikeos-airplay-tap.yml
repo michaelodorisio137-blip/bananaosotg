@@ -1,0 +1,28 @@
+name: MikeOS optional speaker PCM tap tests
+on:
+  push:
+    branches: [mikeos-airplay-sender]
+    paths: ['.github/workflows/mikeos-airplay-tap.yml']
+permissions:
+  contents: read
+jobs:
+  tap:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+          mkdir src
+          curl -fL --retry 2 https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.21/mikeos-ui-corresponding-source.tar.gz -o baseline.tar.gz
+          printf '%s  %s\n' 5eedfd4fa7493a4ee3f1a0e1537feb24b4b4619f01c72b45dcb016bc9e336468 baseline.tar.gz | sha256sum -c -
+          tar -xzf baseline.tar.gz -C src ./source/ui/src/eq
+          cp tools/airplay/audio-tap.h src/source/ui/src/eq/
+          python3 tools/airplay/patch-audio-tap.py src/source/ui/src/eq/pcm_banana_eq.c
+          cc -std=c11 -DPIC -fPIC -shared -O2 -o libasound_module_pcm_banana_eq.so src/source/ui/src/eq/pcm_banana_eq.c -lasound -lm
+          readelf -h libasound_module_pcm_banana_eq.so | grep AArch64
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Itools/airplay tools/airplay/test-audio-tap.c -o tap-test -lasound
+          timeout 4 ./tap-test
+          echo 'PASS: absent/full local receiver never blocks and exact 48k stereo samples retained.'
