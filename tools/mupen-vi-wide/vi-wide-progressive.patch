@@ -1,0 +1,164 @@
+--- a/source/GLideN64/src/AzeezEdge.h
++++ b/source/GLideN64/src/AzeezEdge.h
+@@ -202,6 +202,26 @@
+         return {};
+     return {width,height,(tw-width)/2,(th-height)/2,tw,th,low?2:1,0,0,width,true};
+ }
++// A wide progressive N64 raster is not square-pixel. The VI's horizontal
++// sampling step identifies the genuine logical width of a 640-dot scanout.
++// A full 480x240 raster with xadd=768 is already a full 4:3 picture; extending
++// unscaled source pixels into a square-pixel 640x480 atlas distorts the scene.
++// Only accept a measured, matching one-field mode; all other modes retain
++// the previous canvas path (including interlaced and PAL cases).
++inline bool wideProgressive(int storageWidth,int height,unsigned xadd,unsigned yadd,bool interlaced) {
++    return !interlaced && storageWidth>320 && storageWidth<=640 && height>120 && height<=240 &&
++        xadd>512 && xadd<=1024 && yadd==1024 && int((640u*xadd+512u)>>10)==storageWidth;
++}
++inline Canvas viCanvas(int width,int height,int storageWidth,unsigned xadd,unsigned yadd,bool interlaced) {
++    if(!wideProgressive(storageWidth,height,xadd,yadd,interlaced)) return canvas(width,height);
++    if(width<=160 || width>storageWidth || (width==storageWidth && height==240)) return {};
++    return {width,height,(storageWidth-width)/2,(240-height)/2,storageWidth,240,1,0,0,storageWidth,true};
++}
++// Output coordinates use the hardware VI ratio for high-horizontal-only
++// modes and remain exact integer multiples for ordinary low/high canvases.
++inline int presentCoord(int position,int logicalExtent,int physicalExtent) {
++    return (position*physicalExtent+logicalExtent/2)/logicalExtent;
++}
+ extern thread_local Canvas activeCanvas;
+ inline bool sameCanvas(Canvas a, Canvas b) {
+     return a.valid&&b.valid&&a.width==b.width&&a.height==b.height&&a.targetWidth==b.targetWidth&&a.targetHeight==b.targetHeight&&a.x==b.x&&a.y==b.y&&a.scale==b.scale&&a.srcX==b.srcX&&a.srcY==b.srcY&&a.storageWidth==b.storageWidth;
+--- a/source/GLideN64/src/GraphicsDrawer.cpp
++++ b/source/GLideN64/src/GraphicsDrawer.cpp
+@@ -956,9 +956,10 @@
+         r.right>f->m_width || r.bottom>f->m_pTexture->height ||
+         std::abs(r.left+r.right-f->m_width)>12)
+         return reject(16);
+-    auto c=edge::canvas(int(r.right-r.left),int(r.bottom-r.top));
++    auto c=edge::viCanvas(int(r.right-r.left),int(r.bottom-r.top),f->m_width,
++        *REG.VI_X_SCALE&0xfffu,*REG.VI_Y_SCALE&0xfffu,VI.interlaced);
+     const auto& v=gSP.viewport;
+-    if (!c.valid || (f->m_width>320 && c.targetWidth!=640) ||
++    if (!c.valid || (f->m_width>320 && c.targetWidth!=640 && !(c.targetWidth==int(f->m_width) && c.targetHeight==240)) ||
+         std::abs(v.vtrans[0]-0.5f*(r.left+r.right))>8 ||
+         std::abs(v.vtrans[1]-0.5f*(r.top+r.bottom))>8 ||
+         std::abs(v.vscale[0])<0.4f*c.width ||
+--- a/source/GLideN64/src/FrameBuffer.cpp
++++ b/source/GLideN64/src/FrameBuffer.cpp
+@@ -1745,7 +1745,11 @@
+          pBufferTexture->height==pBuffer->m_pTexture->height &&
+          pFilteredBuffer->m_scale==pBuffer->m_scale);
+ 
+-    const bool paddedEdge=c.valid && pBuffer->m_canvasDrawn && pBuffer->m_canvasTexture &&
++    const int nativeW=pBuffer->m_width, nativeH=(pBuffer->m_width==320&&pBufferTexture->height==240)?240:pBuffer->m_height;
++    const bool wideVI=!rdpRes.vi_ispal && edge::wideProgressive(nativeW,nativeH,rdpRes.vi_x_add,rdpRes.vi_y_add,VI.interlaced);
++    const bool canvasMatchesVI=wideVI ? (c.targetWidth==nativeW && c.targetHeight==240) :
++        (nativeW<=320 || (c.targetWidth==640 && c.targetHeight==480));
++    const bool paddedEdge=c.valid && canvasMatchesVI && pBuffer->m_canvasDrawn && pBuffer->m_canvasTexture &&
+         wnd.getBuffersSwapCount()-pBuffer->m_canvasSwap <= 6 &&
+         presentationCompatible && pNextBuffer==nullptr && !rdpRes.vi_ispal &&
+         edge::completeFieldStorage(c,VI.interlaced,pBuffer->m_height,addrOffset) &&
+@@ -1754,9 +1758,8 @@
+         config.frameBufferEmulation.enableOverscan==0 &&
+         m_overscan.getBufferWidth()==640 && m_overscan.getBufferHeight()==480 &&
+         pBufferTexture->width>=c.srcX+c.width && pBufferTexture->height>=c.srcY+c.height;
+-    const int nativeW=pBuffer->m_width, nativeH=(pBuffer->m_width==320&&pBufferTexture->height==240)?240:pBuffer->m_height;
+     const int outScale=(nativeW<=320 && nativeH<=240)?2:1;
+-    const int targetW=640/outScale,targetH=480/outScale;
++    const int targetW=wideVI?nativeW:640/outScale,targetH=wideVI?240:480/outScale;
+     const bool nativeRaster=edge::enabled() && nativeW>160 && nativeH>120 &&
+         nativeW<=targetW && nativeH<=targetH && pBufferTexture->width==nativeW &&
+         pBufferTexture->height>=nativeH && presentationCompatible && pNextBuffer==nullptr &&
+@@ -1807,13 +1810,13 @@
+                 s32 dst[4]={dstCoord[0],dstCoord[1],dstCoord[2],dstCoord[3]};
+                 if(branch==1) {
+                     src[0]=c.srcX;src[1]=c.srcY;src[2]=c.srcX+c.width;src[3]=c.srcY+c.height;
+-                    dst[0]=c.scale*c.x;dst[1]=c.scale*c.y;
+-                    dst[2]=c.scale*(c.x+c.width);dst[3]=c.scale*(c.y+c.height);
++                    dst[0]=edge::presentCoord(c.x,c.targetWidth,640);dst[1]=edge::presentCoord(c.y,c.targetHeight,480);
++                    dst[2]=edge::presentCoord(c.x+c.width,c.targetWidth,640);dst[3]=edge::presentCoord(c.y+c.height,c.targetHeight,480);
+                 } else if(branch==2) {
+                     const int x=(targetW-nativeW)/2,y=(targetH-nativeH)/2;
+                     src[0]=src[1]=0;src[2]=nativeW;src[3]=nativeH;
+-                    dst[0]=outScale*x;dst[1]=outScale*y;
+-                    dst[2]=outScale*(x+nativeW);dst[3]=outScale*(y+nativeH);
++                    dst[0]=edge::presentCoord(x,targetW,640);dst[1]=edge::presentCoord(y,targetH,480);
++                    dst[2]=edge::presentCoord(x+nativeW,targetW,640);dst[3]=edge::presentCoord(y+nativeH,targetH,480);
+                 } else if(branch==3) {
+                     src[0]=src[1]=dst[0]=dst[1]=0;
+                     src[2]=pBufferTexture->width;src[3]=pBufferTexture->height;
+@@ -1933,16 +1936,34 @@
+         surround.drawBuffer=ObjectHandle::defaultFramebuffer;
+         surround.filter=textureParameters::FILTER_NEAREST;
+         surround.combiner=gammaPresentation ? gammaPresentation : CombinerInfo::get().getTexrectUpscaleCopyProgram();
++        // For a wide progressive VI, compose at native sampling density first.
++        // A single presentation resample gives the centre and exterior the same
++        // fractional horizontal phase; separate rounded blits could leave a seam.
++        if(wideVI) {
++            Context::BlitFramebuffersParams center;
++            center.readBuffer=pBuffer->m_FBO; center.drawBuffer=pBuffer->m_canvasFBO;
++            center.srcX0=c.srcX; center.srcY0=c.srcY;
++            center.srcX1=c.srcX+c.width; center.srcY1=c.srcY+c.height;
++            center.dstX0=FrameBuffer::atlasX(c)+c.x; center.dstY0=c.y;
++            center.dstX1=center.dstX0+c.width; center.dstY1=c.y+c.height;
++            center.mask=blitMask::COLOR_BUFFER;
++            center.filter=textureParameters::FILTER_NEAREST;
++            gfxContext.enable(enable::SCISSOR_TEST,false);
++            gfxContext.blitFramebuffers(center);
++            // Gamma (when active) now covers the whole assembled raster once.
++            drawer.copyTexturedRect(surround);
++        } else {
+         // Avoid hybrid filter by using hardware nearest framebuffer copy.
+         drawer.copyTexturedRect(surround);
+         blitParams.srcX0=c.srcX; blitParams.srcY0=c.srcY;
+         blitParams.drawBuffer=ObjectHandle::defaultFramebuffer;
+         blitParams.srcX1=c.srcX+c.width; blitParams.srcY1=c.srcY+c.height;
+-        blitParams.dstX0=c.scale*c.x; blitParams.dstX1=c.scale*(c.x+c.width);
+-        blitParams.dstY0=c.scale*c.y; blitParams.dstY1=c.scale*(c.y+c.height);
++        blitParams.dstX0=edge::presentCoord(c.x,c.targetWidth,640); blitParams.dstX1=edge::presentCoord(c.x+c.width,c.targetWidth,640);
++        blitParams.dstY0=edge::presentCoord(c.y,c.targetHeight,480); blitParams.dstY1=edge::presentCoord(c.y+c.height,c.targetHeight,480);
+         blitParams.filter=textureParameters::FILTER_NEAREST;
+         blitParams.combiner=CombinerInfo::get().getTexrectUpscaleCopyProgram();
+         drawer.copyTexturedRect(blitParams);
++        }
+         static bool reported=false;
+         if (!reported) {
+             reported=true;
+@@ -1954,8 +1975,8 @@
+         const int x=(targetW-nativeW)/2,y=(targetH-nativeH)/2;
+         blitParams.srcX0=blitParams.srcY0=0;
+         blitParams.srcX1=nativeW; blitParams.srcY1=nativeH;
+-        blitParams.dstX0=outScale*x; blitParams.dstX1=outScale*(x+nativeW);
+-        blitParams.dstY0=outScale*y; blitParams.dstY1=outScale*(y+nativeH);
++        blitParams.dstX0=edge::presentCoord(x,targetW,640); blitParams.dstX1=edge::presentCoord(x+nativeW,targetW,640);
++        blitParams.dstY0=edge::presentCoord(y,targetH,480); blitParams.dstY1=edge::presentCoord(y+nativeH,targetH,480);
+         blitParams.filter=textureParameters::FILTER_NEAREST;
+         blitParams.combiner=CombinerInfo::get().getTexrectUpscaleCopyProgram();
+         blitParams.drawBuffer=ObjectHandle::defaultFramebuffer;
+--- a/tools/mupen-adaptive-viewport/canvas-test.cpp
++++ b/tools/mupen-adaptive-viewport/canvas-test.cpp
+@@ -12,6 +12,25 @@
+     assert(!edge::sameCanvas(c,edge::canvas(c.width-1,c.height)));
+     std::printf("%d %d %d %d %d %d %d\n",c.width,c.height,c.x,c.y,c.targetWidth,c.targetHeight,c.scale);
+   }
++  // RG DS WM2000 telemetry: VI WIDTH=480, xadd=768, yadd=1024,
++  // 480x240 native scissor. Full logical raster already fills the VI image.
++  assert(edge::wideProgressive(480,240,768,1024,false));
++  assert(!edge::viCanvas(480,240,480,768,1024,false).valid);
++  assert(edge::presentCoord(0,480,640)==0 && edge::presentCoord(480,480,640)==640);
++  assert(edge::presentCoord(240,240,480)==480);
++  auto partial=edge::viCanvas(448,216,480,768,1024,false);
++  assert(partial.valid && partial.targetWidth==480 && partial.targetHeight==240);
++  assert(partial.x==16 && partial.y==12);
++  assert(edge::presentCoord(partial.x,480,640)==21);
++  assert(edge::presentCoord(partial.x+partial.width,480,640)==619);
++  assert(edge::presentCoord(partial.y,240,480)==24);
++  assert(edge::presentCoord(partial.y+partial.height,240,480)==456);
++  assert(edge::viCanvas(480,240,480,768,1024,true).targetWidth==640);
++  assert(!edge::wideProgressive(480,240,512,1024,false));
++  assert(!edge::wideProgressive(480,480,768,1024,false));
++  assert(edge::wideProgressive(512,224,819,1024,false));
++  assert(edge::wideProgressive(640,237,1024,1024,false));
++  assert(edge::presentCoord(303,320,640)==606);
+   assert(!edge::canvas(320,240).valid);
+   assert(!edge::canvas(576,48).valid && !edge::canvas(640,480).valid);
+   assert(!edge::canvas(0,0).valid && !edge::canvas(160,100).valid);
