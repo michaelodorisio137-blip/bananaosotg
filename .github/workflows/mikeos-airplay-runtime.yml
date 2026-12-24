@@ -63,6 +63,32 @@ jobs:
           wait "$rx"
           cat reports/receiver.log
           grep 'final stats:' reports/receiver.log
+      - name: Retain exact redistributable source, licenses and recipe
+        run: |
+          set -euxo pipefail
+          sudo sed -i -e 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          mkdir -p corresponding-source/distro
+          cut -f3,4 staging/usr/libexec/banana/airplay/PACKAGE-SOURCES.tsv | awk -F '\t' '{print $1 "=" $2}' | LC_ALL=C sort -u > corresponding-source/source-packages.txt
+          while IFS= read -r spec; do
+            (cd corresponding-source/distro; apt-get source --download-only "$spec")
+          done < corresponding-source/source-packages.txt
+          (cd upstream; go mod vendor)
+          mkdir -p corresponding-source/doubletake
+          git -C upstream archive HEAD | tar -xf - -C corresponding-source/doubletake
+          cp -a upstream/vendor corresponding-source/doubletake/
+          cp upstream/LICENSE upstream/COPYING.GPL staging/usr/libexec/banana/airplay/licenses/
+          cp tools/airplay/package-runtime.py .github/workflows/mikeos-airplay-runtime.yml corresponding-source/
+          cp staging/usr/libexec/banana/airplay/PACKAGE-SOURCES.tsv corresponding-source/
+          cp reports/runtime-size.txt corresponding-source/
+          tar -czf staging/mikeos-airplay-runtime-corresponding-source.tar.gz -C corresponding-source .
+          (cd staging; find usr -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS; sha256sum mikeos-airplay-runtime-corresponding-source.tar.gz >> SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: mikeos-airplay-runtime-arm64-not-ota
+          path: staging/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
