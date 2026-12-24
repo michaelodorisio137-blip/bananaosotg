@@ -1,0 +1,176 @@
+name: MikeOS 28.20 quiet RetroArch frontends only
+on:
+  push:
+    branches: [mikeos-32820-quiet-ra]
+    paths: ['.github/workflows/mikeos-32820-quiet-ra.yml', 'tools/quiet-retroarch/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 1b7aa115d71164b743c719698b6d4955c22a31bc
+          path: original-recipe
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 45aff7066186a4fc28dfd4775cbc835bebe7df98
+          path: reflection-recipe
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-quiet-ra-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-ota28-ra-
+            rgds-dl-browser-wpe-2.54.5
+            rgds-dl-vk-
+            rgds-dl-v3-frontend-
+            rgds-dl-v2-
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.buildroot-ccache
+          key: rgds-ccache-quiet-ra-${{ github.sha }}
+          restore-keys: |
+            rgds-ccache-ota28-ra-
+            rgds-ccache-vk-
+            rgds-ccache-v3-frontend-
+            rgds-ccache-v2-
+      - name: Verify exact released 28.19 and both existing frontends
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev qemu-user
+          mkdir ota
+          curl -fsSL --retry 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.19/banana-rgds-3.0.28.19.update.tar" -o ota/firmware.tar
+          printf '%s  %s\n' fcae0c34960118ef12094266d6e287f6e830940cf30d4cad8058c8e79c849bd4 ota/firmware.tar | sha256sum -c -
+          tar -xf ota/firmware.tar -C ota
+          mapfile -t roots < <(find ota -name rootfs.squashfs -type f)
+          test "${#roots[@]}" -eq 1
+          boarddir=$(dirname "${roots[0]}")
+          test "$(cat "$boarddir/board")" = rgds
+          test "$(cat "$boarddir/VERSION")" = 3.0.28.19
+          (cd "$boarddir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d board "${roots[0]}"
+          printf '%s  %s\n' 86ae1128051c7cbbc0ce52ff07f0d1960553b38f8a6f6669339f01b57cb114e4 board/usr/libexec/banana/retroarch-vulkan-bin | sha256sum -c -
+          printf '%s  %s\n' 02ffd3d8648335e00728f918a4f4f1fb3571a6cc55e6be8e98006e3f75a6c66f board/usr/libexec/banana/retroarch-reflection-bin | sha256sum -c -
+          test "$(cat board/usr/share/retroarch/version)" = 1.22.2
+      - name: Rebuild exact dual-backend recipe, quiet notices only
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          br=Path('BananaLinux/buildroot')
+          package=br/'package/retroarch'
+          p=package/'retroarch.mk'
+          s=p.read_text()
+          def rep(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b,1)
+          recipe=Path('original-recipe/tools/azeezos-vulkan-integrate.py').read_text()
+          assert '--disable-qt --enable-vulkan' in recipe and 'libgbm freetype zlib xz libudev-zero vulkan-loader' in recipe
+          rep('--disable-qt --disable-vulkan','--disable-qt --enable-vulkan')
+          rep('libgbm freetype zlib xz libudev-zero','libgbm freetype zlib xz libudev-zero vulkan-loader')
+          shutil.copyfile('original-recipe/tools/cheat-database/frontend.py',package/'azeez-cheat-db.py')
+          rep('define RETROARCH_BUILD_CMDS','define RETROARCH_BUILD_CMDS\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/retroarch/azeez-cheat-db.py ra $(@D)')
+          shutil.copyfile('tools/quiet-retroarch/quiet-retroarch.py',package/'quiet-retroarch.py')
+          rep('$(eval $(generic-package))', 'define RETROARCH_MIKEOS_QUIET\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/retroarch/quiet-retroarch.py $(@D)\nendef\nRETROARCH_POST_PATCH_HOOKS += RETROARCH_MIKEOS_QUIET\n\n$(eval $(generic-package))')
+          p.write_text(s)
+          cfg=br/'configs/banana_rgds_defconfig'
+          text=cfg.read_text()
+          assert text.count('BR2_PACKAGE_MESA3D_PANFROST=y')==1
+          assert 'BR2_PACKAGE_VULKAN_LOADER=y' not in text
+          cfg.write_text(text.replace('BR2_PACKAGE_MESA3D_PANFROST=y','BR2_PACKAGE_MESA3D_PANFROST=y\nBR2_PACKAGE_VULKAN_LOADER=y'))
+          PY
+          export BR2_DL_DIR="$PWD/dl"
+          mkdir -p "$BR2_DL_DIR/mesa3d-panfrost"
+          mesa="$BR2_DL_DIR/mesa3d-panfrost/mesa-25.0.7.tar.xz"
+          if ! printf '%s  %s\n' 592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6 "$mesa" | sha256sum -c -; then
+            curl -fsSL --retry 3 https://deb.debian.org/debian/pool/main/m/mesa/mesa_25.0.7.orig.tar.xz -o "$mesa.tmp"
+            printf '%s  %s\n' 592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6 "$mesa.tmp" | sha256sum -c -
+            mv "$mesa.tmp" "$mesa"
+          fi
+          make -C BananaLinux retroarch-rgds
+          src=$(find BananaLinux/output/rgds/build -maxdepth 1 -type d -name 'retroarch-*' -print -quit)
+          test -n "$src"
+          python3 tools/quiet-retroarch/test-quiet.py "$src"
+          for feature in EGL OPENGLES KMS VULKAN; do grep -E "^#define HAVE_${feature}( 1)?$" "$src/config.h"; done
+          mkdir -p staging/usr/libexec/banana
+          install -m755 BananaLinux/output/rgds/target/usr/bin/retroarch staging/usr/libexec/banana/retroarch-vulkan-bin
+          mkdir -p corresponding-source/vulkan
+          # Only sources and original recipe/patches, not ROMs, BIOS or compiled objects.
+          tar --exclude='*.o' --exclude='*.a' --exclude='retroarch' --exclude='joypads' --exclude='.stamp_*' --exclude='.git' -C "$src" -cf - . | tar -C corresponding-source/vulkan -xf -
+          test -f corresponding-source/vulkan/COPYING
+      - name: Rebuild exact separate reflection frontend, same quiet patch
+        run: |
+          set -euo pipefail
+          src=$(find BananaLinux/output/rgds/build -maxdepth 1 -type d -name 'retroarch-*' -print -quit)
+          python3 reflection-recipe/tools/ra-reflection/patch-retroarch.py "$src"
+          make -C BananaLinux retroarch-rebuild-rgds
+          python3 tools/quiet-retroarch/test-quiet.py "$src"
+          grep -F 'ra_reflection_capture(&drm->mirror' "$src/gfx/drivers_context/drm_ctx.c"
+          install -m755 BananaLinux/output/rgds/target/usr/bin/retroarch staging/usr/libexec/banana/retroarch-reflection-bin
+          mkdir -p corresponding-source/reflection
+          tar --exclude='*.o' --exclude='*.a' --exclude='retroarch' --exclude='joypads' --exclude='.stamp_*' --exclude='.git' -C "$src" -cf - . | tar -C corresponding-source/reflection -xf -
+          test -f corresponding-source/reflection/COPYING
+      - name: Verify exact feature and ABI parity in real shipped RG DS runtime
+        run: |
+          set -euo pipefail
+          for target in retroarch-vulkan-bin retroarch-reflection-bin; do
+            new="staging/usr/libexec/banana/$target"
+            old="board/usr/libexec/banana/$target"
+            strings "$new" | grep -Fx AZEEZ_CHEATS_APPLY > /tmp/cheat-marker
+            test -s /tmp/cheat-marker
+            readelf -h "$new" | grep 'Machine:.*AArch64'
+            HOME=$(mktemp -d) qemu-aarch64 -L "$PWD/board" "$old" --features > "/tmp/$target.old"
+            HOME=$(mktemp -d) qemu-aarch64 -L "$PWD/board" "$new" --features > "/tmp/$target.new"
+            diff -u "/tmp/$target.old" "/tmp/$target.new"
+            cmp -s "$new" "$old" && exit 1 || true
+            python3 - "$old" "$new" <<'PY'
+          import re,subprocess,sys
+          def deps(p): return set(re.findall(r'Shared library: \[([^\]]+)\]',subprocess.check_output(['readelf','-d',p],text=True)))
+          assert deps(sys.argv[1])==deps(sys.argv[2]),(deps(sys.argv[1]),deps(sys.argv[2]))
+          PY
+            cp "/tmp/$target.new" "staging/$target.FEATURES"
+          done
+          cp -r tools/quiet-retroarch corresponding-source/
+          cp -r BananaLinux/buildroot/package/retroarch corresponding-source/buildroot-retroarch
+          cp -r reflection-recipe/tools/ra-reflection corresponding-source/
+          mkdir -p corresponding-source/common-reflection
+          cp reflection-recipe/tools/common-reflection/frame-transport.h corresponding-source/common-reflection/
+          cp .github/workflows/mikeos-32820-quiet-ra.yml corresponding-source/
+          tar -czf staging/mikeos-retroarch-quiet-corresponding-source.tar.gz corresponding-source
+          printf 'Native ARM64 binaries only. Existing launcher routes and persistent settings unchanged. Source-extracted OSD tests and QEMU feature/dependency parity verified. Handheld display verification pending.\n' > staging/README.txt
+          (cd staging; find usr -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum mikeos-retroarch-quiet-corresponding-source.tar.gz >> SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: dl
+          key: rgds-dl-quiet-ra-${{ github.sha }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.buildroot-ccache
+          key: rgds-ccache-quiet-ra-${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32820-quiet-retroarch-verified
+          path: staging/
+          if-no-files-found: error
