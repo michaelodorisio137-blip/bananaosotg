@@ -1,7 +1,7 @@
-name: MikeOS pairing contrast ARM64 UI
+name: MikeOS pairing contrast corresponding source
 on:
   push:
-    branches: [mikeos-pairing-contrast]
+    branches: [mikeos-pairing-contrast-source]
 permissions:
   contents: read
   actions: read
@@ -107,114 +107,20 @@ jobs:
           python3 swap-src/tools/remote-assist/patch-typing.py "$ui/src"
           python3 pair-src/tools/pairing-contrast/patch-pair-code.py "$ui/src"
           python3 pair-src/tools/pairing-contrast/patch-owner-start-hidden.py "$ui/src"
-          cc -std=c11 -Wall -Wextra -Werror -I"$ui/src" pair-src/tools/pairing-contrast/test-start-hidden.c -o /tmp/start-hidden
-          /tmp/start-hidden
-          aarch64-linux-gnu-gcc -static -std=c11 -Wall -Wextra -Werror -I"$ui/src" pair-src/tools/pairing-contrast/test-start-hidden.c -o /tmp/start-hidden-arm
-          qemu-aarch64 /tmp/start-hidden-arm
-          (cd pair-src/tools/pairing-contrast; c++ -std=c++17 -Wall -Wextra -Werror test-pair-code.cpp -o /tmp/pair-code; /tmp/pair-code; aarch64-linux-gnu-g++ -static -std=c++17 -Wall -Wextra -Werror test-pair-code.cpp -o /tmp/pair-code-arm; qemu-aarch64 /tmp/pair-code-arm)
-          c++ -std=c++17 -Wall -Wextra -Werror swap-src/tools/remote-assist/test-remote-key.cpp -o /tmp/test-remote-key
-          /tmp/test-remote-key
-          python3 swap-src/tools/plaza-phone/test-phone.py
-          cat >/tmp/fake-phone.py <<'PY'
-          import time
-          print("READY 192.168.1.20:12345 12345678",flush=True)
-          time.sleep(0.3)
-          print("SAVED",flush=True)
-          PY
-          c++ -std=c++17 -Wall -Wextra -Werror swap-src/tools/plaza-phone/test-ipc.cpp -pthread -o /tmp/test-phone-ipc
-          /tmp/test-phone-ipc /tmp/fake-phone.py
-          cc -std=c11 -Wall -Wextra -Werror -I"$ui/src" swap-src/tools/n64-mirror/test-lifetime.c -o /tmp/test-lifetime
-          /tmp/test-lifetime
-          aarch64-linux-gnu-gcc -static -std=c11 -Wall -Wextra -Werror -I"$ui/src" swap-src/tools/n64-mirror/test-lifetime.c -o /tmp/test-lifetime-arm
-          qemu-aarch64 /tmp/test-lifetime-arm
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17691405653/zip" > shipped-native.zip
-          printf '%s  %s\n' 8047c55bd5589d1b2e44a535e5009251b0f7848e158ed4b2d01c22dbc37a20ee shipped-native.zip | sha256sum -c -
-          unzip -q shipped-native.zip -d shipped-native
-          release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.14"
-          curl -fsSL --retry 3 "$release/banana-rgds-3.0.28.14.update.tar" -o baseline.tar
-          printf '%s  baseline.tar\n' 7835d4d5de6e64da3ccb0759a2e90683dd7848b19c5337fbfe17c3b639599494 | sha256sum -c -
-          mkdir baseline board-links
-          tar -xf baseline.tar -C baseline
-          mapfile -t roots < <(find baseline -type f -name rootfs.squashfs)
-          test "${#roots[@]}" -eq 1
-          boarddir="$(dirname "${roots[0]}")"
-          test "$(cat "$boarddir/board")" = rgds
-          test "$(cat "$boarddir/VERSION")" = 3.0.28.14
-          (cd "$boarddir"; sha256sum -c sha256sums)
-          sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
-          board="$PWD/rootfs"
-          links="$PWD/board-links"
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ui/src" layer-src/letter-rainbow/tools/common-reflection/test-link.cpp -o /tmp/link-test
-          python3 layer-src/letter-rainbow/tools/common-reflection/test-nes-launch.py
-          test -f "$board/usr/share/banana/banana/fonts/Inter-Medium.ttf"
-          /tmp/menu-font "$board/usr/share/banana/banana/fonts/Inter-Medium.ttf"
-          mapfile -t menu < <(find "$board/usr" -type f -name banana-ui)
-          test "${#menu[@]}" -eq 1
-          cmp "${menu[0]}" shipped-native/usr/bin/banana-ui
-          (cd "$board"; sha256sum usr/bin/banana-ui usr/bin/retroarch usr/libexec/banana/run-retroarch usr/libexec/banana/run-bananafront etc/banana/systems.conf) > BASE-SHA256SUMS
-          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
-            name=${pair%:*}; so=${pair#*:}
-            p=$(find "$board/usr/lib" -name "$so" -print -quit)
-            test -n "$p"
-            real=$(realpath "$p")
-            [[ "$real" == "$board/"* ]]
-            ln -s "$real" "$links/lib$name.so"
-          done
-          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
-          for unit in native-session kms-output egl-import; do
-            aarch64-linux-gnu-gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -idirafter /usr/include -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
-          done
-          make -C "$ui" banana-ui -j4 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ CXXFLAGS="-O2 -mcpu=cortex-a55 -idirafter /usr/include" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
-          install -Dm755 "$ui/banana-ui" "staging/${menu[0]#"$board/"}"
-          readelf -h "$ui/banana-ui" | grep 'Machine:.*AArch64'
-          printf '%s\n' usr/bin/banana-ui | cmp - <(find staging/usr -type f | sed 's#^staging/##')
-          tmp=$(mktemp -d)
-          mkdir -p "$tmp"/{data,roms/gba}
-          touch "$tmp/roms/gba/Fixture.gba"
-          cat > "$tmp/systems.conf" <<'CONF'
-          [gba]
-          name = Game Boy Advance
-          folder = gba
-          ext = gba
-          run = /usr/libexec/banana/run-gba %ROM%
-          CONF
-          MIKEOS_PHONE_ENTRY_TEST=1 qemu-aarch64 -L "$board" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'plazaphonetest; shot phone'
-          test -s "$tmp/shot-phone-top.png"
-          test -s "$tmp/shot-phone-bot.png"
-          MIKEOS_ASSIST_TEXT_TEST=1 qemu-aarch64 -L "$board" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'assistkeytest; shot assistkey'
-          test -s "$tmp/shot-assistkey-bot.png"
-          install -Dm755 swap-src/tools/plaza-phone/phone-entry.py staging/usr/libexec/banana/plaza/phone-entry.py
-          bash tools/played-dot/test.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
-          bash swap-src/tools/mupen-input/test-menu.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
-          aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$ui/src" $flags tools/mods/native_test.cpp "$ui/src/json.cpp" -pthread -o /tmp/arm-mod-native
-          qemu-aarch64 -L "$board" /tmp/arm-mod-native
-          python3 layer-src/tools/classic-layers/test-session.py
-          TEST_ALPHA_HUD=1 bash layer-src/tools/classic-layers/test-panel.sh "$ui/banana-ui" "$ui/assets/rnds" rgds-ds-classic.json qemu-aarch64 -L "$board"
-          sudo install -m755 /bin/true /usr/bin/mikeos-assist
-          sudo mkdir -p /run/banana/mikeos-assist
-          MIKEOS_ASSIST_PAIR_TEST=1 qemu-aarch64 -L "$board" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'assistpairtest; shot absent'
-          printf '%s\n' Il1Oo0Ss5-_ABCDabcdXYZ | sudo tee /run/banana/mikeos-assist/transport-code >/dev/null
-          MIKEOS_ASSIST_PAIR_TEST=1 qemu-aarch64 -L "$board" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'assistpairtest; shot present'
-          python3 - "$tmp/shot-present-top.png" "$tmp/shot-absent-top.png" <<'PY'
-          import sys
-          from PIL import Image
-          img=Image.open(sys.argv[1]).convert('RGB')
-          old=Image.open(sys.argv[2]).convert('RGB')
-          exp=Image.open('pair-src/tools/pairing-contrast/pair-code.pgm').convert('RGB')
-          expected=exp.tobytes()
-          assert img.size==(640,480),img.size
-          assert img.crop((44,208,596,260)).tobytes()==expected, 'actual Settings strip differs from plain-white/black fixture'
-          assert old.crop((44,208,596,260)).tobytes()!=expected, 'absent pairing code displayed unexpectedly'
-          print('PASS actual ARM64 Settings screenshot exact white/black, all 22 characters, absent state cleared')
-          PY
-          sudo rm -f /run/banana/mikeos-assist/transport-code
-          printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
-          printf '%s\n' 9a7bcbe9ae569d344c3df25c9c6caf26c198fb47 > staging/OWNER-COMMIT
-          cp BASE-SHA256SUMS staging/
-          rm -f staging/usr/libexec/banana/plaza/phone-entry.py
-          (cd staging; find usr -type f -print | LC_ALL=C sort > INSTALL-MANIFEST; test "$(cat INSTALL-MANIFEST)" = usr/bin/banana-ui; sha256sum usr/bin/banana-ui > SHA256SUMS; sha256sum -c SHA256SUMS)
+          mkdir -p source-package/source source-package/recipe
+          cp -a "$ui" source-package/source/
+          cp -a pair-src/tools/pairing-contrast source-package/recipe/
+          cp pair-src/tools/pairing-contrast/build-reference.yml source-package/recipe/build-reference.yml
+          cp pair-src/.github/workflows/mikeos-pairing-contrast.yml source-package/recipe/source-workflow.yml
+          for c in "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/layer-src" "$GITHUB_WORKSPACE/ui-recipes" "$GITHUB_WORKSPACE/ui-recipes/BananaLinux" "$GITHUB_WORKSPACE/swap-src"; do
+            printf '%s %s\n' "${c##*/}" "$(git -C "$c" rev-parse HEAD)"
+          done > source-package/recipe/PINNED-SOURCE-REFS
+          tar --sort=name --mtime='UTC 2026-12-24 00:00:00' --owner=0 --group=0 --numeric-owner -czf mikeos-ui-corresponding-source.tar.gz -C source-package .
+          sha256sum mikeos-ui-corresponding-source.tar.gz > source-sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-pairing-contrast-arm64
-          path: staging/
+          name: mikeos-ui-corresponding-source
+          path: |
+            mikeos-ui-corresponding-source.tar.gz
+            source-sha256.txt
           if-no-files-found: error
