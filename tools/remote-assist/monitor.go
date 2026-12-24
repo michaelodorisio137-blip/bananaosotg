@@ -419,6 +419,7 @@ func (m *monitor) sampleNumeric() {
 			addN64Metrics(out, n64MetricsDir, n, time.Now())
 		}
 	}
+	addN64Exit(out, n64MetricsDir, time.Now())
 	_, inputErr := os.Stat("/dev/uinput")
 	out["input_device_present"] = inputErr == nil
 	var total, idle uint64

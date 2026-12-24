@@ -58,3 +58,61 @@ func TestN64Metrics(t *testing.T) {
 		t.Fatal("nonprivate geometry accepted")
 	}
 }
+
+func TestGateAndExit(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1780000000, 0)
+	w := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w("n64-gate-v1", fmt.Sprintf("1 %d 120 16 120 20 92 72 1184 884 640 480 544 -408 7", now.Unix()))
+	w("n64-exit-v1", fmt.Sprintf("1 %d 123 -11 0", now.Unix()))
+	w("n64-clock-v1", fmt.Sprintf("1 %d 120 0 0 0 2 0 0 1500 0", now.Unix()))
+	out := map[string]any{}
+	addN64Metrics(out, dir, 120, now)
+	addN64Exit(out, dir, now)
+	g, ok := out["n64_gate"].(map[string]int64)
+	if !ok || g["scissor_x0_q4"] != 92 || g["accepted"] != 20 {
+		t.Fatalf("gate missing: %v", out)
+	}
+	c, ok := out["n64_clock"].(map[string]int64)
+	if !ok || c["effective_count_per_op"] != 2 {
+		t.Fatal("clock missing")
+	}
+	e, ok := out["n64_last_exit"].(map[string]int64)
+	if !ok || e["signal"] != 11 || e["exit_code"] != -1 {
+		t.Fatalf("exit missing: %v", out)
+	}
+	if _, ok = g["pid"]; ok {
+		t.Fatal("PID exposed")
+	}
+	if _, ok = e["pid"]; ok {
+		t.Fatal("PID exposed")
+	}
+	out = map[string]any{}
+	addN64Metrics(out, dir, 121, now)
+	if len(out) != 0 {
+		t.Fatal("wrong process")
+	}
+	out = map[string]any{}
+	addN64Exit(out, dir, now.Add(61*time.Second))
+	if len(out) != 0 {
+		t.Fatal("stale exit")
+	}
+	w("n64-exit-v1", fmt.Sprintf("1 %d 123 300 0", now.Unix()))
+	out = map[string]any{}
+	addN64Exit(out, dir, now)
+	if len(out) != 0 {
+		t.Fatal("invalid exit")
+	}
+	w("n64-clock-v1", fmt.Sprintf("1 %d 120 0 0 0 2 21 0 1500 0", now.Unix()))
+	w("n64-gate-v1", fmt.Sprintf("1 %d 120 16 2 20 92 72 1184 884 640 480 544 -408 7", now.Unix()))
+	out = map[string]any{}
+	addN64Metrics(out, dir, 120, now)
+	if len(out) != 0 {
+		t.Fatal("invalid count")
+	}
+}
