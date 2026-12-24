@@ -1,0 +1,54 @@
+name: MikeOS explicit LG fallback diagnostic
+on:
+  push:
+    branches: [mikeos-airplay-sender]
+    paths: ['.github/workflows/mikeos-airplay-lg-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  protocol:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.25.x
+          cache: false
+      - run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav libfdk-aac-dev ffmpeg
+          git init upstream
+          git -C upstream remote add origin https://github.com/omarroth/doubletake.git
+          git -C upstream fetch --depth=1 origin 3c768321b21e56b6a2581a498f1be56a98670e4d
+          git -C upstream checkout --detach FETCH_HEAD
+          python3 tools/airplay/patch-doubletake.py upstream sender
+          python3 tools/airplay/patch-doubletake.py upstream receiver
+          make -C upstream
+          make -C upstream doubletake-test-receiver
+          mkdir reports
+          upstream/bin/doubletake-test-receiver -profile lg -accept-ntp-fallback -device-id AB:CD:EF:12:34:56 -stats-interval 1s > reports/receiver.log 2>&1 &
+          rx=$!
+          trap 'kill "$rx" 2>/dev/null || true; wait "$rx" 2>/dev/null || true' EXIT
+          sleep 2
+          kill -0 "$rx"
+          ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=640x480:rate=30 -f lavfi -i anullsrc=r=48000:cl=stereo -t 8 -c:v rawvideo -pix_fmt yuv420p -c:a pcm_s16le -f matroska pipe:1 | timeout 45 upstream/bin/doubletake -target 127.0.0.1 -port 7000 -device-id AB:CD:EF:12:34:56 -creds "$RUNNER_TEMP/lg-fixture.json" -video-source - -s 640x480@30 -hwaccel none -video-codec h264 2>&1 | tee reports/sender.log
+          sleep 2
+          kill -INT "$rx";wait "$rx"
+          trap - EXIT
+          grep MIKEOS_AIRPLAY_MEDIA_READY reports/sender.log
+          tail -1 reports/receiver.log
+          python3 - <<'PY'
+          import re
+          s=open('reports/receiver.log').read().splitlines()[-1]
+          def v(k):return int(re.search(r'\b'+k+r'=(\d+)',s)[1])
+          assert s.startswith('final stats:') and v('connections')>=2 and v('video_played')>=228 and v('audio_played')>=300000,s
+          for k in ('lost','missing_samples','decode_errors','timestamp_errors','video_crypto_errors'):assert v(k)==0,s
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lg-airplay-diagnostic
+          path: reports/
+          if-no-files-found: warn
