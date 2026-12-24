@@ -1,0 +1,68 @@
+name: MikeOS 28.20 stock RetroArch notification settings
+on:
+  push:
+    branches: [mikeos-32820-ra-settings]
+    paths: ['.github/workflows/mikeos-32820-ra-settings.yml', 'tools/ra-quiet-settings/**']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate exact released baseline and stock setting names
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          mkdir ota
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.19/banana-rgds-3.0.28.19.update.tar" -o ota/baseline.tar
+          printf '%s  %s\n' fcae0c34960118ef12094266d6e287f6e830940cf30d4cad8058c8e79c849bd4 ota/baseline.tar | sha256sum -c -
+          tar xf ota/baseline.tar -C ota
+          mapfile -t roots < <(find ota -type f -name rootfs.squashfs)
+          test "${#roots[@]}" = 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/VERSION")" = 3.0.28.19
+          test "$(cat "$dir/board")" = rgds
+          (cd "$dir"; sha256sum -c sha256sums)
+          unsquashfs -no-progress -d before "${roots[0]}" etc/banana/retroarch.cfg usr/bin/retroarch usr/libexec/banana/retroarch-vulkan-bin usr/libexec/banana/retroarch-reflection-bin
+          printf '%s  %s\n' f1ea37df62386513731e95d902ab2218153c68be6198018c649747eebf512ca9 before/etc/banana/retroarch.cfg | sha256sum -c -
+          printf '%s  %s\n' 366acadd010590cae7892bb469ade7146db56bc7c0c2b101bcf90091ebd35b9e before/usr/bin/retroarch | sha256sum -c -
+          printf '%s  %s\n' 86ae1128051c7cbbc0ce52ff07f0d1960553b38f8a6f6669339f01b57cb114e4 before/usr/libexec/banana/retroarch-vulkan-bin | sha256sum -c -
+          printf '%s  %s\n' 02ffd3d8648335e00728f918a4f4f1fb3571a6cc55e6be8e98006e3f75a6c66f before/usr/libexec/banana/retroarch-reflection-bin | sha256sum -c -
+          export PYTHONDONTWRITEBYTECODE=1
+          python3 - <<'PY'
+          from pathlib import Path
+          import importlib.machinery,importlib.util,subprocess
+          root=Path('tools/ra-quiet-settings/rootfs')
+          l=importlib.machinery.SourceFileLoader('quiet',str(root/'usr/libexec/banana/ra-quiet-settings'))
+          m=importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name,l));l.exec_module(m)
+          old=Path('before/etc/banana/retroarch.cfg').read_bytes()
+          new=(root/'etc/banana/retroarch.cfg').read_bytes()
+          assert m.quiet_bytes(old,full=True)==new
+          old=Path('before/usr/bin/retroarch').read_bytes()
+          new=(root/'usr/bin/retroarch').read_bytes()
+          expected=b'#!/bin/sh\n# User-requested stock RetroArch quiet settings, shared by both backends.\n/usr/libexec/banana/ra-quiet-settings "$@" || echo "MikeOS: notification settings not fully applied" >&2\n'
+          assert new==old.replace(b'#!/bin/sh\n',expected,1)
+          for bin in Path('before/usr/libexec/banana').glob('retroarch-*-bin'):
+              strings=set(subprocess.check_output(['strings',str(bin)]).splitlines())
+              assert all(k in strings for k in m.QUIET)
+              print(bin.name, len(m.QUIET),'recognized stock settings')
+          PY
+          python3 tools/ra-quiet-settings/test-settings.py
+          sh -n tools/ra-quiet-settings/rootfs/usr/bin/retroarch
+          mkdir -p staging
+          cp -a tools/ra-quiet-settings/rootfs/. staging/
+          chmod 0644 staging/etc/banana/retroarch.cfg
+          chmod 0755 staging/usr/bin/retroarch staging/usr/libexec/banana/ra-quiet-settings
+          cp tools/ra-quiet-settings/README.txt staging/
+          (cd staging; sha256sum etc/banana/retroarch.cfg usr/bin/retroarch usr/libexec/banana/ra-quiet-settings > SHA256SUMS; sha256sum -c SHA256SUMS)
+          test "$(find staging -type l | wc -l)" = 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32820-stock-ra-quiet-settings-verified
+          path: staging/
+          if-no-files-found: error

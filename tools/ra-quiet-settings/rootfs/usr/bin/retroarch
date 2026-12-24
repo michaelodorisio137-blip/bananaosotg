@@ -1,0 +1,34 @@
+#!/bin/sh
+# User-requested stock RetroArch quiet settings, shared by both backends.
+/usr/libexec/banana/ra-quiet-settings "$@" || echo "MikeOS: notification settings not fully applied" >&2
+# Enable PanVK only as a capability; RetroArch chooses its configured backend.
+# Experimental reflection only when the actual shipped core receives a top-panel lease.
+if [ "${MIKEOS_EXPERIMENTAL_WATER:-}" = 1 ] && [ -n "${BANANA_REFLECTION_FD:-}" ] && [ -n "${BANANA_DRM_LEASE_FD:-}" ] && [ -x /usr/libexec/banana/retroarch-reflection-bin ]; then
+    ra_mirror_core=
+    ra_mirror_core_count=0
+    ra_mirror_expect_core=0
+    for ra_mirror_arg in "$@"; do
+        if [ "$ra_mirror_expect_core" = 1 ]; then
+            ra_mirror_core=$ra_mirror_arg
+            ra_mirror_core_count=$((ra_mirror_core_count + 1))
+            ra_mirror_expect_core=0
+        elif [ "$ra_mirror_arg" = -L ]; then
+            ra_mirror_expect_core=1
+        fi
+    done
+    if [ "$ra_mirror_core_count" = 1 ] && [ "$ra_mirror_expect_core" = 0 ]; then
+        case "${BANANA_SYSTEM:-}:$ra_mirror_core" in
+            n64:/usr/lib/libretro/mupen64plus_next_libretro.so|n64:/usr/lib/libretro/mikeos_mupen_dd_libretro.so)
+                if [ -r /usr/lib/banana/mikeos-n64-mirror.so ]; then
+                    export MIKEOS_N64_GPU_MIRROR=1
+                    export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/usr/lib/banana/mikeos-n64-mirror.so"
+                    exec /usr/bin/azeez-vulkan run /usr/libexec/banana/retroarch-vulkan-bin "$@"
+                fi
+                # Validated rescue if component absent, never dual capture.
+                exec /usr/bin/azeez-vulkan run /usr/libexec/banana/retroarch-reflection-bin "$@" ;;
+            nes:/usr/lib/libretro/fceumm_libretro.so|nes:/usr/lib/libretro/banananes_libretro.so|megadrive:/usr/lib/libretro/genesis_plus_gx_wide_libretro.so|megadrive:/usr/lib/libretro/picodrive_libretro.so|mastersystem:/usr/lib/libretro/genesis_plus_gx_wide_libretro.so|gamegear:/usr/lib/libretro/genesis_plus_gx_wide_libretro.so|snes:/usr/lib/libretro/bananasnes_libretro.so|snes:/usr/lib/libretro/snes9x_libretro.so|c64:/usr/lib/libretro/vice_x64sc_libretro.so|zxspectrum:/usr/lib/libretro/fuse_libretro.so|virtualboy:/usr/lib/libretro/mednafen_vb_libretro.so|pcengine:/usr/lib/libretro/mednafen_pce_fast_libretro.so|ngpc:/usr/lib/libretro/mednafen_ngp_libretro.so|pico-8:/usr/lib/libretro/fake08_libretro.so|saturn:/usr/lib/libretro/yabasanshiro_libretro.so|psp:/usr/lib/libretro/ppsspp_azeez_libretro.so|psx:/usr/lib/libretro/pcsx_rearmed_libretro.so)
+                exec /usr/bin/azeez-vulkan run /usr/libexec/banana/retroarch-reflection-bin "$@" ;;
+        esac
+    fi
+fi
+exec /usr/bin/azeez-vulkan run /usr/libexec/banana/retroarch-vulkan-bin "$@"

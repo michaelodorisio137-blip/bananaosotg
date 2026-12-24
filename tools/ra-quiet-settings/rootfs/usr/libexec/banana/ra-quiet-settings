@@ -1,0 +1,138 @@
+#!/usr/bin/python3
+"""Apply the stock RetroArch 1.22.2 notification settings to MikeOS sessions."""
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+
+# The two masters cover generic OSD/widget messages as well as named categories.
+# OFF is enum value 2 for both screenshot flash and achievement summary in 1.22.2.
+QUIET = {key: b'false' for key in (
+    b'video_font_enable', b'menu_enable_widgets', b'menu_show_load_content_animation',
+    b'notification_show_autoconfig', b'notification_show_autoconfig_fails',
+    b'notification_show_cheats_applied', b'notification_show_patch_applied',
+    b'notification_show_remap_load', b'notification_show_config_override_load',
+    b'notification_show_set_initial_disk', b'notification_show_disk_control',
+    b'notification_show_save_state', b'notification_show_fast_forward',
+    b'notification_show_screenshot', b'notification_show_refresh_rate',
+    b'notification_show_netplay_extra', b'notification_show_when_menu_is_alive',
+    b'cheevos_visibility_unlock', b'cheevos_visibility_mastery',
+    b'cheevos_visibility_account', b'cheevos_visibility_lboard_start',
+    b'cheevos_visibility_lboard_submit', b'cheevos_visibility_lboard_cancel',
+    b'cheevos_visibility_lboard_trackers', b'cheevos_visibility_progress_tracker',
+    b'cheevos_challenge_indicators', b'cheevos_unlock_sound_enable',
+)}
+QUIET.update({
+    b'notification_show_screenshot_flash': b'2',
+    b'cheevos_visibility_summary': b'2',
+})
+KEY = re.compile(rb'^\s*([A-Za-z0-9_]+)\s*=')
+
+def quiet_bytes(data, *, full):
+    """Replace only known notification keys, retaining all other bytes."""
+    out = []
+    seen = set()
+    eol = b'\r\n' if b'\r\n' in data else b'\n'
+    for line in data.splitlines(keepends=True):
+        match = KEY.match(line)
+        key = match[1] if match else None
+        if key not in QUIET:
+            out.append(line)
+            continue
+        if key not in seen:
+            out.append(key+b' = "'+QUIET[key]+b'"'+eol)
+            seen.add(key)
+    if full:
+        missing = [key for key in QUIET if key not in seen]
+        if missing and out and not out[-1].endswith((b'\r', b'\n')):
+            out.append(eol)
+        out.extend(key+b' = "'+QUIET[key]+b'"'+eol for key in missing)
+    return b''.join(out)
+
+def set_quiet(path, *, full):
+    """Atomically update a regular config, never follow arbitrary symlinks."""
+    try:
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            return
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return
+    changed = quiet_bytes(data, full=full)
+    if data == changed:
+        return
+    fd, name = tempfile.mkstemp(prefix='.mikeos-ra-quiet-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as dest:
+            os.fchmod(dest.fileno(), stat.S_IMODE(st.st_mode))
+            if (os.geteuid() == 0):
+                os.fchown(dest.fileno(), st.st_uid, st.st_gid)
+            dest.write(changed)
+            dest.flush()
+            os.fsync(dest.fileno())
+        os.replace(name, path)
+        name = None
+    finally:
+        if name is not None:
+            os.unlink(name)
+
+def config_args(args):
+    """Inspect existing config arguments, not the ROM or other argument values."""
+    base, append = [], []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ('--config', '-c', '--appendconfig'):
+            if i+1 >= len(args):
+                break
+            value = args[i+1]
+            i += 2
+        elif arg.startswith('--config=') or arg.startswith('--appendconfig='):
+            arg, value = arg.split('=',1)
+            i += 1
+        else:
+            i += 1
+            continue
+        if arg == '--appendconfig':
+            append.extend(v for v in value.split('|') if v)
+        else:
+            base.append(value)
+    return base, append
+
+def managed(path, roots):
+    """Only update the device's RetroArch config namespace and session files."""
+    try:
+        p = path.resolve()
+        return p == path.absolute() and any(p.is_relative_to(root.resolve()) for root in roots)
+    except OSError:
+        return False
+
+def run(args, *, data=Path('/data/retroarch'), runtime=Path('/run/banana')):
+    if any(a in ('--help','-h','--version','--features') for a in args):
+        return
+    roots = (data, runtime)
+    base, append = config_args(args)
+    # Normal, modded, DD and PS1 launches all pass this persistent config.
+    # Fresh/reset installs obtain the same settings in /etc/banana/retroarch.cfg.
+    bases = [data/'retroarch.cfg'] + [Path(p) for p in base]
+    for p in dict.fromkeys(bases):
+        if managed(p, roots):
+            set_quiet(p, full=True)
+    # RetroArch loads core/folder/game overrides after command-line configs.
+    # Change only existing notification keys in those overrides, preserving all
+    # other game settings and not introducing otherwise absent override keys.
+    for p in (data/'config').rglob('*.cfg'):
+        if managed(p, roots):
+            set_quiet(p, full=False)
+    for p in (Path(p) for p in append):
+        if managed(p, roots):
+            set_quiet(p, full=False)
+
+if __name__ == '__main__':
+    try:
+        run(sys.argv[1:])
+    except OSError as exc:
+        print('MikeOS: could not apply notification settings:', type(exc).__name__, file=sys.stderr)
+        sys.exit(1)
