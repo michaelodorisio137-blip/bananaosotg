@@ -4,7 +4,7 @@ Does not start automatically, modify DRM mode/clock or capture a microphone.
 Only works with the PCM speaker tap. Never log TV credentials or pairing keys.
 Do not expose to the menu until protocol, runtime ABI and physical tests pass.
 """
-import ipaddress, os, pathlib, select, signal, socket, subprocess, sys, threading, time
+import ipaddress, os, pathlib, re, select, signal, socket, subprocess, sys, threading, time
 BASE=pathlib.Path('/usr/libexec/banana')
 D=pathlib.Path('/run/banana/mikeos-airplay')
 STATE=pathlib.Path('/data/banana/airplay-private')
@@ -83,13 +83,16 @@ def terminate(p):
             try: os.killpg(p.pid,signal.SIGKILL)
             except ProcessLookupError: pass
             p.wait()
-def cast(host,encoder):
+def cast(host,encoder,device_id,port):
     # AirPlay's first PIN needs an explicit separate pairing session; use only
     # saved verified credentials. No fallback to unencrypted UDP or password.
     host=local_target(host)
+    if not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12}',device_id):
+        raise ValueError('Receiver requires its advertised AirPlay device ID')
+    if not port.isdigit() or not 1<=int(port)<=65535: raise ValueError('Invalid AirPlay port')
     cred=STATE/'credentials.json'
-    if not cred.is_file(): raise RuntimeError('Receiver needs pairing first')
-    if cred.stat().st_mode&0o077: raise RuntimeError('Receiver credentials permissions unsafe')
+    if not cred.is_file() or cred.is_symlink(): raise RuntimeError('Receiver needs pairing first')
+    if cred.stat().st_mode&0o077 or cred.stat().st_uid!=os.geteuid(): raise RuntimeError('Receiver credentials permissions unsafe')
     if encoder not in ('h264_v4l2m2m','libx264'): raise ValueError('Unsupported capture encoder')
     mapping=top()
     status('Testing top panel and capture encoder')
@@ -113,7 +116,7 @@ def cast(host,encoder):
         env['HOME']=str(STATE)
         env.pop('DOUBLETAKE_CODE',None)
         # Sender and its GStreamer runtime are a separate isolated install.
-        tx=subprocess.Popen([str(DT),'-target',host,'-creds',str(cred),'-video-source','-',
+        tx=subprocess.Popen([str(DT),'-target',host,'-device-id',device_id,'-port',port,'-creds',str(cred),'-video-source','-',
               '-s','640x480@30','-hwaccel','auto','-video-codec','h264'],stdin=cap.stdout,
               env=env,start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         cap.stdout.close()
@@ -139,12 +142,17 @@ def main():
         print((D/'status').read_text() if (D/'status').exists() else 'Stopped');return
     if action=='stop':
         (D/'stop').touch();return
-    if action!='start' or len(sys.argv)!=4: raise ValueError('start TV_IP encoder | stop | status')
+    if action!='start' or len(sys.argv)!=6: raise ValueError('start TV_IP encoder DEVICE_ID AIRPLAY_PORT | stop | status')
     import fcntl
     with (D/'lock').open('a') as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: return
-        try: cast(sys.argv[2],sys.argv[3])
+        def sigstop(sig,frame):
+            (D/'stop').touch()
+        signal.signal(signal.SIGTERM,sigstop)
+        signal.signal(signal.SIGINT,sigstop)
+        signal.signal(signal.SIGHUP,sigstop)
+        try: cast(sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5])
         except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as exc:
             status(str(exc) if isinstance(exc,(ValueError,RuntimeError)) else 'Capture or receiver setup failed')
             raise SystemExit(1)
