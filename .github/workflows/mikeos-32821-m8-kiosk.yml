@@ -1,4 +1,4 @@
-name: MikeOS local authentic M8 kiosk component
+name: MikeOS authentic M8 and Super Disc kiosk component
 on:
   push:
     branches: [mikeos-32821-m8-kiosk]
@@ -37,7 +37,7 @@ jobs:
           sudo unsquashfs -no-progress -d rootfs "${roots[0]}"
           board="$PWD/rootfs"
           links="$PWD/board-links"
-          (cd "$board"; sha256sum usr/bin/bananafront usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch usr/lib/libretro/fceumm_libretro.so etc/banana/systems.conf) > staging/BASE-SHA256SUMS
+          (cd "$board"; sha256sum usr/bin/bananafront usr/libexec/banana/run-bananafront usr/libexec/banana/run-retroarch usr/lib/libretro/fceumm_libretro.so usr/lib/libretro/bananasnes_libretro.so etc/banana/systems.conf) > staging/BASE-SHA256SUMS
           (cd frontend; patch --batch --fuzz=0 -p1 < ../tools/nes-m8-kiosk/frontend.patch)
           grep -q 'AZEEZ_EXPANDED_VIEWPORT=1' "$board/usr/libexec/banana/run-bananafront"
           grep -q 'fceumm_libretro.so' "$board/usr/libexec/banana/run-bananafront"
@@ -52,9 +52,9 @@ jobs:
           done
           flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
           cp tools/nes-m8-kiosk/frontend.patch .github/workflows/mikeos-32821-m8-kiosk.yml frontend/mikeos-build-recipe/
-          printf '%s\n' "M8 kiosk component: $GITHUB_SHA" "Target: exact verified 28.19 ARM64 source and libraries. No firmware media bundled." >> frontend/mikeos-build-recipe/BUILD-PROVENANCE
+          printf '%s\n' "Combined M8 and Super Disc kiosk component: $GITHUB_SHA" "Target: exact verified 28.19 ARM64 source and libraries. No firmware media bundled." >> frontend/mikeos-build-recipe/BUILD-PROVENANCE
           tar --exclude='./build' --exclude='./.git' -czf staging/bananafront-corresponding-source.tar.gz -C frontend .
-          make -C frontend -j4 device OUT="$PWD/frontend/build/arm" CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar A55_CFLAGS="-mcpu=cortex-a55 -O2 -idirafter /usr/include" A55_DRM_CFLAGS=-I/usr/include/libdrm A55_LDFLAGS="$flags" VERSION=mikeos-m8-kiosk
+          make -C frontend -j4 device OUT="$PWD/frontend/build/arm" CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar A55_CFLAGS="-mcpu=cortex-a55 -O2 -idirafter /usr/include" A55_DRM_CFLAGS=-I/usr/include/libdrm A55_LDFLAGS="$flags" VERSION=mikeos-kiosk-combined
           install -Dm755 frontend/build/arm/bananafront staging/usr/bin/bananafront
           readelf -h staging/usr/bin/bananafront | grep 'Machine:.*AArch64'
           diff -u <(readelf -d "$board/usr/bin/bananafront" | grep NEEDED | sort) <(readelf -d staging/usr/bin/bananafront | grep NEEDED | sort)
@@ -93,10 +93,75 @@ jobs:
           grep -q 'firmware identity not recognized' test/cart.nes.log
           ! grep -q 'NES kiosk:' test/disk.fds.log
           grep -q '320x240' test/cart.nes.log
+          # Author-independent LoROM fixture. Invalid Super Disc file must not trigger kiosk.
+          python3 - <<'PY2'
+          from pathlib import Path
+          import zipfile
+          b=bytearray([0xff])*0x8000
+          code=bytes([0x78,0xA9,0xC7,0x8F,0x34,0x12,0x7E, 0xAF,0x96,0x21,0x00,0x8F,0x35,0x12,0x7E,0xAF,0x97,0x21,0x00,0x8F,0x36,0x12,0x7E,0xA9,0x00,0x8D,0x21,0x21,0xA9,0x1F,0x8D,0x22,0x21,0xA9,0x00,0x8D,0x22,0x21,0xA9,0x0F,0x8D,0x00,0x21,0x80,0xFE])
+          b[:len(code)]=code
+          b[0x7fc0:0x7fd5]=b'MIKEOS TEST CART'.ljust(21,b' ')
+          b[0x7fd5:0x7fdc]=bytes([0x20,0,5,0,0,0,0])
+          b[0x7fdc:0x7fe0]=bytes([0xaa,0x55,0x55,0xaa])
+          b[0x7fe0:0x8000]=b'\x00\x80'*16
+          Path('test/cart.sfc').write_bytes(b)
+          Path('test/bios/SDBR_v0.95.sfc').write_bytes(b)
+          with zipfile.ZipFile('test/snes.zip','w',zipfile.ZIP_DEFLATED) as z:z.writestr('cart.sfc',b)
+          PY2
+          for content in cart.sfc snes.zip; do
+            timeout 60 qemu-aarch64 -L "$board" -E LD_LIBRARY_PATH="$board/usr/lib:$board/lib" frontend/build/arm/kiosk-null --system snes --bios "$PWD/test/bios" --saves "$PWD/test/save" --states "$PWD/test/state" --shots "$PWD/test/shot" --config "$PWD/test/config" --scale integer --frames 30 "$board/usr/lib/libretro/bananasnes_libretro.so" "$PWD/test/$content" </dev/null 2>&1 | tee "test/$content.log"
+            grep -q 'quit after 30 frames' "test/$content.log"
+            ! grep -q 'Super Disc: verified' "test/$content.log"
+          done
+          # Compile exact frame staging code from the patched main.c, not a substitute.
+          python3 - <<'PY3'
+          from pathlib import Path
+          s=Path('frontend/src/main.c').read_text()
+          frag=s[s.index('static uint32_t kiosk_pixels['):s.index('static bool kiosk_draw(')]
+          pre='''#include <stdint.h>
+          #include <stdbool.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <assert.h>
+          #include "libretro.h"
+          static struct { int fmt; } g_core;
+          #define bf_log(...) ((void)0)
+          '''
+          post='''int main(void) {
+              static uint32_t native[512*240];
+              g_core.fmt=RETRO_PIXEL_FORMAT_XRGB8888;
+              kiosk_sdisc=true;
+              for(unsigned i=0;i<512*224;i++)native[i]=(i*1234567u)&0xffffffu;
+              assert(kiosk_frame(native,512,224,512*4));
+              assert(kiosk_width==640&&kiosk_height==480);
+              for(unsigned y=0;y<480;y++)for(unsigned x=0;x<640;x++){
+                  uint32_t want=(x>=64&&x<576&&y>=16&&y<464)?native[((y-16)/2)*512+x-64]:0;
+                  assert(kiosk_pixels[y*640+x]==want);
+              }
+              assert(kiosk_frame(native,256,224,256*4));
+              assert(kiosk_width==320&&kiosk_height==240);
+              for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
+                  uint32_t want=(x>=32&&x<288&&y>=8&&y<232)?native[(y-8)*256+x-32]:0;
+                  assert(kiosk_pixels[y*320+x]==want);
+              }
+              kiosk_sdisc=false;kiosk_m8=true;
+              assert(kiosk_frame(native,256,240,256*4));
+              assert(kiosk_width==320&&kiosk_height==240);
+              for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
+                  uint32_t want=(x>=32&&x<288)?native[y*256+x-32]:0;
+                  assert(kiosk_pixels[y*320+x]==want);
+              }
+              assert(!kiosk_frame(native,640,480,640*4)&&kiosk_bad_frame);
+              puts("PASS: exact synthetic 512x224 hires / 256x224 low / M8 256x240; unsupported geometry rejects");
+          }'''
+          Path('test/geometry.c').write_text(pre+frag+post)
+          PY3
+          aarch64-linux-gnu-gcc -std=gnu11 -O2 -static -Ifrontend/src test/geometry.c -o test/geometry
+          qemu-aarch64 test/geometry
           printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
           (cd staging; sha256sum usr/bin/bananafront bananafront-corresponding-source.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-m8-kiosk-component-not-ota
+          name: mikeos-m8-superdisc-kiosk-component-not-ota
           path: staging/
           if-no-files-found: error
