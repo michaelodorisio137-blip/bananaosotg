@@ -138,16 +138,48 @@
                      (VI.interlaced?4:0)|(pNextBuffer?8:0)|(pBuffer->m_cfb?16:0)|
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
-@@ -2145,6 +2145,14 @@
+@@ -231,6 +231,9 @@
+ uint32_t CountPerOp = 0;
+ uint32_t CountPerOpDenomPot = 0;
+ uint32_t CountPerScanlineOverride = 0;
++// Capture requested values before enforcing MikeOS's managed native clock.
++static uint32_t mikeosRequestedFullspeed, mikeosRequestedCountPerOp;
++static uint32_t mikeosRequestedDenom, mikeosRequestedScanline;
+ uint32_t ForceDisableExtraMem = 0;
+ uint32_t IgnoreTLBExceptions = 0;
+ 
+@@ -1501,6 +1504,21 @@
+           CountPerOpDenomPot = atoi(var.value);
+        }
+ 
++       mikeosRequestedFullspeed=EnableFullspeed;
++       mikeosRequestedCountPerOp=CountPerOp;
++       mikeosRequestedDenom=CountPerOpDenomPot;
++       mikeosRequestedScanline=CountPerScanlineOverride;
++       // Managed 240p is a presentation policy, not a guest overclock.
++       // Let the ROM database choose CountPerOp; do not mutate saved options.
++       if(current_rdp_type == RDP_PLUGIN_GLIDEN64 &&
++          mikeos_mode && !strcmp(mikeos_mode,"240p") &&
++          mikeos_expand && !strcmp(mikeos_expand,"1")) {
++           EnableFullspeed=0;
++           CountPerOp=0;
++           CountPerOpDenomPot=0;
++           CountPerScanlineOverride=0;
++       }
++
+        if(EnableFullspeed)
+        {
+           CountPerOp = 1; // Force CountPerOp == 1
+@@ -2145,6 +2163,14 @@
            g_dev.vi.expected_refresh_rate);
          if(n>0 && n<(int)sizeof output) mikeos_trace_write(dir,"n64-timing-v1",output,n);
      }
 +    {
 +        char clockData[192];
 +        const int n=snprintf(clockData,sizeof clockData,"1 %lld %ld %u %u %u %u %u %u %u %u\n",
-+          (long long)time(NULL),(long)getpid(),EnableFullspeed,CountPerOp,CountPerOpDenomPot,
++          (long long)time(NULL),(long)getpid(),mikeosRequestedFullspeed,mikeosRequestedCountPerOp,mikeosRequestedDenom,
 +          g_dev.r4300.cp0.count_per_op,g_dev.r4300.cp0.count_per_op_denom_pot,
-+          CountPerScanlineOverride,g_dev.vi.count_per_scanline,EnableFrameDuping);
++          mikeosRequestedScanline,g_dev.vi.count_per_scanline,EnableFrameDuping);
 +        if(n>0 && n<(int)sizeof clockData) mikeos_trace_write(dir,"n64-clock-v1",clockData,n);
 +    }
      active=true;previousTime=now;previousVi=viTotal;previousVideo=videoTotal;
