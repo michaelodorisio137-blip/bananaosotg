@@ -1,14 +1,17 @@
-name: MikeOS AirPlay direct-or-PIN menu ARM64 candidate
+name: MikeOS AirPlay selectable 60 FPS menu
 on:
   push:
-    branches: [mikeos-airplay-sender]
+    branches: [mikeos-airplay-60fps]
     paths: ['.github/workflows/mikeos-airplay-menu.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   menu:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - name: Build from exact live 28.22 and published source
@@ -17,18 +20,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential squashfs-tools pkg-config libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libegl-mesa0
           release="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.22"
-          curl -fsSL --retry 2 "$release/banana-rgds-3.0.28.22.update.tar" -o baseline.tar
-          printf '%s  baseline.tar\n' 056f5f0c52894eb0695b74a9e94f8d868ccfb4d7a7c23b4ab5966e624f1b45a3 | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17811694772/zip" > exact.zip
+          echo 'fd331a68b4cc228bcb248bfdf85182b8c01b47e63d491faf7bcfcd7b7f9e095b  exact.zip' |sha256sum -c -
+          unzip -l exact.zip
+          unzip -p exact.zip banana-rgds-3.0.28.24.update.tar > baseline.tar
+          printf '%s  baseline.tar\n' 4dfc46bcb7774d5b0ba61cd54e8a1735b86043fd9553ed921a721524af41a095 | sha256sum -c -
           curl -fsSL --retry 2 "$release/mikeos-ui-corresponding-source.tar.gz" -o ui.tar.gz
           printf '%s  ui.tar.gz\n' 5eedfd4fa7493a4ee3f1a0e1537feb24b4b4619f01c72b45dcb016bc9e336468 | sha256sum -c -
           mkdir baseline src board-links
           tar -xf baseline.tar -C baseline
           tar -xzf ui.tar.gz -C src
           root=$(find baseline -type f -name rootfs.squashfs -print -quit)
-          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.22
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.24
           (cd "$(dirname "$root")"; sha256sum -c sha256sums)
           sudo unsquashfs -no-progress -d rootfs "$root"
-          printf '%s  %s\n' 986ebf4586d06524ccddaef983eeba950dd947519c0f412bdba0a4cc37116cbd rootfs/usr/bin/banana-ui 19b5dbe295bdaddc22e9a19d40dcb481f6aff7fef337f176d308b5f7641c1129 rootfs/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so | sha256sum -c -
           ui="$PWD/src/source/ui"
           board="$PWD/rootfs"
           links="$PWD/board-links"
@@ -48,9 +53,7 @@ jobs:
             gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
           done
           make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
-          make -C "$ui" libasound_module_pcm_banana_eq.so CC=gcc CFLAGS="-mcpu=cortex-a55" LDFLAGS="$flags"
           install -Dm755 "$ui/banana-ui" staging/usr/bin/banana-ui
-          install -Dm755 "$ui/libasound_module_pcm_banana_eq.so" staging/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so
           readelf -h "$ui/banana-ui" | grep AArch64
           diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
           for f in airplay-source.py control.py discover.py pair.py; do install -Dm755 tools/airplay/"$f" staging/usr/libexec/banana/airplay/"$f"; done
