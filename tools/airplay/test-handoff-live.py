@@ -39,12 +39,12 @@ try:
     else:raise RuntimeError('authenticated connection did not initialize')
     # Sender readiness means SETUP accepted; decoder and queue warm-up is separate.
     time.sleep(3)
-    t=time.monotonic();first=(frames[0].input_frames,frames[0].unique_frames,frames[0].output_frames)
+    t=time.monotonic();first=(frames[0].input_frames,frames[0].unique_frames,frames[0].output_frames,frames[0].output_unique)
     time.sleep(5)
     elapsed=time.monotonic()-t
-    last=(frames[0].input_frames,frames[0].unique_frames,frames[0].output_frames)
+    last=(frames[0].input_frames,frames[0].unique_frames,frames[0].output_frames,frames[0].output_unique)
     rates=[(b-a)/elapsed for a,b in zip(first,last)]
-    print('requested',fps,'capture/changed/output fps',rates)
+    print('requested',fps,'capture/changed-input/output/changed-output fps',rates)
     assert min(rates)>=fps*.9,rates
     state[0]=None;sound[0]=False;time.sleep(1.5)
     state[0]=b;sound[0]=True;time.sleep(3)
