@@ -1,7 +1,7 @@
-name: AirPlay unique 60 and 30 FPS steady-state exact 28.24
+name: AirPlay gaming quality and latency exact live 28.24
 on:
   push:
-    branches: [mikeos-airplay-60fps]
+    branches: [mikeos-airplay-quality]
     paths: ['.github/workflows/mikeos-airplay-handoff.yml']
 permissions:
   contents: read
@@ -33,62 +33,73 @@ jobs:
       - name: Validate 60 and 30 FPS against exact 28.24 candidate
         run: |
           set -euxo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17811694772/zip" > exact.zip
-          echo 'fd331a68b4cc228bcb248bfdf85182b8c01b47e63d491faf7bcfcd7b7f9e095b  exact.zip' |sha256sum -c -
-          unzip -l exact.zip
-          unzip -p exact.zip banana-rgds-3.0.28.24.update.tar > baseline.tar
-          echo '4dfc46bcb7774d5b0ba61cd54e8a1735b86043fd9553ed921a721524af41a095  baseline.tar' | sha256sum -c -
+          curl -fsSL --retry 2 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.24/banana-rgds-3.0.28.24.update.tar" -o baseline.tar
+          echo 'c3e2745e43b7b1e637ca9d9b589d6c4e892f66eb3babfd348852dc9fc96b7fd1  baseline.tar' |sha256sum -c -
           mkdir baseline
           tar -xf baseline.tar -C baseline
           root=$(find baseline -name rootfs.squashfs -print -quit)
           test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.24
           (cd "$(dirname "$root")"; sha256sum -c sha256sums)
           sudo unsquashfs -no-progress -d rootfs "$root"
-          sudo install -m755 tools/airplay/airplay-source.py rootfs/usr/libexec/banana/airplay/
           sudo mkdir -p rootfs/tmp rootfs/dev rootfs/proc
           sudo install -m755 tools/airplay/test-handoff-live.py rootfs/tmp/
           sudo mount --bind /dev rootfs/dev
           sudo mount -t proc proc rootfs/proc
-          trap 'sudo umount rootfs/proc; sudo umount rootfs/dev' EXIT
+          sudo tc qdisc add dev lo root netem delay 4ms 2ms
+          trap 'sudo tc qdisc del dev lo root; sudo umount rootfs/proc; sudo umount rootfs/dev' EXIT
           sudo chroot rootfs /usr/libexec/banana/airplay/grab -version
-          for fps in 30 60; do
+          for mode in baseline candidate; do
+          if [[ $mode == candidate ]];then sudo install -m755 tools/airplay/airplay-source.py rootfs/usr/libexec/banana/airplay/;fi
+          for fps in 60 30; do
+          if [[ $mode == baseline && $fps == 30 ]]; then continue;fi
           for profile in modern lg; do
             extra=(); if [[ "$profile" == lg ]]; then extra=(-accept-ntp-fallback); fi
-            upstream/bin/doubletake-test-receiver -profile "$profile" "${extra[@]}" -device-id AB:CD:EF:12:34:56 -stats-interval 1s > "receiver-$profile-$fps.log" 2>&1 &
+            upstream/bin/doubletake-test-receiver -profile "$profile" "${extra[@]}" -device-id AB:CD:EF:12:34:56 -stats-interval 1s -video-probe > "receiver-$mode-$profile-$fps.log" 2>&1 &
             rx=$!
             sleep 2
             sudo rm -rf rootfs/run/banana/mikeos-airplay
-            if ! timeout 75 sudo chroot rootfs /usr/bin/python3 /tmp/test-handoff-live.py "$fps"; then cat "receiver-$profile-$fps.log"; kill $rx || true; exit 1; fi
+            if ! timeout 75 sudo chroot rootfs /usr/bin/python3 /tmp/test-handoff-live.py "$fps"; then cat "receiver-$mode-$profile-$fps.log"; kill $rx || true; exit 1; fi
             sleep 1; kill -INT "$rx"; wait "$rx"
-            python3 - "$profile" "$fps" <<'PY'
+            python3 - "$mode" "$profile" "$fps" <<'PY'
           import re,sys
-          profile=sys.argv[1]; fps=int(sys.argv[2])
-          s=open('receiver-'+profile+'-'+str(fps)+'.log').read().splitlines()[-1]
+          mode,profile=sys.argv[1:3]; fps=int(sys.argv[3])
+          lines=open('receiver-'+mode+'-'+profile+'-'+str(fps)+'.log').read().splitlines()
+          s=lines[-1]
           print(s)
           assert s.startswith('final stats:'),s
           def get(k):return int(re.search(r'\b'+k+r'=(\d+)',s)[1])
           assert get('video_played')>=fps*9,s
-          effective=get('video_decoded')/(get('audio_samples')/48000)
+          effective=get('video_decoded')/(get('audio_samples')/44100)
           print('receiver decoded rate',effective,'target',fps)
           assert effective>=fps*.9,(effective,s)
+          assert get('video_changes')>=get('video_decoded')*.80,s
+          import statistics,json,pathlib
+          lat=[int(m[1]) for line in lines if (m:=re.search(r'latency_ms=(\d+)',line)) and int(m[1])<3000]
+          assert len(lat)>get('video_played')*.65,(len(lat),s)
+          lat=sorted(lat); result={'median':statistics.median(lat),'p95':lat[int(len(lat)*.95)],'marker_count':len(lat),'video_bytes':int(re.search(r'video=\d+/(\d+)B',s)[1]),'decoded':get('video_decoded'),'changed':get('video_changes')}
+          pathlib.Path(f'{mode}-{profile}-{fps}.json').write_text(json.dumps(result));print('latency and stream quality metrics',mode,profile,fps,result)
+          if mode=='candidate' and fps==60:
+              old=json.loads(pathlib.Path(f'baseline-{profile}-60.json').read_text())
+              assert result['median']<old['median']-50,(old,result)
+              assert result['video_bytes']/result['decoded']>=1.2*old['video_bytes']/old['decoded'],(old,result)
           assert get('audio_played')>=350000,s
           assert get('connections')==(2 if profile=='lg' else 1),s
           for k in ('video_crypto_errors','decode_errors','timestamp_errors','missing_samples','lost'):assert get(k)==0,s
           PY
           done
           done
+          done
       - name: Package only the isolated fix
         run: |
           mkdir -p candidate/root-overlay/usr/libexec/banana/airplay
           install -m755 tools/airplay/airplay-source.py candidate/root-overlay/usr/libexec/banana/airplay/
-          install -m755 tools/airplay/control.py candidate/root-overlay/usr/libexec/banana/airplay/
-          tar -czf candidate/mikeos-airplay-60fps-corresponding-source.tar.gz tools/airplay/airplay-source.py tools/airplay/control.py tools/airplay/test-source.py tools/airplay/test-handoff-live.py .github/workflows/mikeos-airplay-handoff.yml
+          tar -czf candidate/mikeos-airplay-quality-corresponding-source.tar.gz tools/airplay/airplay-source.py tools/airplay/test-source.py tools/airplay/test-handoff-live.py tools/airplay/patch-doubletake.py .github/workflows/mikeos-airplay-handoff.yml
           mkdir candidate/tests
-          cp receiver-*.log candidate/tests/
+          cp receiver-*.log baseline-*.json candidate-*.json candidate/tests/
           echo "$GITHUB_SHA" > candidate/SOURCE-COMMIT
           (cd candidate;find root-overlay -type f |sort > INSTALL-MANIFEST;find . -type f ! -name SHA256SUMS |sort |xargs sha256sum > SHA256SUMS;sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-airplay-60fps-28.24-not-ota
+          name: mikeos-airplay-quality-28.24-not-ota
           path: candidate/
           if-no-files-found: error
