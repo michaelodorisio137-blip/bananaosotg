@@ -1,0 +1,99 @@
+name: MikeOS 28.26 spectator AirPlay OTA
+on:
+  push:
+    branches: [mikeos-32826-airplay]
+    paths: ['.github/workflows/mikeos-32826-airplay.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact baseline and tested AirPlay component
+        run: |
+          set -euo pipefail
+          check_run() {
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .conclusion)" = success
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha)" = "$2"
+          }
+          check_run 51710902524 12de0beda3db993859a7ab4d65cc43ba4248fd19
+          check_run 51728325377 6578f7152a08609535fcb22dd555923f8f75212b
+          mkdir ota original
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17818533588/zip" > baseline.zip
+          echo '9371e3fb2573074326a35f8a751fa657f6872c21115f0b0baa39f160cb28ae71  baseline.zip' | sha256sum -c -
+          unzip -q baseline.zip -d ota
+          test "$(find ota -type f | wc -l)" -eq 34
+          (cd ota; sha256sum -c SHA256SUMS-rgds.txt)
+          echo '699b5e33d0f4a6b7dd5a3090f00e2980f4abfde5afd14a99d78f959316b826fb  ota/banana-rgds-3.0.28.25.update.tar' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17825704996/zip" > component.zip
+          echo '6fcfb7bcfaa3103d5e202347511e5ac306a24199b02b698591ae4f223e38bfcf  component.zip' | sha256sum -c -
+          unzip -q component.zip -d component
+          (cd component; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = 6578f7152a08609535fcb22dd555923f8f75212b
+          diff -u <(sort INSTALL-MANIFEST) <(printf '%s\n' root-overlay/usr/libexec/banana/airplay/airplay-source.py root-overlay/usr/libexec/banana/airplay/doubletake.bin)
+          diff -u <(sort INSTALL-MANIFEST) <(find root-overlay -type f | sort)
+          test "$(find root-overlay -type l | wc -l)" -eq 0)
+          gzip -t component/mikeos-airplay-load-corresponding-source.tar.gz
+          cp component/mikeos-airplay-load-corresponding-source.tar.gz ota/
+      - name: Assemble and prove only intended changes
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          old=banana-rgds-3.0.28.25.update.tar
+          new=banana-rgds-3.0.28.26.update.tar
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.25
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          f=usr/libexec/banana/airplay/doubletake.bin
+          readelf -h "component/root-overlay/$f" | grep AArch64
+          diff -u <(readelf -d "before/$f"|grep NEEDED|sort) <(readelf -d "component/root-overlay/$f"|grep NEEDED|sort)
+          readelf -l "component/root-overlay/$f" | grep 'Requesting program interpreter'
+          python3 -m py_compile component/root-overlay/usr/libexec/banana/airplay/airplay-source.py
+          for f in usr/libexec/banana/airplay/doubletake.bin usr/libexec/banana/airplay/airplay-source.py; do
+            test -f "rootfs/$f" && test ! -L "rootfs/$f"
+            sudo sh -c 'cat "$1" > "$2"' sh "component/root-overlay/$f" "rootfs/$f"
+            cmp "component/root-overlay/$f" "rootfs/$f"
+          done
+          printf '%s\n' 3.0.28.26 | sudo tee "$dir/VERSION" rootfs/etc/banana/version >/dev/null
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          expected={"etc/banana/version","usr/libexec/banana/airplay/doubletake.bin","usr/libexec/banana/airplay/airplay-source.py"}
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          assert set(a)==set(b) and changed==expected,changed^expected
+          for p in expected: assert a[p][:3]==b[p][:3],p
+          print("PASS exact three changed paths and all retained bytes")
+          PY
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          stat -c 'OTA size: %s' "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(find ota -type f | wc -l)" -eq 35
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32826-final-verified-not-published
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
