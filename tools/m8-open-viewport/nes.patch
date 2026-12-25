@@ -1,0 +1,18 @@
+--- a/src/drivers/libretro/libretro.c
++++ b/src/drivers/libretro/libretro.c
+@@ -3191,13 +3191,14 @@
+    unsigned pitch  = width * sizeof(bpp_t);
+    if (azeez_nes_mode() && gfx) {
+       static bpp_t frame[320*240];
++      const bool m8_native_center=getenv("MIKEOS_M8_NATIVE_CENTER")!=NULL;
+       for(y=0;y<240;y++) {
+          unsigned emph=azeez_nes_emphasis[y];
+          unsigned base=emph ? 256u+(emph<<6) : 0;
+          for(x=0;x<320;x++) {
+             unsigned pen;
+             if(x>=32 && x<288) {
+-               unsigned n=(x<40 && mikeos_nes_left8_valid[y]) ? mikeos_nes_left8[y][x-32] : gfx[y*256+x-32];
++               unsigned n=(!m8_native_center && x<40 && mikeos_nes_left8_valid[y]) ? mikeos_nes_left8[y][x-32] : gfx[y*256+x-32];
+                unsigned d=XDBuf[y*256+x-32]&7;
+                frame[y*320+x]=retro_palette[d ? 256u+(d<<6)+(n&63) :
+                   (n & (use_raw_palette ? 63 : 255))];
