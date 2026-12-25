@@ -1,0 +1,88 @@
+name: MikeOS Auto Clean NES layer controls
+on:
+  push:
+    branches: [mikeos-autoclean-ui]
+    paths: [".github/workflows/mikeos-autoclean-ui.yml","tools/autoclean-ui/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  component:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify exact 28.26 UI with NES Auto Clean controls
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential squashfs-tools pkg-config libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libegl-mesa0 python3-pil
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51729107565" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51729107565" --jq .head_sha)" = 0fe3f70736856c80d8057630aef3bc59966f65c2
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17825524273/zip" > exact.zip
+          echo '3c8cebf195a9c8237a2d04d98477b458027e8947980ec538f66aa7436577916f  exact.zip'|sha256sum -c -
+          unzip -p exact.zip banana-rgds-3.0.28.26.update.tar > baseline.tar
+          echo '43402e2bb6a0063b898fbb4531b8950adc921701cd3ef5262243661106dd5f68  baseline.tar'|sha256sum -c -
+          unzip -p exact.zip mikeos-plaza-phone-corresponding-source.tar.gz > ui.tar.gz
+          echo 'aca8d292119c8bd536265fd15c71080f1ece5646c16e0772bbbdfc375baedeb0  ui.tar.gz'|sha256sum -c -
+          mkdir baseline src board-links
+          tar -xf baseline.tar -C baseline
+          tar -xzf ui.tar.gz -C src
+          root=$(find baseline -type f -name rootfs.squashfs -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.26
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          ui="$PWD/src/source/ui"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          p=tools/autoclean-ui
+          python3 "$p/patch-ui.py" "$ui"
+          session="$board/usr/libexec/banana/classic-layer-session"
+          test -f "$session" && test -x "$session"
+          install -Dm"$(stat -c %a "$session")" "$session" staging/root-overlay/usr/libexec/banana/classic-layer-session
+          python3 "$p/patch-session.py" staging/root-overlay/usr/libexec/banana/classic-layer-session
+          PYTHONDONTWRITEBYTECODE=1 python3 "$p/test-session.py" staging/root-overlay/usr/libexec/banana/classic-layer-session
+          g++ -std=c++17 -Wall -Wextra -Werror -O2 -I "$ui/src" "$p/test-auto-session.cpp" -o /tmp/test-auto-session
+          /tmp/test-auto-session
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            pth=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$pth"
+            real=$(realpath "$pth")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          install -Dm755 "$ui/banana-ui" staging/root-overlay/usr/bin/banana-ui
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          bash "$p/test-auto-panel.sh" "$ui/banana-ui" "$ui/assets/rnds" "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib"
+          # Reconfirm unrelated 28.25 phone and private masked entry paths.
+          tmp=$(mktemp -d)
+          mkdir -p "$tmp"/{data,roms/gba}
+          touch "$tmp/roms/gba/Fixture.gba"
+          printf '[gba]\nname = Game Boy Advance\nfolder = gba\next = gba\nrun = /usr/libexec/banana/run-gba %%ROM%%\n' > "$tmp/systems.conf"
+          sudo mkdir -p /run/banana
+          sudo install -d -m700 -o "$(id -u)" -g "$(id -g)" /run/banana/plaza-private
+          MIKEOS_PHONE_ENTRY_TEST=1 MIKEOS_ASSIST_TEXT_TEST=1 "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'plazaphonetest; assistkeytest'
+          test "$(stat -c %a "$tmp/data/rom-mods/plaza.key")" = 600
+          mkdir -p src/recipe/autoclean-ui
+          cp "$p"/* src/recipe/autoclean-ui/
+          cp staging/root-overlay/usr/libexec/banana/classic-layer-session src/recipe/autoclean-ui/classic-layer-session
+          cp .github/workflows/mikeos-autoclean-ui.yml src/recipe/
+          tar -czf staging/mikeos-autoclean-ui-corresponding-source.tar.gz -C src source recipe
+          git rev-parse HEAD > staging/SOURCE-COMMIT
+          (cd staging; find root-overlay -type f |sort > INSTALL-MANIFEST; find . -type f ! -name SHA256SUMS |sort|xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-autoclean-ui-arm64-not-ota
+          path: staging/
+          if-no-files-found: error
