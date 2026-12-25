@@ -1,0 +1,97 @@
+name: MikeOS retired payload audit
+on:
+  push:
+    branches: [mikeos-cleanup-audit]
+    paths: [".github/workflows/mikeos-cleanup-audit.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact current 28.24 handoff candidate
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51693582686" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51693582686" --jq .head_sha)" = 4800c69894aaf9f0f7a179e64949c7d693fd354e
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17811694772/zip" > baseline.zip
+          echo 'fd331a68b4cc228bcb248bfdf85182b8c01b47e63d491faf7bcfcd7b7f9e095b  baseline.zip' | sha256sum -c -
+          unzip -q baseline.zip banana-rgds-3.0.28.24.update.tar SHA256SUMS-rgds.txt
+          sha256sum -c SHA256SUMS-rgds.txt
+          mkdir inner
+          sudo tar --numeric-owner -xf banana-rgds-3.0.28.24.update.tar -C inner
+          (cd inner/banana-rgds-0.5.3.6.update; sha256sum -c sha256sums)
+      - name: Measure isolated retired N64 payload removal and verify defaults
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          base=inner/banana-rgds-0.5.3.6.update/rootfs.squashfs
+          sudo unsquashfs -no-progress -d before "$base"
+          sudo unsquashfs -no-progress -d after "$base"
+          sudo python3 - <<'PY'
+          import os, pathlib, shutil, runpy, json, re
+          root=pathlib.Path("before")
+          remove=["usr/lib/azeez-n64","usr/libexec/banana/run-n64-standalone","usr/lib/libretro/mikeos_mupen_dd_libretro.so"]
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a=manifest(root)
+          expected={p for p in a if any(p==r or p.startswith(r+"/") for r in remove)}
+          assert expected
+          raw=sum((root/p).stat().st_size for p in expected if (root/p).is_file() and not (root/p).is_symlink())
+          assert raw==16213201,raw
+          # Every normal launch and active 64DD route is preserved without changes.
+          cfg=(root/"etc/banana/systems.conf").read_text()
+          assert "run = /usr/libexec/banana/run-retroarch mupen64plus_next %ROM%" in cfg
+          assert "run = /usr/libexec/banana/run-64dd-library %ROM%" in cfg
+          ra=(root/"usr/libexec/banana/run-retroarch").read_text()
+          assert "CORE=/usr/lib/libretro/mupen64plus_next_libretro.so" in ra
+          assert "AZ_RA=/usr/libexec/banana/mikeos-mupen-dd" in ra
+          dd=(root/"usr/libexec/banana/mikeos-mupen-dd").read_text()
+          assert "RESET_DISK = Path('/usr/share/banana/n64/Michael64_Launcher.ndd')" in dd
+          assert "mupen64plus_next_libretro.so" in dd
+          assert "from michael64_experimental import launch_disk_library" in (root/"usr/libexec/banana/run-64dd-library").read_text()
+          terms=(b"run-n64-standalone",b"/usr/lib/azeez-n64",b"mikeos_mupen_dd")
+          candidates=[p for p in a if p.startswith(("etc/","usr/libexec/banana/","usr/bin/","usr/sbin/")) and p not in expected and (root/p).is_file() and not (root/p).is_symlink()]
+          # Byte strings catch direct paths in scripts, config, and executables.
+          hits=[]
+          for p in candidates:
+           data=(root/p).read_bytes()
+           if any(t in data for t in terms): hits.append(p)
+          assert not hits,hits
+          for r in remove:
+           p=pathlib.Path("after")/r
+           if p.is_dir():shutil.rmtree(p)
+           else:p.unlink()
+          b=manifest(pathlib.Path("after"))
+          assert set(a)-set(b)==expected
+          assert not set(b)-set(a)
+          assert all(a[p]==b[p] for p in b)
+          print("PASS exact removal",len(expected),"paths",raw,"bytes; all retained paths byte-identical")
+          pathlib.Path("/tmp/removal.txt").write_text("\n".join(sorted(expected))+"\n")
+          PY
+          mkdir report
+          cp /tmp/removal.txt report/removal.txt
+          sudo mksquashfs before before.sqfs -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo mksquashfs after after.sqfs -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified after.sqfs
+          sudo python3 - <<'PY'
+          import pathlib,runpy
+          m=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          assert m(pathlib.Path("verified"))==m(pathlib.Path("after"))
+          PY
+          o=$(stat -c %s "$base"); b=$(stat -c %s before.sqfs); a=$(stat -c %s after.sqfs)
+          printf 'original=%s\ncontrol_repack=%s\ncleanup_repack=%s\nmeasured_saving=%s\n' "$o" "$b" "$a" "$((b-a))" | tee report/size.txt
+          test "$a" -lt "$b"
+          # This is a local dry-run only; no kernel, DTB or firmware published.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-retired-payload-audit-not-ota
+          path: report/*
+          if-no-files-found: error
