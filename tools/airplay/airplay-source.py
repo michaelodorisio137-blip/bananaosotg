@@ -203,7 +203,7 @@ def cast(host,encoder,device_id,port,fps=30):
              '-f','rawvideo','-pix_fmt','yuv420p','-video_size','640x480','-framerate',str(fps),'-i',f'pipe:{vfd}',
              '-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
              '-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','pcm_s16le',
-             '-f','matroska','pipe:1'],stdout=subprocess.PIPE,
+             '-flush_packets','1','-max_interleave_delta','50000','-cluster_time_limit','33','-live','1','-f','matroska','pipe:1'],stdout=subprocess.PIPE,
              env=child_env(),pass_fds=(afd,vfd),start_new_session=True,stderr=subprocess.DEVNULL)
         os.close(afd);afd=None
         os.close(vfd);vfd=None
@@ -212,7 +212,8 @@ def cast(host,encoder,device_id,port,fps=30):
         env.pop('DOUBLETAKE_CODE',None)
         # Sender and its GStreamer runtime are a separate isolated install.
         tx=subprocess.Popen(['nice','-n','5',str(DT),'-target',host,'-device-id',device_id,'-port',port,'-creds',str(cred),'-video-source','-',
-              '-s',f'640x480@{fps}','-hwaccel','auto','-video-codec','h264'],stdin=cap.stdout,
+              '-s',f'640x480@{fps}','-hwaccel','auto','-video-codec','h264',
+              '-bitrate',str(6000 if fps==60 else 4000),'-target-latency-ms',str(120 if fps==60 else 180)],stdin=cap.stdout,
               env=env,start_new_session=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
         cap.stdout.close()
         status('Connecting to paired AirPlay receiver')
@@ -231,7 +232,7 @@ def cast(host,encoder,device_id,port,fps=30):
                 except BlockingIOError: pass
             if not ready and 'MIKEOS_AIRPLAY_MEDIA_READY' in output:
                 ready=True
-                codec='software' if 'software encoding' in output else 'configured encoder'
+                codec='hardware encoder' if 'hardware encoding' in output else 'software encoder' if 'software encoding' in output else 'encoder not reported'
                 status(f'AirPlay connected at {fps} FPS target; '+codec)
                 cadence_at=now;last_input=frames.input_frames;last_output=frames.output_frames;last_unique=frames.output_unique
             if ready and now-cadence_at>=5:
