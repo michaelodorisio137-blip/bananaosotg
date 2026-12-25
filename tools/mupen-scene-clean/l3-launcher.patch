@@ -1,0 +1,17 @@
+--- a/usr/libexec/banana/run-retroarch
++++ b/usr/libexec/banana/run-retroarch
+@@ -444,6 +444,14 @@
+ *)
+     n=30
+     for b in l2 r2 l3 r3; do
++        # Mupen's live texture-filter cycle owns N64 L3. Reserve only this
++        # button, use the connected pad's autoconfig bind (nul falls back),
++        # and leave all other system and controller mappings unchanged.
++        if [ "$BANANA_SYSTEM" = n64 ] && [ "${CORE##*/}" = mupen64plus_next_libretro.so ] && [ "$b" = l3 ]; then
++            echo 'input_player1_l3_btn = "nul"' >> "$RBCFG"
++            n=$((n + 1))
++            continue
++        fi
+         j=$(setting "ra_btn_$b.$BANANA_SYSTEM")
+         case $j in
+         ff) c=FAST_FORWARD ;; save) c=SAVE_STATE ;; load) c=LOAD_STATE ;; menu) c=MENU_TOGGLE ;;

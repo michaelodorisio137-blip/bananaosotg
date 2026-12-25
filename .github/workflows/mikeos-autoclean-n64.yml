@@ -1,4 +1,4 @@
-name: MikeOS scene-safe 3D viewport candidate
+name: MikeOS N64 scene-safe viewport and L3 live filter
 on:
   push:
     branches: [mikeos-autoclean-n64]
@@ -23,9 +23,10 @@ jobs:
           mkdir work
           tar xf source.tar.gz -C work
           patch -d work -p1 --fuzz=0 < tools/mupen-scene-clean/scene-clean.patch
+          patch -d work -p1 --fuzz=0 < tools/mupen-scene-clean/l3-live-filter.patch
           mkdir -p work/tools/mupen-scene-clean
-          cp tools/mupen-scene-clean/scene-clean-test.cpp work/tools/mupen-scene-clean/
-          cp tools/mupen-scene-clean/scene-clean.patch work/tools/mupen-scene-clean/
+          cp tools/mupen-scene-clean/* work/tools/mupen-scene-clean/
+          python3 work/tools/mupen-scene-clean/test-l3-filter.py work/source
           g++ -std=c++11 -I work/source/GLideN64/src work/tools/mupen-scene-clean/scene-clean-test.cpp -o scene-clean-test
           ./scene-clean-test
           python3 work/tools/mupen-gate-repair/check.py work/source
@@ -53,15 +54,22 @@ jobs:
           sudo unsquashfs -d baseline banana-rgds-0.5.3.6.update/rootfs.squashfs >/dev/null
           python3 work/tools/mupen-live-filter/verify-abi.py work/source/mupen64plus_next_libretro.so baseline
           python3 work/tools/mupen-live-filter/verify-features.py baseline/usr/lib/libretro/mupen64plus_next_libretro.so work/source/mupen64plus_next_libretro.so
-          mkdir -p out/root-overlay/usr/lib/libretro
+          mkdir -p out/root-overlay/usr/lib/libretro out/root-overlay/usr/libexec/banana
+          printf '%s  %s\n' aea1d5c1fc0ad22ed572a18b5661f66805efd4f54b92a760a8d2e7eabb4e6178 baseline/usr/libexec/banana/run-retroarch | sha256sum -c -
+          grep -qxF 'input_l3_btn = "11"' baseline/usr/share/libretro/autoconfig/udev/retrogame_joypad.cfg
+          install -m755 baseline/usr/libexec/banana/run-retroarch out/root-overlay/usr/libexec/banana/run-retroarch
+          patch -d out/root-overlay -p1 --fuzz=0 < tools/mupen-scene-clean/l3-launcher.patch
+          sh -n out/root-overlay/usr/libexec/banana/run-retroarch
+          python3 work/tools/mupen-scene-clean/test-l3-launcher.py out/root-overlay/usr/libexec/banana/run-retroarch
+          printf '%s  %s\n' 2abdfa80b7002c922a1aed245195f3c02d55fd596dea31233e44de648b673450 out/root-overlay/usr/libexec/banana/run-retroarch | sha256sum -c -
           strip --strip-unneeded work/source/mupen64plus_next_libretro.so
           install -m644 work/source/mupen64plus_next_libretro.so out/root-overlay/usr/lib/libretro/
           make -C work/source clean >/dev/null
           test -z "$(find work -type f \( -iname '*.n64' -o -iname '*.z64' -o -iname '*.v64' -o -iname '*.ndd' -o -iname 'ram.bin' \) -print)"
           (cd work; tar czf ../out/mupen-scene-clean-corresponding-source.tar.gz source tools tests/test-trace.c)
-          (cd out; sha256sum root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so mupen-scene-clean-corresponding-source.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
+          (cd out; sha256sum root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so root-overlay/usr/libexec/banana/run-retroarch mupen-scene-clean-corresponding-source.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-autoclean-n64-arm64-candidate-not-ota
+          name: mikeos-autoclean-n64-l3-arm64-candidate-not-ota
           path: out/
           retention-days: 14
