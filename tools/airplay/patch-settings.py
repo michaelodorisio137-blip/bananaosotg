@@ -24,7 +24,8 @@ one(anchor,anchor+'''
                 add(WC, "phone", "Select next AirPlay TV", "Cycle through discovered TVs. The selected name is shown in the status.", "", "airplay_next", { "" }, { "" }, Item::ACTION);
                 add(WC, "phone", "Pair selected AirPlay TV", "Start pairing. Enter the code from your TV below if asked. Pairing lasts until reboot.", "", "airplay_pair", { "" }, { "" }, Item::ACTION);
                 add(WC, "phone", "Enter AirPlay PIN", "Enter the numeric code from the selected television. It is not stored on the card.", "", "airplay_pin", { "" }, { "" }, Item::ACTION);
-                add(WC, "phone", "Start AirPlay", "Send top panel and speaker audio to selected TV. Pair first only if the TV needs a code. Bottom screen stays local.", "", "airplay_start", { "" }, { "" }, Item::ACTION);
+                add(WC, "phone", "Start AirPlay (60 FPS)", "Higher motion rate, when supported by the TV and handheld. Check status; use 30 FPS if slow. Bottom screen stays local.", "", "airplay_start60", { "" }, { "" }, Item::ACTION);
+                add(WC, "phone", "Start AirPlay (30 FPS)", "Compatibility mode. Send top panel and speaker audio only. Pair first if the TV needs a code.", "", "airplay_start", { "" }, { "" }, Item::ACTION);
                 add(WC, "phone", "Stop AirPlay", "Stop capture and disconnect the encrypted AirPlay session.", "", "airplay_stop", { "" }, { "" }, Item::ACTION);
                 add(WC, "phone", "AirPlay status", "Current scan, pairing and streaming state.", "", "airplay_status", { "" }, { "" }, Item::ACTION);
             }''')
