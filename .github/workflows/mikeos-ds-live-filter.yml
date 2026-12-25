@@ -1,0 +1,158 @@
+name: MikeOS MichaelDS live L3 texture filtering
+on:
+  push:
+    branches: [mikeos-ds-live-filter]
+    paths: [".github/workflows/mikeos-ds-live-filter.yml","tools/ds-live-filter/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ds_ds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 888aa2e5352faeb54e8e38f70d9884b7344b3cb5
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: letter-src
+          persist-credentials: false
+      - name: Install exact per-letter glyph source
+        run: |
+          cp letter-src/letter-rainbow/tools/ds-aa-240/mike-pause-style.py tools/ds-aa-240/mike-pause-style.py
+          cp letter-src/impact-ui/rainbow-mask.py tools/ds-aa-240/rainbow-mask.py
+          cat >>tools/ds-aa-240/mike-pause-style.py <<'PYFONT'
+          import subprocess
+          subprocess.run([sys.executable,str(Path(__file__).with_name("rainbow-mask.py")),"ds",str(p)],check=True)
+          PYFONT
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: BananaLinux
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-dl-cpad-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-cpad-
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Verify exact shipped MichaelDS provenance and build standalone ARM64 DS
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev squashfs-tools cmake libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev glslang-tools
+          export GH_TOKEN="${{ github.token }}"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51336366140" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51336366140" --jq .head_sha)" = 338cd5b0fd5f2e0cb5021e6b1f336e93639fa605
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17664299370/zip" > original-ds.zip
+          echo '15f89b37a1fb0f5af8785e441269ca07e4c56e10dc878a8b44e0e8fd46bba3a3  original-ds.zip' | sha256sum -c -
+          mkdir original-ds original-firmware
+          unzip -q original-ds.zip -d original-ds
+          test "$(cat original-ds/SOURCE-COMMIT)" = 338cd5b0fd5f2e0cb5021e6b1f336e93639fa605
+          (cd original-ds; sha256sum -c SHA256SUMS)
+          curl -fsSL --retry 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.26/banana-rgds-3.0.28.26.update.tar" -o exact.tar
+          echo '43402e2bb6a0063b898fbb4531b8950adc921701cd3ef5262243661106dd5f68  exact.tar' | sha256sum -c -
+          tar -xf exact.tar -C original-firmware
+          root=$(find original-firmware -type f -name rootfs.squashfs)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.26
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          unsquashfs -cat "$root" usr/bin/bananads > shipped-ds
+          cmp original-ds/bananads shipped-ds
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iletter-src/tools/ds-live-filter letter-src/tools/ds-live-filter/test-l3.cpp -o /tmp/ds-l3-test
+          /tmp/ds-l3-test
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/beebono/DSperate/c8e573ad10d2d3cea2445dd605f6502e890793d9/src/core/cheat/analog_db/usrcheat-analog.dat -o /tmp/catalog.dat
+          printf '%s  %s\n' cf1a7920d9fa708ae97ac478228737f2b8d37b72a6e059c03651ae52708423c6 /tmp/catalog.dat | sha256sum -c -
+          c++ -std=c++17 -Wall -Wextra -Werror tools/ds-cpad/test-catalog.cpp -o /tmp/catalog-test
+          python3 tools/ds-cpad/test-catalog.py /tmp/catalog-test /tmp/catalog.dat
+          c++ -std=c++17 -Wall -Wextra -Werror tools/ds-cpad/test.cpp -o /tmp/cpad-test
+          /tmp/cpad-test
+          cc -O3 -std=c11 -Wall -Wextra -Werror tools/ds-aa-240/test-edge240.c -o /tmp/edge240-test
+          /tmp/edge240-test
+          bash tools/azeezos-2-integrate-build.sh
+          python3 tools/ds-cpad/integrate.py BananaLinux
+          cp tools/ds-cpad/ds-layers.py BananaLinux/buildroot/package/bananads/az-ds-layers.py
+          cp tools/ds-aa-240/{integrate.py,az-edge240.h} BananaLinux/buildroot/package/bananads/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/bananads/bananads.mk")
+          s=p.read_text()
+          a='$(eval $(cmake-package))'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,"define BANANADS_AZ_LAYERS\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-ds-layers.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_LAYERS\ndefine BANANADS_AZ_EDGE240\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/integrate.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_AZ_EDGE240\n"+a))
+          PY
+          cp tools/ds-aa-240/{mike-pause-style.py,rainbow-mask.py} BananaLinux/buildroot/package/bananads/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/bananads/bananads.mk")
+          s=p.read_text()
+          a='$(eval $(cmake-package))'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,"define BANANADS_MIKE_PAUSE_STYLE\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/mike-pause-style.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_MIKE_PAUSE_STYLE\n"+a))
+          PY
+          cp letter-src/tools/ds-live-filter/{az-l3.py,az-l3-live.h} BananaLinux/buildroot/package/bananads/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/bananads/bananads.mk")
+          s=p.read_text(); a='$(eval $(cmake-package))'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,"define BANANADS_MIKE_L3_LIVE\n\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/bananads/az-l3.py $(@D)\nendef\nBANANADS_POST_PATCH_HOOKS += BANANADS_MIKE_L3_LIVE\n"+a))
+          PY
+          bash tools/azeezos-2-build-components.sh ds
+          dsdir=$(dirname "$(dirname "$(dirname "$(find BananaLinux/output/rgds/build -path '*/bananads/src/frontend_kms.cpp' -print -quit)")")")
+          test -n "$dsdir"
+          python3 letter-src/tools/ds-live-filter/test-source.py "$dsdir"
+          mkdir -p native-ds/root-overlay/usr/bin
+          install -m755 component-output/usr/bin/bananads native-ds/root-overlay/usr/bin/bananads
+          readelf -h native-ds/root-overlay/usr/bin/bananads | grep 'Machine:.*AArch64'
+          diff -u <(readelf -d shipped-ds | grep NEEDED | sort) <(readelf -d native-ds/root-overlay/usr/bin/bananads | grep NEEDED | sort)
+          cmp -s shipped-ds native-ds/root-overlay/usr/bin/bananads && exit 1 || true
+          printf '%s\n' "$GITHUB_SHA" > native-ds/SOURCE-COMMIT
+          for marker in 'Engine A: BG0 / 3D' 'Engine B: OBJ' 'input.cpad_stick' 'usrcheat-analog.dat' 'right-stick events received' '240p directional coverage'; do
+            strings native-ds/root-overlay/usr/bin/bananads | grep -F "$marker" >/dev/null
+          done
+      - name: Validate the exact 240p and 480p AA compute shaders
+        run: |
+          set -euo pipefail
+          shader=$(find BananaLinux/output/rgds/build -path '*/bananads/src/azeez-ds-gles-shaders.h' -print -quit)
+          test -n "$shader"
+          python3 - "$shader" <<'PY'
+          import sys
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text().split('inline std::string polygon_aa_source',1)[1]
+          body=s.split('R"(',1)[1].split(')";',1)[0]
+          for w,h in [(320,240),(640,480)]:
+              Path(f"/tmp/aa-{w}.comp").write_text(f"#version 310 es\n#define W {w}\n#define H {h}\n"+body)
+          PY
+          glslangValidator /tmp/aa-320.comp
+          glslangValidator /tmp/aa-640.comp
+      - name: Execute the actual Hunters aim hooks in isolation
+        run: |
+          python3 -m venv /tmp/az-hunters-test
+          /tmp/az-hunters-test/bin/pip install unicorn==2.1.4
+          cp /tmp/catalog.dat catalog.dat
+          /tmp/az-hunters-test/bin/python tools/ds-cpad/verify-hunters-camera.py
+          rm catalog.dat
+      - name: Package corresponding source and independent overlay
+        run: |
+          set -euxo pipefail
+          dsdir=$(dirname "$(dirname "$(dirname "$(find BananaLinux/output/rgds/build -path '*/bananads/src/frontend_kms.cpp' -print -quit)")")")
+          mkdir -p ds-recipe
+          cp letter-src/tools/ds-live-filter/* ds-recipe/
+          cp letter-src/.github/workflows/mikeos-ds-live-filter.yml ds-recipe/
+          printf '%s\n' 'Shipped 28.26 binary identical to original 28.12 DS artifact from 338cd5b0fd5f2e0cb5021e6b1f336e93639fa605; upstream SuperDrastic e54aaa8e2693352ad9f33a0d3d75ea4b887f1957, melonDS 906e9ebb27da8c6a715cd7abab4abfe8a8d29427.' > ds-recipe/PROVENANCE
+          tar --exclude=buildroot-build --exclude=.git --exclude=__pycache__ -czf native-ds/mikeos-ds-live-filter-corresponding-source.tar.gz -C "$dsdir" bananads melonds -C "$PWD" ds-recipe
+          (cd native-ds; find root-overlay -type f | sort > INSTALL-MANIFEST; find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-ds-live-filter-arm64-not-ota
+          path: native-ds/
+          compression-level: 0
+          if-no-files-found: error
+
