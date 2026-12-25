@@ -33,6 +33,7 @@ int main(int argc,char **argv) {
     unsigned found=0;
     for(size_t k=0;k<paths.gl_pathc;k++){
         const char *path=paths.gl_pathv[k];int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)continue;
+        if(drmIsMaster(fd) && drmDropMaster(fd)!=0){close(fd);continue;}
         if(drmSetClientCap(fd,DRM_CLIENT_CAP_UNIVERSAL_PLANES,1)<0||drmSetClientCap(fd,DRM_CLIENT_CAP_ATOMIC,1)<0){close(fd);continue;}
         drmModeRes *r=drmModeGetResources(fd);drmModePlaneRes *ps=drmModeGetPlaneResources(fd);
         if(!r||!ps)goto done;
