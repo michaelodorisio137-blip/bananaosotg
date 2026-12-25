@@ -1,0 +1,137 @@
+name: MikeOS exact 28.25 non-silent audio audit
+on:
+  push:
+    branches: [mikeos-airplay-audio-audit]
+    paths: ['.github/workflows/mikeos-airplay-audio-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audio:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.25.x
+          cache: false
+      - name: Verify exact shipped firmware and build receiver
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav libfdk-aac-dev ffmpeg squashfs-tools
+          git init upstream
+          git -C upstream remote add origin https://github.com/omarroth/doubletake.git
+          git -C upstream fetch --depth=1 origin 3c768321b21e56b6a2581a498f1be56a98670e4d
+          git -C upstream checkout --detach FETCH_HEAD
+          python3 tools/airplay/patch-doubletake.py upstream receiver
+          make -C upstream doubletake-test-receiver
+          curl -fsSL --retry 2 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.25/banana-rgds-3.0.28.25.update.tar" -o baseline.tar
+          echo '699b5e33d0f4a6b7dd5a3090f00e2980f4abfde5afd14a99d78f959316b826fb  baseline.tar' |sha256sum -c -
+          mkdir baseline
+          tar -xf baseline.tar -C baseline
+          root=$(find baseline -name rootfs.squashfs -print -quit)
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          sudo mkdir -p rootfs/tmp rootfs/dev rootfs/proc
+          sudo find rootfs -name '*banana_eq*' -o -name '*asound.conf' 
+          sudo grep -RInE 'audio_device|ALSA_DEVICE|AUDIODEV|SDL_AUDIODRIVER|plughw|type banana_eq' rootfs/etc/banana rootfs/usr/libexec/banana --include='*.cfg' --include='*.sh' --include='*.py' | head -100 || true
+      - name: Measure nonzero PCM delivered to receiver
+        run: |
+          set -euxo pipefail
+          cat > source-pcm.py <<'PY'
+          import ctypes as C, ctypes.util, os, socket, struct, sys, time
+          # Deterministic numerical samples, no musical material or device output.
+          # Exact extplug loads in chroot, with a null slave and 48 kHz stereo.
+          mode=sys.argv[1]
+          frame=struct.pack('<960h',*[(12000 if (i//2)%47<23 else -12000) for i in range(960)])
+          target='/run/banana/mikeos-airplay/audio.sock'
+          for i in range(100):
+              if os.path.exists(target):break
+              time.sleep(.05)
+          if mode=='ipc':
+              s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
+              s.connect(target)
+              t=time.monotonic()
+              for i in range(2600):
+                  s.send(frame);t+=.01;time.sleep(max(0,t-time.monotonic()))
+          elif mode=='alsa':
+              os.environ['ALSA_CONFIG_PATH']='/tmp/audio-fixture.conf'
+              a=C.CDLL('libasound.so.2')
+              a.snd_pcm_open.argtypes=[C.POINTER(C.c_void_p),C.c_char_p,C.c_int,C.c_int]
+              a.snd_pcm_set_params.argtypes=[C.c_void_p,C.c_int,C.c_int,C.c_uint,C.c_uint,C.c_int,C.c_uint]
+              a.snd_pcm_writei.argtypes=[C.c_void_p,C.c_void_p,C.c_ulong];a.snd_pcm_writei.restype=C.c_long
+              a.snd_pcm_close.argtypes=[C.c_void_p]
+              h=C.c_void_p()
+              ret=a.snd_pcm_open(C.byref(h),b'default',0,0);assert ret==0,ret
+              ret=a.snd_pcm_set_params(h,2,3,2,48000,1,40000);assert ret==0,ret
+              pcm=C.create_string_buffer(frame)
+              t=time.monotonic()
+              for i in range(2600):
+                  ret=a.snd_pcm_writei(h,pcm,480);assert ret==480,ret
+                  t+=.01;time.sleep(max(0,t-time.monotonic()))
+              a.snd_pcm_close(h)
+          PY
+          cat > audio-fixture.conf <<'EOF'
+          pcm.null { type null }
+          pcm.!default {
+            type plug
+            slave {
+              pcm { type banana_eq slave.pcm "null" }
+              format S16_LE
+              channels 2
+              rate 48000
+            }
+          }
+          EOF
+          # Start the numerical producer after the exact bridge has a socket; stop when its test stops.
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('tools/airplay/test-handoff-live.py').read_text()
+          s=s.replace('thread=threading.Thread(target=run);thread.start()', 'thread=threading.Thread(target=run);thread.start()\nproducer=real([sys.executable,"/tmp/source-pcm.py",os.environ["PCM_MODE"]],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)')
+          s=s.replace("(bridge.D/'stop').touch()","(bridge.D/'stop').touch()\n    if producer.poll() is None: producer.terminate()\n    out,_=producer.communicate(timeout=5)\n    print('PCM producer:',producer.returncode,out.decode(errors='replace'))\n    assert producer.returncode in (0,-15),out")
+          Path('test-audio-live.py').write_text(s)
+          PY
+          sudo install -m755 source-pcm.py test-audio-live.py rootfs/tmp/
+          sudo install -m644 audio-fixture.conf rootfs/tmp/
+          sudo mount --bind /dev rootfs/dev
+          sudo mount -t proc proc rootfs/proc
+          trap 'sudo umount rootfs/proc; sudo umount rootfs/dev' EXIT
+          for mode in ipc alsa; do
+            for profile in modern lg; do
+              extra=(); if [[ "$profile" == lg ]]; then extra=(-accept-ntp-fallback); fi
+              upstream/bin/doubletake-test-receiver -profile "$profile" "${extra[@]}" -device-id AB:CD:EF:12:34:56 -stats-interval 1s -video-probe > "receiver-$mode-$profile.log" 2>&1 &
+              rx=$!
+              sleep 2
+              sudo rm -rf rootfs/run/banana/mikeos-airplay
+              set +e
+              sudo env PCM_MODE="$mode" timeout 75 chroot rootfs /usr/bin/python3 /tmp/test-audio-live.py 60 > "sender-$mode-$profile.log" 2>&1
+              result=$?
+              set -e
+              sleep 1; kill -INT "$rx"; wait "$rx" || true
+              cat "sender-$mode-$profile.log"; tail -1 "receiver-$mode-$profile.log"
+              echo "$result" > "exit-$mode-$profile.txt"
+            done
+          done
+          python3 - <<'PY'
+          import re, pathlib
+          cases=[]
+          for f in sorted(pathlib.Path('.').glob('receiver-*.log')):
+              s=f.read_text().splitlines()[-1]
+              assert s.startswith('final stats:'),s
+              peak=int(re.search(r'audio_peak=(\d+)',s)[1]); rms=float(re.search(r'audio_rms=([\d.]+)',s)[1])
+              print(f.name,'decoded nonzero PCM peak',peak,'RMS',rms)
+              cases.append((f.name,peak,rms))
+          assert len(cases)==4
+          print('AUDIO AUDIT:',cases)
+          assert all(p>100 and r>50 for _,p,r in cases),cases
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audio-audit-28.25
+          path: |
+            receiver-*.log
+            sender-*.log
+            exit-*.txt
+          if-no-files-found: warn
