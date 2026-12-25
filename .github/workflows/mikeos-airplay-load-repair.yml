@@ -33,7 +33,7 @@ jobs:
               p=Path(p);s=p.read_text();assert s.count(a)==1,(p,a);p.write_text(s.replace(a,b))
           # Low-latency raw media graph: never let the video encoder block audio
           # demux when the handheld is under load. Keep only the newest raw frame.
-          patch('upstream/internal/airplay/media_capture.go','nil, nil, encoder, cfg.MaxWidth, cfg.MaxHeight, true)[1:]', '[]gstStage{lowLatencyVideoQueueStage()}, nil, encoder, cfg.MaxWidth, cfg.MaxHeight, true)[1:]')
+          patch('upstream/internal/airplay/media_capture.go','nil, nil, encoder, cfg.MaxWidth, cfg.MaxHeight, true)[1:]', '[]gstStage{{"queue", "max-size-buffers=3", "max-size-bytes=0", "max-size-time=0", "leaky=downstream"}}, nil, encoder, cfg.MaxWidth, cfg.MaxHeight, true)[1:]')
           # This device ships no OpenH264 or usable H264 V4L2 encoder. Make x264
           # ultrafast and reserve two cores' worth of CPU for game/audio paths.
           patch('upstream/internal/airplay/capture.go','"speed-preset=superfast",\n\t\t\t\tfmt.Sprintf("bitrate=%d", bitrate),','"speed-preset=ultrafast",\n\t\t\t\t"threads=2",\n\t\t\t\tfmt.Sprintf("bitrate=%d", bitrate),')
@@ -138,20 +138,22 @@ jobs:
               sudo install -m755 candidate-airplay-source.py rootfs/usr/libexec/banana/airplay/airplay-source.py
             fi
           for mode in alsa; do
+            for fps in 60 30; do
             for profile in modern lg; do
               extra=(); if [[ "$profile" == lg ]]; then extra=(-accept-ntp-fallback); fi
-              upstream/bin/doubletake-test-receiver -profile "$profile" "${extra[@]}" -device-id AB:CD:EF:12:34:56 -stats-interval 1s -video-probe > "receiver-$variant-$mode-$profile.log" 2>&1 &
+              upstream/bin/doubletake-test-receiver -profile "$profile" "${extra[@]}" -device-id AB:CD:EF:12:34:56 -stats-interval 1s -video-probe > "receiver-$variant-$mode-$profile-$fps.log" 2>&1 &
               rx=$!
               sleep 2
               sudo rm -rf rootfs/run/banana/mikeos-airplay
               set +e
-              sudo env PCM_MODE="$mode" taskset -c "$cpu_set" timeout 75 chroot rootfs /usr/bin/python3 /tmp/test-audio-live.py 60 > "sender-$variant-$mode-$profile.log" 2>&1
+              sudo env PCM_MODE="$mode" /usr/bin/time -f 'CPU user=%U system=%S elapsed=%e' taskset -c "$cpu_set" timeout 75 chroot rootfs /usr/bin/python3 /tmp/test-audio-live.py "$fps" > "sender-$variant-$mode-$profile-$fps.log" 2>&1
               result=$?
               set -e
               sleep 1; kill -INT "$rx"; wait "$rx" || true
-              cat "sender-$variant-$mode-$profile.log"; tail -1 "receiver-$variant-$mode-$profile.log"
-              echo "$result" > "exit-$variant-$mode-$profile.txt"
+              cat "sender-$variant-$mode-$profile-$fps.log"; tail -1 "receiver-$variant-$mode-$profile-$fps.log"
+              echo "$result" > "exit-$variant-$mode-$profile-$fps.txt"
             done
+          done
           done
           done
           python3 - <<'PY'
@@ -163,11 +165,19 @@ jobs:
               peak=int(re.search(r'audio_peak=(\d+)',s)[1]); rms=float(re.search(r'audio_rms=([\d.]+)',s)[1])
               print(f.name,'decoded nonzero PCM peak',peak,'RMS',rms)
               cases.append((f.name,peak,rms))
-          assert len(cases)==4
+          assert len(cases)==8
           print('AUDIO AUDIT:',cases)
           assert all(p>100 and r>50 for _,p,r in cases),cases
-          for f in pathlib.Path('.').glob('exit-*.txt'): assert f.read_text().strip()=='0',f
+          for f in pathlib.Path('.').glob('exit-candidate-*.txt'): assert f.read_text().strip()=='0',f
           for f in pathlib.Path('.').glob('sender-candidate-*.log'): assert 'PCM producer: -15' in f.read_text() or 'PCM producer: 0' in f.read_text(),f
+          for f in pathlib.Path('.').glob('receiver-candidate-*.log'):
+              s=f.read_text().splitlines()[-1]; fps=int(f.stem.rsplit('-',1)[1])
+              def metric(k):return int(re.search(r'\b'+k+r'=(\d+)',s)[1])
+              rate=metric('video_decoded')*44100/metric('audio_samples')
+              print(f.name,'decoded fps',rate,'audio samples',metric('audio_samples'))
+              assert rate>=fps*.90,(rate,fps)
+              assert metric('audio_played')>=350000,s
+              for k in ('video_crypto_errors','decode_errors','timestamp_errors','missing_samples','lost'):assert metric(k)==0,s
           PY
       - name: Package isolated candidate and corresponding source
         run: |
