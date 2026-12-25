@@ -1,0 +1,78 @@
+name: MikeOS GBA universal Auto Scene candidate
+on:
+  push:
+    branches: [mikeos-gba-auto-scene]
+    paths: [".github/workflows/mikeos-gba-auto-scene.yml"]
+permissions:
+  contents: read
+jobs:
+  gba:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exact baseline source, ARM64 scene build, GLES3 and existing regression checks
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential cmake libgles-dev libegl-dev libsdl2-dev zlib1g-dev libfreetype6-dev python3 libgl1-mesa-dri libegl-mesa0 squashfs-tools
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.32"
+          curl -fsSL --retry 3 "$base/mikeos-gba-overlay-recovery-corresponding-source.tar.gz" -o gba.tar.gz
+          curl -fsSL --retry 3 "$base/banana-rgds-3.0.28.32.update.tar" -o baseline.tar
+          sha256sum -c - <<'EOF'
+          4689bb0d2287cad57e197c211a8df88bc64308bf20f45799ab13c2044f4df8b5  gba.tar.gz
+          920f362376be2c2cb6decb9f52982f398eb340b8dfb84c74472ef0f184bb6780  baseline.tar
+          EOF
+          mkdir -p gba/mgba baseline out/usr/bin
+          tar xzf gba.tar.gz -C gba
+          tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          python3 gba/recipe/mgba-gles-preview.py gba/mgba
+          python3 gba/recipe/mgba-polygon-trace.py gba/mgba
+          python3 gba/recipe/layers.py render gba/mgba
+          python3 gba/recipe/gba-fix.py core gba/mgba
+          python3 gba/recipe/t2mgba-integrate.py build gba/mgba
+          python3 gba/recipe/patch-gba-render-probe.py gba/mgba
+          python3 gba/recipe/patch-gba-overlay-recovery.py gba/mgba
+          python3 gba/recipe/patch-dkc-world.py gba/mgba
+          python3 tools/gba-auto-scene/patch-auto-scene.py gba/mgba
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build gba/build --target t2mgba --parallel 4
+          defs=$(sed -n 's/^C_DEFINES = //p' gba/build/CMakeFiles/mgba.dir/flags.make)
+          cc -O2 $defs -Igba/mgba/include -Igba/build/include -Igba/recipe gba/recipe/test-dkc-world.c -o test-dkc-world
+          ./test-dkc-world | tee out/dkc-world.log
+          cc -O2 $defs -Igba/mgba/include -Igba/build/include -Itools/gba-auto-scene tools/gba-auto-scene/test-auto-scene.c -o test-auto-scene
+          ./test-auto-scene | tee out/auto-scene.log
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest 2>&1 | tee out/gles-scene.log
+          python3 gba/recipe/smbjr_overlay_probe.py --selftest
+          python3 gba/recipe/test-gba-overlay-recovery.py "$PWD/gba/build/t2mgba"
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          ! readelf -Ws gba/build/t2mgba | grep -E ' retro_(run|init|load_game)$'
+          tar xf baseline.tar -C baseline
+          root=$(find baseline -name rootfs.squashfs -type f -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.32
+          (cd "$(dirname "$root")";sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d board "$root"
+          (cd board;sha256sum usr/bin/t2mgba) > out/BASE-SHA256SUMS
+          board="$PWD/board"; bin="$PWD/gba/build/t2mgba"
+          readelf -h "$bin" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/t2mgba"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort) <(readelf -d "$bin"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort)
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --version
+          python3 gba/recipe/test-gba-overlay-recovery.py "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin"
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --layers-selftest
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --polygon-selftest
+          install -Dm755 "$bin" out/usr/bin/t2mgba
+          strip --strip-unneeded out/usr/bin/t2mgba
+          cp tools/gba-auto-scene/{auto-scene.h,patch-auto-scene.py,test-auto-scene.c} gba/recipe/
+          cp .github/workflows/mikeos-gba-auto-scene.yml gba/recipe/
+          tar czf out/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba recipe
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          (cd out;sha256sum usr/bin/t2mgba mikeos-gba-overlay-recovery-corresponding-source.tar.gz > SHA256SUMS;sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-gba-auto-scene-arm64-not-ota
+          path: out/
+          if-no-files-found: error
