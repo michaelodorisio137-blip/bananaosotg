@@ -1,0 +1,87 @@
+name: Independently verify and split exact 28.27 OTA
+on:
+  push:
+    branches: [mikeos-32827-autoclean]
+    paths: [".github/workflows/mikeos-32827-verify-split.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and verify exact assembled firmware
+        run: |
+          set -euxo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51736369881" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51736369881" --jq .head_sha)" = faa34640bcd30f7acaff9b91c6627eee1dbe2815
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17829760778/zip" > assembled.zip
+          echo 'fda4f2cffd6e520c6c523ee5c28187f3374cc8d4cba7a8ae37275902ac7b41ef  assembled.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17825524273/zip" > baseline.zip
+          echo '3c8cebf195a9c8237a2d04d98477b458027e8947980ec538f66aa7436577916f  baseline.zip' | sha256sum -c -
+          mkdir final firmware source-assets evidence
+          python3 - <<'PY'
+          import zipfile,hashlib,json,re,shutil,tarfile
+          from pathlib import Path
+          af=zipfile.ZipFile('assembled.zip'); bf=zipfile.ZipFile('baseline.zip')
+          aa={n.filename:hashlib.file_digest(af.open(n),'sha256').hexdigest() for n in af.infolist() if not n.is_dir()}
+          ba={n.filename:hashlib.file_digest(bf.open(n),'sha256').hexdigest() for n in bf.infolist() if not n.is_dir()}
+          assert len(aa)==41 and len(ba)==35
+          cfg=json.load(open('tools/autoclean-package/components.json'))
+          expected=set(ba);expected.remove('banana-rgds-3.0.28.26.update.tar');expected.add('banana-rgds-3.0.28.27.update.tar')
+          replacements={'SHA256SUMS-rgds.txt'}
+          for c in cfg['components']:
+              expected.update(c.get('sources',{}));replacements.update(c.get('sources',{}))
+          assert set(aa)==expected,(set(aa)^expected)
+          same=(set(aa)&set(ba))-replacements
+          assert len(same)==29 and all(aa[p]==ba[p] for p in same)
+          for n,h in sorted(aa.items()):
+              assert '/' not in n and n not in ['.','..']
+              folder='firmware' if n.endswith('.update.tar') or n=='SHA256SUMS-rgds.txt' else 'source-assets'
+              dest=Path(folder)/n
+              with af.open(n) as inp,dest.open('wb') as out:shutil.copyfileobj(inp,out)
+              assert hashlib.file_digest(dest.open('rb'),'sha256').hexdigest()==h,n
+          with tarfile.open('firmware/banana-rgds-3.0.28.27.update.tar') as t,tarfile.open(fileobj=bf.open('banana-rgds-3.0.28.26.update.tar'),mode='r|') as old:
+              members={Path(m.name).name:m for m in t.getmembers() if m.isfile()}
+              assert t.extractfile(members['board']).read().strip()==b'rgds'
+              assert t.extractfile(members['VERSION']).read().strip()==b'3.0.28.27'
+              sums=t.extractfile(members['sha256sums']).read().decode().splitlines()
+              inner={}
+              for line in sums:
+                  h,n=line.split(maxsplit=1); n=n.lstrip('*'); actual=hashlib.file_digest(t.extractfile(members[n]),'sha256').hexdigest()
+                  assert h==actual,n; inner[n]=h
+              assert members['rootfs.squashfs'].size<=268435456
+              for m in old:
+                  n=Path(m.name).name
+                  if m.isfile() and (n=='Image' or n.endswith('.dtb')):assert inner[n]==hashlib.file_digest(old.extractfile(m),'sha256').hexdigest(),n
+              meta={'board':'rgds','version':'3.0.28.27','rootfs_size':members['rootfs.squashfs'].size,'tar_size':Path('firmware/banana-rgds-3.0.28.27.update.tar').stat().st_size,'unchanged_source_assets':len(same),'assets':aa,'inner':inner}
+          Path('evidence/verification.json').write_text(json.dumps(meta,indent=2)+'\n')
+          Path('evidence/ALL-SHA256SUMS.txt').write_text(''.join(f'{h}  {n}\n' for n,h in sorted(aa.items())))
+          print('PASS exact 41 assets and 29 unmodified source archives; firmware inner checksums, board/version, and unchanged kernel/DTB')
+          print(json.dumps({k:v for k,v in meta.items() if k not in ['assets','inner']}))
+          PY
+          (cd firmware; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(find firmware source-assets -type f | wc -l)" -eq 41
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32827-firmware-verified-not-published
+          path: firmware/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32827-sources-verified
+          path: source-assets/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32827-independent-verification
+          path: evidence/*
+          if-no-files-found: error
