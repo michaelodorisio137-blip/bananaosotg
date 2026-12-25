@@ -64,6 +64,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tools/gba-bottom/smooth-hud.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/letter-src/impact-ui/ambient-water.py" gba tools/t2mgba.c
           python3 "$GITHUB_WORKSPACE/letter-src/impact-ui/rainbow-mask.py" gba-water tools/t2mgba.c
+          python3 "$GITHUB_WORKSPACE/letter-src/tools/autoclean-gba/brand-gba.py" tools/t2mgba.c
           sh -n tools/run-t2mgba
           python3 "$GITHUB_WORKSPACE/letter-src/tools/autoclean-gba/patch-gba.py" "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py"
           cp "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py" tools/mgba-gles-preview.py
@@ -164,6 +165,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tools/gba-bottom/smooth-hud.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/letter-src/impact-ui/ambient-water.py" gba tools/t2mgba.c
           python3 "$GITHUB_WORKSPACE/letter-src/impact-ui/rainbow-mask.py" gba-water tools/t2mgba.c
+          python3 "$GITHUB_WORKSPACE/letter-src/tools/autoclean-gba/brand-gba.py" tools/t2mgba.c
           sh -n tools/run-t2mgba
           python3 "$GITHUB_WORKSPACE/letter-src/tools/autoclean-gba/patch-gba.py" "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py"
           cp "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py" tools/mgba-gles-preview.py
