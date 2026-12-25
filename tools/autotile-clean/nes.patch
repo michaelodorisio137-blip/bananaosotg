@@ -1,0 +1,241 @@
+--- a/src/ppu.c
++++ b/src/ppu.c
+@@ -416,10 +416,32 @@
+ }
+ 
+ static int rendis = 0;
+-unsigned mikeos_nes_layers=0xA;
++unsigned mikeos_nes_layers=0xB;
+ static uint8_t mikeos_nes_edge_opaque[240][64];
+ #define M_NES_BG ((mikeos_nes_layers)&3)
+ #define M_NES_OBJ (((mikeos_nes_layers)>>2)&3)
++#define M_NES_BG_EXTENDED (M_NES_BG>=2)
++#include "mikeos-nes-auto.h"
++static struct nes_auto_raster mikeos_auto;
++static struct { int line,x,y; unsigned tag; bool valid,right; } mikeos_auto_line;
++static unsigned mikeos_nes_auto_tag(void) {
++    unsigned tag=(PPU[0]&0x10)|((unsigned)(PPU[1]&0xe3)<<8);
++    /* Changes in palette, map page or CHR bank invalidate old history.
++     * Native BG pens are never touched even on an invalid history match. */
++    for(unsigned i=0;i<16;i++)tag=(tag^(PALRAM[i]&63))*16777619u;
++    for(unsigned i=0;i<4;i++)tag=(tag^(unsigned)(uintptr_t)vnapage[i])*16777619u;
++    for(unsigned i=0;i<8;i++)tag=(tag^(unsigned)(uintptr_t)VPage[i])*16777619u;
++    return tag;
++}
++static bool mikeos_nes_auto_simple(unsigned cy,unsigned v) {
++    unsigned page=(v>>10)&2;
++    return M_NES_BG==3&&ScreenON&&!(rendis&2)&&cy<30&&!MMC5Hack&&!PEC586Hack&&!PPU_hook&&
++           vnapage[page]&&vnapage[page]==vnapage[page|1];
++
++}
++static void mikeos_nes_auto_reset(void) {
++    nes_auto_reset(&mikeos_auto);mikeos_auto_line.valid=false;
++}
+ 
+ uint8_t azeez_nes_sides[240][64];
+ uint8_t azeez_nes_emphasis[240];
+@@ -433,6 +455,19 @@
+     int i;
+     if (scanline < 0 || scanline >= 240) return;
+     azeez_nes_emphasis[scanline]=emph;
++    if(M_NES_BG==3) {
++        if(!right){
++            mikeos_auto_line.line=scanline;mikeos_auto_line.valid=mikeos_nes_auto_simple(cy,v);
++            mikeos_auto_line.right=false;mikeos_auto_line.x=nes_auto_x(v,XOffset);
++            mikeos_auto_line.y=nes_auto_y(v);
++            if(mikeos_auto_line.valid)mikeos_auto_line.tag=mikeos_nes_auto_tag();
++        } else if(visible) {
++            mikeos_auto_line.right=mikeos_auto_line.valid&&mikeos_auto_line.line==scanline&&
++                mikeos_nes_auto_simple(cy,v)&&mikeos_auto_line.y==(int)nes_auto_y(v)&&
++                ((mikeos_auto_line.x+256)&511)==(int)nes_auto_x(v,XOffset)&&
++                mikeos_auto_line.tag==mikeos_nes_auto_tag();
++        }
++    }
+     for(i=0;i<32;i++) {
+         int sx=right ? i : i-32;
+         unsigned wx=(unsigned)(sx+XOffset+8*(v&31)+256*((v>>10)&1))&511;
+@@ -440,7 +475,7 @@
+         unsigned tx=(wx>>3)&31;
+         unsigned pen=PALRAM[0]&63;
+         unsigned opaque=0;
+-        if (visible && ScreenON && !(rendis&2) && M_NES_BG==2 && cy<30 && vnapage[page]) {
++        if (visible && ScreenON && !(rendis&2) && M_NES_BG_EXTENDED && cy<30 && vnapage[page]) {
+             unsigned tile=vnapage[page][cy*32+tx];
+             unsigned attr=vnapage[page][0x3c0+(cy>>2)*8+(tx>>2)];
+             unsigned shift=((cy&2)<<1)|(tx&2);
+@@ -680,7 +715,7 @@
+         /* This is the exact real fetched group, including mapper-specific palette,
+          * fine X, and priority bits, before hardware clipping. */
+         if (scanline>=0 && scanline<240 && ScreenON &&
+-            !(rendis&2) && M_NES_BG==2 && getenv("AZEEZ_EXPANDED_VIEWPORT")) {
++            !(rendis&2) && M_NES_BG_EXTENDED && getenv("AZEEZ_EXPANDED_VIEWPORT")) {
+             memcpy(mikeos_nes_left8[scanline],Plinef,8);
+             mikeos_nes_left8_valid[scanline]=1;
+         }
+@@ -778,6 +813,23 @@
+ 	X6502_Run(256);
+ 	EndRL();
+ 
++    if(M_NES_BG==3&&scanline>=0&&scanline<240&&mikeos_auto_line.valid&&
++       mikeos_auto_line.right&&mikeos_auto_line.line==scanline&&ScreenON&&!(rendis&2)) {
++        const uint8_t *left8=mikeos_nes_left8_valid[scanline]?mikeos_nes_left8[scanline]:NULL;
++        const struct nes_auto_row*old=nes_auto_previous(&mikeos_auto,scanline,
++            mikeos_auto_line.x,mikeos_auto_line.y,mikeos_auto_line.tag,target,left8);
++        for(int i=0;i<64;i++) {
++            int sx=i<32?i-32:i+224;
++            uint8_t p;
++            bool recovered=nes_auto_recover(old,mikeos_auto_line.x,sx,&p);
++            unsigned pen=recovered?(p&63):(PALRAM[0]&63);
++            if(PPU[1]&1)pen&=0x30;
++            azeez_nes_sides[scanline][i]=pen;
++            mikeos_nes_edge_opaque[scanline][i]=recovered&&!(p&64);
++        }
++        nes_auto_store(&mikeos_auto,scanline,mikeos_auto_line.x,mikeos_auto_line.y,
++                       mikeos_auto_line.tag,target,left8);
++    }
+ 	if ((rendis & 2) || M_NES_BG==0) {/* Presentation only. */
+ 		uint32_t tem;
+ 		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | (Pal[0] << 24);
+@@ -800,7 +852,7 @@
+     if (scanline>=0 && scanline<240) {
+         uint8_t *edge=mikeos_nes_left8[scanline];
+         const int restore_bg=mikeos_nes_left8_valid[scanline] &&
+-            !(rendis&2) && M_NES_BG==2;
++            !(rendis&2) && M_NES_BG_EXTENDED;
+         const int restore_obj=SpriteON && spork && !(rendis&1) &&
+             M_NES_OBJ==2 && !(PPU[1]&4) && getenv("AZEEZ_EXPANDED_VIEWPORT");
+         mikeos_nes_left8_valid[scanline]=restore_bg || restore_obj;
+@@ -1271,6 +1323,7 @@
+ }
+ 
+ void FCEUPPU_Reset(void) {
++    mikeos_nes_auto_reset();
+ 	VRAMBuffer = PPU[0] = PPU[1] = PPU_status = PPU[3] = 0;
+ 	PPUSPL = 0;
+ 	PPUGenLatch = 0;
+@@ -1312,6 +1365,7 @@
+ 
+ 
+ int FCEUPPU_Loop(int skip) {
++    nes_auto_frame(&mikeos_auto);mikeos_auto_line.valid=false;
+ 	/* Needed for Knight Rider, possibly others. */
+ 	if (ppudead) {
+ 		memset(XBuf, 0x80, 256 * 240);
+@@ -1419,6 +1473,7 @@
+ static uint16_t TempAddrT, RefreshAddrT;
+ 
+ void FCEUPPU_LoadState(int version) {
++    mikeos_nes_auto_reset();
+ 	TempAddr = TempAddrT;
+ 	RefreshAddr = RefreshAddrT;
+ }
+--- /dev/null
++++ b/src/mikeos-nes-auto.h
+@@ -0,0 +1,85 @@
++#ifndef MIKEOS_NES_AUTO_H
++#define MIKEOS_NES_AUTO_H
++#include <stdint.h>
++#include <stdbool.h>
++#include <string.h>
++/* Host-only, one previous PPU raster. Never advance a mapper, write VRAM, or
++ * synthesize unknown scene tiles. Actual native BG pens include bit 6 for
++ * transparency. The history belongs to the current game and is discarded
++ * on reset/state restore, render discontinuity, and any unmatched overlap. */
++struct nes_auto_row {
++    unsigned frame, tag;
++    int x,y;
++    uint8_t bg[256];
++};
++struct nes_auto_raster {
++    unsigned frame;
++    struct nes_auto_row rows[2][240];
++};
++static inline void nes_auto_reset(struct nes_auto_raster*r) {memset(r,0,sizeof *r);}
++static inline void nes_auto_frame(struct nes_auto_raster*r) {
++    if(++r->frame==0){nes_auto_reset(r);r->frame=1;}
++}
++static inline int nes_auto_delta(int a,int b,int period) {
++    int d=a-b;
++    if(d>period/2)d-=period;
++    if(d< -period/2)d+=period;
++    return d;
++}
++static inline unsigned nes_auto_x(unsigned v,unsigned fine) {
++    return (((v&31)*8)+((v&0x400)?256:0)+fine)&511;
++}
++static inline unsigned nes_auto_y(unsigned v) {
++    return (((v>>5)&31)*8)+((v>>12)&7)+((v&0x800)?240:0);
++}
++/* Logical source cell overlaps the current native span through horizontal
++ * mirroring (or a single physical nametable). Don't draw its duplicate. */
++static inline bool nes_auto_alias(int world_x,int native_x,unsigned v,
++                                   const uint8_t *const pages[4]) {
++    unsigned equivalent=(world_x+256)&511;
++    if(((equivalent-(unsigned)native_x)&511)>=256)return false;
++    unsigned vpage=(v>>10)&2;
++    return pages[vpage|((unsigned)world_x>>8)] &&
++           pages[vpage|((unsigned)world_x>>8)]==pages[vpage|(equivalent>>8)];
++}
++static inline const struct nes_auto_row *nes_auto_previous(
++       const struct nes_auto_raster*r,int line,int x,int y,unsigned tag,
++       const uint8_t*bg,const uint8_t*left8) {
++    if(r->frame<2||line<0||line>=240)return NULL;
++    const struct nes_auto_row*same=&r->rows[(r->frame-1)&1][line];
++    if(same->frame!=r->frame-1)return NULL;
++    int dy=nes_auto_delta(y,same->y,480);
++    if(dy< -24||dy>24||line+dy<0||line+dy>=240)return NULL;
++    const struct nes_auto_row*old=&r->rows[(r->frame-1)&1][line+dy];
++    if(old->frame!=r->frame-1||old->y!=y||old->tag!=tag)return NULL;
++    int dx=nes_auto_delta(x,old->x,512);
++    if(dx< -24||dx>24)return NULL;
++    /* Require agreement at well-distributed observed samples, including
++     * texture/palette and transparency, and at least two distinct pens.
++     * Constant fills, transitions and reset/teleport cannot authorize
++     * reusing old arbitrary scenery. A mismatch is a conservative miss. */
++    unsigned count=0;int first=-1;bool detailed=false;
++    for(int i=4;i<256;i+=8) {
++        int j=i+dx;
++        if(j<0||j>=256)continue;
++        unsigned p=(i<8&&left8?left8[i]:bg[i])&127;
++        if(p!=(old->bg[j]&127))return NULL;
++        if(first<0)first=p;
++        else if((unsigned)first!=p)detailed=true;
++        count++;
++    }
++    return count>=28&&detailed?old:NULL;
++}
++static inline void nes_auto_store(struct nes_auto_raster*r,int line,int x,int y,
++                                  unsigned tag,const uint8_t*bg,const uint8_t*left8) {
++    struct nes_auto_row*dst=&r->rows[r->frame&1][line];
++    dst->frame=r->frame;dst->x=x;dst->y=y;dst->tag=tag;
++    memcpy(dst->bg,bg,256);if(left8)memcpy(dst->bg,left8,8);
++}
++static inline bool nes_auto_recover(const struct nes_auto_row*old,int x,int sx,uint8_t*out) {
++    if(!old)return false;
++    int j=nes_auto_delta(x,old->x,512)+sx;
++    if(j<0||j>=256)return false;
++    *out=old->bg[j]&127;return true;
++}
++#endif
+--- a/src/drivers/libretro/mikeos-layer-control.h
++++ b/src/drivers/libretro/mikeos-layer-control.h
+@@ -72,7 +72,7 @@
+ {
+     ml_open(kind);
+     uint32_t value=ml_control?__atomic_load_n(&ml_control->state,__ATOMIC_RELAXED):defaults;
+-    for(unsigned i=0;i<count;i++) if(ML_MODE(value,i)==3)
++    for(unsigned i=0;i<count;i++) if(ML_MODE(value,i)==3 && !(kind==ML_NES&&i==0))
+         value=(value&~(3u<<(2*i)))|(defaults&(3u<<(2*i)));
+     return value;
+ }
+--- a/src/drivers/libretro/libretro.c
++++ b/src/drivers/libretro/libretro.c
+@@ -3402,7 +3402,7 @@
+    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+       check_variables(false);
+ 
+-   mikeos_nes_layers=ml_modes(ML_NES,2,0xA);
++   mikeos_nes_layers=ml_modes(ML_NES,2,0xB);
+    FCEUD_UpdateInput();
+    FCEUI_Emulate(&gfx, &sound, &ssize, 0);
+ 

@@ -1,0 +1,407 @@
+--- a/native-gb/layers.h
++++ b/native-gb/layers.h
+@@ -4,27 +4,36 @@
+ #include <stdbool.h>
+ #include <stdio.h>
+ #include <string.h>
+-enum { LAYER_OFF, LAYER_ON, LAYER_EXTEND, LAYER_CLEAN, LAYER_COUNT=3 };
++enum { LAYER_OFF, LAYER_ON, LAYER_EXTEND, LAYER_CLEAN, LAYER_AUTO, LAYER_COUNT=3 };
+ enum { LAYER_BG, LAYER_WIN, LAYER_OBJ };
+ struct gb_layers { uint8_t state[LAYER_COUNT]; };
+ static inline struct gb_layers layers_default(void) {
+     return (struct gb_layers){{LAYER_EXTEND,LAYER_EXTEND,LAYER_EXTEND}};
+ }
++/* Auto is the default for an unconfigured game; an existing exact-ROM
++ * profile retains every selected manual mode. Window stays native in Auto
++ * unless deliberately changed by the player. */
++static inline struct gb_layers layers_auto_default(void) {
++    return (struct gb_layers){{LAYER_AUTO,LAYER_ON,LAYER_EXTEND}};
++}
++static inline bool layers_observed(struct gb_layers l) {
++    return l.state[LAYER_BG]==LAYER_CLEAN || l.state[LAYER_BG]==LAYER_AUTO;
++}
+ static inline unsigned layers_hidden(struct gb_layers l) {
+     return (l.state[0]==LAYER_OFF) | ((l.state[1]==LAYER_OFF)<<1) | ((l.state[2]==LAYER_OFF)<<2);
+ }
+ static inline unsigned layers_signature(struct gb_layers l) {
+-    return l.state[0] | (l.state[1]<<2) | (l.state[2]<<4);
++    return (l.state[0]&3) | (l.state[1]<<2) | (l.state[2]<<4) | ((l.state[0]>>2)<<6);
+ }
+ static inline bool layers_cycle(struct gb_layers *l,unsigned n) {
+     if(n>=LAYER_COUNT)return false;
+-    l->state[n]=(l->state[n]+1)%(n==LAYER_BG?4:3);
++    l->state[n]=(l->state[n]+1)%(n==LAYER_BG?5:3);
+     return true;
+ }
+ static inline bool layers_parse(struct gb_layers *l,const char *s) {
+     unsigned a,b,c;char trailing;
+     if(sscanf(s,"MichaelGB-layers-v1 %u %u %u %c",&a,&b,&c,&trailing)!=3 ||
+-       a>3||b>2||c>2)return false;
++       a>4||b>2||c>2)return false;
+     *l=(struct gb_layers){{a,b,c}};return true;
+ }
+ #endif
+--- a/native-gb/world-cache.h
++++ b/native-gb/world-cache.h
+@@ -7,20 +7,35 @@
+  * tags. Never treat modulo-256 PPU map cells as unique world coordinates.
+  * A cache miss is explicit; callers must never expose arbitrary VRAM. */
+ #define WC_SIDE 512u
+-struct wc_pixel { int32_t x,y; uint32_t rgb,epoch; };
+-struct wc_cache {struct wc_pixel p[WC_SIDE*WC_SIDE]; uint32_t epoch; int32_t wx,wy; uint8_t sx,sy,map; bool active;};
+-static inline void wc_flush(struct wc_cache*c){if(++c->epoch==0){memset(c->p,0,sizeof c->p);c->epoch=1;}c->active=false;}
++#define WC_MAX_AGE 120u
++struct wc_pixel { int32_t x,y; uint32_t rgb,epoch,frame; };
++struct wc_owner {int32_t x,y;uint32_t epoch;};
++struct wc_cache {struct wc_pixel p[WC_SIDE*WC_SIDE]; struct wc_owner owner[32*256]; uint32_t epoch,frame,palette; int32_t wx,wy; uint8_t sx,sy,map; bool active;};
++static inline void wc_flush(struct wc_cache*c){if(++c->epoch==0){memset(c->p,0,sizeof c->p);memset(c->owner,0,sizeof c->owner);c->epoch=1;}c->active=false;}
+ static inline int wc_delta(unsigned a,unsigned b){return (int)((a-b+128u)&255u)-128;}
+ static inline bool wc_frame(struct wc_cache*c,unsigned sx,unsigned sy,unsigned map){
+  if(!c->epoch)c->epoch=1;
++ if(++c->frame==0){wc_flush(c);c->frame=1;}
+  int dx=wc_delta(sx,c->sx),dy=wc_delta(sy,c->sy);
+- bool reset=!c->active||c->map!=map||dx>24||dx<-24||dy>24||dy<-24;
++ bool reset=!c->active||c->wx>1000000000||c->wx< -1000000000||c->wy>1000000000||c->wy< -1000000000||c->map!=map||dx>24||dx<-24||dy>24||dy<-24;
+  if(reset){wc_flush(c);c->wx=sx;c->wy=sy;}else{c->wx+=dx;c->wy+=dy;}
+  c->sx=sx;c->sy=sy;c->map=map;c->active=true;return reset;
+ }
+ static inline struct wc_pixel*wc_slot(struct wc_cache*c,int32_t x,int32_t y){return &c->p[((uint32_t)y&(WC_SIDE-1))*WC_SIDE+((uint32_t)x&(WC_SIDE-1))];}
+-static inline void wc_put(struct wc_cache*c,int x,int y,uint32_t rgb){if(!c->active)return;int32_t wx=c->wx+x,wy=c->wy+y;*wc_slot(c,wx,wy)=(struct wc_pixel){wx,wy,rgb,c->epoch};}
+-static inline bool wc_get(struct wc_cache*c,int x,int y,uint32_t*rgb){if(!c->active)return false;int32_t wx=c->wx+x,wy=c->wy+y;struct wc_pixel*p=wc_slot(c,wx,wy);if(p->epoch!=c->epoch||p->x!=wx||p->y!=wy)return false;*rgb=p->rgb;return true;}
++/* A physical map slot can later represent a different streamed world cell.
++ * Track observed ownership per tile-row despite the 256x256 PPU wrap. */
++static inline struct wc_owner *wc_owner_slot(struct wc_cache*c,int32_t x,int32_t y){
++ return &c->owner[((uint32_t)y&255)*32+(((uint32_t)x&255)>>3)];
++}
++static inline bool wc_live_unique(struct wc_cache*c,int x,int y) {
++ if(!c||!c->active)return false;
++ int32_t wx=c->wx+x,wy=c->wy+y,tx=wx-(wx&7);
++ struct wc_owner*o=wc_owner_slot(c,wx,wy);
++ return o->epoch!=c->epoch||(o->x==tx&&o->y==wy);
++}
++static inline void wc_put(struct wc_cache*c,int x,int y,uint32_t rgb){if(!c->active)return;int32_t wx=c->wx+x,wy=c->wy+y;*wc_slot(c,wx,wy)=(struct wc_pixel){wx,wy,rgb,c->epoch,c->frame};
++ if(x==0||(wx&7)==0)*wc_owner_slot(c,wx,wy)=(struct wc_owner){wx-(wx&7),wy,c->epoch};}
++static inline bool wc_get(struct wc_cache*c,int x,int y,uint32_t*rgb){if(!c->active)return false;int32_t wx=c->wx+x,wy=c->wy+y;struct wc_pixel*p=wc_slot(c,wx,wy);if(p->epoch!=c->epoch||p->x!=wx||p->y!=wy||(uint32_t)(c->frame-p->frame)>WC_MAX_AGE)return false;*rgb=p->rgb;return true;}
+ /* Invalidate if a level changes without a scroll/mapping change. Compare only
+  * pixels whose coordinates have actually been observed; a streaming cache
+  * must not preserve a prior room just because the camera stayed still. */
+--- a/native-gb/exterior.h
++++ b/native-gb/exterior.h
+@@ -38,34 +38,81 @@
+     return azgb_tile_sample(gb,x+gb->io_registers[GB_IO_SCX],y+gb->io_registers[GB_IO_SCY],
+         (gb->io_registers[GB_IO_LCDC]&GB_LCDC_BG_MAP)?0x1c00:0x1800);
+ }
++static uint32_t azgb_palette_signature(GB_gameboy_t*gb) {
++    uint32_t h=UINT32_C(2166136261);
++    unsigned n=gb->cgb_mode?32:4;
++    for(unsigned i=0;i<n;i++)h=(h^gb->background_palettes_rgb[i])*UINT32_C(16777619);
++    return (h^(gb->cgb_mode?1u:gb->io_registers[GB_IO_BGP]))*UINT32_C(16777619);
++}
+ static uint32_t azgb_clean_begin(GB_gameboy_t*gb,struct wc_cache*c) {
+     unsigned ctrl=gb->io_registers[GB_IO_LCDC];
+-    wc_frame(c,gb->io_registers[GB_IO_SCX],gb->io_registers[GB_IO_SCY],ctrl&(GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL));
++    uint32_t sig=azgb_palette_signature(gb);
++    if(c->active&&c->palette!=sig)wc_flush(c);
++    c->palette=sig;
++    bool reset=wc_frame(c,gb->io_registers[GB_IO_SCX],gb->io_registers[GB_IO_SCY],ctrl&(GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL));
+     uint32_t colors[32];unsigned counts[32]={0},n=0,best=0,match=0,diff=0;
+     for(int y=4;y<144;y+=16)for(int x=4;x<160;x+=16){
++        /* Exclude covered window samples from continuity qualification. */
++        if((ctrl&GB_LCDC_WIN_ENABLE)&&gb->io_registers[GB_IO_WX]<=166&&
++           y>=gb->io_registers[GB_IO_WY]&&x>=(int)gb->io_registers[GB_IO_WX]-7)continue;
+         struct exterior_pixel p=azgb_bg_sample(gb,x,y);uint32_t old;
+         if(wc_get(c,x,y,&old)){if(old==azgb_pack(p))match++;else diff++;}
+         unsigned i=0;while(i<n&&colors[i]!=p.rgb)i++;
+         if(i==n){if(n==32)continue;colors[n++]=p.rgb;}
+         if(++counts[i]>counts[best])best=i;
+     }
+-    if(wc_scene_changed(match,diff)){
++    if(!reset&&(match+diff<16||wc_scene_changed(match,diff))){
+         wc_flush(c);
+         wc_frame(c,gb->io_registers[GB_IO_SCX],gb->io_registers[GB_IO_SCY],ctrl&(GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL));
+     }
+     return n?colors[best]:azgb_backdrop(gb).rgb;
+ }
+-static bool azgb_clean_capture(GB_gameboy_t*gb,struct wc_cache*c,unsigned y) {
++static bool azgb_capture_observed(GB_gameboy_t*gb,struct wc_cache*c,unsigned y,bool edge_only) {
+     uint8_t ctrl=gb->io_registers[GB_IO_LCDC];
+     if(!c->active||!(ctrl&GB_LCDC_ENABLE)||(!gb->cgb_mode&&!(ctrl&GB_LCDC_BG_EN))||
+        c->sx!=gb->io_registers[GB_IO_SCX]||c->sy!=gb->io_registers[GB_IO_SCY]||
+-       c->map!=(ctrl&(GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL))){wc_flush(c);return false;}
++       c->map!=(ctrl&(GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL))||
++       (y%8==0&&c->palette!=azgb_palette_signature(gb))){wc_flush(c);return false;}
+     int end=160;
+-    if(gb->wy_triggered&&(ctrl&GB_LCDC_WIN_ENABLE)&&gb->io_registers[GB_IO_WX]<=166){
++    if((gb->wy_triggered||y==gb->io_registers[GB_IO_WY])&&(ctrl&GB_LCDC_WIN_ENABLE)&&gb->io_registers[GB_IO_WX]<=166){
+         end=(int)gb->io_registers[GB_IO_WX]-7;if(end<0)end=0;
+     }
+-    for(int x=0;x<end;x++)wc_put(c,x,y,azgb_pack(azgb_bg_sample(gb,x,y)));
++    /* Decode each actual tile row once, instead of rereading its VRAM and
++     * attributes 8 times. Same pixels and priority, bounded overhead. */
++    unsigned map=(ctrl&GB_LCDC_BG_MAP)?0x1c00:0x1800;
++    uint8_t py=(uint8_t)(y+gb->io_registers[GB_IO_SCY]);
++    unsigned row=map+(py>>3)*32;bool cgb=GB_is_cgb(gb);
++    for(int x=0;x<end;){
++        /* No valid interior pixel can cross the boundary on a single
++         * supported 24-pixel scroll. Cache 32px boundary strips only
++         * in Auto; strict manual Clean retains full observations. */
++        bool narrow=edge_only&&y>=32&&y<112;
++        if(narrow&&x>=32&&x<128){x=128;if(x>=end)break;}
++        uint8_t px=(uint8_t)(x+gb->io_registers[GB_IO_SCX]);
++        unsigned i=row+(px>>3),tile=gb->vram[i],attr=cgb?gb->vram[0x2000+i]:0;
++        unsigned addr=(ctrl&GB_LCDC_TILE_SEL)?tile*16:0x1000+(int8_t)tile*16;
++        if(attr&8)addr+=0x2000;
++        addr+=2*((py&7)^((attr&0x40)?7:0));
++        uint8_t lo=gb->vram[addr],hi=gb->vram[addr+1];
++        unsigned span=8-(px&7);if(span>(unsigned)(end-x))span=(unsigned)(end-x);
++        if(narrow&&x<32&&span>(unsigned)(32-x))span=(unsigned)(32-x);
++        int32_t wx=c->wx+x,wy=c->wy+(int)y;
++        *wc_owner_slot(c,wx,wy)=(struct wc_owner){wx-(wx&7),wy,c->epoch};
++        for(unsigned j=0;j<span;j++){
++            unsigned bit=((px+j)&7)^((attr&0x20)?0:7);
++            unsigned raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++            unsigned color=gb->cgb_mode?raw:(gb->io_registers[GB_IO_BGP]>>(raw*2))&3;
++            wc_put(c,x+j,y,azgb_pack((struct exterior_pixel){gb->background_palettes_rgb[color+4*(attr&7)],raw,!!(attr&0x80)}));
++        }
++        x+=span;
++    }
+     return true;
++}
++static inline bool azgb_clean_capture(GB_gameboy_t*gb,struct wc_cache*c,unsigned y) {
++    return azgb_capture_observed(gb,c,y,false);
++}
++static inline bool azgb_auto_capture(GB_gameboy_t*gb,struct wc_cache*c,unsigned y) {
++    return azgb_capture_observed(gb,c,y,true);
+ }
+ /* y is screen-space, including exterior. cap_line is the actual observed
+  * scanline (0 or 143 for the vertical extension, otherwise y). */
+@@ -74,8 +121,8 @@
+     bool native=y>=0&&y<144,enabled=(ctrl&GB_LCDC_ENABLE)!=0;
+     bool bg_enabled=enabled&&(gb->cgb_mode||(ctrl&GB_LCDC_BG_EN));
+     bool draw_bg=bg_enabled&&layers.state[LAYER_BG]==LAYER_EXTEND;
+-    bool clean_bg=bg_enabled&&layers.state[LAYER_BG]==LAYER_CLEAN;
+-    bool draw_win=!clean_bg&&bg_enabled&&layers.state[LAYER_WIN]==LAYER_EXTEND&&gb->wy_triggered&&(ctrl&GB_LCDC_WIN_ENABLE)&&gb->io_registers[GB_IO_WX]<=166;
++    bool clean_bg=bg_enabled&&layers_observed(layers);
++    bool draw_win=layers.state[LAYER_BG]!=LAYER_CLEAN&&bg_enabled&&layers.state[LAYER_WIN]==LAYER_EXTEND&&gb->wy_triggered&&(ctrl&GB_LCDC_WIN_ENABLE)&&gb->io_registers[GB_IO_WX]<=166;
+     int wx=(int)gb->io_registers[GB_IO_WX]-7;
+     int wy=(uint8_t)(gb->window_y+1) + y-cap_line;
+     if(y<0||wy<0||wy>=256)draw_win=false;
+@@ -89,6 +136,12 @@
+         else if(clean_bg){
+             uint32_t packed;
+             if(clean&&wc_get(clean,x,y,&packed))p=azgb_unpack(packed);
++            else if(layers.state[LAYER_BG]==LAYER_AUTO&&x>=-48&&x<208&&(!clean||wc_live_unique(clean,x,y)))
++                /* One unique tile-map window: admit live lookahead unless
++                 * the same physical cell is known to belong to another world
++                 * position. On raster splits, use only the current scanline
++                 * instead of carrying uncertain history across the split. Cached observed data is preferred on reuse. */
++                p=azgb_bg_sample(gb,x,y);
+             else p=(struct exterior_pixel){clean_fill,0,0};
+         }
+         else if(draw_bg&&x>=-48&&x<208)
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -92,9 +92,9 @@
+  * exact framebuffer; extended rows are drawn solely from live VRAM/OAM. */
+ void azgb_capture_line(GB_gameboy_t *gb,unsigned y) {
+     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) { if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;return; }
+-    if(layers.state[LAYER_BG]==LAYER_CLEAN){
++    if(layers_observed(layers)){
+         if(y==0){clean_fill=azgb_clean_begin(gb,&clean_cache);clean_ok=true;}
+-        if(clean_ok&&!azgb_clean_capture(gb,&clean_cache,y))clean_ok=false;
++        if(clean_ok&&!(layers.state[LAYER_BG]==LAYER_AUTO?azgb_auto_capture(gb,&clean_cache,y):azgb_clean_capture(gb,&clean_cache,y)))clean_ok=false;
+     }else if(clean_cache.active)wc_flush(&clean_cache);
+     backdrop[y]=azgb_backdrop(gb).rgb;
+     azgb_exterior_row_clean(gb,layers,y,y,exterior[IY+y],clean_ok?&clean_cache:NULL,clean_fill);
+@@ -112,15 +112,19 @@
+         for(int yy=0;yy<IY;yy++) azgb_exterior_row_clean(gb,layers,NH+yy,NH-1,exterior[IY+NH+yy],clean_ok?&clean_cache:NULL,clean_fill);
+     }
+ }
++void azgb_invalidate_observation(void) {
++    if(clean_cache.active)wc_flush(&clean_cache);
++    memset(valid,0,sizeof valid);top_valid=bottom_valid=clean_ok=false;
++}
+ static void compose(void) {
+-    if(layers.state[LAYER_BG]==LAYER_CLEAN&&!top_valid&&clean_cache.active)wc_flush(&clean_cache);
++    if(layers_observed(layers)&&!top_valid&&clean_cache.active)wc_flush(&clean_cache);
+     bool vertical=top_valid&&bottom_valid&&first_scx==last_scx&&first_scy==last_scy&&first_lcdc==last_lcdc;
+     for(int y=0;y<CH;y++) {
+         int ly=y-IY, sy=ly<0?0:ly>=NH?NH-1:ly;
+         uint32_t fill=valid[sy]?backdrop[sy]:0xff000000;
+-        if(layers.state[LAYER_BG]==LAYER_CLEAN&&valid[sy]){
++        if(layers_observed(layers)&&valid[sy]){
+             fill=clean_fill;
+-            if(!clean_ok){for(int x=0;x<CW;x++)scene[y*CW+x]=fill;
++            if(!clean_ok&&layers.state[LAYER_BG]==LAYER_CLEAN){for(int x=0;x<CW;x++)scene[y*CW+x]=fill;
+                 if(ly>=0&&ly<NH)memcpy(scene+y*CW+IX,lcd+ly*NW,NW*sizeof(uint32_t));
+                 continue;}
+         }
+@@ -164,7 +168,7 @@
+     char save[4096];
+     if(argc>4) {if(snprintf(save,sizeof save,"%s",argv[4])>=(int)sizeof save)return 1;}
+     else if(snprintf(save,sizeof save,"%s.azgb.sav",argv[1])>=(int)sizeof save)return 1;
+-    layers=layers_default();
++    layers=layers_auto_default();
+     char layer_path[4096];bool profile=keyed&&profile_path(save,layer_key,layer_path);
+     if(profile)profile_load(layer_path,&layers);
+     azgb_hide_flags=layers_hidden(layers);
+@@ -239,6 +243,7 @@
+                 mode=mode==144?240:mode==240?480:144;
+         }
+         if(old_layers!=layers_signature(layers)){
++            if(clean_cache.active)wc_flush(&clean_cache);
+             azgb_hide_flags=layers_hidden(layers);
+             if(!profile||!profile_save(layer_path,layers))fprintf(stderr,"MichaelGB layer profile could not be saved\n");
+         }
+--- a/native-gb/water.h
++++ b/native-gb/water.h
+@@ -92,7 +92,7 @@
+  water_button(w,16,86,196,"144p",mode==144);water_button(w,222,86,196,"240p",mode==240);water_button(w,428,86,196,"480p",mode==480);
+  water_button(w,16,158,298,"Close menu",false);water_button(w,326,158,298,"Save and exit",false);
+  static const char *names[]={"BG","Window","OBJ"};
+- static const char *states[]={"Off","On","Extend","Clean"};
++ static const char *states[]={"Off","On","Extend","Clean","Auto"};
+  for(int i=0;i<3;i++){int x=16+206*i;water_round(w,x+2,237,196,76,9,0,0,0,115);water_round(w,x,234,196,76,9,6,15,29,235);
+    water_round(w,x+2,236,192,72,7,layers.state[i]?38:22,layers.state[i]?92:57,layers.state[i]?148:100,layers.state[i]?175:143);
+    water_label(w,x+10,243,names[i]);water_label(w,x+10,277,states[layers.state[i]]);}
+@@ -193,7 +193,7 @@
+  uint64_t start=water_ms();while(!SDL_AtomicGet(&w->running)&&!SDL_AtomicGet(&w->failed)&&water_ms()-start<2000)SDL_Delay(1);
+  if(!SDL_AtomicGet(&w->running))goto fail;
+  if(hud_font_open(&w->font,(access("/usr/share/banana/banana/fonts/Impact.ttf",R_OK)==0?"/usr/share/banana/banana/fonts/Impact.ttf":access("/usr/share/banana/banana/fonts/Anton-Regular.ttf",R_OK)==0?"/usr/share/banana/banana/fonts/Anton-Regular.ttf":"/usr/share/banana/banana/fonts/Inter-Medium.ttf"))){
+-  static const char *labels[]={"MichaelGB Controls","144p","240p","480p","Close menu","Save and exit","BG","Window","OBJ","Off","On","Extend","Clean","Per game layers"};
++  static const char *labels[]={"MichaelGB Controls","144p","240p","480p","Close menu","Save and exit","BG","Window","OBJ","Off","On","Extend","Clean","Auto","Per game layers"};
+   for(unsigned i=0;i<sizeof(labels)/sizeof(*labels);i++)hud_label_get(&w->font,labels[i]);
+  }else fprintf(stderr,"GameMan Inter font unavailable, using original HUD fallback\n");
+  water_start_hidden(w,water_ms());return true;
+--- a/native-gb/layer_test.c
++++ b/native-gb/layer_test.c
+@@ -4,6 +4,8 @@
+ #include <assert.h>
+ #include <time.h>
+ unsigned azgb_hide_flags;
++static unsigned invalidations;
++void azgb_invalidate_observation(void){invalidations++;}
+ void azgb_capture_line(GB_gameboy_t*g,unsigned y){(void)g;(void)y;}
+ bool azgb_camera_tile(GB_gameboy_t*g,uint16_t a,uint8_t*p){(void)g;(void)a;(void)p;return false;}
+ void azgb_test_line(GB_gameboy_t*);
+@@ -90,6 +92,68 @@
+  g.io_registers[GB_IO_SCX]=3;assert(!azgb_clean_capture(&g,&clean,9));
+  assert(!wc_get(&clean,0,8,&old));GB_free(&g);wc_flush(&clean);
+ }
++static void auto_tests(bool cgb) {
++ GB_gameboy_t g;setup(&g,cgb);g.io_registers[GB_IO_LCDC]&=~(GB_LCDC_WIN_ENABLE|GB_LCDC_OBJ_EN);
++ g.background_palettes_rgb[1]=0xff228844;
++ g.background_palettes_rgb[3]=0xffdd2244;
++ /* Valid untouched live lookahead must not disappear with Auto. */
++ g.vram[0x1800+32+20]=1;
++ uint32_t fill=azgb_clean_begin(&g,&clean);
++ for(unsigned y=0;y<144;y++)assert(azgb_auto_capture(&g,&clean,y));
++ struct gb_layers l=layers_auto_default();uint32_t row[320];
++ for(int i=0;i<320;i++)row[i]=0xdeadbeef;
++ azgb_exterior_row_clean(&g,l,8,8,row,&clean,fill);
++ assert(row[240]==0xffdd2244);
++ assert(row[80]==0xdeadbeef&&row[239]==0xdeadbeef);
++ /* At a raster split, valid current scanline still uses the direct map,
++  * rather than blanking it or relying on uncertain earlier map history. */
++ azgb_exterior_row_clean(&g,l,8,8,row,NULL,fill);assert(row[240]==0xffdd2244);
++ uint32_t pixel;
++ assert(wc_get(&clean,0,8,&pixel));
++ for(unsigned i=0;i<WC_MAX_AGE+1;i++)wc_frame(&clean,0,0,clean.map);
++ assert(!wc_get(&clean,0,8,&pixel)); /* expired observation */
++ /* Once a physical map slot was observed in world A, reject recycling it
++  * for the exterior of world B until the latter is genuinely observed. */
++ for(unsigned i=0;i<17;i++)wc_frame(&clean,(clean.sx+16)&255,0,clean.map);
++ assert(clean.wx==272&&!wc_live_unique(&clean,-16,8));
++ g.io_registers[GB_IO_SCX]=16;
++ azgb_exterior_row_clean(&g,l,8,8,row,&clean,0xff123456);
++ assert(row[64]==0xff123456);
++ wc_put(&clean,-16,8,azgb_pack((struct exterior_pixel){0xff887766,1,0}));
++ azgb_exterior_row_clean(&g,l,8,8,row,&clean,fill);assert(row[64]==0xff887766);
++ uint8_t fixture[0x8000]={0};
++ fixture[0x100]=0xc3;fixture[0x101]=0x00;fixture[0x102]=0x01;
++ fixture[0x143]=cgb?0x80:0;
++ GB_load_rom_from_buffer(&g,fixture,sizeof fixture);
++ unsigned before=invalidations;
++ size_t state_size=GB_get_save_state_size(&g);
++ uint8_t*state=malloc(state_size);assert(state);GB_save_state_to_buffer(&g,state);
++ assert(GB_load_state_from_buffer(&g,state,state_size)==0);assert(invalidations>before);free(state);
++ before=invalidations;GB_reset(&g);assert(invalidations>before);
++ GB_free(&g);wc_flush(&clean);
++}
++static volatile uint32_t bench_sink;
++static void bench(void) {
++ GB_gameboy_t g;setup(&g,true);g.io_registers[GB_IO_LCDC]&=~(GB_LCDC_WIN_ENABLE|GB_LCDC_OBJ_EN);
++ double timing[2];
++ for(int mode=0;mode<2;mode++) {
++    struct gb_layers l=mode?layers_auto_default():layers_default();
++    wc_flush(&clean);clock_t start=clock();
++    for(unsigned n=0;n<240;n++){
++       g.io_registers[GB_IO_SCX]=n;
++       uint32_t fill=mode?azgb_clean_begin(&g,&clean):azgb_backdrop(&g).rgb;
++       uint32_t row[320]={0};
++       for(int y=-48;y<192;y++){
++          if(mode&&y>=0&&y<144)assert(azgb_auto_capture(&g,&clean,y));
++          azgb_exterior_row_clean(&g,l,y,y<0?0:y>=144?143:y,row,mode?&clean:NULL,fill);
++          bench_sink^=row[0];
++       }
++    }
++    timing[mode]=(double)(clock()-start)*1000/CLOCKS_PER_SEC/240;
++ }
++ printf("GB renderer-only CPU time (ms/frame, host): manual %.3f auto %.3f delta %.3f\n",timing[0],timing[1],timing[1]-timing[0]);
++ GB_free(&g);wc_flush(&clean);
++}
+ static void profiles(void){
+  struct layer_sha s={{0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19},{0},0,0};char hash[65];
+  sha_update(&s,(uint8_t*)"abc",3);sha_finish(&s,hash);assert(!strcmp(hash,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+@@ -101,8 +165,12 @@
+  snprintf(save,sizeof save,"%s/renamed.sav",tmp);assert(profile_path(save,a,path2)&&!strcmp(path,path2));
+  struct gb_layers l=layers_default(),m=layers_default();assert(layers_signature(l)==42);layers_cycle(&l,0);layers_cycle(&l,1);layers_cycle(&l,1);
+  assert(profile_save(path,l)&&profile_load(path,&m)&&layers_signature(l)==layers_signature(m));
+- assert(!layers_parse(&m,"MichaelGB-layers-v1 4 2 1")&&layers_signature(l)==layers_signature(m));
++ assert(!layers_parse(&m,"MichaelGB-layers-v1 5 2 1")&&layers_signature(l)==layers_signature(m));
+  assert(!layers_parse(&m,"MichaelGB-layers-v1 1 2 1 extra"));
++ struct gb_layers auto_layers=layers_auto_default();assert(auto_layers.state[LAYER_BG]==LAYER_AUTO&&auto_layers.state[LAYER_WIN]==LAYER_ON&&auto_layers.state[LAYER_OBJ]==LAYER_EXTEND);
++ assert(layers_signature(auto_layers)!=layers_signature(l));
++ assert(profile_save(path,auto_layers)&&profile_load(path,&m)&&layers_signature(m)==layers_signature(auto_layers));
++ assert(layers_cycle(&m,LAYER_BG)&&m.state[LAYER_BG]==LAYER_OFF);
+  unlink(path);snprintf(save,sizeof save,"%s/.michaelgb-layers",tmp);rmdir(save);rmdir(tmp);
+ }
+-int main(void){tests(false);tests(true);profiles();clean_tests(false);clean_tests(true);puts("PASS: DMG/CGB actual native line and FIFO mixer, true tile/window/OAM exterior, stable SHA256 profiles");return 0;}
++int main(void){tests(false);tests(true);profiles();clean_tests(false);clean_tests(true);auto_tests(false);auto_tests(true);bench();puts("PASS: DMG/CGB actual native line and FIFO mixer, true tile/window/OAM exterior, stable SHA256 profiles");return 0;}
+--- a/native-gb/water_test.c
++++ b/native-gb/water_test.c
+@@ -51,7 +51,7 @@
+  for(int i=0;i<WATER_SLOTS;i++){glDeleteSync(w.slots[i].fence);w.slots[i].fence=NULL;SDL_AtomicSet(&w.slots[i].state,WATER_FREE);}
+  for(int i=0;i<26;i++)assert(memcmp(lower_glyphs[i],glyphs[i],7)!=0);
+  w.shown=true;w.last_activity=100;assert(water_visible(&w,5099));assert(!water_visible(&w,5100));
+- w.bottom=(SDL_Window*)1;int mode=240;bool run=true;water_touch(&w,50,100,11000,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,11100,&mode,&run,&layers);assert(w.shown&&w.last_activity==11100);water_touch(&w,50,100,11200,&mode,&run,&layers);assert(mode==144&&w.last_activity==11200);assert(water_visible(&w,16199));assert(!water_visible(&w,16200));water_touch(&w,50,100,16300,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16700,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16800,&mode,&run,&layers);assert(w.shown&&run&&mode==144);water_touch(&w,50,250,16850,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_CLEAN);water_touch(&w,50,250,16875,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_OFF);assert(layers.state[LAYER_WIN]==LAYER_EXTEND);water_touch(&w,450,180,16900,&mode,&run,&layers);assert(!run);w.bottom=NULL;
++ w.bottom=(SDL_Window*)1;int mode=240;bool run=true;water_touch(&w,50,100,11000,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,11100,&mode,&run,&layers);assert(w.shown&&w.last_activity==11100);water_touch(&w,50,100,11200,&mode,&run,&layers);assert(mode==144&&w.last_activity==11200);assert(water_visible(&w,16199));assert(!water_visible(&w,16200));water_touch(&w,50,100,16300,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16700,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16800,&mode,&run,&layers);assert(w.shown&&run&&mode==144);water_touch(&w,50,250,16850,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_CLEAN);water_touch(&w,50,250,16875,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_AUTO);water_touch(&w,50,250,16900,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_OFF);assert(layers.state[LAYER_WIN]==LAYER_EXTEND);water_touch(&w,450,180,16900,&mode,&run,&layers);assert(!run);w.bottom=NULL;
+  glDeleteProgram(bottom);glDeleteVertexArrays(1,&vao);
+  SDL_AtomicSet(&w.running,0);
+  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,1);
+--- a/SameBoy/Core/gb.c
++++ b/SameBoy/Core/gb.c
+@@ -1683,8 +1683,10 @@
+     }
+ }
+ 
++extern void azgb_invalidate_observation(void);
+ static void GB_reset_internal(GB_gameboy_t *gb, bool quick)
+ {
++    azgb_invalidate_observation();
+     struct {
+         uint8_t hram[sizeof(gb->hram)];
+         uint8_t background_palettes_data[sizeof(gb->background_palettes_data)];
+--- a/SameBoy/Core/save_state.c
++++ b/SameBoy/Core/save_state.c
+@@ -1318,8 +1318,10 @@
+     return errno;
+ }
+ 
++extern void azgb_invalidate_observation(void);
+ static int load_state_internal(GB_gameboy_t *gb, virtual_file_t *file)
+ {
++    azgb_invalidate_observation();
+     GB_gameboy_t save;
+     
+     /* Every unread value should be kept the same. */

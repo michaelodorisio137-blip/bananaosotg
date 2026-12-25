@@ -1,0 +1,109 @@
+name: MikeOS NES and GB/GBC automatic viewport tile cleanup
+on:
+  push:
+    branches: [mikeos-autotile-clean]
+    paths: [".github/workflows/tiles-autoclean.yml", "tools/autotile-clean/**"]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact released baseline source and build original core
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential clang python3 pkg-config libsdl2-dev libgles-dev libegl-dev libgl1-mesa-dri libfreetype6-dev squashfs-tools libpng-dev zlib1g-dev libxxhash-dev
+          cd tools/autotile-clean
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.26"
+          curl -fLsS --retry 3 "$base/nes-corresponding-source.tar.gz" -o nes.tar.gz
+          curl -fLsS --retry 3 "$base/gameman-hidden-start-corresponding-source.tar.gz" -o gb.tar.gz
+          sha256sum -c - <<'SUMS'
+          bdb5a30c2cd9b0943b34379e23aa294b56d1875c4b8f0b2ffdaf83456fcf40e1  nes.tar.gz
+          858396b741fdc0988a648025f3c0b2bb7e64b95a0392df6e99d1cb86a5a53e6d  gb.tar.gz
+          SUMS
+          mkdir nes gb out
+          tar xzf nes.tar.gz -C nes
+          tar xzf gb.tar.gz -C gb
+          make -C nes -f Makefile.libretro platform=unix CC=gcc CXX=g++ -j4
+          cp nes/fceumm_libretro.so nes-original.so
+          mkdir -p out/usr/lib/libretro out/usr/bin
+      - name: Apply exact changes and verify real FCEUmm native video callbacks
+        run: |
+          set -euo pipefail
+          cd tools/autotile-clean
+          patch -d nes -p1 < nes.patch
+          patch -d gb -p1 < gb.patch
+          make -C nes -f Makefile.libretro platform=unix CC=gcc CXX=g++ -j4
+          cc -O2 -Wall -Wextra -Werror -fsanitize=undefined -I nes/src test-history.c -o /tmp/nes-history
+          /tmp/nes-history | tee out/nes-history.log
+          NES_BASELINE="$PWD/nes-original.so" python3 test-core.py "$PWD/nes/fceumm_libretro.so" | tee out/nes-real.log
+          cp nes/fceumm_libretro.so out/usr/lib/libretro/
+          cp "$GITHUB_WORKSPACE/.github/workflows/tiles-autoclean.yml" nes/mikeos-autoclean-tests.yml
+          mkdir -p nes/mikeos-autoclean-tests
+          cp test-history.c test-core.py nes/mikeos-autoclean-tests/
+          printf '%s\n' "$GITHUB_SHA" > nes/mikeos-autoclean-tests/SOURCE-COMMIT
+      - name: Verify real SameBoy DMG/CGB mixer, tile ownership, profiles, reset and savestate
+        run: |
+          set -euo pipefail
+          cd tools/autotile-clean
+          clang -O3 -DGB_INTERNAL -D_GNU_SOURCE -DAZGB_LAYER_TEST -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"' -Igb/SameBoy gb/native-gb/layer_test.c gb/SameBoy/Core/*.c -lm -o /tmp/layer-test
+          /tmp/layer-test | tee out/gb-real.log
+          clang -O3 -DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"' -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o out/usr/bin/gameman
+          set +e
+          out/usr/bin/gameman
+          code=$?
+          set -e
+          test "$code" = 2
+          clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o /tmp/water-test
+          cp "$GITHUB_WORKSPACE/.github/workflows/tiles-autoclean.yml" gb/recipe/tiles-autoclean.yml
+          printf '%s\n' "$GITHUB_SHA" > gb/recipe/tiles-autoclean-SOURCE-COMMIT
+      - name: Compare actual shipped binary dependencies, verify real menu and package
+        run: |
+          set -euo pipefail
+          cd tools/autotile-clean
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.26"
+          curl -fLsS --retry 3 "$base/banana-rgds-3.0.28.26.update.tar" -o board.tar
+          echo '43402e2bb6a0063b898fbb4531b8950adc921701cd3ef5262243661106dd5f68  board.tar' | sha256sum -c -
+          mkdir board
+          tar xf board.tar -C board
+          root=$(find board -name rootfs.squashfs -type f -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.26
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          test -n "$root"
+          unsquashfs -cat "$root" usr/lib/libretro/fceumm_libretro.so > /tmp/board-nes.so
+          unsquashfs -cat "$root" usr/bin/gameman > /tmp/board-gameman
+          for pair in "/tmp/board-nes.so:out/usr/lib/libretro/fceumm_libretro.so" "/tmp/board-gameman:out/usr/bin/gameman"; do
+            old=${pair%:*}; new=${pair#*:}
+            readelf -h "$new" | grep 'Machine:.*AArch64'
+            readelf -d "$old" | grep NEEDED | sort > /tmp/old-needed
+            readelf -d "$new" | grep NEEDED | sort > /tmp/new-needed
+            cat /tmp/old-needed /tmp/new-needed
+          done
+          unsquashfs -no-progress -d board-libs "$root" lib usr/lib
+          for new in out/usr/lib/libretro/fceumm_libretro.so out/usr/bin/gameman; do
+            readelf -d "$new" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | while read -r lib; do find board-libs/lib board-libs/usr/lib -name "$lib" -print -quit | grep -q .; done
+          done
+          libc=$(find board-libs/lib board-libs/usr/lib -type f -name libc.so.6 -print -quit)
+          test -n "$libc"
+          readelf -V "$libc" >/tmp/board-versions
+          for new in out/usr/lib/libretro/fceumm_libretro.so out/usr/bin/gameman; do
+            readelf -V "$new" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u | while read -r ver; do grep -wFq "$ver" /tmp/board-versions; done
+          done
+          unsquashfs -cat "$root" usr/share/banana/banana/fonts/Anton-Regular.ttf >/tmp/anton.ttf || unsquashfs -cat "$root" usr/share/banana/banana/fonts/Inter-Medium.ttf >/tmp/anton.ttf
+          test -s /tmp/anton.ttf
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 /tmp/water-test /tmp/anton.ttf | tee out/gb-water.log
+          tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.a' -czf out/nes-corresponding-source.tar.gz -C nes .
+          tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.a' -czf out/gameman-hidden-start-corresponding-source.tar.gz -C gb .
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          (cd out && sha256sum usr/lib/libretro/*.so usr/bin/gameman *-corresponding-source.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-autotile-arm64-not-ota
+          path: tools/autotile-clean/out/
+          if-no-files-found: error
