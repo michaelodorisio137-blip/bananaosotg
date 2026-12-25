@@ -1,0 +1,102 @@
+name: MikeOS Plaza phone entry and private storage repair
+on:
+  push:
+    branches: [mikeos-plaza-phone-fix]
+    paths: [".github/workflows/mikeos-plaza-phone-fix.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  component:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact 28.24 native UI and test actual HTTP handler
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential squashfs-tools pkg-config libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libegl-mesa0
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51695524120" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51695524120" --jq .head_sha)" = 43f4f2f773cc70d7ac02996f36821af841ffad10
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17813150769/zip" > exact.zip
+          echo '7f0002e09502358d1c63328a7bef9dcbe8d35b9725b1bd9434225bb4d3ff0600  exact.zip'|sha256sum -c -
+          unzip -p exact.zip banana-rgds-3.0.28.24.update.tar > baseline.tar
+          echo 'c3e2745e43b7b1e637ca9d9b589d6c4e892f66eb3babfd348852dc9fc96b7fd1  baseline.tar'|sha256sum -c -
+          unzip -p exact.zip mikeos-airplay-ui-corresponding-source.tar.gz > ui.tar.gz
+          echo 'bf98aa60cfae47e2b2e85f74e3107c4756ceda67c8c573b38e3b98fa9f7105b9  ui.tar.gz'|sha256sum -c -
+          mkdir baseline src board-links
+          tar -xf baseline.tar -C baseline
+          tar -xzf ui.tar.gz -C src
+          root=$(find baseline -type f -name rootfs.squashfs -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.24
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          ui="$PWD/src/source/ui"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          p=tools/plaza-phone-fix
+          (cd rootfs/usr/libexec/banana/plaza; sha256sum -c - <<'SUMS'
+          4b4c55b412981f5406d9e331eb57eeefb17335626e7c069bea282073ad8d6bfa  launch.py
+          5a49eec646278db0177478aa0ee16663f283d6b427337e94c8f9263b220782bb  phone-entry.py
+          a756df43cfd5875b76e1af2404b96ca615c243f6917b73e00d5ed71db750cf62  plaza_cli.py
+          SUMS
+          )
+          mkdir tests
+          cp rootfs/usr/libexec/banana/plaza/{plaza.py,xdelta.py} tests/
+          cp "$p"/{phone-entry.py,plaza_cli.py,launch.py,test-phone.py,test-state.py} tests/
+          python3 tests/test-phone.py
+          python3 tests/test-state.py
+          python3 "$p/patch-ui.py" "$ui"
+          g++ -std=c++17 -O2 -I "$ui/src" "$p/test-key-state.cpp" -o /tmp/test-key-state
+          /tmp/test-key-state
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            pth=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$pth"
+            real=$(realpath "$pth")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          install -Dm755 "$ui/banana-ui" staging/root-overlay/usr/bin/banana-ui
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          for f in phone-entry.py plaza_cli.py launch.py; do
+            mode=$(stat -c %a rootfs/usr/libexec/banana/plaza/"$f")
+            install -Dm"$mode" "$p/$f" "staging/root-overlay/usr/libexec/banana/plaza/$f"
+          done
+          # Actual native UI chooser and masked keyboard under exact firmware loader.
+          tmp=$(mktemp -d)
+          mkdir -p "$tmp"/{data,roms/gba}
+          touch "$tmp/roms/gba/Fixture.gba"
+          printf '[gba]\nname = Game Boy Advance\nfolder = gba\next = gba\nrun = /usr/libexec/banana/run-gba %%ROM%%\n' > "$tmp/systems.conf"
+          sudo mkdir -p /run/banana
+          sudo install -d -m700 -o "$(id -u)" -g "$(id -g)" /run/banana/plaza-private
+          MIKEOS_PHONE_ENTRY_TEST=1 MIKEOS_ASSIST_TEXT_TEST=1 "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'plazaphonetest; assistkeytest'
+          test "$(stat -c %a "$tmp/data/rom-mods/plaza.key")" = 600
+          rm "$tmp/data/rom-mods/plaza.key"
+          chmod 777 "$tmp/data/rom-mods"
+          MIKEOS_ASSIST_TEXT_TEST=1 "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$ui/banana-ui" --headless "$tmp/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$tmp/roms" --data "$tmp/data" --systems "$tmp/systems.conf" --script 'assistkeytest'
+          test "$(stat -c %a /run/banana/plaza-private/plaza.key)" = 600
+          test ! -e "$tmp/data/rom-mods/plaza.key"
+          rm /run/banana/plaza-private/plaza.key
+          mkdir -p src/recipe/plaza-phone-fix
+          cp "$p"/* src/recipe/plaza-phone-fix/
+          cp .github/workflows/mikeos-plaza-phone-fix.yml src/recipe/
+          tar -czf staging/mikeos-plaza-phone-corresponding-source.tar.gz -C src source recipe
+          git rev-parse HEAD > staging/SOURCE-COMMIT
+          (cd staging; find root-overlay -type f |sort > INSTALL-MANIFEST; sha256sum -c <(find root-overlay -type f |sort|xargs sha256sum); find . -type f ! -name SHA256SUMS |sort|xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-plaza-phone-fix-arm64-not-ota
+          path: staging/
+          if-no-files-found: error
