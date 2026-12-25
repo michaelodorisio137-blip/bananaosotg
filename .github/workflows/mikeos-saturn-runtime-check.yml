@@ -1,0 +1,37 @@
+name: Verify exact Saturn ARM64 core with synthetic TVMD runtime
+on:
+  push:
+    branches: [mikeos-saturn-runtime-check]
+    paths: [".github/workflows/mikeos-saturn-runtime-check.yml","tools/saturn-runtime-check/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Launch actual pinned ARM64 binary with original SH2 test BIOS and synthetic disc
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51735012885" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51735012885" --jq .head_sha)" = 2e135b345f20f3f6dfddd964660a49e43f31f573
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17829235102/zip" > component.zip
+          echo 'e6bda2696093920295aae3e2d43fe306cc70643a4e1a00918a54a419c2b79013 component.zip'|sha256sum -c -
+          mkdir component source
+          unzip -q component.zip -d component
+          (cd component; sha256sum -c SHA256SUMS)
+          tar -xzf component/saturn-autoclean-corresponding-source.tar.gz -C source ./yabause/src/libretro/libretro-common/include/libretro.h
+          p="$PWD/tools/saturn-runtime-check"
+          python3 "$p/make-fixture.py" "$PWD/fixture"
+          cc -std=gnu11 -O2 -I source/yabause/src/libretro/libretro-common/include "$p/test-core-launch.c" -o /tmp/saturn-launch -lEGL -lGLESv2 -ldl
+          core="$PWD/component/root-overlay/usr/lib/libretro/yabasanshiro_libretro.so"
+          readelf -h "$core" | grep AArch64
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1 timeout 45 /tmp/saturn-launch "$core" "$PWD/fixture"
