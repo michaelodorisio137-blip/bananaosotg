@@ -4,6 +4,7 @@ No ROM bytes, decoded code, or game assets leave the process. Never modifies
 game data and never enables a renderer patch. Static leads are not proof.
 """
 import argparse
+from collections import Counter
 import hashlib
 import json
 import pathlib
@@ -109,6 +110,53 @@ def arm_shape(buf):
         stack.append(next_pc)
     return counts,dims
 
+def normalized_signature(blob):
+    """Local ARM relocation-neutral instruction shape.
+    Direct branch displacements and PC-relative literal offsets are stripped;
+    instruction classes, operands and known size immediate roles remain.
+    Raw tokens stay in memory, never in diagnostics. This is a candidate
+    search only: it does not validate that the code is a 3D renderer.
+    """
+    words=[]
+    for (w,) in struct.iter_unpack("<I",blob[:len(blob)&~3]):
+        if w>>28==15: continue
+        if w&0x0e000000==0x0a000000: # B/BL relative displacement
+            norm=w&0xff000000
+        elif w&0x0c000000==0x04000000 and (w>>16)&15==15 and not w&0x02000000:
+            norm=w&0xfffff000 # PC-relative load/store literal
+        elif w&0x0e000000==0x02000000:
+            val=arm_immediate(w)
+            norm=(w&0xfffff000)|((DIMS.index(val)+1) if val in DIMS else 0)
+        else: norm=w
+        words.append(norm)
+    # A short fingerprint of normalized instruction shingles survives inserts.
+    return Counter(tuple(words[i:i+4]) for i in range(len(words)-3))
+
+def signature_similarity(a,b):
+    if not a or not b: return 0
+    return 2*sum((a&b).values())/(sum(a.values())+sum(b.values()))
+
+def compare_revisions(ref_raw,cand_raw):
+    ref=inspect_bytes(ref_raw)
+    cand=inspect_bytes(cand_raw)
+    refs=[(r,normalized_signature(lz77(ref_raw,int(r["rom_source"],16)-ROM_BASE,MAX_OVERLAY))) for r in ref["overlays"]]
+    candidates=[(r,normalized_signature(lz77(cand_raw,int(r["rom_source"],16)-ROM_BASE,MAX_OVERLAY))) for r in cand["overlays"]]
+    out=[]
+    for a,sa in refs:
+        rank=sorted(((signature_similarity(sa,sb),b) for b,sb in candidates),key=lambda x:x[0],reverse=True)
+        if not rank: continue
+        score,b=rank[0]; runner=rank[1][0] if len(rank)>1 else 0
+        same=a["sha256"]==b["sha256"]
+        # Very short/ambiguous matches remain merely leads. Even an exact
+        # source digest is not renderer-role/ABI proof.
+        unique=(len(sa)>=16 and score>=0.90 and score-runner>=0.10)
+        out.append({"reference_source":a["rom_source"],"candidate_source":b["rom_source"],
+                    "shape_similarity_permille":round(score*1000),"gap_permille":round((score-runner)*1000),
+                    "exact_overlay_digest":same,"unique_shape_candidate":unique,
+                    "renderer_role_verified":False})
+    return {"reference_crc32":ref["rom_crc32"],"candidate_crc32":cand["rom_crc32"],
+            "matches":out,"viewport_patch_enabled":False}
+
 def pointer_candidates(raw):
     """Find validated LZ77 streams referred to by GBA ROM-address literals.
     All three 32MiB game-pak wait-state mirrors are accepted.
@@ -195,10 +243,13 @@ def inspect_bytes(raw,runtime=None):
             "revision_byte":raw[0xbc],"overlays":reports,
             "viewport_patch_enabled":False,"confirmed_renderer_offsets":False}
 
-def inspect(path,runtime=None):
+def read_rom(path):
     path=pathlib.Path(path)
     if path.stat().st_size>MAX_ROM: raise ValueError("ROM too large")
-    return inspect_bytes(path.read_bytes(),runtime)
+    return path.read_bytes()
+
+def inspect(path,runtime=None):
+    return inspect_bytes(read_rom(path),runtime)
 
 def literal_compress(blob):
     result=bytearray((0x10,))+bytearray(len(blob).to_bytes(3,"little"))
@@ -261,15 +312,26 @@ def selftest():
                     assert len(inspect_bytes(raw,trace)["overlays"])==1
                     trace["overlays"][0]["executed_pc"]=IWRAM+MAX_OVERLAY
                     assert not inspect_bytes(raw,trace)["overlays"]
+    # Relative branch and PC literal relocation normalize identically.
+    x=struct.pack("<8I",0xea000123,0xe59f1010,0xe35000a0,0xe2800002,0xe5801000,0xe3a00321,0xe1a00001,0xe12fff1e)
+    y=struct.pack("<8I",0xea000321,0xe59f10f0,0xe35000a0,0xe2800002,0xe5801000,0xe3a00afe,0xe1a00001,0xe12fff1e)
+    assert signature_similarity(normalized_signature(x),normalized_signature(y))==1
+    # Revision relocation does not alter matching local shape; no patch enabled.
+    a,_=fixture("ALUE",0,0x800,0x03003c38);b,_=fixture("ALUP",1,0xa00,0x03003c58)
+    cmp=compare_revisions(a,b)
+    assert cmp["matches"][0]["shape_similarity_permille"]==1000 and not cmp["viewport_patch_enabled"]
     print(f"PASS {tests} synthetic revision/region/relocation/code-change static and live-metadata cases; malformed, data-only, stale hash, missing references, out-of-range PC fail closed")
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("rom",nargs="?")
     p.add_argument("--runtime-trace")
+    p.add_argument("--compare",help="local owner-provided reference ROM; no raw code printed")
     p.add_argument("--selftest",action="store_true")
     a=p.parse_args()
     if a.selftest: selftest()
+    elif a.rom and a.compare:
+        print(json.dumps(compare_revisions(read_rom(a.compare),read_rom(a.rom)),indent=2))
     elif a.rom:
         runtime=json.loads(pathlib.Path(a.runtime_trace).read_text()) if a.runtime_trace else None
         print(json.dumps(inspect(a.rom,runtime),indent=2))
