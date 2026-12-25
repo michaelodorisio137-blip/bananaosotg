@@ -44,7 +44,7 @@ def run_core(so,rom,out):
     w,h,pix=last
     pathlib.Path(out).write_bytes(struct.pack('<II',w,h)+audio.digest()+pix)
     core.retro_unload_game();core.retro_deinit()
-def make_md(path,hp,hf,vert,scroll):
+def make_md(path,hp,hf,vert,scroll,vs=0,h40=0):
     image=bytearray(0x20000)
     struct.pack_into('>II',image,0,0xfffe00,0x200)
     image[0x100:0x110]=b'SEGA MEGA DRIVE '
@@ -59,12 +59,12 @@ def make_md(path,hp,hf,vert,scroll):
     def vram(a):l(0x40000000 | ((a&0x3fff)<<16) | ((a>>14)&3))
     def fill(a,num,wv):vram(a); [w(wv(i)) for i in range(num)]
     r(0,4);r(1,4);r(2,0x30);r(3,0x28);r(4,7);r(5,0x68);r(7,0)
-    r(10,0xff);r(11,0);r(12,0);r(13,0x3c);r(15,2);r(16,1);r(17,hp|(hf<<7));r(18,vert)
+    r(10,0xff);r(11,vs);r(12,h40);r(13,0x3c);r(15,2);r(16,1);r(17,hp|(hf<<7));r(18,vert)
     l(0xc0000000);[w(c) for c in (0,0xe,0xe0,0xe00,0xee,0xeee)]
     for i in range(1,6):fill(i*32,16,lambda _:i*0x1111)
     fill(0xc000,64*28,lambda i:1+((i//2)%2))
     fill(0xe000,64*28,lambda i:3)
-    fill(0xa000,32*28,lambda i:4+((i//2)%2))
+    fill(0xa000,(64 if h40 else 32)*28,lambda i:4+((i//2)%2))
     fill(0xf000,2,lambda i:scroll)
     r(1,0x44);code+=bytes.fromhex('60fe')
     image[0x200:0x200+len(code)]=code
@@ -155,6 +155,12 @@ if __name__=='__main__':
                 diffs=[j for j,(a,b) in enumerate(zip(p,q)) if a!=b]
                 print('error',len(diffs),'first',[(j%native[0],j//native[0],hex(p[j]),hex(q[j])) for j in diffs[:16]],flush=True)
                 raise AssertionError((hp,hf,vert,scroll))
+        for i,(hp,hf,vs,h40,scroll) in enumerate((h,f,v,m,s) for h in (0,4) for f in (0,1) for v in (0,4) for m in (0,1) for s in (0,7)):
+            if os.environ.get('SKIP_MD'):continue
+            rom=root/f'gx-extra-{i}.md';make_md(rom,hp,hf,0,scroll,vs,h40)
+            n=run(gb,rom,root/'n',False);w=run(gx,rom,root/'w',True)
+            print('GX columns',hp,hf,vs,h40,scroll,n[:2],w[:2],colors(n),'new',compare(n,w),flush=True)
+            assert colors(n)>1 and compare(n,w),(hp,hf,vs,h40,scroll)
         for gg in (False,True):
             for lock in (0,0x40,0x80,0xc0):
                 rom=root/f's8-{gg}-{lock}.{"gg" if gg else "sms"}';make_s8(rom,lock,gg)
@@ -175,4 +181,18 @@ if __name__=='__main__':
             vals=struct.unpack('<'+'H'*W,p[y*W*2:(y+1)*W*2])
             print('SNES',window,hex(math),dc,native[:2],wide[:2],hex(vals[0]),hex(vals[32]),hex(vals[287]),hex(vals[319]),flush=True)
             assert vals[0]==vals[32] and vals[-1]==vals[287],(window,math,dc)
+        # Existing per-ROM manual control protocol: mode On keeps native
+        # layer and Off intentionally removes it; automatic never replaces it.
+        control=root/'control';os.environ['MIKEOS_LAYER_CONTROL']=str(control)
+        smd=root/'manual.md';make_md(smd,4,0,0,7)
+        rss=root/'manual.sfc';make_snes(rss,0,0)
+        for kind,rom,old,new,default,layers in ((2,rss,sb,sn,0x2aa,(0,1)),(3,smd,gb,gx,0xaa,(0,1,2))):
+            for layer in layers:
+                for mode in (0,1,2):
+                    value=(default&~(3<<(2*layer)))|(mode<<(2*layer))
+                    control.write_bytes(struct.pack('<IIII',0x52594c4d,1,kind,value));control.chmod(0o600)
+                    n=run(old,rom,root/'n',False);w=run(new,rom,root/'w',True)
+                    assert compare(n,w),(kind,layer,mode)
+                    print('Manual',kind,layer,mode,'native exact',flush=True)
+        os.environ.pop('MIKEOS_LAYER_CONTROL',None)
         print('PASS native center/audio and real window/color math fixtures')
