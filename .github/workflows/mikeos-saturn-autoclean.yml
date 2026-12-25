@@ -1,0 +1,77 @@
+name: MikeOS Saturn actual viewport and VDP2 texture cleanup
+on:
+  push:
+    branches: [mikeos-saturn-autoclean]
+    paths: [".github/workflows/mikeos-saturn-autoclean.yml","tools/saturn-autoclean/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  component:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact pinned Saturn source with original and improved native output
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri squashfs-tools
+          p="$PWD/tools/saturn-autoclean"
+          curl -fL --retry 3 https://codeload.github.com/libretro/yabause/tar.gz/10f50efbbfed745757ce20d34ced7c80f06c68dd -o upstream.tgz
+          echo '5097d93ee1bd6236c927fa2c51aeab6a829d694e29180cc2c07df0b452b2e67c  upstream.tgz' | sha256sum -c -
+          mkdir source
+          tar -xzf upstream.tgz --strip-components=1 -C source
+          python3 "$p/original.py" --source source
+          cp source/yabause/src/yglshaderes.c old-shaders.c
+          python3 "$p/patch-core.py" source
+          cc -std=c11 -O2 -Wall -Wextra -Werror -I"$p" "$p/test-contract.c" -o /tmp/saturn-contract
+          /tmp/saturn-contract
+          python3 "$p/test-shaders.py" old-shaders.c source/yabause/src/yglshaderes.c "$PWD/real-shaders.h"
+          cc -std=c11 -O2 -I"$PWD" -I"$p" "$p/test-renderer.c" -o /tmp/saturn-gpu -lEGL -lGLESv2 -lm
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1 /tmp/saturn-gpu
+          mkdir -p staging/root-overlay/usr/lib/libretro source/mikeos-build-recipe
+          cp "$p"/* source/mikeos-build-recipe/
+          cp .github/workflows/mikeos-saturn-autoclean.yml source/mikeos-build-recipe/
+          printf '%s\n' 'libretro/yabause 10f50efbbfed745757ce20d34ced7c80f06c68dd' 'Original deployed source transformation: original.py (--source)' 'Make platform=arm64_cortex_a53_gles3 (Cortex-A55 tuning)' > source/mikeos-build-recipe/BUILD-PROVENANCE
+          # All corresponding Linux core source, including dependency libraries;
+          # exclude unrelated mobile GUI binaries and Windows distribution DLLs.
+          tar --exclude='./win_template' --exclude='./yabause/src/ios' --exclude='./yabause/src/android' -czf staging/saturn-autoclean-corresponding-source.tar.gz -C source .
+          make -C source/yabause/src/libretro -j4 platform=arm64_cortex_a53_gles3 CC=gcc CXX=g++ CC_AS=gcc AR=ar
+          core="$PWD/source/yabause/src/libretro/yabasanshiro_libretro.so"
+          readelf -h "$core" | grep AArch64
+          strip --strip-unneeded "$core"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51729107565" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51729107565" --jq .head_sha)" = 0fe3f70736856c80d8057630aef3bc59966f65c2
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17825524273/zip" > exact.zip
+          echo '3c8cebf195a9c8237a2d04d98477b458027e8947980ec538f66aa7436577916f  exact.zip'|sha256sum -c -
+          unzip -p exact.zip banana-rgds-3.0.28.26.update.tar > baseline.tar
+          echo '43402e2bb6a0063b898fbb4531b8950adc921701cd3ef5262243661106dd5f68  baseline.tar'|sha256sum -c -
+          mkdir base
+          tar -xf baseline.tar -C base
+          root=$(find base -name rootfs.squashfs -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.26
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d board "$root"
+          old="$PWD/board/usr/lib/libretro/yabasanshiro_libretro.so"
+          echo "7d46444ef243b1b1939fd25cf7473a2c6a14a1e0347c5fc878b44982c87afced  $old"|sha256sum -c -
+          cp board/usr/libexec/banana/run-retroarch run-retroarch.test
+          python3 "$p/patch-launcher.py" run-retroarch.test
+          sh -n run-retroarch.test
+          python3 "$p/test-launcher.py" run-retroarch.test
+          cc -std=c11 -O2 -I source/yabause/src/libretro/libretro-common/include "$p/abi-test.c" -o /tmp/saturn-abi -ldl
+          board="$PWD/board"
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" /tmp/saturn-abi "$old" "$core"
+          install -Dm"$(stat -c %a "$old")" "$core" staging/root-overlay/usr/lib/libretro/yabasanshiro_libretro.so
+          cp "$p/patch-launcher.py" staging/saturn-patch-launcher.py
+          git rev-parse HEAD > staging/SOURCE-COMMIT
+          (cd staging; find root-overlay -type f |sort > INSTALL-MANIFEST; find . -type f ! -name SHA256SUMS |sort|xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-saturn-autoclean-arm64-not-ota
+          path: staging/
+          if-no-files-found: error
