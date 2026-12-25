@@ -41,7 +41,7 @@ jobs:
           # All corresponding Linux core source, including dependency libraries;
           # exclude unrelated mobile GUI binaries and Windows distribution DLLs.
           tar --exclude='./win_template' --exclude='./yabause/src/ios' --exclude='./yabause/src/android' -czf staging/saturn-autoclean-corresponding-source.tar.gz -C source .
-          make -C source/yabause/src/libretro -j4 platform=arm64_cortex_a53_gles3 CC=gcc CXX=g++ CC_AS=gcc AR=ar
+          make -C source/yabause/src/libretro -j4 platform=arm64_cortex_a53_gles3 GIT_VERSION='" unknown"' CC=gcc CXX=g++ CC_AS=gcc AR=ar
           core="$PWD/source/yabause/src/libretro/yabasanshiro_libretro.so"
           readelf -h "$core" | grep AArch64
           strip --strip-unneeded "$core"

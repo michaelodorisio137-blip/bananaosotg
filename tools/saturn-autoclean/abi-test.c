@@ -30,7 +30,7 @@ int main(int argc,char **argv){
  load(argv[1],&old,0);load(argv[2],&new,1);
  assert(old.library_name&&new.library_name);
  assert(!strcmp(old.library_name,new.library_name));
- assert(!strcmp(old.library_version,new.library_version));
+ fprintf(stderr,"Versions: old=%s new=%s\n",old.library_version,new.library_version);assert(!strcmp(old.library_version,new.library_version));
  assert(old.need_fullpath==new.need_fullpath&&old.block_extract==new.block_extract);
  assert(!strcmp(old.valid_extensions,new.valid_extensions));
  printf("PASS exact firmware loader ABI, core identity %s %s, actual registered Point/Bilinear option\n",new.library_name,new.library_version);

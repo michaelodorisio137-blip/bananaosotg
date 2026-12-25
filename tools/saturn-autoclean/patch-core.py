@@ -212,3 +212,10 @@ vec3 mikeCRAMFilter(vec2 xy,vec4 n,vec3 c) {
     f=edit(f,'"  fragColor = clamp(txcol+u_color_offset,vec4(0.0),vec4(1.0));\\n"', '"  if(v_texcoord.z < -12000.0) txcol.rgb=mikeCRAMFilter(v_texcoord.xy,txindex,txcol.rgb);\\n"\n"  fragColor = clamp(txcol+u_color_offset,vec4(0.0),vec4(1.0));\\n"')
     return s[:a]+f+s[b:]
 onefile('yglshaderes.c',shaders)
+
+# The historical patch skipped the actual RG DS preset because an unrelated
+# board had the same A55 flags. Correct only the exact A53 preset.
+def tuning(s):
+    return edit(s,'-march=armv8-a+crc+fp+simd -mcpu=cortex-a53 -mtune=cortex-a53',
+        '-march=armv8-a+crc+fp+simd -mcpu=cortex-a55 -mtune=cortex-a55')
+onefile('libretro/Makefile',tuning)
