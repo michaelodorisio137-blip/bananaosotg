@@ -8,7 +8,15 @@
  unsigned azgb_hide_flags;
  static struct gb_layers layers;
  static struct water_ctx water;
-@@ -116,7 +117,7 @@
+@@ -92,6 +93,7 @@
+  * exact framebuffer; extended rows are drawn solely from live VRAM/OAM. */
+ void azgb_capture_line(GB_gameboy_t *gb,unsigned y) {
+     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) { if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;return; }
++    scene_prepare_line(gb,y);
+     if(layers_observed(layers)){
+         if(y==0){clean_fill=azgb_clean_begin(gb,&clean_cache);clean_ok=true;}
+         if(clean_ok&&!(layers.state[LAYER_BG]==LAYER_AUTO?azgb_auto_capture(gb,&clean_cache,y):azgb_clean_capture(gb,&clean_cache,y)))clean_ok=false;
+@@ -116,7 +118,7 @@
      if(clean_cache.active)wc_flush(&clean_cache);
      memset(valid,0,sizeof valid);top_valid=bottom_valid=clean_ok=false;
  }
@@ -17,7 +25,7 @@
      if(layers_observed(layers)&&!top_valid&&clean_cache.active)wc_flush(&clean_cache);
      bool vertical=top_valid&&bottom_valid&&first_scx==last_scx&&first_scy==last_scy&&first_lcdc==last_lcdc;
      for(int y=0;y<CH;y++) {
-@@ -139,6 +140,7 @@
+@@ -139,6 +141,7 @@
          } else if(vertical) memcpy(scene+y*CW,exterior[y],CW*sizeof(uint32_t));
          else for(int x=0;x<CW;x++)scene[y*CW+x]=fill;
      }
@@ -25,7 +33,7 @@
  }
  static void draw480(void) {
      for(int y=0;y<CH;y++) for(int x=0;x<CW;x++) {
-@@ -177,6 +179,8 @@
+@@ -177,6 +180,8 @@
      GB_set_boot_rom_load_callback(&gb,boot);
      if(GB_load_rom(&gb,argv[1])) {fprintf(stderr,"ROM load failed\n");return 1;}
      GB_reset(&gb); if(boot_failed)return 1;
@@ -34,7 +42,7 @@
      GB_set_pixels_output(&gb,lcd); GB_set_rgb_encode_callback(&gb,rgb);
      GB_load_battery(&gb,save);
      camera_dir=getenv("AZ_GB_CAMERA_DIR");
-@@ -251,14 +255,16 @@
+@@ -251,14 +256,16 @@
          keys(&gb,pad); memset(valid,0,sizeof valid);top_valid=bottom_valid=false;clean_ok=false; nsamples=0;
          camera_poll(&gb);
          if(camera_error){fprintf(stderr,"Physical camera disconnected or capture failed\n");break;}
@@ -52,7 +60,7 @@
              if(!water_present(&water,pixels,width,height,mode,layers)){fprintf(stderr,"GameMan top GLES context lost\n");run=false;break;}
          }else{
          SDL_SetRenderDrawColor(r,0,0,0,255);SDL_RenderClear(r);
-@@ -266,7 +272,7 @@
+@@ -266,7 +273,7 @@
              SDL_Rect d={80,24,480,432};
              SDL_UpdateTexture(t144,NULL,lcd,NW*4);SDL_RenderCopy(r,t144,NULL,&d);
          } else {
