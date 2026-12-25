@@ -20,7 +20,25 @@ real=bridge.subprocess.Popen
 def launch(cmd,**kw):
     if '-plane_id' not in cmd:return real(cmd,**kw)
     val=50 if '99' in cmd else 180
-    program='import os,time;n=0;t=time.monotonic()\nwhile True:\n f=bytes(['+str(val)+'+n%40])*307200+bytes([128])*153600;os.write(1,f);n+=1;t+=1/'+str(fps)+';time.sleep(max(0,t-time.monotonic()))'
+    program="""import os,time
+# Scrolling detailed synthetic tiles; calibrate timestamp marker in center strip.
+fps="""+str(fps)+"""
+phase="""+str(val)+"""
+rows=[bytes(16+((x//3*19+y//3*31+((x//16)^(y//12))*11+phase)%220) for x in range(640)) for y in range(480)]
+planes=[]
+for shift in range(30):
+    luma=b''.join(row[shift*2:]+row[:shift*2] for row in rows)
+    chroma=bytes([112+shift%10])*76800+bytes([140-shift%10])*76800
+    planes.append((luma,chroma))
+n=0;t=time.monotonic()
+while True:
+    marker=int(time.time()*1000)&0xffffff
+    bits=[0,1]+[(marker>>i)&1 for i in range(23,-1,-1)]
+    row=bytes(235 if bits[min(25,x*26//640)] else 16 for x in range(640))
+    luma,chroma=planes[n%30]
+    f=luma[:224*640]+row*32+luma[256*640:]+chroma
+    os.write(1,f);n+=1;t+=1/fps;time.sleep(max(0,t-time.monotonic()))
+"""
     proc=real([sys.executable,'-u','-c',program],**kw)
     spawned.append(proc);return proc
 bridge.subprocess.Popen=launch
