@@ -1,0 +1,58 @@
+name: Publish verified MikeOS 28.33 OTA
+on:
+  push:
+    branches: [mikeos-32833-publish]
+    paths: [".github/workflows/mikeos-32833-publish.yml"]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify candidate then publish one release
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=v3.0.28.33
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.32
+          test "$(gh api "repos/$repo/actions/runs/51811129795" --jq .conclusion)" = success
+          test "$(gh api "repos/$repo/actions/runs/51811129795" --jq .head_sha)" = dfeb2d30dd4c1023bdae877d2ade8eedee64beb5
+          gh api "repos/$repo/actions/artifacts/17857977700/zip" > firmware.zip
+          gh api "repos/$repo/actions/artifacts/17857728255/zip" > sources.zip
+          gh api "repos/$repo/actions/artifacts/17859145318/zip" > evidence.zip
+          cat <<'SUMS' | sha256sum -c -
+          bb1495e14e29d4baee513d72e4ea85bb277bddc955504bd09bfac11094aa4ceb  firmware.zip
+          7f1bc6484884dfe017b6b9e0b9127aba214dfc2db0c962bc6008eff3f60effb3  sources.zip
+          1bf6a9a8c20aefbab9e253a1d5d51e85e95907a218bfa215350e508994635e02  evidence.zip
+          SUMS
+          mkdir ota evidence
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          (cd ota;sha256sum -c ../evidence/32833-SHA256SUMS.txt;sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(find ota -type f | wc -l)" -eq 46
+          test "$(stat -c %s ota/banana-rgds-3.0.28.33.update.tar)" -le 268435456
+          # Only this explicitly requested version; create draft, verify all
+          # uploaded checksums, and make it latest only when complete.
+          gh release create "$tag" -R "$repo" --draft --target dfeb2d30dd4c1023bdae877d2ade8eedee64beb5 --title "MikeOS 3.0.28.33 — Auto Scene" --notes "GB/GBC: BG layer Auto Scene discovers compatible game-owned metatile maps with motion and write-provenance validation. GBA: Auto Scene toggle adds verified decoded map and motion-proven exterior sprites. Existing Deluxe, Wario Land II, DKC bridges and native colors remain unchanged. Unsupported layouts retain existing safe rendering. Both ARM64 builds and regression tests passed; handheld testing remains required. Install through Settings → System → Updates → Check for updates."
+          gh release upload "$tag" ota/* -R "$repo"
+          id=$(gh api "repos/$repo/releases?per_page=100" --jq '.[]|select(.tag_name=="v3.0.28.33" and .draft==true)|.id')
+          test -n "$id"
+          gh api --paginate "repos/$repo/releases/$id/assets?per_page=100" > release-assets.json
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          assets=json.load(open('release-assets.json'))
+          expected={p.name:(p.stat().st_size,'sha256:'+hashlib.file_digest(p.open('rb'),'sha256').hexdigest()) for p in pathlib.Path('ota').iterdir()}
+          actual={a['name']:(a['size'],a['digest']) for a in assets if a['state']=='uploaded'}
+          assert expected==actual,(set(expected)-set(actual),set(actual)-set(expected),[x for x in expected.keys()&actual.keys() if expected[x]!=actual[x]])
+          print('PASS all 46 uploaded assets match verified hashes and lengths')
+          PY
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.32
+          gh release edit "$tag" -R "$repo" --draft=false --latest
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$tag"
+          echo "Published MikeOS 28.33 on normal OTA feed."
