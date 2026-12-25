@@ -60,6 +60,10 @@ jobs:
           code=$?
           set -e
           test "$code" = 2
+          strings out/usr/bin/gameman | grep -Fx 'michaelboy Controls'
+          strings out/usr/bin/gameman | grep -Fx michaelboy
+          strings out/usr/bin/gameman | grep -F 'MichaelGB-layers-v1'
+          if strings out/usr/bin/gameman | grep -Fx 'MichaelGB Controls'; then exit 1; fi
           clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o /tmp/water-test
           cp "$GITHUB_WORKSPACE/.github/workflows/tiles-autoclean.yml" gb/recipe/tiles-autoclean.yml
           printf '%s\n' "$GITHUB_SHA" > gb/recipe/tiles-autoclean-SOURCE-COMMIT

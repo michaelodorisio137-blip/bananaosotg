@@ -245,6 +245,15 @@
      char layer_path[4096];bool profile=keyed&&profile_path(save,layer_key,layer_path);
      if(profile)profile_load(layer_path,&layers);
      azgb_hide_flags=layers_hidden(layers);
+@@ -199,7 +203,7 @@
+     SDL_Window *w=NULL;SDL_Renderer *r=NULL;SDL_Texture *t144=NULL,*t240=NULL,*t480=NULL;
+     if(!use_water){
+         fprintf(stderr,"GameMan private dual-display SDL unavailable or GLES3 init failed; keeping original SDL renderer: %s\n",SDL_GetError());
+-    w=SDL_CreateWindow("GameMan",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),PW,PH,SDL_WINDOW_FULLSCREEN);
++    w=SDL_CreateWindow("michaelboy",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),PW,PH,SDL_WINDOW_FULLSCREEN);
+     if(!w){fprintf(stderr,"%s\n",SDL_GetError());return 1;}
+     r=SDL_CreateRenderer(w,-1,SDL_RENDERER_ACCELERATED);
+     if(!r)r=SDL_CreateRenderer(w,-1,SDL_RENDERER_SOFTWARE);
 @@ -239,6 +243,7 @@
                  mode=mode==144?240:mode==240?480:144;
          }
@@ -255,7 +264,12 @@
          }
 --- a/native-gb/water.h
 +++ b/native-gb/water.h
-@@ -92,7 +92,7 @@
+@@ -88,11 +88,11 @@
+  water_round(w,x+2,y+3,a,52,9,0,0,0,115);water_round(w,x,y,a,52,9,6,15,29,235);
+  water_round(w,x+2,y+2,a-4,48,7,active?38:22,active?92:57,active?148:100,active?175:143);
+  water_label(w,x+10,y+19,text);}
+-static void water_menu(struct water_ctx*w,int mode,struct gb_layers layers){memset(w->ui,0,sizeof(w->ui));water_button(w,16,16,608,"MichaelGB Controls",false);
++static void water_menu(struct water_ctx*w,int mode,struct gb_layers layers){memset(w->ui,0,sizeof(w->ui));water_button(w,16,16,608,"michaelboy Controls",false);
   water_button(w,16,86,196,"144p",mode==144);water_button(w,222,86,196,"240p",mode==240);water_button(w,428,86,196,"480p",mode==480);
   water_button(w,16,158,298,"Close menu",false);water_button(w,326,158,298,"Save and exit",false);
   static const char *names[]={"BG","Window","OBJ"};
@@ -264,12 +278,27 @@
   for(int i=0;i<3;i++){int x=16+206*i;water_round(w,x+2,237,196,76,9,0,0,0,115);water_round(w,x,234,196,76,9,6,15,29,235);
     water_round(w,x+2,236,192,72,7,layers.state[i]?38:22,layers.state[i]?92:57,layers.state[i]?148:100,layers.state[i]?175:143);
     water_label(w,x+10,243,names[i]);water_label(w,x+10,277,states[layers.state[i]]);}
+@@ -177,12 +177,12 @@
+ static bool water_open(struct water_ctx*w,int display){
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_ES);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,0);
+  SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,0);SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE,0);SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);
+- w->top=SDL_CreateWindow("GameMan",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
++ w->top=SDL_CreateWindow("michaelboy",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
+  if(!w->top||!(w->topctx=SDL_GL_CreateContext(w->top)))goto fail;int x,y;SDL_GL_GetDrawableSize(w->top,&x,&y);if(x!=640||y!=480)goto fail;SDL_GL_SetSwapInterval(0);
+  if(!(w->program=water_program(water_fs)))goto fail;water_texture(&w->frame,GL_NEAREST);glGenVertexArrays(1,&w->topvao);
+  if(SDL_GetNumVideoDisplays()<2)goto fail;
+  int other=display==0?1:0;SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,1);
+- w->bottom=SDL_CreateWindow("GameMan Controls",SDL_WINDOWPOS_CENTERED_DISPLAY(other),SDL_WINDOWPOS_CENTERED_DISPLAY(other),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
++ w->bottom=SDL_CreateWindow("michaelboy Controls",SDL_WINDOWPOS_CENTERED_DISPLAY(other),SDL_WINDOWPOS_CENTERED_DISPLAY(other),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
+  if(w->bottom)w->bottomctx=SDL_GL_CreateContext(w->bottom);
+  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);
+  if(!w->bottomctx)goto fail;SDL_GL_GetDrawableSize(w->bottom,&x,&y);if(x!=640||y!=480)goto fail;
 @@ -193,7 +193,7 @@
   uint64_t start=water_ms();while(!SDL_AtomicGet(&w->running)&&!SDL_AtomicGet(&w->failed)&&water_ms()-start<2000)SDL_Delay(1);
   if(!SDL_AtomicGet(&w->running))goto fail;
   if(hud_font_open(&w->font,(access("/usr/share/banana/banana/fonts/Impact.ttf",R_OK)==0?"/usr/share/banana/banana/fonts/Impact.ttf":access("/usr/share/banana/banana/fonts/Anton-Regular.ttf",R_OK)==0?"/usr/share/banana/banana/fonts/Anton-Regular.ttf":"/usr/share/banana/banana/fonts/Inter-Medium.ttf"))){
 -  static const char *labels[]={"MichaelGB Controls","144p","240p","480p","Close menu","Save and exit","BG","Window","OBJ","Off","On","Extend","Clean","Per game layers"};
-+  static const char *labels[]={"MichaelGB Controls","144p","240p","480p","Close menu","Save and exit","BG","Window","OBJ","Off","On","Extend","Clean","Auto","Per game layers"};
++  static const char *labels[]={"michaelboy Controls","144p","240p","480p","Close menu","Save and exit","BG","Window","OBJ","Off","On","Extend","Clean","Auto","Per game layers"};
    for(unsigned i=0;i<sizeof(labels)/sizeof(*labels);i++)hud_label_get(&w->font,labels[i]);
   }else fprintf(stderr,"GameMan Inter font unavailable, using original HUD fallback\n");
   water_start_hidden(w,water_ms());return true;
@@ -370,6 +399,17 @@
 +int main(void){tests(false);tests(true);profiles();clean_tests(false);clean_tests(true);auto_tests(false);auto_tests(true);bench();puts("PASS: DMG/CGB actual native line and FIFO mixer, true tile/window/OAM exterior, stable SHA256 profiles");return 0;}
 --- a/native-gb/water_test.c
 +++ b/native-gb/water_test.c
+@@ -18,8 +18,8 @@
+ }
+ int main(int argc,char **argv){
+  assert(argc==2&&hud_font_open(&w.font,argv[1]));
+- struct hud_label *label=hud_label_get(&w.font,"MichaelGB Controls");assert(label&&w.font.count==1);
+- assert(hud_label_get(&w.font,"MichaelGB Controls")==label&&w.font.count==1);
++ struct hud_label *label=hud_label_get(&w.font,"michaelboy Controls");assert(label&&w.font.count==1);
++ assert(hud_label_get(&w.font,"michaelboy Controls")==label&&w.font.count==1);
+  unsigned fill=0,black=0,shadow=0;
+  for(int i=0;i<label->w*label->h;i++){const uint8_t*p=label->rgba+i*4;if(p[0]||p[1]||p[2]){assert(p[0]==p[2]&&p[1]==0&&p[3]==255);fill++;}else if(p[3]==255)black++;else if(p[3])shadow++;}
+  assert(fill&&black&&shadow);
 @@ -51,7 +51,7 @@
   for(int i=0;i<WATER_SLOTS;i++){glDeleteSync(w.slots[i].fence);w.slots[i].fence=NULL;SDL_AtomicSet(&w.slots[i].state,WATER_FREE);}
   for(int i=0;i<26;i++)assert(memcmp(lower_glyphs[i],glyphs[i],7)!=0);
