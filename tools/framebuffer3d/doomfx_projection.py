@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Projection formulas from Randal Linden's Reality Engine (DOOM-FX/mkray.c).
+# Modified and independently tested 2026-12-25 for the MikeOS host viewport.
+# GPL text: https://github.com/RandalLinden/DOOM-FX/blob/master/LICENSE
 """Asset-free Reality Engine projection table candidate.
 
 Based on the author's GPL mkray.c/mkrlpixscale.c numerical formulas; this
