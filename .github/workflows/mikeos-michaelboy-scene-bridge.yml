@@ -36,13 +36,16 @@ jobs:
           unsquashfs -cat "$root" usr/bin/gameman > orig/gameman
           (cd orig; mkdir -p usr/bin;mv gameman usr/bin/;sha256sum usr/bin/gameman) > out/BASE-SHA256SUMS
           patch --fuzz=0 --batch -p1 -d src < tools/michaelboy-scene/frontend.patch
-          cp tools/michaelboy-scene/{smbdx-open.h,scene-adapter.h} src/native-gb/
-          cp tools/michaelboy-scene/test-scene.c src/native-gb/
+          patch --fuzz=0 --batch -p1 -d src < tools/michaelboy-scene/exterior.patch
+          cp tools/michaelboy-scene/{smbdx-open.h,wl2-world.h,scene-adapter.h} src/native-gb/
+          cp tools/michaelboy-scene/{test-scene.c,test-wl2.c} src/native-gb/
           defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
           clang -O2 "${defs[@]}" -DAZGB_LAYER_TEST -Isrc/SameBoy src/native-gb/layer_test.c src/SameBoy/Core/*.c -lm -o test-layers
           ./test-layers | tee out/layers.log
           clang -O2 "${defs[@]}" -Isrc/SameBoy -Isrc/native-gb src/native-gb/test-scene.c src/SameBoy/Core/*.c -lm -o test-scene
           ./test-scene | tee out/scene.log
+          clang -O2 "${defs[@]}" -Isrc/SameBoy -Isrc/native-gb src/native-gb/test-wl2.c src/SameBoy/Core/*.c -lm -o test-wl2
+          ./test-wl2 | tee out/wl2.log
           clang -O3 "${defs[@]}" -Isrc/SameBoy src/native-gb/main.c src/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o out/usr/bin/gameman
           readelf -h out/usr/bin/gameman | grep AArch64
           diff -u <(readelf -d orig/usr/bin/gameman | grep NEEDED | sort) <(readelf -d out/usr/bin/gameman | grep NEEDED | sort)
@@ -53,7 +56,7 @@ jobs:
           test "$rc" -eq 2
           grep 'Usage: gameman ROM' out/entry.log
           mkdir -p src/recipe/michaelboy-scene
-          cp tools/michaelboy-scene/{frontend.patch,test-scene.c,scene-adapter.h,smbdx-open.h} src/recipe/michaelboy-scene/
+          cp tools/michaelboy-scene/{frontend.patch,exterior.patch,test-scene.c,test-wl2.c,scene-adapter.h,smbdx-open.h,wl2-world.h} src/recipe/michaelboy-scene/
           cp .github/workflows/mikeos-michaelboy-scene-bridge.yml src/recipe/michaelboy-scene/
           printf '%s\n' "$GITHUB_SHA" > src/recipe/michaelboy-scene/SOURCE-COMMIT
           tar --exclude='*.o' --exclude='*.so' --exclude='*.a' --exclude='.git' -czf out/gameman-hidden-start-corresponding-source.tar.gz -C src .
