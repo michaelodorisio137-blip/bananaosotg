@@ -42,10 +42,10 @@ def child_env():
     env=dict(os.environ)
     env.pop('LD_LIBRARY_PATH',None)
     return env
-def video_args(mapping):
+def video_args(mapping,fps=30):
     card,crtc,plane,*_=mapping
     return [str(FF),'-nostdin','-hide_banner','-loglevel','error','-f','kmsgrab','-device',card,
-            '-crtc_id',crtc,'-plane_id',plane,'-framerate','30','-i','-']
+            '-crtc_id',crtc,'-plane_id',plane,'-framerate',str(fps),'-i','-']
 def filters(fmt,mapping):
     _,_,_,sx,sy,sw,sh,rotation,mw,mh=mapping
     out='hwdownload,format='+fmt+f',crop={sw}:{sh}:{sx}:{sy}'
@@ -106,8 +106,9 @@ FORMATS=('bgr0','rgb0','bgra','rgba','rgb565le')
 class CaptureFrames:
     """One latest complete frame, never a backlog; restart only the DRM reader.
     The mux and authenticated sender are independent of display ownership."""
-    def __init__(self,end):
-        self.end=end;self.frame=BLACK_FRAME;self.epoch=0
+    def __init__(self,end,fps=30):
+        if fps not in (30,60):raise ValueError('Choose 30 or 60 FPS')
+        self.end=end;self.fps=fps;self.frame=BLACK_FRAME;self.epoch=0;self.input_frames=0;self.unique_frames=0;self.output_frames=0
     def run(self):
         cap=None;mapping=None;fmt=0;buf=bytearray();check=0;last=0
         try:
@@ -125,7 +126,7 @@ class CaptureFrames:
                 if mapping is None:
                     self.end.wait(.05);continue
                 if cap is None:
-                    cmd=video_args(mapping)+['-vf',filters(FORMATS[fmt],mapping),'-an','-c:v','rawvideo','-pix_fmt','yuv420p','-threads','1','-f','rawvideo','pipe:1']
+                    cmd=video_args(mapping,self.fps)+['-vf',filters(FORMATS[fmt],mapping),'-an','-c:v','rawvideo','-pix_fmt','yuv420p','-threads','1','-f','rawvideo','pipe:1']
                     try:
                         cap=subprocess.Popen(['nice','-n','5']+cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=child_env(),start_new_session=True)
                         os.set_blocking(cap.stdout.fileno(),False)
@@ -143,7 +144,10 @@ class CaptureFrames:
                     if data:
                         buf.extend(data);last=time.monotonic()
                         if len(buf)==FRAME_BYTES:
-                            self.frame=bytes(buf);buf.clear()
+                            new_frame=bytes(buf);buf.clear()
+                            self.input_frames+=1
+                            if new_frame!=self.frame:self.unique_frames+=1
+                            self.frame=new_frame
         finally:
             terminate(cap)
             if cap:cap.stdout.close()
@@ -158,11 +162,13 @@ class CaptureFrames:
                 view=memoryview(frame)
                 while view:
                     n=os.write(fd,view);view=view[n:]
-                tick=max(tick+1/30,time.monotonic())
+                self.output_frames+=1
+                tick=max(tick+1/self.fps,time.monotonic())
                 self.end.wait(max(0,tick-time.monotonic()))
         except (BrokenPipeError,OSError):pass
         finally:os.close(fd)
-def cast(host,encoder,device_id,port):
+def cast(host,encoder,device_id,port,fps=30):
+    if fps not in (30,60):raise ValueError('Choose 30 or 60 FPS')
     # The user explicitly selected this advertised receiver. PIN-needed TVs
     # require the separate private pairing action; no-PIN TVs can authenticate
     # transiently. Upstream refuses downgrading saved receiver identities.
@@ -188,11 +194,11 @@ def cast(host,encoder,device_id,port):
         afd,wfd=os.pipe()
         t=threading.Thread(target=pump,args=(s,wfd,end),daemon=True); t.start();wfd=None
         vfd,vwfd=os.pipe()
-        frames=CaptureFrames(end)
+        frames=CaptureFrames(end,fps)
         reader=threading.Thread(target=frames.run,daemon=True);reader.start()
         feeder=threading.Thread(target=frames.feed,args=(vwfd,),daemon=True);feeder.start();vwfd=None
         cap=subprocess.Popen(['nice','-n','5',str(FF),'-nostdin','-hide_banner','-loglevel','error',
-             '-f','rawvideo','-pix_fmt','yuv420p','-video_size','640x480','-framerate','30','-i',f'pipe:{vfd}',
+             '-f','rawvideo','-pix_fmt','yuv420p','-video_size','640x480','-framerate',str(fps),'-i',f'pipe:{vfd}',
              '-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
              '-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','pcm_s16le',
              '-f','matroska','pipe:1'],stdout=subprocess.PIPE,
@@ -204,12 +210,12 @@ def cast(host,encoder,device_id,port):
         env.pop('DOUBLETAKE_CODE',None)
         # Sender and its GStreamer runtime are a separate isolated install.
         tx=subprocess.Popen(['nice','-n','5',str(DT),'-target',host,'-device-id',device_id,'-port',port,'-creds',str(cred),'-video-source','-',
-              '-s','640x480@30','-hwaccel','auto','-video-codec','h264'],stdin=cap.stdout,
+              '-s',f'640x480@{fps}','-hwaccel','auto','-video-codec','h264'],stdin=cap.stdout,
               env=env,start_new_session=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
         cap.stdout.close()
         status('Connecting to paired AirPlay receiver')
         os.set_blocking(tx.stdout.fileno(),False)
-        output=''; ready=False; checked=0.; started=time.monotonic()
+        output=''; ready=False; checked=0.; started=time.monotonic(); cadence_at=started; last_input=last_output=last_unique=0;codec='configured encoder'
         while not stop.exists() and cap.poll() is None and tx.poll() is None:
             now=time.monotonic()
             if now>=checked:
@@ -224,7 +230,16 @@ def cast(host,encoder,device_id,port):
             if not ready and 'MIKEOS_AIRPLAY_MEDIA_READY' in output:
                 ready=True
                 codec='software' if 'software encoding' in output else 'configured encoder'
-                status('AirPlay connected; media initialized, '+codec)
+                status(f'AirPlay connected at {fps} FPS target; '+codec)
+                cadence_at=now;last_input=frames.input_frames;last_output=frames.output_frames;last_unique=frames.unique_frames
+            if ready and now-cadence_at>=5:
+                interval=now-cadence_at
+                measured=(frames.input_frames-last_input)/interval
+                emitted=(frames.output_frames-last_output)/interval
+                unique=(frames.unique_frames-last_unique)/interval
+                note='; choose 30 FPS if slow' if fps==60 and min(measured,emitted)<54 else ''
+                status(f'AirPlay {fps} FPS target; capture {measured:.0f}, output {emitted:.0f}, changed {unique:.0f} FPS; {codec}'+note)
+                cadence_at=now;last_input=frames.input_frames;last_output=frames.output_frames;last_unique=frames.unique_frames
             if not ready and now-started>35:
                 raise RuntimeError('Receiver connection timed out')
         if not stop.exists():
@@ -253,7 +268,7 @@ def main():
         print((D/'status').read_text() if (D/'status').exists() else 'Stopped');return
     if action=='stop':
         (D/'stop').touch();return
-    if action!='start' or len(sys.argv)!=6: raise ValueError('start TV_IP encoder DEVICE_ID AIRPLAY_PORT | stop | status')
+    if action not in ('start','start60') or len(sys.argv)!=6: raise ValueError('start TV_IP encoder DEVICE_ID AIRPLAY_PORT | stop | status')
     import fcntl
     with (D/'lock').open('a') as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -264,7 +279,7 @@ def main():
         signal.signal(signal.SIGINT,sigstop)
         signal.signal(signal.SIGHUP,sigstop)
         (D/'stop').unlink(missing_ok=True)
-        try: cast(sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5])
+        try: cast(sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5],60 if action=='start60' else 30)
         except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as exc:
             status(str(exc) if isinstance(exc,(ValueError,RuntimeError)) else 'Capture or receiver setup failed')
             raise SystemExit(1)
