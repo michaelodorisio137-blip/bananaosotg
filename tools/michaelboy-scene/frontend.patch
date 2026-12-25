@@ -1,0 +1,63 @@
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -10,6 +10,7 @@
+ #include "water.h"
+ #include "exterior.h"
+ #include "layer_profile.h"
++#include "scene-adapter.h"
+ unsigned azgb_hide_flags;
+ static struct gb_layers layers;
+ static struct water_ctx water;
+@@ -116,7 +117,7 @@
+     if(clean_cache.active)wc_flush(&clean_cache);
+     memset(valid,0,sizeof valid);top_valid=bottom_valid=clean_ok=false;
+ }
+-static void compose(void) {
++static void compose(GB_gameboy_t *gb) {
+     if(layers_observed(layers)&&!top_valid&&clean_cache.active)wc_flush(&clean_cache);
+     bool vertical=top_valid&&bottom_valid&&first_scx==last_scx&&first_scy==last_scy&&first_lcdc==last_lcdc;
+     for(int y=0;y<CH;y++) {
+@@ -139,6 +140,7 @@
+         } else if(vertical) memcpy(scene+y*CW,exterior[y],CW*sizeof(uint32_t));
+         else for(int x=0;x<CW;x++)scene[y*CW+x]=fill;
+     }
++    if(bottom_valid)scene_compose(gb,layers,scene,last_scx,last_scy);
+ }
+ static void draw480(void) {
+     for(int y=0;y<CH;y++) for(int x=0;x<CW;x++) {
+@@ -177,6 +179,8 @@
+     GB_set_boot_rom_load_callback(&gb,boot);
+     if(GB_load_rom(&gb,argv[1])) {fprintf(stderr,"ROM load failed\n");return 1;}
+     GB_reset(&gb); if(boot_failed)return 1;
++    if(keyed)scene_detect(&gb,layer_key);
++    scene_mode(&gb,mode);
+     GB_set_pixels_output(&gb,lcd); GB_set_rgb_encode_callback(&gb,rgb);
+     GB_load_battery(&gb,save);
+     camera_dir=getenv("AZ_GB_CAMERA_DIR");
+@@ -251,14 +255,16 @@
+         keys(&gb,pad); memset(valid,0,sizeof valid);top_valid=bottom_valid=false;clean_ok=false; nsamples=0;
+         camera_poll(&gb);
+         if(camera_error){fprintf(stderr,"Physical camera disconnected or capture failed\n");break;}
++        scene_mode(&gb,mode);
+         GB_run_frame(&gb);
++        scene_after_frame(&gb);
+         if(audio&&nsamples) {
+             if(SDL_GetQueuedAudioSize(audio)>48000*4/5)SDL_ClearQueuedAudio(audio);
+             SDL_QueueAudio(audio,samples,(Uint32)(nsamples*sizeof *samples));
+         }
+         if(use_water){
+             const uint32_t *pixels=lcd;int width=NW,height=NH;
+-            if(mode!=144){compose();pixels=scene;width=CW;height=CH;if(mode==480){draw480();pixels=panel;width=PW;height=PH;}}
++            if(mode!=144){compose(&gb);pixels=scene;width=CW;height=CH;if(mode==480){draw480();pixels=panel;width=PW;height=PH;}}
+             if(!water_present(&water,pixels,width,height,mode,layers)){fprintf(stderr,"GameMan top GLES context lost\n");run=false;break;}
+         }else{
+         SDL_SetRenderDrawColor(r,0,0,0,255);SDL_RenderClear(r);
+@@ -266,7 +272,7 @@
+             SDL_Rect d={80,24,480,432};
+             SDL_UpdateTexture(t144,NULL,lcd,NW*4);SDL_RenderCopy(r,t144,NULL,&d);
+         } else {
+-            compose();
++            compose(&gb);
+             if(mode==240){SDL_UpdateTexture(t240,NULL,scene,CW*4);SDL_RenderCopy(r,t240,NULL,NULL);}
+             else{draw480();SDL_UpdateTexture(t480,NULL,panel,PW*4);SDL_RenderCopy(r,t480,NULL,NULL);}
+         }
