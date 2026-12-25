@@ -42,6 +42,7 @@ jobs:
           p=tools/autoclean-ui
           python3 "$p/patch-ui.py" "$ui"
           python3 "$p/patch-filters.py" "$ui"
+          python3 "$p/patch-branding.py" "$ui"
           g++ -std=c++17 -O2 -I "$ui/src" "$p/test-filter-schema.cpp" "$ui/src/settings_defaults.cpp" -o /tmp/test-filter-schema
           /tmp/test-filter-schema
           install -Dm"$(stat -c %a "$board/etc/banana/settings.conf")" "$board/etc/banana/settings.conf" staging/root-overlay/etc/banana/settings.conf
