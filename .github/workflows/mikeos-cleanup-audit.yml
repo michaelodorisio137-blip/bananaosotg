@@ -39,13 +39,13 @@ jobs:
           sudo python3 - <<'PY'
           import os, pathlib, shutil, runpy, json, re
           root=pathlib.Path("before")
-          remove=["usr/lib/azeez-n64","usr/libexec/banana/run-n64-standalone","usr/lib/libretro/mikeos_mupen_dd_libretro.so"]
+          remove=["usr/lib/azeez-n64","usr/libexec/banana/run-n64-standalone"]
           manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
           a=manifest(root)
           expected={p for p in a if any(p==r or p.startswith(r+"/") for r in remove)}
           assert expected
           raw=sum((root/p).stat().st_size for p in expected if (root/p).is_file() and not (root/p).is_symlink())
-          assert raw==16213201,raw
+          assert raw==11484513,raw
           # Every normal launch and active 64DD route is preserved without changes.
           cfg=(root/"etc/banana/systems.conf").read_text()
           assert "run = /usr/libexec/banana/run-retroarch mupen64plus_next %ROM%" in cfg
@@ -57,14 +57,20 @@ jobs:
           assert "RESET_DISK = Path('/usr/share/banana/n64/Michael64_Launcher.ndd')" in dd
           assert "mupen64plus_next_libretro.so" in dd
           assert "from michael64_experimental import launch_disk_library" in (root/"usr/libexec/banana/run-64dd-library").read_text()
-          terms=(b"run-n64-standalone",b"/usr/lib/azeez-n64",b"mikeos_mupen_dd")
+          terms=(b"run-n64-standalone",b"/usr/lib/azeez-n64")
           candidates=[p for p in a if p.startswith(("etc/","usr/libexec/banana/","usr/bin/","usr/sbin/")) and p not in expected and (root/p).is_file() and not (root/p).is_symlink()]
           # Byte strings catch direct paths in scripts, config, and executables.
           hits=[]
           for p in candidates:
            data=(root/p).read_bytes()
            if any(t in data for t in terms): hits.append(p)
-          assert not hits,hits
+          # The only legacy path is an observer allowlist in remote-assist; it does
+          # not launch the old program. No other direct references are accepted.
+          assert hits==["usr/bin/mikeos-assist"],hits
+          assert "mikeos_mupen_dd_libretro.so" in (root/"usr/bin/retroarch").read_text()
+          assert (root/"usr/lib/libretro/mikeos_mupen_dd_libretro.so").is_file()
+          assert (root/"usr/lib/michael64-experimental").is_dir()
+          print("PASS diagnostics observer compatibility; old DD core and disk shelf retained")
           for r in remove:
            p=pathlib.Path("after")/r
            if p.is_dir():shutil.rmtree(p)
