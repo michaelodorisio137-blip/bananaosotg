@@ -1,0 +1,125 @@
+name: MikeOS framebuffer 3D source surface verification
+on:
+  push:
+    branches: [mikeos-framebuffer3d-surfaces]
+    paths: [".github/workflows/mikeos-framebuffer3d-surfaces.yml","tools/framebuffer3d/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  classic:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify baseline release sources, compile and execute guest ray-scene
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential python3 pkg-config zlib1g-dev libpng-dev libxxhash-dev
+          cd tools/framebuffer3d
+          base=https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.27
+          curl -fLsS --retry 3 "$base/gxwide-corresponding-source.tar.gz" -o gx.tar.gz
+          curl -fLsS --retry 3 "$base/snes-corresponding-source.tar.gz" -o snes.tar.gz
+          sha256sum -c - <<'SUMS'
+          c2c0cb685dc399ac99953117e76a3a2a8e9871df565c3a6d782dd8ec6ac6fac6  gx.tar.gz
+          0f69535b836ff257cfdc6f6013915fd3add38a0b39e1df01f6109ba781592eb3  snes.tar.gz
+          SUMS
+          mkdir gx snes
+          tar xzf gx.tar.gz -C gx
+          tar xzf snes.tar.gz -C snes
+          python3 patch-fb3d.py gx gx
+          python3 patch-fb3d.py snes snes
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined test-fb3d.c -o /tmp/fb3d-test
+          /tmp/fb3d-test | tee tests.log
+          make -C gx -f Makefile.libretro platform=unix CC=gcc CXX=g++ -j4
+          make -C snes/libretro platform=unix CC=gcc CXX=g++ OPT="-O3 -fvisibility=hidden -fvisibility-inlines-hidden -mcpu=cortex-a55 -fprofile-use=$PWD/snes/pgo -fprofile-prefix-path=$PWD/snes -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch" -j4
+          python3 test-fb3d-core.py "$PWD/gx/genesis_plus_gx_wide_libretro.so" "$PWD/snes/libretro/snes9x_libretro.so" | tee -a tests.log
+          mkdir -p out/usr/lib/libretro gx/mikeos-framebuffer3d snes/mikeos-framebuffer3d
+          cp gx/genesis_plus_gx_wide_libretro.so out/usr/lib/libretro/
+          cp snes/libretro/snes9x_libretro.so out/usr/lib/libretro/bananasnes_libretro.so
+          readelf -h out/usr/lib/libretro/*.so | grep 'Machine:.*AArch64' | tee architecture.log
+          for d in gx snes; do
+            cp README.md framebuffer-3d.h patch-fb3d.py test-fb3d.c test-fb3d-core.py "$d/mikeos-framebuffer3d/"
+            cp "$GITHUB_WORKSPACE/.github/workflows/mikeos-framebuffer3d-surfaces.yml" "$d/mikeos-framebuffer3d/"
+            printf '%s\n' "$GITHUB_SHA" > "$d/mikeos-framebuffer3d/SOURCE-COMMIT"
+          done
+          tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.a' -czf out/gxwide-corresponding-source.tar.gz -C gx .
+          tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.a' -czf out/snes-corresponding-source.tar.gz -C snes .
+          cp tests.log architecture.log out/
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          (cd out && sha256sum usr/lib/libretro/*.so *-corresponding-source.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-fb3d-classic-arm64-not-ota
+          path: tools/framebuffer3d/out/
+          if-no-files-found: error
+
+  gba_host:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile exact GBA corresponding source and execute actual ARM/DMA fixture
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential cmake libgles-dev libegl-dev libsdl2-dev zlib1g-dev libfreetype6-dev python3 libgl1-mesa-dri libegl-mesa0
+          cd tools/framebuffer3d
+          base=https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.27
+          curl -fLsS --retry 3 "$base/mikeos-gba-autoclean-corresponding-source.tar.gz" -o gba.tar.gz
+          echo '45f0d80d5f170cf85ff7dc53247043f079ea39194644bd892e89c3cf41383864  gba.tar.gz'|sha256sum -c -
+          mkdir gba;tar xzf gba.tar.gz -C gba
+          mkdir gba/mgba;tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          python3 patch-fb3d.py gba gba/recipe
+          python3 gba/recipe/mgba-gles-preview.py gba/mgba
+          python3 gba/recipe/mgba-polygon-trace.py gba/mgba
+          python3 gba/recipe/layers.py render gba/mgba
+          python3 gba-fix.py core gba/mgba
+          python3 gba/recipe/t2mgba-integrate.py build gba/mgba
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build gba/build --target t2mgba --parallel 4
+          python3 test-fb3d-gba.py "$PWD/gba/build/t2mgba"
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          ! readelf -Ws gba/build/t2mgba | grep -E ' retro_(run|init|load_game)$'
+      - name: Verify native GBA binary with exact installed board loader
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y squashfs-tools
+          cd tools/framebuffer3d
+          base=https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.27
+          curl -fLsS --retry 3 "$base/banana-rgds-3.0.28.27.update.tar" -o baseline.tar
+          echo '9c2e44fc9f61bb2b54528949cdbaddfa44e3b2e19ed6e3fd8c3308a0e27c4167  baseline.tar'|sha256sum -c -
+          mkdir baseline;tar xf baseline.tar -C baseline
+          root=$(find baseline -name rootfs.squashfs -print -quit)
+          (cd "$(dirname "$root")";sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d board "$root"
+          board="$PWD/board"
+          bin="$PWD/gba/build/t2mgba"
+          readelf -h "$bin" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/t2mgba"|grep NEEDED|sed -E 's/^.*Shared library: //'|sort) <(readelf -d "$bin"|grep NEEDED|sed -E 's/^.*Shared library: //'|sort)
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --version
+          python3 test-fb3d-gba.py "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin"
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --layers-selftest
+          mkdir -p gba-out/usr/bin
+          cp "$bin" gba-out/usr/bin/t2mgba
+          strip --strip-unneeded gba-out/usr/bin/t2mgba
+          cp README.md framebuffer-3d.h patch-fb3d.py test-fb3d-gba.py test-fb3d-core.py gba-fix.py gba/recipe/
+          cp "$GITHUB_WORKSPACE/.github/workflows/mikeos-framebuffer3d-surfaces.yml" gba/recipe/
+          tar czf gba-out/mikeos-gba-fb3d-corresponding-source.tar.gz -C gba recipe
+          printf '%s\n' "$GITHUB_SHA" > gba-out/SOURCE-COMMIT
+          (cd gba-out;sha256sum usr/bin/t2mgba *-corresponding-source.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-fb3d-gba-arm64-not-ota
+          path: tools/framebuffer3d/gba-out/
+          if-no-files-found: error
