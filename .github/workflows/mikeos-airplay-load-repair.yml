@@ -1,0 +1,215 @@
+name: MikeOS AirPlay load and sound repair
+on:
+  push:
+    branches: [mikeos-airplay-load-repair]
+    paths: ['.github/workflows/mikeos-airplay-load-repair.yml']
+permissions:
+  contents: read
+jobs:
+  audio:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.25.x
+          cache: false
+      - name: Verify exact shipped firmware and build receiver
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav libfdk-aac-dev ffmpeg squashfs-tools
+          git init upstream
+          git -C upstream remote add origin https://github.com/omarroth/doubletake.git
+          git -C upstream fetch --depth=1 origin 3c768321b21e56b6a2581a498f1be56a98670e4d
+          git -C upstream checkout --detach FETCH_HEAD
+          python3 tools/airplay/patch-doubletake.py upstream receiver
+          make -C upstream doubletake-test-receiver
+          python3 tools/airplay/patch-doubletake.py upstream sender
+          python3 - <<'PY'
+          from pathlib import Path
+          def patch(p,a,b):
+              p=Path(p);s=p.read_text();assert s.count(a)==1,(p,a);p.write_text(s.replace(a,b))
+          # Low-latency raw media graph: never let the video encoder block audio
+          # demux when the handheld is under load. Keep only the newest raw frame.
+          patch('upstream/internal/airplay/media_capture.go','nil, nil, encoder, cfg.MaxWidth, cfg.MaxHeight, true)[1:]', '[]gstStage{lowLatencyVideoQueueStage()}, nil, encoder, cfg.MaxWidth, cfg.MaxHeight, true)[1:]')
+          # This device ships no OpenH264 or usable H264 V4L2 encoder. Make x264
+          # ultrafast and reserve two cores' worth of CPU for game/audio paths.
+          patch('upstream/internal/airplay/capture.go','"speed-preset=superfast",\n\t\t\t\tfmt.Sprintf("bitrate=%d", bitrate),','"speed-preset=ultrafast",\n\t\t\t\t"threads=2",\n\t\t\t\tfmt.Sprintf("bitrate=%d", bitrate),')
+          patch('upstream/cmd/doubletake/main.go','log.Println("MIKEOS_AIRPLAY_MEDIA_READY")','log.Printf("MIKEOS_AIRPLAY_AUDIO_SESSION enabled=%t codec=%d", session.HasAudio(), session.AudioCodec())\n\t\t\tlog.Println("MIKEOS_AIRPLAY_MEDIA_READY")')
+          PY
+          make -C upstream
+          readelf -h upstream/bin/doubletake | grep AArch64
+          curl -fsSL --retry 2 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.25/banana-rgds-3.0.28.25.update.tar" -o baseline.tar
+          echo '699b5e33d0f4a6b7dd5a3090f00e2980f4abfde5afd14a99d78f959316b826fb  baseline.tar' |sha256sum -c -
+          mkdir baseline
+          tar -xf baseline.tar -C baseline
+          root=$(find baseline -name rootfs.squashfs -print -quit)
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          sudo mkdir -p rootfs/tmp rootfs/dev rootfs/proc
+          sudo cp rootfs/usr/libexec/banana/airplay/doubletake.bin /tmp/baseline-doubletake.bin
+          sudo cp rootfs/usr/libexec/banana/airplay/airplay-source.py /tmp/baseline-airplay-source.py
+          cp /tmp/baseline-airplay-source.py candidate-airplay-source.py
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('candidate-airplay-source.py');s=p.read_text()
+          def replace(a,b):
+              global s
+              assert s.count(a)==1,(a,s.count(a))
+              s=s.replace(a,b)
+          replace('def pump(s,fd,end):','def pump(s,fd,end,stats=None):')
+          replace('pending.extend(data)',"""pending.extend(data)
+                            if stats is not None:
+                                stats['pcm']+=len(data)//4
+                                if any(data):stats['nonzero']+=len(data)//4""")
+          replace('try: os.write(fd,frame)\n            except BlockingIOError: pass',"""try: os.write(fd,frame)
+            except BlockingIOError:
+                if stats is not None:stats['drop']+=len(frame)//4""")
+          replace('t=threading.Thread(target=pump,args=(s,wfd,end),daemon=True); t.start();wfd=None',"""audio_stats={'pcm':0,'nonzero':0,'drop':0}
+        t=threading.Thread(target=pump,args=(s,wfd,end,audio_stats),daemon=True); t.start();wfd=None""")
+          replace("codec='configured encoder'","codec='configured encoder';audio_last=dict(audio_stats)")
+          replace("status(f'AirPlay {fps} FPS target; capture {measured:.0f}, output {emitted:.0f}, changed {unique:.0f} FPS; {codec}'+note)","""audio_rate=(audio_stats['pcm']-audio_last['pcm'])/interval
+                audio_nonzero=(audio_stats['nonzero']-audio_last['nonzero'])/interval
+                audio_drop=audio_stats['drop']-audio_last['drop']
+                audio_last=dict(audio_stats)
+                audio_note=f'; PCM {audio_rate/1000:.0f}k/s, nonzero {audio_nonzero/1000:.0f}k/s, dropped {audio_drop}'
+                if 'MIKEOS_AIRPLAY_AUDIO_SESSION enabled=false' in output:audio_note+='; receiver no audio'
+                status(f'AirPlay {fps} FPS target; capture {measured:.0f}, output {emitted:.0f}, changed {unique:.0f} FPS; {codec}'+audio_note+note)""")
+          p.write_text(s)
+          PY
+          python3 -m py_compile candidate-airplay-source.py
+          sudo find rootfs -name '*banana_eq*' -o -name '*asound.conf' 
+          sudo grep -RInE 'audio_device|ALSA_DEVICE|AUDIODEV|SDL_AUDIODRIVER|plughw|type banana_eq' rootfs/etc/banana rootfs/usr/libexec/banana --include='*.cfg' --include='*.sh' --include='*.py' | head -100 || true
+      - name: Measure nonzero PCM delivered to receiver
+        run: |
+          set -euxo pipefail
+          cat > source-pcm.py <<'PY'
+          import ctypes as C, ctypes.util, os, socket, struct, sys, time
+          # Deterministic numerical samples, no musical material or device output.
+          # Exact extplug loads in chroot, with a null slave and 48 kHz stereo.
+          mode=sys.argv[1]
+          frame=struct.pack('<960h',*[(12000 if (i//2)%47<23 else -12000) for i in range(960)])
+          target='/run/banana/mikeos-airplay/audio.sock'
+          for i in range(100):
+              if os.path.exists(target):break
+              time.sleep(.05)
+          if mode=='ipc':
+              s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
+              s.connect(target)
+              t=time.monotonic()
+              for i in range(2600):
+                  s.send(frame);t+=.01;time.sleep(max(0,t-time.monotonic()))
+          elif mode=='alsa':
+              os.environ['ALSA_CONFIG_PATH']='/tmp/audio-fixture.conf'
+              a=C.CDLL('libasound.so.2')
+              a.snd_pcm_open.argtypes=[C.POINTER(C.c_void_p),C.c_char_p,C.c_int,C.c_int]
+              a.snd_pcm_set_params.argtypes=[C.c_void_p,C.c_int,C.c_int,C.c_uint,C.c_uint,C.c_int,C.c_uint]
+              a.snd_pcm_writei.argtypes=[C.c_void_p,C.c_void_p,C.c_ulong];a.snd_pcm_writei.restype=C.c_long
+              a.snd_pcm_close.argtypes=[C.c_void_p]
+              h=C.c_void_p()
+              ret=a.snd_pcm_open(C.byref(h),b'default',0,0);assert ret==0,ret
+              ret=a.snd_pcm_set_params(h,2,3,2,48000,1,40000);assert ret==0,ret
+              pcm=C.create_string_buffer(frame)
+              t=time.monotonic()
+              for i in range(2600):
+                  ret=a.snd_pcm_writei(h,pcm,480);assert ret==480,ret
+                  t+=.01;time.sleep(max(0,t-time.monotonic()))
+              a.snd_pcm_close(h)
+          PY
+          cat > audio-fixture.conf <<'EOF'
+          pcm.null { type null }
+          pcm.!default {
+            type plug
+            slave {
+              pcm { type banana_eq slave.pcm "null" }
+              format S16_LE
+              channels 2
+              rate 48000
+            }
+          }
+          EOF
+          # Start the numerical producer after the exact bridge has a socket; stop when its test stops.
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('tools/airplay/test-handoff-live.py').read_text()
+          s=s.replace('thread=threading.Thread(target=run);thread.start()', 'thread=threading.Thread(target=run);thread.start()\nproducer=real([sys.executable,"/tmp/source-pcm.py",os.environ["PCM_MODE"]],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)')
+          s=s.replace("(bridge.D/'stop').touch()","(bridge.D/'stop').touch()\n    if producer.poll() is None: producer.terminate()\n    out,_=producer.communicate(timeout=5)\n    print('PCM producer:',producer.returncode,out.decode(errors='replace'))\n    assert producer.returncode in (0,-15),out")
+          Path('test-audio-live.py').write_text(s)
+          PY
+          sudo install -m755 source-pcm.py test-audio-live.py rootfs/tmp/
+          sudo install -m644 audio-fixture.conf rootfs/tmp/
+          sudo mount --bind /dev rootfs/dev
+          sudo mount -t proc proc rootfs/proc
+          trap 'sudo umount rootfs/proc; sudo umount rootfs/dev' EXIT
+          for variant in baseline candidate; do
+            if [[ $variant == candidate ]]; then
+              sudo install -m755 upstream/bin/doubletake rootfs/usr/libexec/banana/airplay/doubletake.bin
+              sudo install -m755 candidate-airplay-source.py rootfs/usr/libexec/banana/airplay/airplay-source.py
+            fi
+          for mode in alsa; do
+            for profile in modern lg; do
+              extra=(); if [[ "$profile" == lg ]]; then extra=(-accept-ntp-fallback); fi
+              upstream/bin/doubletake-test-receiver -profile "$profile" "${extra[@]}" -device-id AB:CD:EF:12:34:56 -stats-interval 1s -video-probe > "receiver-$variant-$mode-$profile.log" 2>&1 &
+              rx=$!
+              sleep 2
+              sudo rm -rf rootfs/run/banana/mikeos-airplay
+              set +e
+              sudo env PCM_MODE="$mode" timeout 75 chroot rootfs /usr/bin/python3 /tmp/test-audio-live.py 60 > "sender-$variant-$mode-$profile.log" 2>&1
+              result=$?
+              set -e
+              sleep 1; kill -INT "$rx"; wait "$rx" || true
+              cat "sender-$variant-$mode-$profile.log"; tail -1 "receiver-$variant-$mode-$profile.log"
+              echo "$result" > "exit-$variant-$mode-$profile.txt"
+            done
+          done
+          done
+          python3 - <<'PY'
+          import re, pathlib
+          cases=[]
+          for f in sorted(pathlib.Path('.').glob('receiver-*.log')):
+              s=f.read_text().splitlines()[-1]
+              assert s.startswith('final stats:'),s
+              peak=int(re.search(r'audio_peak=(\d+)',s)[1]); rms=float(re.search(r'audio_rms=([\d.]+)',s)[1])
+              print(f.name,'decoded nonzero PCM peak',peak,'RMS',rms)
+              cases.append((f.name,peak,rms))
+          assert len(cases)==4
+          print('AUDIO AUDIT:',cases)
+          assert all(p>100 and r>50 for _,p,r in cases),cases
+          for f in pathlib.Path('.').glob('exit-*.txt'): assert f.read_text().strip()=='0',f
+          for f in pathlib.Path('.').glob('sender-candidate-*.log'): assert 'PCM producer: -15' in f.read_text() or 'PCM producer: 0' in f.read_text(),f
+          PY
+      - name: Package isolated candidate and corresponding source
+        run: |
+          set -euxo pipefail
+          mkdir -p candidate/root-overlay/usr/libexec/banana/airplay
+          install -m755 upstream/bin/doubletake candidate/root-overlay/usr/libexec/banana/airplay/doubletake.bin
+          install -m755 candidate-airplay-source.py candidate/root-overlay/usr/libexec/banana/airplay/airplay-source.py
+          (cd upstream; go mod vendor)
+          mkdir -p corresponding-source/doubletake
+          git -C upstream archive HEAD | tar -xf - -C corresponding-source/doubletake
+          cp upstream/internal/airplay/capture.go upstream/internal/airplay/media_capture.go corresponding-source/doubletake/internal/airplay/
+          cp upstream/cmd/doubletake/main.go corresponding-source/doubletake/cmd/doubletake/main.go
+          cp -a upstream/vendor corresponding-source/doubletake/
+          git -C upstream diff > corresponding-source/mikeos.patch
+          cp candidate-airplay-source.py .github/workflows/mikeos-airplay-load-repair.yml corresponding-source/
+          tar -czf candidate/mikeos-airplay-load-corresponding-source.tar.gz -C corresponding-source .
+          echo "$GITHUB_SHA" > candidate/SOURCE-COMMIT
+          cp receiver-*.log sender-*.log candidate/
+          (cd candidate; find root-overlay -type f | sort > INSTALL-MANIFEST; find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: mikeos-airplay-load-repair-not-ota
+          path: candidate/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audio-audit-28.25
+          path: |
+            receiver-*.log
+            sender-*.log
+            exit-*.txt
+          if-no-files-found: warn
