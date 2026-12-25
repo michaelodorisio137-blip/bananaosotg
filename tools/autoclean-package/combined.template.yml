@@ -1,0 +1,71 @@
+name: MikeOS 28.27 verified Auto Clean and live filters
+on:
+  push:
+    branches: [mikeos-32827-autoclean]
+    paths: [".github/workflows/mikeos-32827-autoclean.yml","tools/autoclean-package/components.json"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify immutable 28.26 baseline and all component builds
+        run: |
+          set -euxo pipefail
+          p=tools/autoclean-package
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51729107565" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51729107565" --jq .head_sha)" = 0fe3f70736856c80d8057630aef3bc59966f65c2
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17825524273/zip" > baseline.zip
+          echo '3c8cebf195a9c8237a2d04d98477b458027e8947980ec538f66aa7436577916f  baseline.zip' | sha256sum -c -
+          mkdir ota original
+          unzip -q baseline.zip -d ota
+          cp "$p/baseline-sha256.txt" /tmp/baseline-sha256.txt
+          (cd ota; sha256sum -c /tmp/baseline-sha256.txt)
+          test "$(find ota -type f | wc -l)" -eq 35
+          python3 "$p/fetch-components.py" "$p/components.json"
+      - name: Assemble and verify combined root filesystem
+        run: |
+          set -euxo pipefail
+          p=tools/autoclean-package
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          old=banana-rgds-3.0.28.26.update.tar
+          new=banana-rgds-3.0.28.27.update.tar
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.26
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > /tmp/unchanged-boot-sha256)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          sudo python3 "$p/assemble.py" "$p/components.json"
+          printf '%s\n' 3.0.28.27 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 "$p/verify-final.py"
+          (cd "$dir"; sha256sum -c /tmp/unchanged-boot-sha256; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown -R "$(id -u):$(id -g)" ota
+          stat -c 'Actual OTA size: %s' "ota/$new"
+          stat -c 'Rootfs size: %s' "$dir/rootfs.squashfs"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(find ota -type f | wc -l)" -eq "$(python3 -c 'import json;print(json.load(open("tools/autoclean-package/components.json"))["expected_asset_count"])')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32827-final-verified-not-published
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
