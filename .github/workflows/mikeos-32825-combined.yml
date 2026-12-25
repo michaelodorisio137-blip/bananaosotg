@@ -1,0 +1,205 @@
+name: MikeOS 28.25 Plaza and AirPlay quality
+on:
+  push:
+    branches: [mikeos-32825-combined]
+    paths: [".github/workflows/mikeos-32825-combined.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact 28.24 and both verified fixes
+        run: |
+          set -euo pipefail
+          check_run() {
+           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .conclusion)" = success
+           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha)" = "$2"
+          }
+          check_run 51695524120 43f4f2f773cc70d7ac02996f36821af841ffad10
+          check_run 51710097136 edfaa096ed68b150a7223e350aebd85c907bfb2f
+          check_run 51709967625 1a300a9cc2c10c88efa9176d55a2d3a2e274a6bb
+          check_run 51695857720 2ffd3dda7db3040d2c7419ce8cead4d88ead29c4
+          mkdir ota original
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17813150769/zip" > baseline.zip
+          echo '7f0002e09502358d1c63328a7bef9dcbe8d35b9725b1bd9434225bb4d3ff0600  baseline.zip' | sha256sum -c -
+          unzip -q baseline.zip -d ota
+          (cd ota; sha256sum -c - <<'SUMS'
+          74a98209088fae930043f04a634a541582e7eebe414a00709b8c808c66c74a2d  SHA256SUMS-rgds.txt
+          c3e2745e43b7b1e637ca9d9b589d6c4e892f66eb3babfd348852dc9fc96b7fd1  banana-rgds-3.0.28.24.update.tar
+          7bf9708c621156c46766ed7ff688b47f2e30e5dea6cd3ce696a6b74765e91877  bananafront-corresponding-source.tar.gz
+          42d7c1f30b480eea00902c5ae6178fbb3d0e6237571a2085d0771e20f12f2fb0  ffmpeg-airplay-corresponding-source.tar.gz
+          858396b741fdc0988a648025f3c0b2bb7e64b95a0392df6e99d1cb86a5a53e6d  gameman-hidden-start-corresponding-source.tar.gz
+          46944b37ad01f7dc84fc61ca9c2dc974f4fbc078515f6a7332f7e888b86bc4c3  gliden64-corresponding-source.tar.gz
+          31f97e48711dc2825aa53c70d8e148888ea92c3a7aa2e10f66540fe61f4a6c49  gliden64-test-corresponding-source.tar.gz
+          c1d82da302581b1584d206803bde420be53d1bb00aaeeadd33c45d05b6c12dc0  gxwide-corresponding-source.tar.gz
+          f263930142a5c097323011192aeb527e1ef1f9f2449cbc435a8c741def57883a  mikeos-airplay-60fps-corresponding-source.tar.gz
+          7a69b5cbccadc7a6930e8b0a5b6c8cc2ce3b0210a56a83bf7d952e153b47c0e4  mikeos-airplay-handoff-corresponding-source.tar.gz
+          55d9989054a9d0adb4708f046f6d554f7c31b5189833bf01e1e1259076ce3f40  mikeos-airplay-integration-corresponding-source.tar.gz
+          bf5951eae8b0676ae47cd2bdcf747eeb1b4d93a5d200c6f0fbcc61e446c66cbd  mikeos-airplay-runtime-corresponding-source.tar.gz
+          bf98aa60cfae47e2b2e85f74e3107c4756ceda67c8c573b38e3b98fa9f7105b9  mikeos-airplay-ui-corresponding-source.tar.gz
+          f09659fa206a230361f05a3b0f5036f6af837662eaca324887f4755b94f4ff7f  mikeos-assist-capture-corresponding-source.tar.gz
+          3017354d7976e5b516108c31e18e6349bc0597ed3d093581cb6de4f8a9b034ef  mikeos-assist-live-diagnostics-corresponding-source.tar.gz
+          14f9a5b853022190bc3d9b05801daf40e3edb5562b33f63cd7ed03163d1ca39f  mikeos-assist-n64-trace-corresponding-source.tar.gz
+          c1b93abf30fae982ab9fd5467fa6346033529cf20e6ad752dcea505544f32ef8  mikeos-https-assist-corresponding-source.tar.gz
+          f5c4d565113c024089d06c0de971aa1e310f069c918cbb9d4bdff929f72d221c  mikeos-remote-assist-corresponding-source.tar.gz
+          5eedfd4fa7493a4ee3f1a0e1537feb24b4b4619f01c72b45dcb016bc9e336468  mikeos-ui-corresponding-source.tar.gz
+          38c58afe7e8f0704c2364bbffa8eeb12c0b27af7896252fa80bba6d8892b7dd8  mupen-32820-n64-corresponding-source.tar.gz
+          3afa5f901c18d88bd626d8b091a474dd6a6d32d6d0d41b0f39c66d904f44a078  mupen-32821-ipl-prompt-corresponding-source.tar.gz
+          5a7de84b0e205f050269083c6f26e167089e4d9d4339de21d150b35482507e38  mupen-dd-corresponding-source.tar.gz
+          168606a2b88b4e8e592eed745fb1193f62fc1e6d376761b48967eff854181e9a  mupen-dd-single-corresponding-source.tar.gz
+          376e3802332feddbdedf64ef8464d5821ef604f9e48f132e3a8f6f1843e3f56d  mupen-disjoint-atlas-corresponding-source.tar.gz
+          a28cceeca1efb048d5e5a27bdaad01c4e03f464cd81231ebf982182b1e678c68  mupen-gate-dd-transition-corresponding-source.tar.gz
+          2e0482445e227fb7cf5de6faf57166068a9ffbd4b00b4624cdfcf2d7e5573cc7  mupen-live-filter-corresponding-source.tar.gz
+          989e92f2ef74407b6d1def08ba2a830459b100f343ec21de11ab95191b7e2be3  mupen-output-contract-corresponding-source.tar.gz
+          7724ca05c3be90bcdbbfeb50a2e129184c566d7ffec9ad11cff727ca9e606ee0  mupen-vi-wide-corresponding-source.tar.gz
+          5f23b93d14f7840c0a2d30ef47b3d50fade62d5f511622186d3f80436b904d41  mupen64plus-input-sdl-corresponding-source.tar.gz
+          bdb5a30c2cd9b0943b34379e23aa294b56d1875c4b8f0b2ffdaf83456fcf40e1  nes-corresponding-source.tar.gz
+          564fbc422efd7df758df9e7785233bc9ec5d2a32dd8a42dceed22dbf0dbb7574  pico-corresponding-source.tar.gz
+          475d9ab8410eae756d6bfdd8e38647e5b6911a2759d3ffd97efc2a7baa813210  snes-corresponding-source.tar.gz
+          SUMS
+          )
+          test "$(find ota -type f | wc -l)" -eq 32
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17818153586/zip" > plaza.zip
+          echo '5e848ce9e21b984140a1df740b25353508520e0a2e2c262694b2777b12b9a3a0  plaza.zip' | sha256sum -c -
+          unzip -q plaza.zip -d plaza
+          (cd plaza
+          sha256sum -c SHA256SUMS
+          echo '665209fc49f8ce4ec04e84d0189c6276716675bcf126cf6dc3bfc9c3fbaffab6  INSTALL-MANIFEST' | sha256sum -c -
+          test "$(cat SOURCE-COMMIT)" = edfaa096ed68b150a7223e350aebd85c907bfb2f
+          diff -u <(sort INSTALL-MANIFEST) <(find root-overlay -type f | sort)
+          test "$(find root-overlay -type f | wc -l)" -eq 4
+          test "$(find root-overlay -type l | wc -l)" -eq 0
+          sha256sum -c - <<'SUMS'
+          a70a91990b589f881d7c62a93fabb06c090b6640931a89799c980196b9e9ad51  root-overlay/usr/bin/banana-ui
+          229de120db3e6ed6b117b60888218283c1983c9ab6f6c048c53f9167b22b8058  root-overlay/usr/libexec/banana/plaza/launch.py
+          db192293429d3a03d497b122c3a0ca53a26497b35b0fd1a3c57b2f20944f452c  root-overlay/usr/libexec/banana/plaza/phone-entry.py
+          64cb634190472f73f977b460241402150c053cb0eedc6d1e7c29923ce4cad08d  root-overlay/usr/libexec/banana/plaza/plaza_cli.py
+          aca8d292119c8bd536265fd15c71080f1ece5646c16e0772bbbdfc375baedeb0  mikeos-plaza-phone-corresponding-source.tar.gz
+          SUMS
+          )
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17819490148/zip" > quality.zip
+          echo 'c735b0b77bbfdf35494561b51f0bf8519e5f368ac1fd614825b584c92a855e1a  quality.zip' | sha256sum -c -
+          unzip -q quality.zip -d quality
+          (cd quality
+          sha256sum -c SHA256SUMS
+          echo '87dee334f69c3dd49b94bf2b85320e1961a6816c142ebffc671df7726cc86ddb  INSTALL-MANIFEST' | sha256sum -c -
+          test "$(cat SOURCE-COMMIT)" = 1a300a9cc2c10c88efa9176d55a2d3a2e274a6bb
+          diff -u <(sort INSTALL-MANIFEST) <(find root-overlay -type f | sort)
+          test "$(find root-overlay -type f | wc -l)" -eq 1
+          test "$(find root-overlay -type l | wc -l)" -eq 0
+          sha256sum -c - <<'SUMS'
+          fe18bbed2ef60a8a80c751616dba1fe2d08b95d0f75c76ebc7a6d73be105a6f3  root-overlay/usr/libexec/banana/airplay/airplay-source.py
+          fbb5370999ba360c7013ca30e8edcde16f594abcca54ff01f9494dab67fca05a  mikeos-airplay-quality-corresponding-source.tar.gz
+          SUMS
+          )
+          for f in plaza/mikeos-plaza-phone-corresponding-source.tar.gz quality/mikeos-airplay-quality-corresponding-source.tar.gz; do
+           test ! -e "ota/$(basename "$f")"
+           gzip -t "$f"
+           cp "$f" ota/
+          done
+      - name: Assemble and verify exact combined firmware
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          old=banana-rgds-3.0.28.24.update.tar
+          new=banana-rgds-3.0.28.25.update.tar
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.24
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          f=usr/bin/banana-ui
+          test -f "rootfs/$f" && test ! -L "rootfs/$f"
+          readelf -h "plaza/root-overlay/$f" | grep AArch64
+          diff -u <(readelf -d "before/$f"|grep NEEDED|sort) <(readelf -d "plaza/root-overlay/$f"|grep NEEDED|sort)
+          sudo sh -c 'cat "$1" > "$2"' sh "plaza/root-overlay/$f" "rootfs/$f"
+          cmp "plaza/root-overlay/$f" "rootfs/$f"
+          for f in usr/libexec/banana/plaza/{phone-entry.py,plaza_cli.py,launch.py} usr/libexec/banana/airplay/airplay-source.py; do
+           test -f "rootfs/$f" && test ! -L "rootfs/$f"
+           component=plaza; [[ "$f" != *airplay* ]] || component=quality
+           python3 -m py_compile "$component/root-overlay/$f"
+           sudo sh -c 'cat "$1" > "$2"' sh "$component/root-overlay/$f" "rootfs/$f"
+           cmp "$component/root-overlay/$f" "rootfs/$f"
+          done
+          # Narrow tested removal: retired N64 standalone only. Retain actual Mupen,
+          # authentic 64DD boot and disk library, compatibility core and diagnostics.
+          sudo python3 - <<'PY2'
+          import pathlib,runpy,shutil
+          root=pathlib.Path("rootfs")
+          remove=["usr/lib/azeez-n64","usr/libexec/banana/run-n64-standalone"]
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a=manifest(root)
+          expected={p for p in a if any(p==r or p.startswith(r+"/") for r in remove)}
+          raw=sum((root/p).stat().st_size for p in expected if (root/p).is_file() and not (root/p).is_symlink())
+          assert raw==11484513 and len(expected)==29,(raw,len(expected))
+          cfg=(root/"etc/banana/systems.conf").read_text()
+          assert "run = /usr/libexec/banana/run-retroarch mupen64plus_next %ROM%" in cfg
+          assert "run = /usr/libexec/banana/run-64dd-library %ROM%" in cfg
+          ra=(root/"usr/libexec/banana/run-retroarch").read_text()
+          assert "CORE=/usr/lib/libretro/mupen64plus_next_libretro.so" in ra
+          assert "AZ_RA=/usr/libexec/banana/mikeos-mupen-dd" in ra
+          dd=(root/"usr/libexec/banana/mikeos-mupen-dd").read_text()
+          assert "RESET_DISK = Path('/usr/share/banana/n64/Michael64_Launcher.ndd')" in dd
+          assert "mupen64plus_next_libretro.so" in dd
+          assert "from michael64_experimental import launch_disk_library" in (root/"usr/libexec/banana/run-64dd-library").read_text()
+          terms=(b"run-n64-standalone",b"/usr/lib/azeez-n64")
+          hits=[p for p in a if p.startswith(("etc/","usr/libexec/banana/","usr/bin/","usr/sbin/")) and p not in expected and (root/p).is_file() and not (root/p).is_symlink() and any(t in (root/p).read_bytes() for t in terms)]
+          assert hits==["usr/bin/mikeos-assist"],hits
+          assert (root/"usr/lib/libretro/mikeos_mupen_dd_libretro.so").is_file()
+          assert (root/"usr/lib/michael64-experimental").is_dir()
+          for r in remove:
+           p=root/r
+           if p.is_dir():shutil.rmtree(p)
+           else:p.unlink()
+          b=manifest(root)
+          assert set(a)-set(b)==expected
+          assert not set(b)-set(a)
+          assert all(a[p]==b[p] for p in b)
+          print("PASS retired standalone only; all retained paths byte-identical")
+          PY2
+          printf '%s\n' 3.0.28.25 | sudo tee "$dir/VERSION" rootfs/etc/banana/version >/dev/null
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY2'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          remove=["usr/lib/azeez-n64","usr/libexec/banana/run-n64-standalone"]
+          deleted={p for p in a if any(p==r or p.startswith(r+"/") for r in remove)}
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          expected={"etc/banana/version","usr/bin/banana-ui","usr/libexec/banana/airplay/airplay-source.py","usr/libexec/banana/plaza/phone-entry.py","usr/libexec/banana/plaza/plaza_cli.py","usr/libexec/banana/plaza/launch.py"}
+          assert changed==expected|deleted,changed^(expected|deleted)
+          for p in expected: assert a[p][:3]==b[p][:3],p
+          assert set(a)-set(b)==deleted and not set(b)-set(a)
+          print("PASS verified exact intended retained changes and retired standalone deletion")
+          PY2
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          stat -c 'Actual OTA size: %s' "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(find ota -type f | wc -l)" -eq 34
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32825-final-verified-not-published
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
