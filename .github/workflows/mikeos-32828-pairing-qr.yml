@@ -1,0 +1,198 @@
+name: MikeOS 28.28 private QR pairing
+on:
+  push:
+    branches: [mikeos-32828-pairing-qr]
+    paths: [".github/workflows/mikeos-32828-pairing-qr.yml","tools/pairing-qr/**"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mikeos-pairing-qr-32828
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact released UI and test opt-in QR pairing
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential squashfs-tools pkg-config libdrm-dev libasound2-dev libfreetype-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libegl-mesa0 python3-pil python3-qrcode zbar-tools
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51736876027" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51736876027" --jq .head_sha)" = d1026451b521c51a177f5f1101eb374d95b33ced
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17829034641/zip" > firmware.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17829482989/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17829557570/zip" > evidence.zip
+          printf '%s\n' 'ed8a485892566426e27d95d3028c47da2d9d65ab9d5fca860fb28bd1ff8dc314  firmware.zip' 'eb189d8fc968aa81f036a4362604caa4c317ab160170ba804175817af177fec4  sources.zip' '30b4c65f96c3335fec5853fd2e74e2789a1fa1d8553f643bb0551f514407fd7d  evidence.zip' | sha256sum -c -
+          mkdir ota before-package src fowl links evidence
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          (cd ota; sha256sum -c ../evidence/ALL-SHA256SUMS.txt)
+          test "$(find ota -type f | wc -l)" -eq 41
+          old=banana-rgds-3.0.28.27.update.tar
+          new=banana-rgds-3.0.28.28.update.tar
+          tar -xzf ota/mikeos-autoclean-ui-corresponding-source.tar.gz -C src
+          tar -xzf ota/mikeos-remote-assist-corresponding-source.tar.gz -C fowl tools/remote-assist/fowlbridge.py
+          sudo tar --numeric-owner -xf "ota/$old" -C before-package
+          root="$(find before-package -type f -name rootfs.squashfs -print -quit)"
+          test -n "$root"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.27
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          ui="$PWD/src/source/ui"
+          board="$PWD/rootfs"
+          links="$PWD/links"
+          p=tools/pairing-qr
+          python3 "$p/patch.py" "$ui"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            pth=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$pth"
+            real=$(realpath "$pth")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          # The actual native menu, exact installed board libraries, and QR scanner.
+          bash "$p/test.sh" "$ui/banana-ui" "$ui/assets/rnds" "$board" "$PWD/fowl/tools/remote-assist"
+          bash src/recipe/autoclean-ui/test-auto-panel.sh "$ui/banana-ui" "$ui/assets/rnds" "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib"
+          sudo cp "$ui/banana-ui" "$board/usr/bin/banana-ui"
+          test "$(cat "$board/etc/banana/version")" = 3.0.28.27
+          printf '%s\n' 3.0.28.28 | sudo tee "$board/etc/banana/version" >/dev/null
+          printf '%s\n' 3.0.28.28 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          assert a.keys()==b.keys(),(a.keys()-b.keys(),b.keys()-a.keys())
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/banana-ui','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          assert Path('verified-root/etc/banana/version').read_text().strip()=='3.0.28.28'
+          print('PASS exact firmware diff: only owner UI and version marker changed')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C before-package "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p src/recipe/pairing-qr
+          cp "$p/"* src/recipe/pairing-qr/
+          cp .github/workflows/mikeos-32828-pairing-qr.yml src/recipe/
+          tar -czf ota/mikeos-pairing-qr-corresponding-source.tar.gz -C src source recipe
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 42
+          (cd ota; sha256sum * > ../evidence/32828-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32828-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32828-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32828-evidence
+          path: evidence/32828-SHA256SUMS.txt
+          if-no-files-found: error
+  release:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-32828-firmware
+          path: ota
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-32828-sources
+          path: ota
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-32828-evidence
+          path: evidence
+      - name: Publish verified normal OTA (owner requested)
+        run: |
+          set -euo pipefail
+          (cd ota; sha256sum -c ../evidence/32828-SHA256SUMS.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(find ota -type f | wc -l)" -eq 42
+          tag=v3.0.28.28
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.27
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "MikeOS 3.0.28.28 — private QR pairing" --notes "Remote Assistance now shows a scannable, private one-time QR alongside the text code. Existing end-to-end encryption, disconnect controls, auto-clean viewports and emulator configurations are unchanged. QR decoding verified on native ARM64 UI screenshots at both sizes. Physical connection retest pending."
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" ota/*
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > release.json
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          p=pathlib.Path('ota'); r=json.load(open('release.json'))
+          assert r['draft'] and not r['prerelease']
+          assets={a['name']:a for a in r['assets']}
+          assert set(assets)=={x.name for x in p.iterdir()}
+          for f in p.iterdir():
+              a=assets[f.name]
+              assert a['size']==f.stat().st_size and a['state']=='uploaded',f.name
+              with f.open('rb') as x: digest=hashlib.file_digest(x,'sha256').hexdigest()
+              assert a.get('digest')=='sha256:'+digest,(f.name,a.get('digest'))
+          print('PASS all 42 draft assets match local size and SHA256')
+          PY
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > public.json
+          python3 - <<'PY'
+          import json
+          a=json.load(open('release.json'));b=json.load(open('public.json'))
+          assert b['tag_name']=='v3.0.28.28' and not b['draft'] and not b['prerelease']
+          assert {x['name']:(x['size'],x['digest']) for x in a['assets']}=={x['name']:(x['size'],x['digest']) for x in b['assets']}
+          print('PASS normal release latest and all 42 assets intact')
+          PY
+          mkdir verified-public
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'banana-rgds-3.0.28.28.update.tar' --pattern 'SHA256SUMS-rgds.txt' --dir verified-public
+          (cd verified-public; sha256sum -c SHA256SUMS-rgds.txt)
+          cmp ota/banana-rgds-3.0.28.28.update.tar verified-public/banana-rgds-3.0.28.28.update.tar
+          echo 'PASS actual publicly released firmware re-download'
