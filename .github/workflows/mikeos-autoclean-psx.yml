@@ -1,0 +1,95 @@
+name: Verify PS1 adaptive viewport and live polygon texture filtering
+on:
+  push:
+    branches: [mikeos-autoclean-psx]
+    paths: [".github/workflows/mikeos-autoclean-psx.yml","tools/psx-autoclean/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  component:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify immutable original 28.26 and pinned original PS1 source
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential squashfs-tools pkg-config zlib1g-dev
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51729107565" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51729107565" --jq .head_sha)" = 0fe3f70736856c80d8057630aef3bc59966f65c2
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17825524273/zip" > exact.zip
+          echo '3c8cebf195a9c8237a2d04d98477b458027e8947980ec538f66aa7436577916f  exact.zip'|sha256sum -c -
+          unzip -p exact.zip banana-rgds-3.0.28.26.update.tar > baseline.tar
+          echo '43402e2bb6a0063b898fbb4531b8950adc921701cd3ef5262243661106dd5f68  baseline.tar'|sha256sum -c -
+          mkdir baseline
+          tar -xf baseline.tar -C baseline
+          root=$(find baseline -type f -name rootfs.squashfs -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.26
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          curl -fsSL --retry 3 'https://codeload.github.com/libretro/pcsx_rearmed/tar.gz/c8816799b50388e61cfe237fe2cdbb7d8175f20a' -o original.tar.gz
+          echo 'edeb21fdeef8815521cb9d4488d2cd35746607c968ca9b26cce4e42c09f2dc99  original.tar.gz' | sha256sum -c -
+          mkdir source
+          tar -xzf original.tar.gz --strip-components=1 -C source
+          p=tools/psx-autoclean
+          # Previous PS1 viewport source patch from release provenance.
+          python3 "$p/azeezos-2-expanded-source.py" psx source
+          grep -F 'export AZEEZ_EXPANDED_VIEWPORT=1' rootfs/usr/libexec/banana/run-retroarch
+          strings rootfs/usr/lib/libretro/pcsx_rearmed_libretro.so |grep -F AZEEZ_EXPANDED_VIEWPORT
+          cc -O2 -Wall -Wextra -Werror -Isource/deps/libretro-common/include "$p/test.c" -ldl -o "$PWD/test"
+          python3 "$p/fixture.py" "$PWD/old-fixtures"
+          mkdir old-empty
+          board="$PWD/rootfs"
+          core="$board/usr/lib/libretro/pcsx_rearmed_libretro.so"
+          sha256sum "$core"
+          for spec in 256-240-1 512-240-0; do
+            AZEEZ_EXPANDED_VIEWPORT=1 "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$PWD/test" "$core" "$PWD/old-fixtures/mode-$spec.exe" "$PWD/old-$spec.rgb" "$PWD/old-empty"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+          for mode in ('256-240-1','512-240-0'):
+              p=Path('old-'+mode+'.rgb').read_bytes()
+              assert len(p)==640*480*2
+              if mode=='512-240-0':
+                  # Prior uniform min integer scale: active 512x240, black top and bottom.
+                  assert p[:640*120*2]==bytes(640*120*2), 'unexpected shipped PS1 geometry'
+              else:
+                  assert struct.unpack_from('<H',p,0)[0]==1984, 'prior 256 native fringe not present'
+          PY
+      - name: Build ARM64 PCSX-ReARMed with same ari64 dynarec and NEON GPU
+        run: |
+          set -euxo pipefail
+          p=tools/psx-autoclean
+          python3 "$p/patch-autoclean.py" source
+          python3 "$p/unit-filter.py" source
+          make -C source -f Makefile.libretro platform=unix CC=gcc CXX=g++ ARCH=arm64 DYNAREC=ari64 BUILTIN_GPU=neon HAVE_PHYSICAL_CDROM=0 -j4
+          board="$PWD/rootfs"
+          core="$PWD/source/pcsx_rearmed_libretro.so"
+          old="$board/usr/lib/libretro/pcsx_rearmed_libretro.so"
+          readelf -h "$core" |grep AArch64
+          diff -u <(readelf -d "$old"|grep NEEDED|sort) <(readelf -d "$core"|grep NEEDED|sort)
+          bash "$p/run-fixtures.sh" "$core" "$PWD/test" "$PWD/tests" "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib"
+          install -Dm"$(stat -c %a "$old")" "$core" staging/root-overlay/usr/lib/libretro/pcsx_rearmed_libretro.so
+          install -Dm"$(stat -c %a rootfs/usr/libexec/banana/run-ps1)" rootfs/usr/libexec/banana/run-ps1 staging/root-overlay/usr/libexec/banana/run-ps1
+          python3 "$p/patch-launcher.py" staging/root-overlay/usr/libexec/banana/run-ps1
+          sh -n staging/root-overlay/usr/libexec/banana/run-ps1
+          make -C source -f Makefile.libretro platform=unix ARCH=arm64 DYNAREC=ari64 BUILTIN_GPU=neon HAVE_PHYSICAL_CDROM=0 clean
+          mkdir -p source/mikeos-build-recipe
+          cp "$p"/* source/mikeos-build-recipe/
+          cp .github/workflows/mikeos-autoclean-psx.yml source/mikeos-build-recipe/
+          printf '%s\n' 'upstream c8816799b50388e61cfe237fe2cdbb7d8175f20a' 'previous viewport 451d903bf865ef5e951f6affec4f873317329447' > source/mikeos-build-recipe/BUILD-PROVENANCE
+          tar -czf staging/mikeos-psx-autoclean-corresponding-source.tar.gz -C source .
+          git rev-parse HEAD > staging/SOURCE-COMMIT
+          (cd staging; find root-overlay -type f |sort > INSTALL-MANIFEST; find . -type f ! -name SHA256SUMS |sort|xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-psx-autoclean-arm64-not-ota
+          path: staging/
+          if-no-files-found: error
