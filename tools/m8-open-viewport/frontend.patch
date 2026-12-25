@@ -1,0 +1,35 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -112,7 +112,7 @@
+     if(!data)return false;
+     if(data==RETRO_HW_FRAME_BUFFER_VALID){kiosk_bad_frame=true;return false;}
+     const size_t bpp=g_core.fmt==RETRO_PIXEL_FORMAT_XRGB8888?4:2;
+-    if(pitch<w*bpp||(!kiosk_sdisc&&(w!=256||h!=240))||
++    if(pitch<w*bpp||(!kiosk_sdisc&&((w!=256&&(!kiosk_m8||w!=320))||h!=240))||
+         (kiosk_sdisc&&((w!=256&&w!=512)||h!=224))){kiosk_bad_frame=true;return false;}
+     // Native hires extends to 640x480 by doubling rows only. No resample
+     // or discard of any horizontal source pixel, even when pairs coincide.
+@@ -855,7 +855,13 @@
+     bf_core_close();
+     char* expanded=getenv("AZEEZ_EXPANDED_VIEWPORT")?strdup(getenv("AZEEZ_EXPANDED_VIEWPORT")):NULL;
+     char* layer=getenv("MIKEOS_LAYER_CONTROL")?strdup(getenv("MIKEOS_LAYER_CONTROL")):NULL;
+-    unsetenv("AZEEZ_EXPANDED_VIEWPORT");unsetenv("MIKEOS_LAYER_CONTROL");bf_env_kiosk=true;
++    /* M8 is the original NES boot, using the same actual PPU side renderer as
++     * a cartridge. Preserve original hardware-masked center pixels; Super Disc
++     * remains unchanged. No game-specific saved layer configuration enters boot. */
++    unsetenv("MIKEOS_M8_NATIVE_CENTER");
++    if(kiosk_m8 && expanded) setenv("MIKEOS_M8_NATIVE_CENTER","1",1);
++    else unsetenv("AZEEZ_EXPANDED_VIEWPORT");
++    unsetenv("MIKEOS_LAYER_CONTROL");bf_env_kiosk=true;
+     bool opened=bf_core_open(A.core);
+     bool loaded=opened && bf_core_load_game(path);
+     bool handoff=false,armed=false,prev=false;unsigned fade=0;
+@@ -882,7 +888,7 @@
+     // No held START leaks into the selected cartridge. Also wait for the final black flip.
+     while(!quit&&!sig_quit&&(bf_video_flip_pending()||(handoff&&bf_input_state(0,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_START)))){kiosk_events();usleep(1000);}
+     if(opened)bf_core_close();
+-    unlink(path);bf_env_kiosk=false;memset(&last,0,sizeof last);direct_buf=NULL;
++    unlink(path);unsetenv("MIKEOS_M8_NATIVE_CENTER");bf_env_kiosk=false;memset(&last,0,sizeof last);direct_buf=NULL;
+     if(expanded){setenv("AZEEZ_EXPANDED_VIEWPORT",expanded,1);free(expanded);}
+     if(layer){setenv("MIKEOS_LAYER_CONTROL",layer,1);free(layer);}
+     bf_audio_mute(false);bf_audio_pause(false);bf_video_set_scale(A.scale);
