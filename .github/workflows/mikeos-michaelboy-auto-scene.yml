@@ -1,0 +1,71 @@
+name: MikeOS MichaelBoy Auto Scene
+on:
+  push:
+    branches: [mikeos-michaelboy-auto-scene]
+    paths: [".github/workflows/mikeos-michaelboy-auto-scene.yml"]
+permissions:
+  contents: read
+jobs:
+  component:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact shipped baseline and build source
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y clang libsdl2-dev libgles-dev libegl-dev libgl1-mesa-dri libfreetype6-dev pkg-config squashfs-tools
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.32"
+          curl -fsSL --retry 3 "$base/banana-rgds-3.0.28.32.update.tar" -o base.tar
+          curl -fsSL --retry 3 "$base/gameman-hidden-start-corresponding-source.tar.gz" -o source.tar.gz
+          sha256sum -c - <<'EOF'
+          920f362376be2c2cb6decb9f52982f398eb340b8dfb84c74472ef0f184bb6780  base.tar
+          62a30a46c2f4deeacf3527768cbb6477a0c1f6dbbb35a2baf4ec723f4831b059  source.tar.gz
+          EOF
+          mkdir -p base src out/usr/bin
+          tar xf base.tar -C base
+          tar xzf source.tar.gz -C src
+          root=$(find base -name rootfs.squashfs -type f -print -quit)
+          test "$(cat "$(dirname "$root")/VERSION")" = 3.0.28.32
+          (cd "$(dirname "$root")";sha256sum -c sha256sums)
+          mkdir orig
+          unsquashfs -cat "$root" usr/bin/gameman > orig/gameman
+          (cd orig; mkdir -p usr/bin;mv gameman usr/bin/;sha256sum usr/bin/gameman) > out/BASE-SHA256SUMS
+          python3 tools/michaelboy-auto-scene/patch-auto-scene.py src
+          cp tools/michaelboy-auto-scene/{test-auto-scene.c,test-runtime.c} src/native-gb/
+          clang -O2 src/native-gb/test-auto-scene.c -o test-auto-scene
+          ./test-auto-scene | tee out/auto-scene.log
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 "${defs[@]}" -DAZGB_LAYER_TEST -Isrc/SameBoy src/native-gb/layer_test.c src/SameBoy/Core/*.c -lm -o test-layers
+          ./test-layers | tee out/layers.log
+          clang -O2 "${defs[@]}" -Isrc/SameBoy -Isrc/native-gb src/native-gb/test-scene.c src/SameBoy/Core/*.c -lm -o test-scene
+          ./test-scene | tee out/scene.log
+          clang -O2 "${defs[@]}" -Isrc/SameBoy -Isrc/native-gb src/native-gb/test-wl2.c src/SameBoy/Core/*.c -lm -o test-wl2
+          ./test-wl2 | tee out/wl2.log
+          clang -O2 "${defs[@]}" -Isrc/SameBoy -Isrc/native-gb src/native-gb/test-runtime.c src/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o test-runtime
+          ./test-runtime | tee out/runtime.log
+          clang -O3 "${defs[@]}" -Isrc/SameBoy src/native-gb/main.c src/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o out/usr/bin/gameman
+          readelf -h out/usr/bin/gameman | grep AArch64
+          diff -u <(readelf -d orig/usr/bin/gameman | grep NEEDED | sort) <(readelf -d out/usr/bin/gameman | grep NEEDED | sort)
+          set +e
+          out/usr/bin/gameman > out/entry.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 2
+          grep 'Usage: gameman ROM' out/entry.log
+          mkdir -p src/recipe/michaelboy-auto-scene
+          cp tools/michaelboy-auto-scene/* src/recipe/michaelboy-auto-scene/
+          cp .github/workflows/mikeos-michaelboy-auto-scene.yml src/recipe/michaelboy-auto-scene/
+          printf '%s\n' "$GITHUB_SHA" > src/recipe/michaelboy-auto-scene/SOURCE-COMMIT
+          tar --exclude='*.o' --exclude='*.so' --exclude='*.a' --exclude='.git' -czf out/gameman-hidden-start-corresponding-source.tar.gz -C src .
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          (cd out;sha256sum usr/bin/gameman gameman-hidden-start-corresponding-source.tar.gz > SHA256SUMS;sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: michaelboy-auto-scene-arm64-not-ota
+          path: out/
+          if-no-files-found: error
