@@ -1,0 +1,130 @@
+name: MikeOS GBA scoped live renderer probe exact board build
+on:
+  push:
+    branches: [mikeos-framebuffer3d-surfaces]
+    paths: [".github/workflows/mikeos-gba-render-probe-board.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gba_board:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BR2_DL_DIR: ${{ github.workspace }}/dl
+      OTA_VERSION: 3.0.3
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8122e8487733080632bc1c07ac6ecb10fd357307
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 2ac9010ac3cf344543f00a29faf969ab727cdb6b
+          path: letter-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: fb3d-src
+          persist-credentials: false
+      - name: Install exact per-letter glyph source
+        run: |
+          cp letter-src/letter-rainbow/tools/gba-bottom/smooth-hud.h tools/gba-bottom/smooth-hud.h
+          cp letter-src/impact-ui/test-smooth-hud.c tools/gba-bottom/test-smooth-hud.c
+          python3 letter-src/impact-ui/rainbow-mask.py gba-header tools/gba-bottom/smooth-hud.h
+      - uses: actions/checkout@v4
+        with:
+          ref: 57ed4dfbeedfc34277dcc31ae486c9bc8689c3d5
+          path: gba-recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Bananalinux/BananaLinux
+          ref: 54123092f4cb8195d01b82ad12c880d35de059d0
+          path: gba-recipes/BananaLinux
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: rgds-display-mask-gba-${{ github.sha }}
+          restore-keys: |
+            rgds-dl-v2-
+            rgds-dl-vk-
+      - name: Build standalone T2mGBA with motion and display effects
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio file wget python3-dev swig libgnutls28-dev cmake squashfs-tools qemu-user
+          cd gba-recipes
+          git apply "$GITHUB_WORKSPACE/tools/display-mask/gba-controls.patch"
+          bash "$GITHUB_WORKSPACE/tools/t2mgba-update/apply.sh" "$GITHUB_WORKSPACE"
+          python3 "$GITHUB_WORKSPACE/tools/ds-cpad-gba-cheats/gba-fix.py" frontend "$PWD"
+          python3 "$GITHUB_WORKSPACE/tools/gba-bottom/integrate.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/tools/gba-bottom/perf.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/tools/gba-bottom/smooth-hud.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/letter-src/impact-ui/ambient-water.py" gba tools/t2mgba.c
+          python3 "$GITHUB_WORKSPACE/letter-src/impact-ui/rainbow-mask.py" gba-water tools/t2mgba.c
+          python3 "$GITHUB_WORKSPACE/letter-src/tools/autoclean-gba/brand-gba.py" tools/t2mgba.c
+          sh -n tools/run-t2mgba
+          python3 "$GITHUB_WORKSPACE/letter-src/tools/autoclean-gba/patch-gba.py" "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py"
+          cp "$GITHUB_WORKSPACE/tools/mgba-gles-preview.py" tools/mgba-gles-preview.py
+          python3 tools/tests/gba-motion-iio.py
+          pkg=BananaLinux/buildroot/package/libretro-mgba
+          cp tools/mgba-gles-preview.py tools/mgba-polygon-trace.py tools/t2mgba.c tools/t2mgba-integrate.py tools/t2mgba-polygon-raster.h "$pkg/"
+          cp "$GITHUB_WORKSPACE/fb3d-src/tools/framebuffer3d/"{gba-render-probe.h,patch-gba-render-probe.py} "$pkg/"
+          cp "$GITHUB_WORKSPACE/tools/t2mgba-update/layers.py" "$pkg/layers.py"
+          cp "$GITHUB_WORKSPACE/tools/ds-cpad-gba-cheats/gba-fix.py" "$pkg/gba-fix.py"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("BananaLinux/buildroot/package/libretro-mgba/libretro-mgba.mk")
+          s=p.read_text()
+          a="$(eval $(cmake-package))"
+          assert s.count(a)==1
+          hook=["LIBRETRO_MGBA_DEPENDENCIES += libegl libgles sdl2 freetype","define LIBRETRO_MGBA_GLES_PREVIEW"]
+          for cmd in ("mgba-gles-preview.py", "mgba-polygon-trace.py", "layers.py render", "gba-fix.py core", "t2mgba-integrate.py build", "patch-gba-render-probe.py"):
+              hook.append("\tpython3 $(BR2_EXTERNAL_BANANA_PATH)/package/libretro-mgba/"+cmd+" $(@D)")
+          hook+=["endef","LIBRETRO_MGBA_POST_PATCH_HOOKS += LIBRETRO_MGBA_GLES_PREVIEW"]
+          p.write_text(s.replace(a,"\n".join(hook)+"\n"+a))
+          PY
+          make -C BananaLinux libretro-mgba-rgds
+          native=$(find BananaLinux/output/rgds/build -type f -name t2mgba -print -quit)
+          test -n "$native"
+          install -Dm755 "$native" "$GITHUB_WORKSPACE/native-gba/t2mgba"
+          install -m755 tools/run-t2mgba "$GITHUB_WORKSPACE/native-gba/run-t2mgba"
+          readelf -h "$GITHUB_WORKSPACE/native-gba/t2mgba" | grep AArch64
+          cd "$GITHUB_WORKSPACE"
+          base=https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.28
+          curl -fLsS --retry 3 "$base/banana-rgds-3.0.28.28.update.tar" -o baseline.tar
+          echo '7918c40871ddd2baca589d9a5002d928a2818c9861348d02742952be2107a906  baseline.tar' | sha256sum -c -
+          mkdir baseline; tar -xf baseline.tar -C baseline
+          root=$(find baseline -name rootfs.squashfs -print -quit)
+          (cd "$(dirname "$root")"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d board "$root"
+          diff -u <(readelf -d board/usr/bin/t2mgba | grep NEEDED | sed -E 's/^.*Shared library: //' | sort) <(readelf -d native-gba/t2mgba | grep NEEDED | sed -E 's/^.*Shared library: //' | sort)
+          qemu-aarch64 -L "$PWD/board" "$PWD/native-gba/t2mgba" --version
+          python3 fb3d-src/tools/framebuffer3d/test-gba-render-probe.py qemu-aarch64 -L "$PWD/board" "$PWD/native-gba/t2mgba"
+          qemu-aarch64 -L "$PWD/board" "$PWD/native-gba/t2mgba" --layers-selftest
+          rm native-gba/run-t2mgba
+          mkdir -p native-gba/usr/bin
+          mv native-gba/t2mgba native-gba/usr/bin/
+          cd gba-recipes
+          mkdir -p "$GITHUB_WORKSPACE/native-gba/recipe"
+          cp tools/{mgba-gles-preview.py,mgba-polygon-trace.py,t2mgba.c,t2mgba-integrate.py,t2mgba-polygon-raster.h} "$GITHUB_WORKSPACE/native-gba/recipe/"
+          cp "$GITHUB_WORKSPACE/letter-src/tools/autoclean-gba/"*.py "$GITHUB_WORKSPACE/native-gba/recipe/"
+          cp "$GITHUB_WORKSPACE/letter-src/.github/workflows/mikeos-autoclean-gba.yml" "$GITHUB_WORKSPACE/native-gba/recipe/"
+          cp "$GITHUB_WORKSPACE/tools/t2mgba-update/layers.py" "$GITHUB_WORKSPACE/native-gba/recipe/"
+          cp "$GITHUB_WORKSPACE/fb3d-src/tools/framebuffer3d/"{gba-render-probe.h,patch-gba-render-probe.py,test-gba-render-probe.py,smbjr_overlay_probe.py,gba-fix.py} "$GITHUB_WORKSPACE/native-gba/recipe/"
+          cp "$GITHUB_WORKSPACE/fb3d-src/.github/workflows/mikeos-gba-render-probe-board.yml" "$GITHUB_WORKSPACE/native-gba/recipe/"
+          echo "upstream libretro/mgba 7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6" > "$GITHUB_WORKSPACE/native-gba/recipe/PINNED-BASE"
+          mkdir -p "$GITHUB_WORKSPACE/native-gba/recipe/upstream"
+          curl -fL --retry 3 "https://github.com/libretro/mgba/archive/7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6.tar.gz" -o "$GITHUB_WORKSPACE/native-gba/recipe/upstream/mgba.tar.gz"
+          echo "$GITHUB_SHA" > "$GITHUB_WORKSPACE/native-gba/SOURCE-COMMIT"
+          (cd "$GITHUB_WORKSPACE/native-gba"; tar czf mikeos-gba-render-probe-corresponding-source.tar.gz recipe; find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-gba-render-probe-buildroot-not-ota
+          path: native-gba/
+          if-no-files-found: error
+
