@@ -1,0 +1,21 @@
+--- a/native-gb/exterior.h
++++ b/native-gb/exterior.h
+@@ -10,6 +10,10 @@
+  * tile map is shown. Sprite projection uses live OAM and the original
+  * 10-object-per-row selection, with native DMG/CGB priority. */
+ struct exterior_pixel { uint32_t rgb; uint8_t raw,priority; };
++/* Registered game-owned background provider. Called only for exterior
++ * pixels of Extended/Auto/Clean BG; native LCD and original OAM mixer
++ * remain untouched. Null for all unrecognized titles. */
++static bool (*azgb_scene_bg)(GB_gameboy_t*,int,int,struct exterior_pixel*);
+ static struct exterior_pixel azgb_backdrop(GB_gameboy_t*gb){
+     return (struct exterior_pixel){gb->background_palettes_rgb[gb->cgb_mode?0:gb->io_registers[GB_IO_BGP]&3],0,0};
+ }
+@@ -133,6 +137,7 @@
+         struct exterior_pixel p=base;
+         if(draw_win&&x>=wx&&x>=0&&x-wx<256)
+             p=azgb_tile_sample(gb,x-wx,wy,(ctrl&GB_LCDC_WIN_MAP)?0x1c00:0x1800);
++        else if((draw_bg||clean_bg)&&azgb_scene_bg&&azgb_scene_bg(gb,x,y,&p)) { /* validated game map */ }
+         else if(clean_bg){
+             uint32_t packed;
+             if(clean&&wc_get(clean,x,y,&packed))p=azgb_unpack(packed);
