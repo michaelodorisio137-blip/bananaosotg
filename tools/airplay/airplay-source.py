@@ -100,6 +100,68 @@ def terminate(p):
             try: os.killpg(p.pid,signal.SIGKILL)
             except ProcessLookupError: pass
             p.wait()
+FRAME_BYTES=640*480*3//2
+BLACK_FRAME=bytes([16])*(640*480)+bytes([128])*(640*480//2)
+FORMATS=('bgr0','rgb0','bgra','rgba','rgb565le')
+class CaptureFrames:
+    """One latest complete frame, never a backlog; restart only the DRM reader.
+    The mux and authenticated sender are independent of display ownership."""
+    def __init__(self,end):
+        self.end=end;self.frame=BLACK_FRAME;self.epoch=0
+    def run(self):
+        cap=None;mapping=None;fmt=0;buf=bytearray();check=0;last=0
+        try:
+            while not self.end.is_set():
+                now=time.monotonic()
+                if now>=check:
+                    check=now+.5
+                    try: new=top()
+                    except (RuntimeError,ValueError,OSError,subprocess.SubprocessError):new=None
+                    if new!=mapping:
+                        self.frame=BLACK_FRAME;terminate(cap)
+                        if cap:cap.stdout.close()
+                        cap=None
+                        mapping=new;fmt=0;buf.clear();self.epoch+=1
+                if mapping is None:
+                    self.end.wait(.05);continue
+                if cap is None:
+                    cmd=video_args(mapping)+['-vf',filters(FORMATS[fmt],mapping),'-an','-c:v','rawvideo','-pix_fmt','yuv420p','-threads','1','-f','rawvideo','pipe:1']
+                    try:
+                        cap=subprocess.Popen(['nice','-n','5']+cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=child_env(),start_new_session=True)
+                        os.set_blocking(cap.stdout.fileno(),False)
+                        last=now
+                    except OSError:
+                        self.end.wait(.25);continue
+                if cap.poll() is not None or now-last>2:
+                    self.frame=BLACK_FRAME;terminate(cap);cap.stdout.close();cap=None
+                    fmt=(fmt+1)%len(FORMATS);buf.clear();self.end.wait(.1);continue
+                ready,_,_=select.select([cap.stdout],[],[],.05)
+                if ready:
+                    try:
+                        data=os.read(cap.stdout.fileno(),min(131072,FRAME_BYTES-len(buf)))
+                    except BlockingIOError:continue
+                    if data:
+                        buf.extend(data);last=time.monotonic()
+                        if len(buf)==FRAME_BYTES:
+                            self.frame=bytes(buf);buf.clear()
+        finally:
+            terminate(cap)
+            if cap:cap.stdout.close()
+            self.frame=BLACK_FRAME
+    def feed(self,fd):
+        # Pipe writes are complete frames. If mux stops, its exit releases the
+        # blocked writer; do not send partial frames or queue old screen images.
+        tick=time.monotonic()
+        try:
+            while not self.end.is_set():
+                frame=self.frame
+                view=memoryview(frame)
+                while view:
+                    n=os.write(fd,view);view=view[n:]
+                tick=max(tick+1/30,time.monotonic())
+                self.end.wait(max(0,tick-time.monotonic()))
+        except (BrokenPipeError,OSError):pass
+        finally:os.close(fd)
 def cast(host,encoder,device_id,port):
     # The user explicitly selected this advertised receiver. PIN-needed TVs
     # require the separate private pairing action; no-PIN TVs can authenticate
@@ -114,24 +176,29 @@ def cast(host,encoder,device_id,port):
     if cred.is_symlink() or (cred.exists() and not cred.is_file()): raise RuntimeError('Receiver credentials path unsafe')
     if cred.exists() and (cred.stat().st_mode&0o077 or cred.stat().st_uid!=os.geteuid()): raise RuntimeError('Receiver credentials permissions unsafe')
     if encoder!='rawvideo': raise ValueError('Use raw local transport to avoid duplicate encoding')
-    mapping=top()
-    status('Testing top panel raw capture')
-    fmt=probe(mapping,encoder)
+    status('Starting top panel capture')
     stop=D/'stop'
     if stop.exists(): status('Stopped');return
     s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
     end=threading.Event(); cap=None; tx=None; t=None; afd=None; wfd=None
+    vfd=None;vwfd=None; reader=None; feeder=None
     path=D/'audio.sock'; path.unlink(missing_ok=True)
     try:
         s.bind(str(path)); path.chmod(0o600)
         afd,wfd=os.pipe()
         t=threading.Thread(target=pump,args=(s,wfd,end),daemon=True); t.start();wfd=None
-        enc=['-c:v','rawvideo','-pix_fmt','yuv420p','-threads','1']
-        cap=subprocess.Popen(['nice','-n','5']+video_args(mapping)+['-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
-             '-map','0:v:0','-map','1:a:0','-vf',filters(fmt,mapping),*enc,'-c:a','pcm_s16le',
+        vfd,vwfd=os.pipe()
+        frames=CaptureFrames(end)
+        reader=threading.Thread(target=frames.run,daemon=True);reader.start()
+        feeder=threading.Thread(target=frames.feed,args=(vwfd,),daemon=True);feeder.start();vwfd=None
+        cap=subprocess.Popen(['nice','-n','5',str(FF),'-nostdin','-hide_banner','-loglevel','error',
+             '-f','rawvideo','-pix_fmt','yuv420p','-video_size','640x480','-framerate','30','-i',f'pipe:{vfd}',
+             '-f','s16le','-ar','48000','-ac','2','-i',f'pipe:{afd}',
+             '-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','pcm_s16le',
              '-f','matroska','pipe:1'],stdout=subprocess.PIPE,
-             env=child_env(),pass_fds=(afd,),start_new_session=True,stderr=subprocess.DEVNULL)
+             env=child_env(),pass_fds=(afd,vfd),start_new_session=True,stderr=subprocess.DEVNULL)
         os.close(afd);afd=None
+        os.close(vfd);vfd=None
         env=os.environ.copy()
         env['HOME']=str(STATE)
         env.pop('DOUBLETAKE_CODE',None)
@@ -146,9 +213,7 @@ def cast(host,encoder,device_id,port):
         while not stop.exists() and cap.poll() is None and tx.poll() is None:
             now=time.monotonic()
             if now>=checked:
-                if top()!=mapping: raise RuntimeError('Top panel changed; restart AirPlay')
                 if local_target(host)!=host:raise RuntimeError('Receiver route changed; restart AirPlay')
-                if not speaker_route():raise RuntimeError('Speaker audio route changed; restart AirPlay')
                 checked=now+1
             rr,_,_=select.select([tx.stdout],[],[],.25)
             if rr:
@@ -172,6 +237,10 @@ def cast(host,encoder,device_id,port):
         end.set()
         terminate(tx); terminate(cap)
         if t: t.join(timeout=1)
+        if vfd is not None: os.close(vfd)
+        if vwfd is not None: os.close(vwfd)
+        if feeder:feeder.join(timeout=2)
+        if reader:reader.join(timeout=5)
         if afd is not None: os.close(afd)
         if wfd is not None: os.close(wfd)
         s.close(); path.unlink(missing_ok=True)
