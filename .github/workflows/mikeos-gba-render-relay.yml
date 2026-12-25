@@ -1,0 +1,63 @@
+name: MikeOS scoped renderer diagnostic relay
+on:
+  push:
+    branches: [mikeos-gba-render-relay]
+    paths: [".github/workflows/mikeos-gba-render-relay.yml","tools/gba-render-relay/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rebuild allowlisted relay from exact released source
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user squashfs-tools
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17844834970/zip" > sources.zip
+          echo 'cf19e840ec03e031c6e16b11c3baae042243d0cadda25434263fa1eb05676b83  sources.zip' | sha256sum -c -
+          unzip -p sources.zip mikeos-assist-n64-trace-corresponding-source.tar.gz > relay.tar.gz
+          echo '14f9a5b853022190bc3d9b05801daf40e3edb5562b33f63cd7ed03163d1ca39f  relay.tar.gz' | sha256sum -c -
+          mkdir src
+          tar -xzf relay.tar.gz -C src
+          source="$PWD/src/tools/remote-assist"
+          p="$PWD/tools/gba-render-relay"
+          python3 "$p/patch.py" "$source"
+          # Use the same pinned Go toolchain used to build the released relay.
+          mkdir go-toolchain
+          cd go-toolchain
+          curl -fsSL 'https://go.dev/dl/go1.27.5.linux-amd64.tar.gz' -o go1.27.5.linux-amd64.tar.gz
+          sha256sum -c "$source/go-toolchain.txt"
+          tar -xzf go1.27.5.linux-amd64.tar.gz
+          export PATH="$PWD/go/bin:$PATH"
+          go version
+          cd "$source"
+          gofmt -w renderer_probe.go renderer_probe_test.go main.go monitor.go
+          CGO_ENABLED=0 go test ./...
+          # Compile the identical tests for native handheld architecture, run them under qemu.
+          CGO_ENABLED=0 GOARCH=arm64 GOOS=linux go test -c -o /tmp/relay-arm64-tests
+          qemu-aarch64 /tmp/relay-arm64-tests -test.v -test.run 'TestRendererProbe|TestActualLoopbackServe|TestGameProcess|TestN64'
+          CGO_ENABLED=0 GOARCH=arm64 GOOS=linux go build -trimpath -ldflags='-s -w -buildid=' -o "$GITHUB_WORKSPACE/mikeos-assist" .
+          readelf -h "$GITHUB_WORKSPACE/mikeos-assist" | grep AArch64
+          file "$GITHUB_WORKSPACE/mikeos-assist" | grep 'statically linked'
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p out/root-overlay/usr/bin src/recipe/gba-render-relay
+          install -m755 mikeos-assist out/root-overlay/usr/bin/mikeos-assist
+          cp "$p/"* src/recipe/gba-render-relay/
+          cp .github/workflows/mikeos-gba-render-relay.yml src/recipe/
+          tar -czf out/mikeos-gba-render-relay-corresponding-source.tar.gz -C src tools recipe
+          git rev-parse HEAD > out/SOURCE-COMMIT
+          (cd out; find root-overlay -type f |sort > INSTALL-MANIFEST; find . -type f ! -name SHA256SUMS |sort|xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-gba-render-relay-arm64-not-ota
+          path: out/*
+          compression-level: 0
+          if-no-files-found: error
