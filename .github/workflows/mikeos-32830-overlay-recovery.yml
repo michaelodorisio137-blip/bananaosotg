@@ -1,0 +1,132 @@
+name: MikeOS 28.30 GBA live renderer overlay recovery
+on:
+  push:
+    branches: [mikeos-32830-overlay-recovery]
+    paths: [".github/workflows/mikeos-32830-overlay-recovery.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact baseline and both independent ARM64 candidates
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools qemu-user
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.29
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51784556606" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51784556606" --jq .head_sha)" = 2320ff62b2905a71b03b15f4ebc97d08fa250425
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51784890629" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51784890629" --jq .head_sha)" = faa406bbe4ea2df245a417db0d1d22ffee10ee02
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17846272310/zip" > firmware.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17846628383/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17847116037/zip" > evidence.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17848695708/zip" > core.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17848525739/zip" > relay.zip
+          cat <<'EOF' | sha256sum -c -
+          7897e011b87c3068e5ff4ef8ffc2df9f5cf11d81b03e2359548e94ba2d9baabc  firmware.zip
+          e42c4412d8ca56d5a38c4069430f335b59cc320451f4150d5c3f2367fd0f9485  sources.zip
+          ac001899edd9161a97a92beca9469db17420cf9fc7331083202193ee7c8d4897  evidence.zip
+          e92fc65614c45b2f52ec629111cd3da31f0d29cd9cbbde0b42326f9d00f2f151  core.zip
+          a274fcb9114bb34504b388b6fd57fb70ade09f9ffae11133879519461091c69b  relay.zip
+          EOF
+          mkdir ota core relay evidence original
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          unzip -q core.zip -d core
+          unzip -q relay.zip -d relay
+          (cd ota; sha256sum -c ../evidence/32829-SHA256SUMS.txt)
+          (cd core; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = 2320ff62b2905a71b03b15f4ebc97d08fa250425)
+          (cd relay; sha256sum -c SHA256SUMS; test "$(cat SOURCE-COMMIT)" = faa406bbe4ea2df245a417db0d1d22ffee10ee02)
+          test "$(find ota -type f | wc -l)" -eq 44
+          echo 'aaa639d39ce63247969b03e99ecb240a83f343cd09555c65aa52077b03afb31e  core/usr/bin/t2mgba' | sha256sum -c -
+          test "$(cat relay/INSTALL-MANIFEST)" = root-overlay/usr/bin/mikeos-assist
+          old=banana-rgds-3.0.28.29.update.tar
+          new=banana-rgds-3.0.28.30.update.tar
+          echo '6b59dc3dc39a55474adfc331e4d993e5997ef1879273577bc25c95b2236678eb  ota/banana-rgds-3.0.28.29.update.tar' | sha256sum -c -
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          test -n "$root"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.29
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.29
+          # Keep all other files/permissions; these are exact verified ARM64 binaries.
+          for bin in core/usr/bin/t2mgba relay/root-overlay/usr/bin/mikeos-assist; do readelf -h "$bin" | grep AArch64; done
+          sudo cp core/usr/bin/t2mgba rootfs/usr/bin/t2mgba
+          sudo cp relay/root-overlay/usr/bin/mikeos-assist rootfs/usr/bin/mikeos-assist
+          printf '%s\n' 3.0.28.30 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.30 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          assert a.keys()==b.keys(),(a.keys()-b.keys(),b.keys()-a.keys())
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/t2mgba','usr/bin/mikeos-assist','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          assert Path('verified-root/etc/banana/version').read_text().strip()=='3.0.28.30'
+          print('PASS exact firmware diff: only GBA binary, scoped relay and version marker changed')
+          PY
+          sudo cmp core/usr/bin/t2mgba verified-root/usr/bin/t2mgba
+          sudo cmp relay/root-overlay/usr/bin/mikeos-assist verified-root/usr/bin/mikeos-assist
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          cp core/mikeos-gba-overlay-recovery-corresponding-source.tar.gz ota/
+          cp relay/mikeos-gba-render-relay-v2-corresponding-source.tar.gz ota/
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 46
+          (cd ota; sha256sum * > ../evidence/32830-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32830-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32830-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32830-evidence
+          path: evidence/32830-SHA256SUMS.txt
+          if-no-files-found: error
