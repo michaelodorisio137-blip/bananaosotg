@@ -19,10 +19,10 @@ for p in sorted(root.glob('mode-*.native')):
  if x0:
   # Actual green data is exposed only when the GPU drawing rectangle
   # established it. Otherwise do not reveal neighboring VRAM.
-  side=struct.unpack('<H',pix(0,0))[0];assert side==(1984 if c else 0),(p,side)
+  side=struct.unpack('<H',pix(0,y0))[0];assert side==(1984 if c else 0),(p,side)
  total+=w*h
  print(p.name,'native exact',w*h,'fringe',c)
-assert total==2419200,total
+assert total==2845184,total
 for p in sorted(root.glob('texture-*.bilinear')):
  raw=p.with_suffix('').read_bytes();new=p.read_bytes();end=p.with_suffix('.nearest').read_bytes()
  assert raw==end,(p,'nearest restoration')

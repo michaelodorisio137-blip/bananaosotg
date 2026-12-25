@@ -76,11 +76,12 @@ int main(int argc,char **argv){
   for(unsigned i=0;i<18;i++)retro_run();
   printf("CORE expanded=%s av=%ux%u callback=%ux%u frames=%u fmt=%u\n",getenv("AZEEZ_EXPANDED_VIEWPORT")?"yes":"no",av.geometry.base_width,av.geometry.base_height,w,h,frames,fmt);assert(frames&&w&&h);
   dump(argv[3]);
-  if(strstr(argv[2],"texture-")) {
+  if(getenv("MIKEOS_PSX_FILTER_DEFAULT")) { assert(opt_filter&&filter_requests==1); } else if(strstr(argv[2],"texture-")) {
     char name[2048];assert(strlen(argv[3])<1900);
     unsigned l3=1u<<RETRO_DEVICE_ID_JOYPAD_L3,r3=1u<<RETRO_DEVICE_ID_JOYPAD_R3;
     buttons=l3;retro_run();retro_run();assert(filter_requests==0);
     buttons=l3|r3;retro_run();buttons=0;retro_run();assert(filter_requests==0);
+    buttons=r3;retro_run();buttons=r3|l3;retro_run();buttons=l3;retro_run();buttons=0;retro_run();assert(filter_requests==0);
     buttons=l3;retro_run();retro_run();buttons=0;retro_run();assert(filter_requests==1&&opt_filter);
     for(int j=0;j<10;j++)retro_run();
     sprintf(name,"%s.bilinear",argv[3]);dump(name);

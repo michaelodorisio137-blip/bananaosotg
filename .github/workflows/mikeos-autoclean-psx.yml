@@ -69,13 +69,23 @@ jobs:
           p=tools/psx-autoclean
           python3 "$p/patch-autoclean.py" source
           python3 "$p/unit-filter.py" source
-          make -C source -f Makefile.libretro platform=unix CC=gcc CXX=g++ ARCH=arm64 DYNAREC=ari64 BUILTIN_GPU=neon HAVE_PHYSICAL_CDROM=0 -j4
+          make -C source -f Makefile.libretro platform=unix CC=gcc CXX=g++ ARCH=arm64 DYNAREC=ari64 BUILTIN_GPU=neon HAVE_PHYSICAL_CDROM=0 GIT_VERSION='" c881679"' -j4
           board="$PWD/rootfs"
           core="$PWD/source/pcsx_rearmed_libretro.so"
           old="$board/usr/lib/libretro/pcsx_rearmed_libretro.so"
           readelf -h "$core" |grep AArch64
-          diff -u <(readelf -d "$old"|grep NEEDED|sort) <(readelf -d "$core"|grep NEEDED|sort)
+          # Newer ARM64 linker emits its already-present loader as a direct
+          # dependency and can optimize libm away; verify board resolution
+          # instead of requiring identical toolchain-specific NEEDED lists.
+          readelf -d "$core" |grep NEEDED
+          for so in $(readelf -d "$core"|sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
+            case "$so" in libc.so.6|libm.so.6|ld-linux-aarch64.so.1|libgcc_s.so.1) ;; *) echo "Unexpected dependency: $so"; exit 1;; esac
+            test -e "$board/lib/$so" || test -e "$board/usr/lib/$so"
+          done
+          diff -u <(nm -D --defined-only "$old"|awk '$3~/^retro_/{print $3}'|sort) <(nm -D --defined-only "$core"|awk '$3~/^retro_/{print $3}'|sort)
           bash "$p/run-fixtures.sh" "$core" "$PWD/test" "$PWD/tests" "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib"
+          MIKEOS_PSX_FILTER_DEFAULT=bilinear AZEEZ_EXPANDED_VIEWPORT=1 "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$PWD/test" "$core" "$PWD/tests/fixtures/texture-16.exe" "$PWD/tests/startup" "$PWD/tests/empty"
+          cmp "$PWD/tests/startup" "$PWD/tests/dumps/texture-16.bilinear"
           install -Dm"$(stat -c %a "$old")" "$core" staging/root-overlay/usr/lib/libretro/pcsx_rearmed_libretro.so
           install -Dm"$(stat -c %a rootfs/usr/libexec/banana/run-ps1)" rootfs/usr/libexec/banana/run-ps1 staging/root-overlay/usr/libexec/banana/run-ps1
           python3 "$p/patch-launcher.py" staging/root-overlay/usr/libexec/banana/run-ps1
