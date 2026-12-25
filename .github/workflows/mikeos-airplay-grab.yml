@@ -1,4 +1,4 @@
-name: MikeOS minimal AirPlay raw DRM capture
+name: MikeOS AirPlay handoff-safe raw DRM capture
 on:
   push:
     branches: [mikeos-airplay-game-handoff]
