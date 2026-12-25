@@ -1,0 +1,97 @@
+name: MikeOS M8 open native viewport
+on:
+  push:
+    branches: [mikeos-m8-open-viewport]
+    paths: ['.github/workflows/mikeos-m8-open-viewport.yml']
+permissions:
+  contents: read
+jobs:
+  component:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify original OTA and build the exact source patches
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential python3 libdrm-dev libasound2-dev zlib1g-dev libfreetype-dev libgbm-dev libegl-dev libgles-dev squashfs-tools
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v3.0.28.30"
+          curl -fsSL --retry 3 "$base/banana-rgds-3.0.28.30.update.tar" -o baseline.tar
+          curl -fsSL --retry 3 "$base/bananafront-corresponding-source.tar.gz" -o frontend.tar.gz
+          curl -fsSL --retry 3 "$base/nes-corresponding-source.tar.gz" -o nes.tar.gz
+          sha256sum -c - <<'SUMS'
+          15d09c7dec3581b4b67ec5ca486f071847de0fc73729972f9e1e4d010b2d5862  baseline.tar
+          7bf9708c621156c46766ed7ff688b47f2e30e5dea6cd3ce696a6b74765e91877  frontend.tar.gz
+          67503a30c9b53b4268d36018420635a6d83436ccfdc6d2101cdd36f97f8eabe7  nes.tar.gz
+          SUMS
+          mkdir baseline frontend nes staging board-links
+          tar xf baseline.tar -C baseline
+          tar xzf frontend.tar.gz -C frontend
+          tar xzf nes.tar.gz -C nes
+          root=$(find baseline -name rootfs.squashfs -type f -print -quit)
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.30
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          (cd "$board"; sha256sum usr/bin/bananafront usr/lib/libretro/fceumm_libretro.so) > staging/BASE-SHA256SUMS
+          patch -d frontend --batch --fuzz=0 -p1 < tools/m8-open-viewport/frontend.patch
+          patch -d nes --batch --fuzz=0 -p1 < tools/m8-open-viewport/nes.patch
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            p=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$p"
+            real=$(realpath "$p")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          make -C frontend -j4 device OUT="$PWD/frontend/build/arm" CC=gcc AR=ar A55_CFLAGS="-mcpu=cortex-a55 -O2" A55_DRM_CFLAGS=-I/usr/include/libdrm A55_LDFLAGS="$flags" VERSION=mikeos-m8-open
+          install -Dm755 frontend/build/arm/bananafront staging/usr/bin/bananafront
+          make -C nes -f Makefile.libretro platform=unix CC=gcc CXX=g++ -j4
+          install -Dm755 nes/fceumm_libretro.so staging/usr/lib/libretro/fceumm_libretro.so
+          for p in usr/bin/bananafront usr/lib/libretro/fceumm_libretro.so; do
+            readelf -h staging/"$p" | grep AArch64
+            diff -u <(readelf -d "$board/$p" | grep NEEDED | sort) <(readelf -d "staging/$p" | grep NEEDED | sort)
+          done
+          libc=$(find "$board/usr/lib" "$board/lib" -type f -name libc.so.6 -print -quit)
+          readelf -V "$libc" > staging/board-glibc-versions
+          for f in staging/usr/bin/bananafront staging/usr/lib/libretro/fceumm_libretro.so; do
+            readelf -V "$f" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u | while read -r ver; do grep -wFq "$ver" staging/board-glibc-versions; done
+          done
+      - name: Exercise actual NES renderer and boot geometry without private firmware media
+        run: |
+          set -euxo pipefail
+          python tools/m8-open-viewport/test-geometry.py
+          gcc -O2 -Ifrontend/src geometry.c -o geometry
+          ./geometry | tee staging/geometry.log
+          python - <<'PY'
+          import importlib.util,zipfile
+          spec=importlib.util.spec_from_file_location('synthetic','nes/mikeos-autoclean-tests/test-core.py')
+          m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+          old=bytes([0xa9,0x0a,0x8d,0x01,0x20]);new=bytes([0xa9,0x08,0x8d,0x01,0x20])
+          data=m.rom(True);assert old in data;data=data.replace(old,new,1)
+          with zipfile.ZipFile('synthetic.zip','w') as z:z.writestr('fixture.nes',data)
+          PY
+          python tools/m8-open-viewport/test-m8.py nes/fceumm_libretro.so synthetic.zip | tee staging/native-center-audio.log
+          NES_BASELINE="$PWD/rootfs/usr/lib/libretro/fceumm_libretro.so" python nes/mikeos-autoclean-tests/test-core.py "$PWD/nes/fceumm_libretro.so" | tee staging/gameplay-regression.log
+          # Include build recipes and synthetic test only, never the kiosk BIOS.
+          cp tools/m8-open-viewport/frontend.patch tools/m8-open-viewport/test-geometry.py .github/workflows/mikeos-m8-open-viewport.yml frontend/mikeos-build-recipe/
+          cp tools/m8-open-viewport/nes.patch tools/m8-open-viewport/test-m8.py .github/workflows/mikeos-m8-open-viewport.yml nes/mikeos-autoclean-tests/
+          printf '%s\n' "$GITHUB_SHA" > frontend/mikeos-build-recipe/M8-OPEN-SOURCE-COMMIT
+          printf '%s\n' "$GITHUB_SHA" > nes/mikeos-autoclean-tests/M8-OPEN-SOURCE-COMMIT
+          tar --exclude='./build' --exclude='./.git' -czf staging/bananafront-corresponding-source.tar.gz -C frontend .
+          tar --exclude='./.git' --exclude='*.o' --exclude='*.so' --exclude='*.a' -czf staging/nes-corresponding-source.tar.gz -C nes .
+          printf '%s\n' "$GITHUB_SHA" > staging/SOURCE-COMMIT
+          (cd staging; sha256sum usr/bin/bananafront usr/lib/libretro/fceumm_libretro.so *-corresponding-source.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-m8-open-arm64-not-ota
+          path: staging/
+          if-no-files-found: error
