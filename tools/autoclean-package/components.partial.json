@@ -1,0 +1,17 @@
+{
+ "version":"3.0.28.27",
+ "components":[
+  {"name":"tiles","run":51734210314,"commit":"8c87d9a5a3e7bde2a9f2e11776635068d6b85de6","artifact":17828990372,"sha256":"87ee9fe5142dbad802c93c8e91c2b0b9e0a85f5755bd5bca8fc54648e6a0730f","install":{"usr/lib/libretro/fceumm_libretro.so":"usr/lib/libretro/fceumm_libretro.so","usr/bin/gameman":"usr/bin/gameman"},"sources":{"nes-corresponding-source.tar.gz":"nes-corresponding-source.tar.gz","gameman-hidden-start-corresponding-source.tar.gz":"gameman-hidden-start-corresponding-source.tar.gz"}},
+  {"name":"classic","run":51733377357,"commit":"32fbbfa1176656d9da8a163fa0a8090fdeea0dcd","artifact":17828256684,"sha256":"72aa6a8ab960ef043925f063ca4d8a60e45f438d9bc5278812ac0e480321b1ba","install":{"usr/lib/libretro/bananasnes_libretro.so":"usr/lib/libretro/bananasnes_libretro.so","usr/lib/libretro/genesis_plus_gx_wide_libretro.so":"usr/lib/libretro/genesis_plus_gx_wide_libretro.so"},"sources":{"snes-corresponding-source.tar.gz":"snes-corresponding-source.tar.gz","gxwide-corresponding-source.tar.gz":"gxwide-corresponding-source.tar.gz"}},
+  {"name":"n64","run":51734149571,"commit":"6c8f4de7e25c763303cd612d1ed44c7ab9872ae0","artifact":17828506183,"sha256":"7c902bf63bc365e91886148ec94c59329ee4d50977e942557ced8014b8060224","source_commit_required":false,"install":{"usr/lib/libretro/mupen64plus_next_libretro.so":"root-overlay/usr/lib/libretro/mupen64plus_next_libretro.so"},"sources":{"mupen-scene-clean-corresponding-source.tar.gz":"mupen-scene-clean-corresponding-source.tar.gz"}},
+  {"name":"ui","run":51734245556,"commit":"50c030c257df717eef11c4d2ff170898a9ab1870","artifact":17827534509,"sha256":"e36756747b455793e64b9ed3831323b057f031377a8dd8a2f89fb32616778fe9","install":{"usr/bin/banana-ui":"root-overlay/usr/bin/banana-ui","usr/libexec/banana/classic-layer-session":"root-overlay/usr/libexec/banana/classic-layer-session","etc/banana/settings.conf":"root-overlay/etc/banana/settings.conf"},"sources":{"mikeos-autoclean-ui-corresponding-source.tar.gz":"mikeos-autoclean-ui-corresponding-source.tar.gz"}},
+  {"name":"ds","run":51734080602,"commit":"95139b90bea7f9109b3301633f754a0530584bac","artifact":17828132597,"sha256":"fc9bc43e7d7fce3e7c705de64723fc45c9798e677e498da7b317e73bfe1687e2","install":{"usr/bin/bananads":"root-overlay/usr/bin/bananads"},"sources":{"mikeos-ds-live-filter-corresponding-source.tar.gz":"mikeos-ds-live-filter-corresponding-source.tar.gz"}},
+  {"name":"psx","run":51734618934,"commit":"645845ecbe219ce3bd32251caf3abe3988d81f09","artifact":17828218371,"sha256":"09a41d51c96151cd08cfc02fae0abb9e4795cf5e81b61430d601ed6e097b6eb7","install":{"usr/lib/libretro/pcsx_rearmed_libretro.so":"root-overlay/usr/lib/libretro/pcsx_rearmed_libretro.so","usr/libexec/banana/run-ps1":"root-overlay/usr/libexec/banana/run-ps1"},"needed_changes":{"usr/lib/libretro/pcsx_rearmed_libretro.so":{"added":["ld-linux-aarch64.so.1"],"removed":["libm.so.6"]}},"sources":{"mikeos-psx-autoclean-corresponding-source.tar.gz":"mikeos-psx-autoclean-corresponding-source.tar.gz"}}
+ ],
+ "launcher_patches":[
+  {"type":"diff","path":"tools/autoclean-package/n64-l3-launcher.patch"},
+  {"type":"python","path":"tools/autoclean-package/saturn-patch-launcher.py"},
+  {"type":"python","path":"tools/autoclean-package/patch-psx-input.py"}
+ ],
+ "launcher_tests":["tools/autoclean-package/test-merged-launcher.py","tools/autoclean-package/test-l3-launcher.py"]
+}
