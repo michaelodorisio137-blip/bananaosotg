@@ -29,8 +29,10 @@ with tempfile.TemporaryDirectory() as d:
         subprocess.run(['sh','-ec',setup+fn+loop],check=True)
         lines=rbf.read_text().splitlines(); binds=cfg.read_text().splitlines()
         assert 'l2 SAVE_STATE' in lines and 'r2 FAST_FORWARD' in lines and 'r3 SCREENSHOT' in lines
-        assert 'input_player1_l2_btn = "30"' in binds and 'input_player1_r2_btn = "31"' in binds and 'input_player1_r3_btn = "33"' in binds
+        assert 'input_player1_l2_btn = "30"' in binds and 'input_player1_r2_btn = "31"' in binds
+        assert ('input_player1_r3_btn = "nul"' in binds)==expect_reserved
+        assert ('input_player1_r3_btn = "33"' in binds)==(not expect_reserved)
         assert ('l3 MENU_TOGGLE' in lines)==(not expect_reserved)
         assert ('input_player1_l3_btn = "nul"' in binds)==expect_reserved
         assert ('input_player1_l3_btn = "32"' in binds)==(not expect_reserved)
-print("PASS actual launcher loop: only shipped N64 Mupen reserves L3, all other buttons/system/rescue unchanged")
+print("PASS actual launcher loop: only shipped N64 Mupen reserves L3 and passes R3 to the chord detector; original R3 daemon action, other buttons/system/rescue unchanged")

@@ -5,10 +5,11 @@ import sys, tempfile, subprocess
 root=Path(sys.argv[1]).resolve()
 lib=(root/'libretro/libretro.c').read_text()
 controller=(root/'custom/mupen64plus-core/plugin/emulate_game_controller_via_libretro.c').read_text()
-start=lib.index('static unsigned mike_l3_down=')
+start=lib.index('enum {MIKE_L3_IDLE=')
 end=lib.index('static void update_variables(',start)
 actual=lib[start:end]
-assert controller.count('if(Control==0) mike_n64_filter_l3(!!(ret & (1<<RETRO_DEVICE_ID_JOYPAD_L3)));')==1
+assert controller.count('if(Control==0) mike_n64_filter_l3(!!(ret & (1<<RETRO_DEVICE_ID_JOYPAD_L3)),')==1
+assert '!!(ret & (1<<RETRO_DEVICE_ID_JOYPAD_R3)));' in controller
 assert lib.index('update_variables(false);',lib.index('void retro_run (void)'))<lib.index('mike_filter_l3_apply();',lib.index('void retro_run (void)'))<lib.index('co_switch(game_thread);',lib.index('void retro_run (void)'))
 assert lib.index('mike_filter_l3_reset();',lib.index('bool retro_load_game('))<lib.index('update_variables(true);',lib.index('bool retro_load_game('))
 body=r'''
@@ -21,6 +22,9 @@ body=r'''
 #define CORE_NAME "mupen64plus"
 #define RDP_PLUGIN_GLIDEN64 1
 static unsigned current_rdp_type=1,bilinearMode=0,mike_transition=0;
+static retro_time_t stamp=1000000;
+static retro_time_t now(void){return stamp;}
+static struct retro_perf_callback perf_cb={.get_time_usec=now};
 static bool boot=false,initializing=false,supported=true;
 static bool mike_dd_boot_active(void){ return boot; }
 static unsigned menu_calls=0, renderer_calls=0, last_mode=0;
@@ -38,7 +42,8 @@ static bool env(unsigned cmd,void* data) {
 static retro_environment_t environ_cb=env;
 static void gln64RequestTextureMode(unsigned mode){++renderer_calls;last_mode=mode;}
 '''+actual+r'''
-static void press(void){mike_n64_filter_l3(false);mike_n64_filter_l3(true);}
+static void sample(bool l3,bool r3) { mike_n64_filter_l3(l3,r3); }
+static void press(void){sample(false,false);sample(true,false);stamp+=50000;sample(false,false);}
 static void expect(unsigned mode,const char* text,unsigned n) {
     assert(bilinearMode==mode);
     assert(last_mode==mode);
@@ -47,19 +52,35 @@ static void expect(unsigned mode,const char* text,unsigned n) {
 }
 int main(void) {
     mike_filter_l3_reset();
-    for(unsigned i=0;i<300;++i){mike_n64_filter_l3(true);mike_filter_l3_apply();}
+    for(unsigned i=0;i<300;++i){sample(true,false);mike_filter_l3_apply();}
     assert(renderer_calls==0 && menu_calls==0); // held at startup
-    press(); mike_filter_l3_apply(); expect(4,"nearest",1);
-    for(unsigned i=0;i<300;++i){mike_n64_filter_l3(true);mike_filter_l3_apply();}
-    expect(4,"nearest",1); // hold does not repeat
+    sample(false,false);sample(true,false);mike_filter_l3_apply();
+    assert(renderer_calls==0); // wait for release so R3 may join
+    for(unsigned i=0;i<300;++i){sample(true,false);mike_filter_l3_apply();}
+    assert(renderer_calls==0); // hold never repeats
+    stamp+=55000;sample(false,false);mike_filter_l3_apply();expect(4,"nearest",1);
     press(); mike_filter_l3_apply(); expect(1,"standard",2);
     press(); mike_filter_l3_apply(); expect(0,"3point",3);
     press(); press(); mike_filter_l3_apply(); expect(1,"standard",4);
     press();press();press();mike_filter_l3_apply();expect(1,"standard",4); // no unnecessary build
-    boot=true; press(); mike_filter_l3_apply(); expect(1,"standard",4);
-    boot=false;mike_n64_filter_l3(true);mike_filter_l3_apply();expect(1,"standard",4);
-    mike_transition=1;press();mike_filter_l3_apply();expect(1,"standard",4);
-    mike_transition=0;mike_n64_filter_l3(true);mike_filter_l3_apply();expect(1,"standard",4);
+
+    // Diagnostic R3+L3 chord, both press/release orders and simultaneous.
+    sample(true,true);sample(false,false);mike_filter_l3_apply();expect(1,"standard",4);
+    sample(true,false);sample(true,true);sample(true,false);sample(false,false);
+    mike_filter_l3_apply();expect(1,"standard",4);
+    sample(false,true);sample(true,true);sample(false,true);sample(false,false);
+    mike_filter_l3_apply();expect(1,"standard",4);
+    sample(true,false);sample(false,true);sample(false,false);mike_filter_l3_apply();expect(1,"standard",4);
+    // No filter change if the core paused long enough to miss an overlap.
+    sample(true,false);stamp+=800000;sample(false,false);mike_filter_l3_apply();expect(1,"standard",4);
+    perf_cb.get_time_usec=NULL;
+    sample(true,true);sample(false,false);mike_filter_l3_apply();expect(1,"standard",4);
+    perf_cb.get_time_usec=now;
+ 
+    boot=true;sample(true,false);mike_filter_l3_apply();expect(1,"standard",4);
+    boot=false;sample(true,false);sample(false,false);mike_filter_l3_apply();expect(1,"standard",4);
+    mike_transition=1;sample(true,false);mike_filter_l3_apply();expect(1,"standard",4);
+    mike_transition=0;sample(true,false);sample(false,false);mike_filter_l3_apply();expect(1,"standard",4);
     press();boot=true;mike_filter_l3_apply();boot=false;expect(1,"standard",4);
     initializing=true;press();mike_filter_l3_apply();initializing=false;expect(1,"standard",4);
     current_rdp_type=2;press();mike_filter_l3_apply();current_rdp_type=1;expect(1,"standard",4);
@@ -68,9 +89,9 @@ int main(void) {
     press();mike_filter_l3_apply();expect(0,"3point",5);
     // Main thread applied a new user menu choice before consuming L3.
     bilinearMode=4;press();mike_filter_l3_apply();expect(1,"standard",6);
-    press();mike_filter_l3_reset();mike_n64_filter_l3(true);mike_filter_l3_apply();expect(1,"standard",6);
+    press();mike_filter_l3_reset();sample(true,false);sample(false,false);mike_filter_l3_apply();expect(1,"standard",6);
     press();mike_filter_l3_apply();expect(0,"3point",7);
-    puts("PASS P1 L3: one renderer+menu update per rising edge, 3 modes, no held repeat, startup/reset/64DD/transition guards, unsupported frontend and alternate RDP safe");
+    puts("PASS P1 L3: single standalone tap, diagnostic R3+L3 chord orders/long capture ignored, 3 modes, startup/reset/64DD/transition guards, unsupported frontend and alternate RDP safe");
 }
 '''
 with tempfile.TemporaryDirectory() as d:

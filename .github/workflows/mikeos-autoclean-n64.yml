@@ -61,7 +61,7 @@ jobs:
           patch -d out/root-overlay -p1 --fuzz=0 < tools/mupen-scene-clean/l3-launcher.patch
           sh -n out/root-overlay/usr/libexec/banana/run-retroarch
           python3 work/tools/mupen-scene-clean/test-l3-launcher.py out/root-overlay/usr/libexec/banana/run-retroarch
-          printf '%s  %s\n' 2abdfa80b7002c922a1aed245195f3c02d55fd596dea31233e44de648b673450 out/root-overlay/usr/libexec/banana/run-retroarch | sha256sum -c -
+          printf '%s  %s\n' 09060ded0af7c5ab0832473d67062f68d449179243fd5ab62b8e8e78f450dad7 out/root-overlay/usr/libexec/banana/run-retroarch | sha256sum -c -
           strip --strip-unneeded work/source/mupen64plus_next_libretro.so
           install -m644 work/source/mupen64plus_next_libretro.so out/root-overlay/usr/lib/libretro/
           make -C work/source clean >/dev/null

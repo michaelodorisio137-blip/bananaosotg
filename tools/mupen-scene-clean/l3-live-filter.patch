@@ -1,27 +1,48 @@
 --- a/source/libretro/libretro.c
 +++ b/source/libretro/libretro.c
-@@ -963,6 +963,53 @@
+@@ -963,6 +963,74 @@
  
  extern void gln64RequestTextureMode(unsigned mode);
  
 +/* P1 input poll runs on the emulation owner, sometimes a worker thread.
 + * The frontend callback and existing filter publication remain on retro_run.
-+ * Begin latched until release so a held L3 at boot never triggers a switch. */
-+static unsigned mike_l3_down=1, mike_l3_pending;
-+void mike_n64_filter_l3(bool pressed)
++ * A standalone L3 tap commits on release, not press: R3 may join at any
++ * moment during the gesture (the existing diagnostic capture chord).
++ * Begin blocked until release to reject a button held through load/reset. */
++enum {MIKE_L3_IDLE=0, MIKE_L3_ARMED=1, MIKE_L3_BLOCKED=2};
++static unsigned mike_l3_state=MIKE_L3_BLOCKED, mike_l3_pending;
++static retro_time_t mike_l3_started;
++void mike_n64_filter_l3(bool pressed,bool r3)
 +{
-+    unsigned down=pressed ? 1u : 0u;
-+    if(__atomic_load_n(&mike_l3_down,__ATOMIC_RELAXED)==down)
++    unsigned state=__atomic_load_n(&mike_l3_state,__ATOMIC_RELAXED);
++    if(!pressed && state==MIKE_L3_IDLE) return;
++    if(pressed && state==MIKE_L3_BLOCKED) return;
++    const bool unsafe=r3 || mike_dd_boot_active() ||
++        __atomic_load_n(&mike_transition,__ATOMIC_ACQUIRE);
++    if(pressed) {
++        if(unsafe)
++            __atomic_store_n(&mike_l3_state,MIKE_L3_BLOCKED,__ATOMIC_RELAXED);
++        else if(state==MIKE_L3_IDLE) {
++            mike_l3_started=perf_cb.get_time_usec ? perf_cb.get_time_usec() : 0;
++            __atomic_store_n(&mike_l3_state,MIKE_L3_ARMED,__ATOMIC_RELAXED);
++        }
 +        return;
-+    __atomic_store_n(&mike_l3_down,down,__ATOMIC_RELAXED);
-+    if(down && !mike_dd_boot_active() &&
-+        !__atomic_load_n(&mike_transition,__ATOMIC_ACQUIRE))
++    }
++    // A long/paused diagnostic gesture must not queue a filter change even
++    // if the core did not get a controller sample while capture was active.
++    bool tap=true;
++    if(state==MIKE_L3_ARMED && perf_cb.get_time_usec) {
++        retro_time_t now=perf_cb.get_time_usec();
++        tap=now>=mike_l3_started && now-mike_l3_started<=750000;
++    }
++    __atomic_store_n(&mike_l3_state,MIKE_L3_IDLE,__ATOMIC_RELAXED);
++    if(state==MIKE_L3_ARMED && !unsafe && tap)
 +        __atomic_fetch_add(&mike_l3_pending,1u,__ATOMIC_RELEASE);
 +}
 +
 +static void mike_filter_l3_reset(void)
 +{
-+    __atomic_store_n(&mike_l3_down,1u,__ATOMIC_RELAXED);
++    __atomic_store_n(&mike_l3_state,MIKE_L3_BLOCKED,__ATOMIC_RELAXED);
 +    __atomic_store_n(&mike_l3_pending,0u,__ATOMIC_RELEASE);
 +}
 +
@@ -54,7 +75,7 @@
  static void update_variables(bool startup)
  {
      struct retro_variable var;
-@@ -2050,6 +2097,7 @@
+@@ -2050,6 +2118,7 @@
          retro_transferpak_ram_path = strdup(az_ram);
      }
      mike_discard_state();
@@ -62,7 +83,7 @@
      const char* mike_disk = getenv("MIKE64_DD_SINGLE");
      mike_transition_clear();
      mike_finish_boot();
-@@ -2159,6 +2207,7 @@
+@@ -2159,6 +2228,7 @@
  
      cleanup_global_paths();
      mike_discard_state();
@@ -70,7 +91,7 @@
      mike_transition_clear();
      mike_finish_boot();
      
-@@ -2226,6 +2275,7 @@
+@@ -2226,6 +2296,7 @@
  
      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
         update_variables(false);
@@ -78,7 +99,7 @@
  
      if(current_rdp_type == RDP_PLUGIN_GLIDEN64)
      {
-@@ -2282,6 +2332,7 @@
+@@ -2282,6 +2353,7 @@
  
  void retro_reset (void)
  {
@@ -93,7 +114,7 @@
          "Bilinear filtering mode",
          NULL,
 -        "(GLideN64) Live texture filtering: nearest point, four-point bilinear, or original N64 three-point. No restart.",
-+        "(GLideN64) Live texture filtering: nearest point, four-point bilinear, or original N64 three-point. Press L3 in gameplay to cycle. No restart.",
++        "(GLideN64) Live texture filtering: nearest point, four-point bilinear, or original N64 three-point. Tap L3 alone in gameplay to cycle. No restart.",
          "Changes live in gameplay; 3point matches original N64 texture sampling.",
          "gliden64",
          {
@@ -103,7 +124,7 @@
  } controller[4];
  
  void inputGetKeys_default( int Control, BUTTONS *Keys );
-+extern void mike_n64_filter_l3(bool pressed);
++extern void mike_n64_filter_l3(bool pressed,bool r3);
  typedef void (*get_keys_t)(int, BUTTONS*);
  static get_keys_t getKeys = inputGetKeys_default;
  
@@ -111,7 +132,7 @@
           independent_cbuttons_map(1)
           independent_cbuttons_map(2)
           independent_cbuttons_map(3)
-+         { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Texture Filter (GLideN64)" },
++         { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Tap L3: Texture Filter (GLideN64)" },
           { 0 },
        };
        environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
@@ -119,17 +140,18 @@
           standard_map(1)
           standard_map(2)
           standard_map(3)
-+         { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Texture Filter (GLideN64)" },
++         { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Tap L3: Texture Filter (GLideN64)" },
           { 0 },
        };
        environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
-@@ -341,6 +344,10 @@
+@@ -341,6 +344,11 @@
        }
     }
  
 +   // L3 is presentation-only (N64 has no stick-click button). No extra
 +   // poll, and no other pad mapping or guest button bit is altered.
-+   if(Control==0) mike_n64_filter_l3(!!(ret & (1<<RETRO_DEVICE_ID_JOYPAD_L3)));
++   if(Control==0) mike_n64_filter_l3(!!(ret & (1<<RETRO_DEVICE_ID_JOYPAD_L3)),
++                                    !!(ret & (1<<RETRO_DEVICE_ID_JOYPAD_R3)));
 +
     Keys->R_DPAD       = !!((ret & (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT)));
     Keys->L_DPAD       = !!((ret & (1 << RETRO_DEVICE_ID_JOYPAD_LEFT)));
@@ -140,8 +162,8 @@
  static int astick_deadzone=0, astick_sensitivity=100;
  static int r_cbutton=RETRO_DEVICE_ID_JOYPAD_A,l_cbutton=RETRO_DEVICE_ID_JOYPAD_Y,d_cbutton=RETRO_DEVICE_ID_JOYPAD_B,u_cbutton=RETRO_DEVICE_ID_JOYPAD_X;
  static int16_t mask, lx,ly,rx,ry;
-+static unsigned l3_calls,l3_buttons;
-+static void mike_n64_filter_l3(bool pressed){ ++l3_calls; l3_buttons+=pressed; }
++static unsigned l3_calls,l3_buttons,r3_buttons;
++static void mike_n64_filter_l3(bool pressed,bool r3){ ++l3_calls; l3_buttons+=pressed; r3_buttons+=r3; }
  static int16_t callback(unsigned port,unsigned dev,unsigned idx,unsigned id) {
      (void)port;
      if (dev==RETRO_DEVICE_JOYPAD) return id==RETRO_DEVICE_ID_JOYPAD_MASK ? mask : !!(mask&(1<<id));
@@ -152,13 +174,13 @@
 -    puts("PASS actual P1 hook: all D-pad combinations, thresholds, untouched right stick/C buttons, P2 and disabled behavior");
 +    for(int mode=0;mode<2;++mode) {
 +        libretro_supports_bitmasks=mode;
-+        unsigned calls=l3_calls, down=l3_buttons;
-+        mask|=1<<RETRO_DEVICE_ID_JOYPAD_L3;
++        unsigned calls=l3_calls, down=l3_buttons, other=r3_buttons;
++        mask|=(1<<RETRO_DEVICE_ID_JOYPAD_L3)|(1<<RETRO_DEVICE_ID_JOYPAD_R3);
 +        inputGetKeys_default(0,&p2);
-+        assert(p2.Value==normal.Value && l3_calls==calls+1 && l3_buttons==down+1);
++        assert(p2.Value==normal.Value && l3_calls==calls+1 && l3_buttons==down+1 && r3_buttons==other+1);
 +        inputGetKeys_default(1,&p2);
-+        assert(p2.Value==normal.Value && l3_calls==calls+1 && l3_buttons==down+1);
-+        mask&=~(1<<RETRO_DEVICE_ID_JOYPAD_L3);
++        assert(p2.Value==normal.Value && l3_calls==calls+1 && l3_buttons==down+1 && r3_buttons==other+1);
++        mask&=~((1<<RETRO_DEVICE_ID_JOYPAD_L3)|(1<<RETRO_DEVICE_ID_JOYPAD_R3));
 +    }
 +    puts("PASS actual P1 hook: all D-pad combinations, thresholds, untouched right stick/C buttons, P2, L3 and disabled behavior");
  }
