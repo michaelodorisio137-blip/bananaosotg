@@ -23,10 +23,10 @@ replace('libavdevice/kmsgrab.c','    drmModeFreeFB2(fb);\n    return err;','''  
         int unique = 1;
         for (int j = 0; j < n; j++)
             if (fb->handles[j] == fb->handles[n]) unique = 0;
-        if (unique) drmCloseBufferHandle(ctx->hwctx->fd, fb->handles[n]);
+        if (unique) { struct drm_gem_close close_req = { .handle = fb->handles[n] }; drmIoctl(ctx->hwctx->fd, DRM_IOCTL_GEM_CLOSE, &close_req); }
     }
     drmModeFreeFB2(fb);
     return err;''')
-replace('libavdevice/kmsgrab.c','    drmModeFreeFB(fb);\n    return err;','''    if (fb && fb->handle) drmCloseBufferHandle(ctx->hwctx->fd, fb->handle);
+replace('libavdevice/kmsgrab.c','    drmModeFreeFB(fb);\n    return err;','''    if (fb && fb->handle) { struct drm_gem_close close_req = { .handle = fb->handle }; drmIoctl(ctx->hwctx->fd, DRM_IOCTL_GEM_CLOSE, &close_req); }
     drmModeFreeFB(fb);
     return err;''')
