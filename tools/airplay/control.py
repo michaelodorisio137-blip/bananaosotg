@@ -62,7 +62,7 @@ def main():
                 return
             if action=='next':
                 select_next(1);return
-            if action not in ('pair','start'):raise RuntimeError('Unknown AirPlay action')
+            if action not in ('pair','start','start60'):raise RuntimeError('Unknown AirPlay action')
             d=select_next()
             host=bridge.local_target(d['ip'])
             if action=='pair':
@@ -82,7 +82,7 @@ def main():
             # Direct transient pairing is permitted for the selected advertised
             # identity. Upstream refuses replacing any previously saved identity
             # with transient pairing. PIN-required TVs ask for the Pair action.
-            bridge.cast(host,'rawvideo',d['device_id'],str(d['port']))
+            bridge.cast(host,'rawvideo',d['device_id'],str(d['port']),60 if action=='start60' else 30)
         except (RuntimeError,ValueError) as e:status(str(e));raise SystemExit(1)
         except (OSError,KeyError,subprocess.SubprocessError) as e:status('AirPlay capture, Wi-Fi or receiver setup failed');raise SystemExit(1)
 if __name__=='__main__':main()
