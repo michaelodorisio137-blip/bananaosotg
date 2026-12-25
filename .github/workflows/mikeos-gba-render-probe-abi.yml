@@ -1,0 +1,76 @@
+name: MikeOS GBA scoped renderer probe ARM64 board loader ABI check
+on:
+  push:
+    branches: [mikeos-framebuffer3d-surfaces]
+    paths: [".github/workflows/mikeos-gba-render-probe-abi.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gba_host:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile exact GBA corresponding source and execute actual ARM/DMA fixture
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential cmake libgles-dev libegl-dev libsdl2-dev zlib1g-dev libfreetype6-dev python3 libgl1-mesa-dri libegl-mesa0
+          cd tools/framebuffer3d
+          base=https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.28
+          curl -fLsS --retry 3 "$base/mikeos-gba-autoclean-corresponding-source.tar.gz" -o gba.tar.gz
+          echo '45f0d80d5f170cf85ff7dc53247043f079ea39194644bd892e89c3cf41383864  gba.tar.gz'|sha256sum -c -
+          mkdir gba;tar xzf gba.tar.gz -C gba
+          mkdir gba/mgba;tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          python3 gba/recipe/mgba-gles-preview.py gba/mgba
+          python3 gba/recipe/mgba-polygon-trace.py gba/mgba
+          python3 gba/recipe/layers.py render gba/mgba
+          python3 gba-fix.py core gba/mgba
+          python3 gba/recipe/t2mgba-integrate.py build gba/mgba
+          python3 patch-gba-render-probe.py gba/mgba
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build gba/build --target t2mgba --parallel 4
+          python3 smbjr_overlay_probe.py --selftest
+          python3 test-gba-render-probe.py "$PWD/gba/build/t2mgba"
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          ! readelf -Ws gba/build/t2mgba | grep -E ' retro_(run|init|load_game)$'
+      - name: Verify against exact RG DS board loader and dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y squashfs-tools
+          cd tools/framebuffer3d
+          base=https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.28
+          curl -fLsS --retry 3 "$base/banana-rgds-3.0.28.28.update.tar" -o baseline.tar
+          echo '7918c40871ddd2baca589d9a5002d928a2818c9861348d02742952be2107a906  baseline.tar'|sha256sum -c -
+          mkdir baseline;tar xf baseline.tar -C baseline
+          root=$(find baseline -name rootfs.squashfs -print -quit)
+          (cd "$(dirname "$root")";sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d board "$root"
+          board="$PWD/board"; bin="$PWD/gba/build/t2mgba"
+          readelf -h "$bin" | grep AArch64
+          baseline_deps=$(readelf -d "$board/usr/bin/t2mgba"|grep NEEDED|sed -E 's/^.*Shared library: //'|sort)
+          candidate_deps=$(readelf -d "$bin"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort)
+          diff -u <(echo "$baseline_deps") <(echo "$candidate_deps")
+          readelf --version-info "$bin"
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --version
+          python3 test-gba-render-probe.py "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin"
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --layers-selftest
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --polygon-selftest
+          mkdir -p probe-out/usr/bin
+          cp "$bin" probe-out/usr/bin/t2mgba
+          strip --strip-unneeded probe-out/usr/bin/t2mgba
+          cp gba-render-probe.h patch-gba-render-probe.py test-gba-render-probe.py smbjr_overlay_probe.py gba-fix.py gba/recipe/
+          cp "$GITHUB_WORKSPACE/.github/workflows/mikeos-gba-render-probe-abi.yml" gba/recipe/
+          tar czf probe-out/mikeos-gba-render-probe-corresponding-source.tar.gz -C gba recipe
+          printf '%s\n' "$GITHUB_SHA" > probe-out/SOURCE-COMMIT
+          (cd probe-out;sha256sum usr/bin/t2mgba *-corresponding-source.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-gba-render-probe-abi-verified-not-ota
+          path: tools/framebuffer3d/probe-out/
+          if-no-files-found: error
