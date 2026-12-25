@@ -1,0 +1,374 @@
+--- a/source/GLideN64/src/AzeezEdge.h
++++ b/source/GLideN64/src/AzeezEdge.h
+@@ -226,6 +226,69 @@
+ inline bool sameCanvas(Canvas a, Canvas b) {
+     return a.valid&&b.valid&&a.width==b.width&&a.height==b.height&&a.targetWidth==b.targetWidth&&a.targetHeight==b.targetHeight&&a.x==b.x&&a.y==b.y&&a.scale==b.scale&&a.srcX==b.srcX&&a.srcY==b.srcY&&a.storageWidth==b.storageWidth;
+ }
++// Presentation-only scene provenance. An old atlas may be reused for
++// a repeated VI of the SAME native raster, but never after a native write
++// without fresh exterior geometry. Same-swap incompatible layouts are
++// rejected instead of compositing two unrelated scenes.
++struct FringeEvidence {
++    bool submitted=false, conflict=false;
++    uint32_t conflictSwap=0;
++    bool blocked(uint32_t swap) const {return conflict && conflictSwap==swap;}
++    void resetGeometry() {submitted=false;}
++    void reject(uint32_t swap) {submitted=false;conflict=true;conflictSwap=swap;}
++    void record(uint32_t swap) {if(!blocked(swap)){submitted=true;conflict=false;}}
++    bool fresh(uint32_t now,uint32_t drawnAt) const {
++        return submitted && !blocked(now) && uint32_t(now-drawnAt)<=6;
++    }
++};
++inline bool oldFringeOnWrite(bool drawn,uint32_t now,uint32_t drawnAt) {
++    return drawn && now!=drawnAt;
++}
++// Render command geometry, not pixel colors or guesses about a game's
++// scene. Test the EFFECTIVE clipped rectangle in native storage coordinates.
++// A black fill extending into the active source along a full edge may be
++// an intentional cinematic matte; leave exact outside-only masks alone.
++inline bool blocksFringe(Canvas c,Rect draw,Rect clip,bool matte=false) {
++    if(!c.valid || !(draw.left<draw.right && draw.top<draw.bottom && clip.left<clip.right && clip.top<clip.bottom)) return false;
++    const float l=draw.left>clip.left?draw.left:clip.left;
++    const float t=draw.top>clip.top?draw.top:clip.top;
++    const float r=draw.right<clip.right?draw.right:clip.right;
++    const float b=draw.bottom<clip.bottom?draw.bottom:clip.bottom;
++    if(!(l<r && t<b)) return false;
++    const float x=c.srcX,y=c.srcY,rx=x+c.width,by=y+c.height;
++    if(r<=x || l>=rx || b<=y || t>=by) return false;
++    const bool across=l<=x && r>=rx, tall=t<=y && b>=by;
++    return (across && tall) ||
++        (matte && ((across && (t<=y || b>=by)) ||
++                   (tall && (l<=x || r>=rx))));
++}
++struct ScreenPoint {float x,y;};
++// Detect only a proven pair of triangles covering an axis-aligned quad.
++// Bounding boxes of arbitrary polygons are insufficient (e.g. corner HUD).
++inline bool exactScreenQuad(const ScreenPoint* p,unsigned n,bool strip,Rect& out) {
++    if(!p || n!=(strip?4u:6u)) return false;
++    Rect r{p[0].x,p[0].y,p[0].x,p[0].y};
++    for(unsigned i=0;i<n;++i) {
++        if(!(p[i].x>=-4096 && p[i].x<=4096 && p[i].y>=-4096 && p[i].y<=4096)) return false;
++        if(p[i].x<r.left)r.left=p[i].x;
++        if(p[i].x>r.right)r.right=p[i].x;
++        if(p[i].y<r.top)r.top=p[i].y;
++        if(p[i].y>r.bottom)r.bottom=p[i].y;
++    }
++    if(!(r.left<r.right && r.top<r.bottom)) return false;
++    unsigned bits[6]={};
++    for(unsigned i=0;i<n;++i) {
++        if((p[i].x!=r.left && p[i].x!=r.right) || (p[i].y!=r.top && p[i].y!=r.bottom)) return false;
++        bits[i]=1u<<((p[i].x==r.right?1u:0u)+(p[i].y==r.bottom?2u:0u));
++    }
++    const unsigned a=bits[0]|bits[1]|bits[2];
++    const unsigned b=strip?(bits[1]|bits[2]|bits[3]):(bits[3]|bits[4]|bits[5]);
++    const unsigned shared=a&b;
++    if((a|b)!=15 || (shared!=6 && shared!=9)) return false;
++    if(a==shared || b==shared) return false;
++    out=r;
++    return true;
++}
+ inline bool completeFieldStorage(Canvas c,bool interlaced,unsigned height,unsigned origin) {
+     // A high-resolution interlace surface may contain both fields in one
+     // complete native raster. Reject single-field / split-image buffers.
+--- a/source/GLideN64/src/FrameBuffer.h
++++ b/source/GLideN64/src/FrameBuffer.h
+@@ -63,6 +63,14 @@
+     CachedTexture* m_canvasTexture = nullptr;
+     u32 m_canvasSwap = 0;
+     bool m_canvasDrawn = false;
++    edge::FringeEvidence m_canvasScene{};
++    void invalidateCanvasScene() {m_canvasDrawn=false; m_canvasScene.resetGeometry();}
++    void observeCanvasWrite(u32 swap) {
++        if(edge::oldFringeOnWrite(m_canvasDrawn,swap,m_canvasSwap)) invalidateCanvasScene();
++    }
++    void observeCanvasOverlay(edge::Rect draw,edge::Rect clip,bool matte=false) {
++        if(m_canvasDrawn && edge::blocksFringe(m_canvas,draw,clip,matte)) invalidateCanvasScene();
++    }
+     bool ensureCanvas(edge::Canvas canvas);
+     bool m_physicalActive=false;
+     bool beginPhysical(edge::Canvas c);
+--- a/source/GLideN64/src/FrameBuffer.cpp
++++ b/source/GLideN64/src/FrameBuffer.cpp
+@@ -200,15 +200,24 @@
+     m_canvasFBO.reset(); m_canvasDepth=nullptr;
+     m_canvas = {};
+     m_canvasDrawn = false;
++    m_canvasScene={};
+ }
+ 
+ bool FrameBuffer::ensureCanvas(edge::Canvas canvas) {
++    const auto swap=dwnd().getBuffersSwapCount();
++    if(m_canvasScene.blocked(swap)) return false;
+     if (m_canvasTexture && edge::sameCanvas(canvas,m_canvas)) return true;
+     if (!canvas.valid || (!physicalEnabled() && !opengl::FunctionWrapper::canvasStencilAvailable())) return false;
+-    if (m_canvasDrawn && m_canvasSwap==dwnd().getBuffersSwapCount()) return false;
++    if(m_canvasDrawn && m_canvasSwap==swap && m_canvasScene.submitted) {
++        // An incompatible viewport in this same guest frame might be a
++        // split scene or transition. Never present old fringe for the new view.
++        invalidateCanvasScene();
++        m_canvasScene.reject(swap);
++        return false;
++    }
+     auto layout=[&]{
+         m_canvas=canvas;
+-        m_canvasDrawn=false;
++        invalidateCanvasScene();
+         gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,m_canvasFBO);
+         gfxContext.enable(enable::SCISSOR_TEST,false);
+         if(!physicalEnabled()) opengl::FunctionWrapper::wrCanvasStencil(0);
+@@ -260,6 +269,7 @@
+     gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,m_canvasFBO);
+     gfxContext.clearColorBuffer(0,0,0,0);
+     gfxContext.clearPresentationDepthBuffer();
++    m_canvasScene.resetGeometry();
+     m_canvasDrawn=true;
+     m_canvasSwap=dwnd().getBuffersSwapCount();
+ }
+@@ -794,6 +804,8 @@
+ 	gDP.colorImage.height = max(gDP.colorImage.height, static_cast<u32>(_maxY));
+ 	gDP.colorImage.height = min(gDP.colorImage.height, static_cast<u32>(gDP.scissor.lry));
+ 	if (m_pCurrent != nullptr) {
++        m_pCurrent->observeCanvasWrite(dwnd().getBuffersSwapCount());
++        if(m_pCurrent->m_originX || m_pCurrent->m_originY) m_pCurrent->invalidateCanvasScene();
+ 		if (m_pCurrent->m_isMainBuffer)
+ 			m_pCurrent->m_height = max(m_pCurrent->m_height, min(gDP.colorImage.height, VI.height));
+ 		else
+@@ -1750,7 +1762,7 @@
+     const bool canvasMatchesVI=wideVI ? (c.targetWidth==nativeW && c.targetHeight==240) :
+         (nativeW<=320 || (c.targetWidth==640 && c.targetHeight==480));
+     const bool paddedEdge=c.valid && canvasMatchesVI && pBuffer->m_canvasDrawn && pBuffer->m_canvasTexture &&
+-        wnd.getBuffersSwapCount()-pBuffer->m_canvasSwap <= 6 &&
++        pBuffer->m_canvasScene.fresh(wnd.getBuffersSwapCount(),pBuffer->m_canvasSwap) &&
+         presentationCompatible && pNextBuffer==nullptr && !rdpRes.vi_ispal &&
+         edge::completeFieldStorage(c,VI.interlaced,pBuffer->m_height,addrOffset) &&
+         !pBuffer->m_cfb && pBuffer->m_width==unsigned(c.storageWidth) && VI.width==unsigned(c.storageWidth) &&
+--- a/source/GLideN64/src/GraphicsDrawer.cpp
++++ b/source/GLideN64/src/GraphicsDrawer.cpp
+@@ -942,6 +942,7 @@
+ static edge::Canvas paddedCanvas(const FrameBuffer* f,unsigned* rejected=nullptr) {
+     auto reject=[&](unsigned why)->edge::Canvas {if(rejected)*rejected=why;return {};};
+     if (!edge::enabled() || RSP.LLE || VI.PAL || !f) return reject(1);
++    if(f->m_canvasScene.blocked(dwnd().getBuffersSwapCount())) return reject(256);
+     if (f->m_width!=VI.width || f->m_width>640 ||
+         f->m_cfb || f->m_isDepthBuffer || !f->m_isMainBuffer ||
+         f->m_originX || f->m_originY || f->m_scale!=1 || !f->m_pTexture) return reject(2);
+@@ -1074,10 +1075,16 @@
+     if ((!prototype || atlas) && canvas.valid && !useDirect && !paddedTarget->m_directActive) {
+         exterior.reserve(triangles.num);
+         for (unsigned i=0;i<triangles.num;i+=3) {
++            // Screen-position/depth overrides are native HUD/2D coordinates
++            // or effects with no trustworthy perspective outside the original
++            // raster. Retain their native draw, never replay into the fringe.
++            unsigned modified=0;
++            for(unsigned j=0;j<3;++j) modified|=triangles.vertices[triangles.elements[i+j]].modify;
++            if(modified&(MODIFY_XY|MODIFY_Z)) continue;
+             bool inside=true;
+             for (unsigned j=0;j<3 && inside;++j) {
+                 const auto& v=triangles.vertices[triangles.elements[i+j]];
+-                if (v.w<=0.001f || (v.modify&MODIFY_XY)!=0) {inside=false;break;}
++                if (v.w<=0.001f) {inside=false;break;}
+                 const float x=gSP.viewport.vtrans[0]+v.x/v.w*gSP.viewport.vscale[0];
+                 const float y=gSP.viewport.vtrans[1]-v.y/v.w*gSP.viewport.vscale[1];
+                 inside=x>canvas.srcX+1 && x<canvas.srcX+canvas.width-1 &&
+@@ -1105,7 +1112,8 @@
+     const bool useExteriorOnly=prototype && atlas && canvas.valid && !usePhysical &&
+         Context::BlitFramebuffer && !paddedTarget->m_pDepthBuffer &&
+         !paddedTarget->m_physicalActive && paddedTarget->m_canvasTexture &&
+-        edge::sameCanvas(canvas,paddedTarget->m_canvas) && !exterior.empty();
++        edge::sameCanvas(canvas,paddedTarget->m_canvas) && !exterior.empty() &&
++        !paddedTarget->m_canvasScene.blocked(dwnd().getBuffersSwapCount());
+     if(edge::gateActive && prototype && canvas.valid && !usePhysical) edge::gateTrace.mask|=128;
+     if(usePhysical){
+         gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER,paddedTarget->m_canvasFBO);
+@@ -1176,6 +1184,7 @@
+                     gfxContext.setScissor(atlas+strip[0],strip[1],strip[2],strip[3]);
+                     GraphicsDrawer::Statistics ignored{};
+                     renderAndDrawTriangles(triangles.vertices.data(),selected[k].data(),selected[k].size(),m_bFlatColors,ignored,true);
++                    paddedTarget->m_canvasScene.record(dwnd().getBuffersSwapCount());
+                 }
+                 currentCombiner()->setCanvasOffset(0,0);
+                 gSP.changed=nativeSPChanged;gDP.changed=nativeDPChanged;
+@@ -1206,6 +1215,7 @@
+             GraphicsDrawer::Statistics ignored{};
+             opengl::FunctionWrapper::wrCanvasStencil(2);
+             renderAndDrawTriangles(triangles.vertices.data(),exterior.data(),exterior.size(),m_bFlatColors,ignored,true);
++            paddedTarget->m_canvasScene.record(dwnd().getBuffersSwapCount());
+             opengl::FunctionWrapper::wrCanvasStencil(3);
+             edge::activeCanvas={};
+             if (dx || dy) currentCombiner()->setCanvasOffset(0,0);
+@@ -1266,6 +1276,19 @@
+ 	if (_numVtx == 0 || !_canDraw())
+ 		return;
+ 
++    if(auto* f=frameBufferList().getCurrent()) {
++        f->observeCanvasWrite(dwnd().getBuffersSwapCount());
++        const bool strip=_mode==graphics::drawmode::TRIANGLE_STRIP;
++        if(f->m_canvasDrawn && (strip || _mode==graphics::drawmode::TRIANGLES) &&
++            _numVtx==(strip?4u:6u)) {
++            edge::ScreenPoint points[6];
++            for(unsigned i=0;i<_numVtx;++i) points[i]={m_dmaVertices[i].x,m_dmaVertices[i].y};
++            edge::Rect quad{};
++            if(edge::exactScreenQuad(points,_numVtx,strip,quad))
++                f->observeCanvasOverlay(quad,currentBounds());
++        }
++    }
++
+ 	f32 maxY = 0;
+ 	for (u32 i = 0; i < _numVtx; ++i) {
+ 		SPVertex & vtx = m_dmaVertices[i];
+@@ -1464,6 +1487,7 @@
+ 	if (!_canDraw() || _width <= 0.0f)
+ 		return;
+ 
++    if(auto* f=frameBufferList().getCurrent()) f->observeCanvasWrite(dwnd().getBuffersSwapCount());
+ 	f32 lineWidth = _width;
+ 	if (config.frameBufferEmulation.nativeResFactor == 0)
+ 		lineWidth *= dwnd().getScaleX();
+@@ -1502,12 +1526,6 @@
+             f->observeMatte(_ulx,_uly,_lrx,_lry);
+         f->guardDirectRect(float(_ulx),float(_uly),float(_lrx),float(_lry),"rectOutside");
+     }
+-    if (f && f->m_canvas.valid && f->m_canvasSwap!=dwnd().getBuffersSwapCount() &&
+-        _ulx<=f->m_canvas.srcX && _uly<=f->m_canvas.srcY &&
+-        _lrx>=f->m_canvas.srcX+f->m_canvas.width &&
+-        _lry>=f->m_canvas.srcY+f->m_canvas.height)
+-        f->m_canvasDrawn=false;
+-
+ 	if (f && f->m_profileDrawn &&
+ 		f->m_edgeSwap == dwnd().getBuffersSwapCount() && gDP.otherMode.cycleType == G_CYC_FILL && gDP.rectColor.a == 0.0f &&
+         gDP.scissor.ulx==0 && gDP.scissor.uly==0 && gDP.scissor.lrx==320 && gDP.scissor.lry==240 &&
+@@ -1522,6 +1540,13 @@
+ 	if (!_canDraw())
+ 		return;
+ 
++    if(f && !f->m_isDepthBuffer && gDP.colorImage.address!=gDP.depthImageAddress) {
++        f->observeCanvasWrite(dwnd().getBuffersSwapCount());
++        const bool matte=gDP.otherMode.cycleType==G_CYC_FILL &&
++            gDP.rectColor.r==0 && gDP.rectColor.g==0 && gDP.rectColor.b==0;
++        f->observeCanvasOverlay({float(_ulx),float(_uly),float(_lrx),float(_lry)},currentBounds(),matte);
++    }
++
+ 	gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
+ 	gSP.changed &= ~CHANGED_VIEWPORT; // Don't update viewport
+ 	if (gSP.changed || gDP.changed)
+@@ -1759,6 +1784,14 @@
+ 			return;
+ 	}
+ 
++    // Only actual guest rectangle commands directed at the current target.
++    // Internal framebuffer copies have their own native-write hook.
++    if(_params.texrectCmd)
++        if(auto* f=frameBufferList().getCurrent())
++            if(!f->m_isDepthBuffer && f==_params.pBuffer) {
++                f->observeCanvasWrite(dwnd().getBuffersSwapCount());
++                f->observeCanvasOverlay({_params.ulx,_params.uly,_params.lrx,_params.lry},currentBounds());
++            }
+ 	CombinerProgram * pCurrentCombiner = currentCombiner();
+ 	const FrameBuffer * pCurrentBuffer = _params.pBuffer;
+ 	DisplayWindow & wnd = dwnd();
+@@ -2019,7 +2052,10 @@
+ 
+ void GraphicsDrawer::clearColorBuffer(float *_pColor)
+ {
+-    if(auto* f=frameBufferList().getCurrent()) f->abortDirectReason("clearColor");
++    if(auto* f=frameBufferList().getCurrent()) {
++        f->abortDirectReason("clearColor");
++        f->invalidateCanvasScene();
++    }
+ 	if (_pColor != nullptr)
+ 		gfxContext.clearColorBuffer(_pColor[0], _pColor[1], _pColor[2], _pColor[3]);
+ 	else
+@@ -2031,7 +2067,7 @@
+ 	const auto &a = triangles.vertices[_v0], &b = triangles.vertices[_v1], &c = triangles.vertices[_v2];
+ 	const auto common = a.clip & b.clip & c.clip;
+ 	auto remaining = common;
+-	if ((common & edge::xyBits) != 0 && ((a.modify | b.modify | c.modify) & MODIFY_XY) == 0) {
++	if ((common & edge::xyBits) != 0 && ((a.modify | b.modify | c.modify) & (MODIFY_XY|MODIFY_Z)) == 0) {
+ 		const auto p=azN64SceneClip();
+ 		if(p.valid)
+ 			remaining=edge::sceneClipFlags(p,a.clip,a.x,a.y,a.w,false)&
+--- a/source/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp
++++ b/source/GLideN64/src/BufferCopy/RDRAMtoColorBuffer.cpp
+@@ -243,6 +243,11 @@
+ 	if (!bCopy)
+ 		return;
+ 
++    // A CPU-produced framebuffer can replace an entire rendered scene without
++    // using the RDP draw hooks. Sparse CPU writes are still fresh native writes.
++    m_pCurBuffer->observeCanvasWrite(dwnd().getBuffersSwapCount());
++    if(m_vecAddress.empty()) m_pCurBuffer->invalidateCanvasScene();
++
+ 	const u32 cycleType = gDP.otherMode.cycleType;
+ 	gDP.otherMode.cycleType = G_CYC_COPY;
+ 	CombinerInfo::get().setPolygonMode(DrawingState::TexRect);
+--- a/tools/mupen-aki-exterior/test.py
++++ b/tools/mupen-aki-exterior/test.py
+@@ -14,8 +14,10 @@
+ #include "AzeezEdge.h"
+ struct FrameBuffer {
+  bool m_pDepthBuffer=false, m_physicalActive=false, m_canvasTexture=true;
+- edge::Canvas m_canvas;
++ edge::Canvas m_canvas; edge::FringeEvidence m_canvasScene;
+ };
++struct Window {unsigned getBuffersSwapCount(){return 5;}} wnd;
++Window &dwnd(){return wnd;}
+ struct Context {static bool BlitFramebuffer;};bool Context::BlitFramebuffer=true;
+ static bool allowed(edge::Canvas canvas,FrameBuffer* paddedTarget,
+  bool prototype=true,int atlas=640,bool usePhysical=false,bool haveExterior=true){
+@@ -27,6 +29,7 @@
+  auto canvas=edge::canvas(480,240);assert(canvas.valid&&canvas.x==80&&canvas.y==120&&canvas.scale==1);
+  FrameBuffer f;f.m_canvas=canvas;
+  assert(allowed(canvas,&f));
++ f.m_canvasScene.reject(5);assert(!allowed(canvas,&f));f.m_canvasScene={};
+  f.m_pDepthBuffer=true;assert(!allowed(canvas,&f));f.m_pDepthBuffer=false;
+  f.m_physicalActive=true;assert(!allowed(canvas,&f));f.m_physicalActive=false;
+  f.m_canvasTexture=false;assert(!allowed(canvas,&f));f.m_canvasTexture=true;
+--- a/tools/mupen-gate-repair/check.py
++++ b/tools/mupen-gate-repair/check.py
+@@ -17,14 +17,17 @@
+  bool m_cfb=false,m_isDepthBuffer=false,m_isMainBuffer=true,m_canvasDrawn=false;
+  float m_scale=1; Texture *m_pTexture, *m_canvasTexture=nullptr;
+  edge::Canvas m_canvas={}; unsigned m_canvasSwap=3;
++ edge::FringeEvidence m_canvasScene;
+ };
++unsigned viXScale=512,viYScale=1024;
++struct { unsigned *VI_X_SCALE=&viXScale,*VI_Y_SCALE=&viYScale; } REG;
+ struct { bool LLE=false; } RSP;
+ struct { bool PAL=false,interlaced=false; unsigned width=320; } VI;
+ struct Config { static constexpr int dcDisable=0;
+  struct { int multisampling=0; } video;
+  struct { int N64DepthCompare=0,copyDepthToMainDepthBuffer=0,enableOverscan=0; } frameBufferEmulation;
+ } config;
+-struct Window { bool adjust=false; unsigned getBuffersSwapCount(){return 4;} bool isAdjustScreen(){return adjust;} } wnd;
++struct Window { bool adjust=false; unsigned swap=4; unsigned getBuffersSwapCount(){return swap;} bool isAdjustScreen(){return adjust;} } wnd;
+ Window &dwnd(){return wnd;}
+ struct { struct { int mode=0; } scissor; } gDP;
+ constexpr unsigned CHANGED_MATRIX=1;
+@@ -34,7 +37,7 @@
+ '''
+ src+=padded
+ src+=r'''
+-struct { bool vi_ispal=false; } rdpRes;
++struct { bool vi_ispal=false; unsigned vi_x_add=512,vi_y_add=1024; } rdpRes;
+ struct { int w=640,h=480; int getBufferWidth(){return w;} int getBufferHeight(){return h;} } m_overscan;
+ struct Processor {
+  bool gamma=false;
+@@ -63,7 +66,17 @@
+  assert(planes.valid && planes.left<-1 && planes.right>1 && planes.bottom<-1 && planes.top>1);
+  printf("center %d,%d %dx%d exact output %d,%d..%d,%d, planes %.5f %.5f %.5f %.5f\n",c.srcX,c.srcY,c.width,c.height,c.x*2,c.y*2,(c.x+c.width)*2,(c.y+c.height)*2,planes.left,planes.right,planes.bottom,planes.top);
+  f.m_canvas=c;f.m_canvasDrawn=true; f.m_canvasTexture=&t;
+- scan(&f,true,true);
++ scan(&f,false,true); // initialization alone does not certify a scene
++ f.m_canvasScene.record(3);
++ scan(&f,true,true); // untouched duplicate VI
++ if(edge::oldFringeOnWrite(f.m_canvasDrawn,wnd.swap,f.m_canvasSwap)) f.m_canvasScene.resetGeometry();
++ scan(&f,false,true); // old exterior must not survive a new native write
++ f.m_canvasScene.record(4); f.m_canvasSwap=4; scan(&f,true,true);
++ if(edge::blocksFringe(c,{0,0,320,240},{0,0,320,240})) f.m_canvasScene.resetGeometry();
++ scan(&f,false,true); // same-frame transition
++ f.m_canvasScene.record(4); scan(&f,true,true); // next genuine perspective scene
++ f.m_canvasScene.reject(4); assert(!paddedCanvas(&f).valid);scan(&f,false,true);
++ wnd.swap=5; f.m_canvasSwap=5; f.m_canvasScene.record(5);scan(&f,true,true);
+  // Real Buck Bumble telemetry: scissor 10,16..310,224, native 320x240,
+  // 640x480 output, a drawn 300x208 canvas, and distinct filtered buffer.
+  bounds={10,16,310,224};gSP.viewport.vtrans[0]=160;gSP.viewport.vtrans[1]=120;
