@@ -1,4 +1,4 @@
-name: AirPlay 60 and 30 FPS steady-state lifecycle exact 28.24
+name: AirPlay unique 60 and 30 FPS steady-state exact 28.24
 on:
   push:
     branches: [mikeos-airplay-60fps]
