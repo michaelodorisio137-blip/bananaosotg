@@ -37,6 +37,8 @@ try:
         if (bridge.D/'status').exists() and 'AirPlay connected' in (bridge.D/'status').read_text():break
         time.sleep(.1)
     else:raise RuntimeError('authenticated connection did not initialize')
+    # Sender readiness means SETUP accepted; decoder and queue warm-up is separate.
+    time.sleep(3)
     t=time.monotonic();first=(frames[0].input_frames,frames[0].unique_frames,frames[0].output_frames)
     time.sleep(5)
     elapsed=time.monotonic()-t
