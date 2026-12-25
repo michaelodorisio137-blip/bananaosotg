@@ -18,4 +18,6 @@ elif mode=='receiver':
     patch(p,'\tforceNTP := flags.Bool("ntp", false, "advertise and use NTP independently of the selected profile")',
             '\tforceNTP := flags.Bool("ntp", false, "advertise and use NTP independently of the selected profile")\n\tallowNTPFallback := flags.Bool("accept-ntp-fallback", false, "allow authenticated NTP fallback after incomplete PTP negotiation (upstream LG fixture)")')
     patch(p,'\t\tForceNTP:          *forceNTP,','\t\tForceNTP:          *forceNTP,\n\t\tAcceptNTPFallback: *allowNTPFallback,')
+    patch(p,'p.VideoDecoded, p.VideoPlayed, p.AudioSamples,', 'p.VideoDecoded, p.VideoPlayed, p.VideoChanges, p.AudioSamples,')
+    patch(p,' video_decoded=%d video_played=%d audio_samples=%d',' video_decoded=%d video_played=%d video_changes=%d audio_samples=%d')
 else:raise SystemExit('mode sender or receiver')
