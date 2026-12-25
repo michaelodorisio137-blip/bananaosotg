@@ -1,0 +1,153 @@
+name: MikeOS 28.24 AirPlay 60 FPS final
+on:
+  push:
+    branches: [mikeos-32824-airplay60]
+    paths: [".github/workflows/mikeos-32824-airplay60.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify 28.24 handoff baseline and tested 60 FPS components
+        run: |
+          set -euo pipefail
+          check_run() {
+           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .conclusion)" = success
+           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha)" = "$2"
+          }
+          check_run 51693582686 4800c69894aaf9f0f7a179e64949c7d693fd354e
+          check_run 51694621824 e825d6f019d6e548f883123eca694210d7d43484
+          check_run 51695059274 d6181cf9992682424b8f898e87e98d7330188238
+          mkdir ota original
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17811694772/zip" > baseline.zip
+          echo 'fd331a68b4cc228bcb248bfdf85182b8c01b47e63d491faf7bcfcd7b7f9e095b  baseline.zip' | sha256sum -c -
+          unzip -q baseline.zip -d ota
+          (cd ota; sha256sum -c - <<'SUMS'
+          0e3496b1fef33418acd12bb881d12736cdfb37daca12f779d698f9027dd6e4fe  SHA256SUMS-rgds.txt
+          4dfc46bcb7774d5b0ba61cd54e8a1735b86043fd9553ed921a721524af41a095  banana-rgds-3.0.28.24.update.tar
+          7bf9708c621156c46766ed7ff688b47f2e30e5dea6cd3ce696a6b74765e91877  bananafront-corresponding-source.tar.gz
+          42d7c1f30b480eea00902c5ae6178fbb3d0e6237571a2085d0771e20f12f2fb0  ffmpeg-airplay-corresponding-source.tar.gz
+          858396b741fdc0988a648025f3c0b2bb7e64b95a0392df6e99d1cb86a5a53e6d  gameman-hidden-start-corresponding-source.tar.gz
+          46944b37ad01f7dc84fc61ca9c2dc974f4fbc078515f6a7332f7e888b86bc4c3  gliden64-corresponding-source.tar.gz
+          31f97e48711dc2825aa53c70d8e148888ea92c3a7aa2e10f66540fe61f4a6c49  gliden64-test-corresponding-source.tar.gz
+          c1d82da302581b1584d206803bde420be53d1bb00aaeeadd33c45d05b6c12dc0  gxwide-corresponding-source.tar.gz
+          7a69b5cbccadc7a6930e8b0a5b6c8cc2ce3b0210a56a83bf7d952e153b47c0e4  mikeos-airplay-handoff-corresponding-source.tar.gz
+          55d9989054a9d0adb4708f046f6d554f7c31b5189833bf01e1e1259076ce3f40  mikeos-airplay-integration-corresponding-source.tar.gz
+          bf5951eae8b0676ae47cd2bdcf747eeb1b4d93a5d200c6f0fbcc61e446c66cbd  mikeos-airplay-runtime-corresponding-source.tar.gz
+          96200f4fb08fa5131844c21eaa71e70282b2be038e6c7036bfb36b43ca9d51d2  mikeos-airplay-ui-corresponding-source.tar.gz
+          f09659fa206a230361f05a3b0f5036f6af837662eaca324887f4755b94f4ff7f  mikeos-assist-capture-corresponding-source.tar.gz
+          3017354d7976e5b516108c31e18e6349bc0597ed3d093581cb6de4f8a9b034ef  mikeos-assist-live-diagnostics-corresponding-source.tar.gz
+          14f9a5b853022190bc3d9b05801daf40e3edb5562b33f63cd7ed03163d1ca39f  mikeos-assist-n64-trace-corresponding-source.tar.gz
+          c1b93abf30fae982ab9fd5467fa6346033529cf20e6ad752dcea505544f32ef8  mikeos-https-assist-corresponding-source.tar.gz
+          f5c4d565113c024089d06c0de971aa1e310f069c918cbb9d4bdff929f72d221c  mikeos-remote-assist-corresponding-source.tar.gz
+          5eedfd4fa7493a4ee3f1a0e1537feb24b4b4619f01c72b45dcb016bc9e336468  mikeos-ui-corresponding-source.tar.gz
+          38c58afe7e8f0704c2364bbffa8eeb12c0b27af7896252fa80bba6d8892b7dd8  mupen-32820-n64-corresponding-source.tar.gz
+          3afa5f901c18d88bd626d8b091a474dd6a6d32d6d0d41b0f39c66d904f44a078  mupen-32821-ipl-prompt-corresponding-source.tar.gz
+          5a7de84b0e205f050269083c6f26e167089e4d9d4339de21d150b35482507e38  mupen-dd-corresponding-source.tar.gz
+          168606a2b88b4e8e592eed745fb1193f62fc1e6d376761b48967eff854181e9a  mupen-dd-single-corresponding-source.tar.gz
+          376e3802332feddbdedf64ef8464d5821ef604f9e48f132e3a8f6f1843e3f56d  mupen-disjoint-atlas-corresponding-source.tar.gz
+          a28cceeca1efb048d5e5a27bdaad01c4e03f464cd81231ebf982182b1e678c68  mupen-gate-dd-transition-corresponding-source.tar.gz
+          2e0482445e227fb7cf5de6faf57166068a9ffbd4b00b4624cdfcf2d7e5573cc7  mupen-live-filter-corresponding-source.tar.gz
+          989e92f2ef74407b6d1def08ba2a830459b100f343ec21de11ab95191b7e2be3  mupen-output-contract-corresponding-source.tar.gz
+          7724ca05c3be90bcdbbfeb50a2e129184c566d7ffec9ad11cff727ca9e606ee0  mupen-vi-wide-corresponding-source.tar.gz
+          5f23b93d14f7840c0a2d30ef47b3d50fade62d5f511622186d3f80436b904d41  mupen64plus-input-sdl-corresponding-source.tar.gz
+          bdb5a30c2cd9b0943b34379e23aa294b56d1875c4b8f0b2ffdaf83456fcf40e1  nes-corresponding-source.tar.gz
+          564fbc422efd7df758df9e7785233bc9ec5d2a32dd8a42dceed22dbf0dbb7574  pico-corresponding-source.tar.gz
+          475d9ab8410eae756d6bfdd8e38647e5b6911a2759d3ffd97efc2a7baa813210  snes-corresponding-source.tar.gz
+          SUMS
+          )
+          test "$(find ota -type f | wc -l)" -eq 31
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17812229508/zip" > menu.zip
+          echo 'b8777f6fa7a2782504dc58df711203a5e8c347999daae2a027b8aab207f80b01  menu.zip' | sha256sum -c -
+          unzip -q menu.zip -d menu
+          (cd menu; sha256sum -c SHA256SUMS; sha256sum -c - <<'SUMS'
+          c12846e00098cec8ae199b3711ba3b1ea67939a90bd26d7b254497c8c1dbc534  usr/bin/banana-ui
+          bf98aa60cfae47e2b2e85f74e3107c4756ceda67c8c573b38e3b98fa9f7105b9  mikeos-airplay-ui-corresponding-source.tar.gz
+          SUMS
+          )
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17812288026/zip" > runtime.zip
+          echo '7a7ecce414332122c2acf1784e3edf105b952b451b386885214a7ee29cdfb321  runtime.zip' | sha256sum -c -
+          unzip -q runtime.zip -d runtime
+          (cd runtime
+          sha256sum -c SHA256SUMS
+          echo '17201bae433588ad436999125c6344529bd421feb160aafa931b60fdbb6d21f7  INSTALL-MANIFEST' | sha256sum -c -
+          test "$(cat SOURCE-COMMIT)" = d6181cf9992682424b8f898e87e98d7330188238
+          diff -u <(sort INSTALL-MANIFEST) <(find root-overlay -type f | sort)
+          test "$(find root-overlay -type f | wc -l)" -eq 2
+          test "$(find root-overlay -type l | wc -l)" -eq 0
+          sha256sum -c - <<'SUMS'
+          915722345fa7cd369f8cb84d64f05141e69261f0b5773df9045a00d15c2f4b4a  root-overlay/usr/libexec/banana/airplay/airplay-source.py
+          86af9695a319b4aab4d0c283f968de373d4e14bb82c227cc865cff4e9368ccc1  root-overlay/usr/libexec/banana/airplay/control.py
+          f263930142a5c097323011192aeb527e1ef1f9f2449cbc435a8c741def57883a  mikeos-airplay-60fps-corresponding-source.tar.gz
+          SUMS
+          )
+          gzip -t menu/mikeos-airplay-ui-corresponding-source.tar.gz
+          gzip -t runtime/mikeos-airplay-60fps-corresponding-source.tar.gz
+          cp menu/mikeos-airplay-ui-corresponding-source.tar.gz ota/
+          test ! -e ota/mikeos-airplay-60fps-corresponding-source.tar.gz
+          cp runtime/mikeos-airplay-60fps-corresponding-source.tar.gz ota/
+      - name: Assemble and verify combined AirPlay firmware
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          name=banana-rgds-3.0.28.24.update.tar
+          sudo tar --numeric-owner -xf "ota/$name" -C original
+          mapfile -t roots < <(find original -type f -name rootfs.squashfs)
+          test "${#roots[@]}" -eq 1
+          dir=$(dirname "${roots[0]}")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.24
+          (cd "$dir"; sha256sum -c sha256sums)
+          sudo unsquashfs -no-progress -d before "$dir/rootfs.squashfs"
+          sudo unsquashfs -no-progress -d rootfs "$dir/rootfs.squashfs"
+          f=usr/bin/banana-ui
+          test -f "rootfs/$f" && test ! -L "rootfs/$f"
+          readelf -h "menu/$f" | grep AArch64
+          diff -u <(readelf -d "before/$f"|grep NEEDED|sort) <(readelf -d "menu/$f"|grep NEEDED|sort)
+          sudo sh -c 'cat "$1" > "$2"' sh "menu/$f" "rootfs/$f"
+          cmp "menu/$f" "rootfs/$f"
+          for f in usr/libexec/banana/airplay/{airplay-source.py,control.py}; do
+           test -f "rootfs/$f" && test ! -L "rootfs/$f"
+           test -x "runtime/root-overlay/$f"
+           python3 -m py_compile "runtime/root-overlay/$f"
+           sudo sh -c 'cat "$1" > "$2"' sh "runtime/root-overlay/$f" "rootfs/$f"
+           cmp "runtime/root-overlay/$f" "rootfs/$f"
+          done
+          sudo rm "$dir/rootfs.squashfs"
+          sudo mksquashfs rootfs "$dir/rootfs.squashfs" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d verified "$dir/rootfs.squashfs"
+          sudo python3 - <<'PY2'
+          import runpy
+          from pathlib import Path
+          manifest=runpy.run_path("tools/gb-top-screen/overlay.py")["manifest"]
+          a,b=map(lambda path:manifest(Path(path)),["before","verified"])
+          changed={p for p in a.keys()|b.keys() if a.get(p)!=b.get(p)}
+          expected={"usr/bin/banana-ui","usr/libexec/banana/airplay/airplay-source.py","usr/libexec/banana/airplay/control.py"}
+          assert changed==expected,changed
+          for p in changed: assert a[p][:3]==b[p][:3],p
+          print("PASS exact intended 60fps delta over verified handoff candidate",sorted(changed))
+          PY2
+          (cd "$dir"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$dir/rootfs.squashfs")" -le 268435456
+          rm "ota/$name"
+          sudo tar --numeric-owner -cf "ota/$name" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$name"
+          stat -c 'Actual OTA size: %s' "ota/$name"
+          test "$(stat -c %s "ota/$name")" -le 268435456
+          (cd ota; sha256sum "$name" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(find ota -type f | wc -l)" -eq 32
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32824-airplay60-final-verified
+          path: ota/*
+          compression-level: 0
+          if-no-files-found: error
