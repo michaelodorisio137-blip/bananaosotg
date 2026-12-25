@@ -108,7 +108,7 @@ class CaptureFrames:
     The mux and authenticated sender are independent of display ownership."""
     def __init__(self,end,fps=30):
         if fps not in (30,60):raise ValueError('Choose 30 or 60 FPS')
-        self.end=end;self.fps=fps;self.frame=BLACK_FRAME;self.epoch=0;self.input_frames=0;self.unique_frames=0;self.output_frames=0
+        self.end=end;self.fps=fps;self.frame=BLACK_FRAME;self.epoch=0;self.input_frames=0;self.unique_frames=0;self.output_frames=0;self.output_unique=0
     def run(self):
         cap=None;mapping=None;fmt=0;buf=bytearray();check=0;last=0
         try:
@@ -155,7 +155,7 @@ class CaptureFrames:
     def feed(self,fd):
         # Pipe writes are complete frames. If mux stops, its exit releases the
         # blocked writer; do not send partial frames or queue old screen images.
-        tick=time.monotonic()
+        tick=time.monotonic();previous=None
         try:
             while not self.end.is_set():
                 frame=self.frame
@@ -163,6 +163,8 @@ class CaptureFrames:
                 while view:
                     n=os.write(fd,view);view=view[n:]
                 self.output_frames+=1
+                if frame!=previous:self.output_unique+=1
+                previous=frame
                 tick=max(tick+1/self.fps,time.monotonic())
                 self.end.wait(max(0,tick-time.monotonic()))
         except (BrokenPipeError,OSError):pass
@@ -231,15 +233,15 @@ def cast(host,encoder,device_id,port,fps=30):
                 ready=True
                 codec='software' if 'software encoding' in output else 'configured encoder'
                 status(f'AirPlay connected at {fps} FPS target; '+codec)
-                cadence_at=now;last_input=frames.input_frames;last_output=frames.output_frames;last_unique=frames.unique_frames
+                cadence_at=now;last_input=frames.input_frames;last_output=frames.output_frames;last_unique=frames.output_unique
             if ready and now-cadence_at>=5:
                 interval=now-cadence_at
                 measured=(frames.input_frames-last_input)/interval
                 emitted=(frames.output_frames-last_output)/interval
-                unique=(frames.unique_frames-last_unique)/interval
+                unique=(frames.output_unique-last_unique)/interval
                 note='; choose 30 FPS if slow' if fps==60 and min(measured,emitted)<54 else ''
                 status(f'AirPlay {fps} FPS target; capture {measured:.0f}, output {emitted:.0f}, changed {unique:.0f} FPS; {codec}'+note)
-                cadence_at=now;last_input=frames.input_frames;last_output=frames.output_frames;last_unique=frames.unique_frames
+                cadence_at=now;last_input=frames.input_frames;last_output=frames.output_frames;last_unique=frames.output_unique
             if not ready and now-started>35:
                 raise RuntimeError('Receiver connection timed out')
         if not stop.exists():
