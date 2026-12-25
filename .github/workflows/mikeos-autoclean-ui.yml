@@ -1,4 +1,4 @@
-name: MikeOS Auto Clean NES layer controls
+name: MikeOS Auto Clean and live texture controls
 on:
   push:
     branches: [mikeos-autoclean-ui]
@@ -41,6 +41,11 @@ jobs:
           links="$PWD/board-links"
           p=tools/autoclean-ui
           python3 "$p/patch-ui.py" "$ui"
+          python3 "$p/patch-filters.py" "$ui"
+          g++ -std=c++17 -O2 -I "$ui/src" "$p/test-filter-schema.cpp" "$ui/src/settings_defaults.cpp" -o /tmp/test-filter-schema
+          /tmp/test-filter-schema
+          install -Dm"$(stat -c %a "$board/etc/banana/settings.conf")" "$board/etc/banana/settings.conf" staging/root-overlay/etc/banana/settings.conf
+          python3 "$p/patch-template.py" staging/root-overlay/etc/banana/settings.conf
           session="$board/usr/libexec/banana/classic-layer-session"
           test -f "$session" && test -x "$session"
           install -Dm"$(stat -c %a "$session")" "$session" staging/root-overlay/usr/libexec/banana/classic-layer-session
@@ -65,6 +70,14 @@ jobs:
           readelf -h "$ui/banana-ui" | grep AArch64
           diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
           bash "$p/test-auto-panel.sh" "$ui/banana-ui" "$ui/assets/rnds" "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib"
+          # Exercise the real settings input path, not a stand-alone imitation.
+          ft=$(mktemp -d)
+          mkdir -p "$ft"/{data,roms/nes}
+          touch "$ft/roms/nes/Test.nes"
+          printf '[nes]\nname = NES\nfolder = nes\next = nes\nrun = /bin/true\n' > "$ft/systems.conf"
+          MIKEOS_TEXTURE_UI_TEST=1 "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$ui/banana-ui" --headless "$ft/shot-" --assets "$ui/assets/rnds" --theme rgds-ds-classic.json --roms "$ft/roms" --data "$ft/data" --systems "$ft/systems.conf" --script 'textureoptiontest'
+          grep -Fx 'rgds_psx_texfilter = nearest' "$ft/data/settings.conf"
+          grep -Fx 'rgds_saturn_texfilter = point' "$ft/data/settings.conf"
           # Reconfirm unrelated 28.25 phone and private masked entry paths.
           tmp=$(mktemp -d)
           mkdir -p "$tmp"/{data,roms/gba}
@@ -77,6 +90,7 @@ jobs:
           mkdir -p src/recipe/autoclean-ui
           cp "$p"/* src/recipe/autoclean-ui/
           cp staging/root-overlay/usr/libexec/banana/classic-layer-session src/recipe/autoclean-ui/classic-layer-session
+          cp staging/root-overlay/etc/banana/settings.conf src/recipe/autoclean-ui/settings.conf
           cp .github/workflows/mikeos-autoclean-ui.yml src/recipe/
           tar -czf staging/mikeos-autoclean-ui-corresponding-source.tar.gz -C src source recipe
           git rev-parse HEAD > staging/SOURCE-COMMIT
