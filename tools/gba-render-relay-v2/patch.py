@@ -25,8 +25,8 @@ s=s.replace(old,old+'''\t\tcounts := []uint32{a.CFGBranches,a.CFGLoads,a.CFGStor
 \t\t\tif a.Provenance!=1 && a.Provenance!=2 {return false}
 \t\t\tif a.CFGInstructions>1024 {return false}
 \t\t\tif a.CFGInstructions==0 {
-\t\t\t\tif a.ShapeSHA256!="" {return false}
-\t\t\t} else if !rendererHash.MatchString(a.ShapeSHA256) {return false}
+\t\t\t\tif a.ShapeSHA256!="" && a.ShapeSHA256!="0000000000000000000000000000000000000000000000000000000000000000" {return false}
+\t\t\t} else if !rendererHash.MatchString(a.ShapeSHA256) || a.ShapeSHA256=="0000000000000000000000000000000000000000000000000000000000000000" {return false}
 \t\t}
 \t\tfor _,n:=range counts {if n>a.CFGInstructions {return false}}
 ''')
@@ -50,7 +50,7 @@ func TestRendererProbeV2(t *testing.T) {
  if validRendererReport(r,123,now){t.Fatal("oversize CFG")}
  r.Version=1;r.Overlays[0]=a
  if validRendererReport(r,123,now){t.Fatal("v1 accepted v2 fields")}
- r.Version=2;bad=a;bad.CFGInstructions=0;bad.CFGBranches=0;bad.CFGStores=0;bad.CFGDimCompares=0;bad.ShapeSHA256="";r.Overlays[0]=bad
+ r.Version=2;bad=a;bad.CFGInstructions=0;bad.CFGBranches=0;bad.CFGStores=0;bad.CFGDimCompares=0;bad.ShapeSHA256=strings.Repeat("0",64);r.Overlays[0]=bad
  if !validRendererReport(r,123,now){t.Fatal("v2 optional shape rejected")}
 }
 '''
