@@ -1,0 +1,64 @@
+name: MikeOS Classic Auto Clean native renderer verification
+on:
+  push:
+    branches: [mikeos-classic-auto-clean]
+    paths: [".github/workflows/classic-auto-clean.yml", "tools/classic-auto-clean/**"]
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify baseline release sources and build original core
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential python3 pkg-config zlib1g-dev libpng-dev libxxhash-dev
+          cd tools/classic-auto-clean
+          base=https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.26
+          curl -fLsS --retry 3 "$base/gxwide-corresponding-source.tar.gz" -o gx.tar.gz
+          curl -fLsS --retry 3 "$base/snes-corresponding-source.tar.gz" -o snes.tar.gz
+          sha256sum -c - <<'SUMS'
+          c1d82da302581b1584d206803bde420be53d1bb00aaeeadd33c45d05b6c12dc0  gx.tar.gz
+          475d9ab8410eae756d6bfdd8e38647e5b6911a2759d3ffd97efc2a7baa813210  snes.tar.gz
+          SUMS
+          mkdir gx snes
+          tar xzf gx.tar.gz -C gx
+          tar xzf snes.tar.gz -C snes
+          make -C gx -f Makefile.libretro platform=unix CC=gcc CXX=g++ -j4
+          cp gx/genesis_plus_gx_wide_libretro.so gx-old.so
+          make -C snes/libretro platform=unix CC=gcc CXX=g++ OPT="-O3 -fvisibility=hidden -fvisibility-inlines-hidden -mcpu=cortex-a55 -fprofile-use=$PWD/snes/pgo -fprofile-prefix-path=$PWD/snes -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch" -j4
+          cp snes/libretro/snes9x_libretro.so snes-old.so
+      - name: Apply verified renderer changes and test actual guest hardware
+        run: |
+          set -euo pipefail
+          cd tools/classic-auto-clean
+          patch -d gx -p1 < gx.patch
+          patch -d snes -p1 < snes.patch
+          make -C gx -f Makefile.libretro platform=unix CC=gcc CXX=g++ -j4
+          make -C snes/libretro platform=unix CC=gcc CXX=g++ OPT="-O3 -fvisibility=hidden -fvisibility-inlines-hidden -mcpu=cortex-a55 -fprofile-use=$PWD/snes/pgo -fprofile-prefix-path=$PWD/snes -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch" -j4
+          GX_BASELINE="$PWD/gx-old.so" SNES_BASELINE="$PWD/snes-old.so" python3 test-classic.py | tee tests.log
+          mkdir -p out/usr/lib/libretro gx/mikeos-auto-clean snes/mikeos-auto-clean
+          cp gx/genesis_plus_gx_wide_libretro.so out/usr/lib/libretro/
+          cp snes/libretro/snes9x_libretro.so out/usr/lib/libretro/bananasnes_libretro.so
+          readelf -h out/usr/lib/libretro/*.so | grep 'Machine:.*AArch64' | tee architecture.log
+          cp gx.patch test-classic.py gx/mikeos-auto-clean/
+          cp snes.patch test-classic.py snes/mikeos-auto-clean/
+          cp "$GITHUB_WORKSPACE/.github/workflows/classic-auto-clean.yml" gx/mikeos-auto-clean/
+          cp "$GITHUB_WORKSPACE/.github/workflows/classic-auto-clean.yml" snes/mikeos-auto-clean/
+          printf '%s\n' "$GITHUB_SHA" | tee gx/mikeos-auto-clean/SOURCE-COMMIT snes/mikeos-auto-clean/SOURCE-COMMIT > out/SOURCE-COMMIT
+          # Corresponding source includes original PGO profiles and complete recipe.
+          tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.a' -czf out/gxwide-corresponding-source.tar.gz -C gx .
+          tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.a' -czf out/snes-corresponding-source.tar.gz -C snes .
+          cp tests.log architecture.log out/
+          (cd out && sha256sum usr/lib/libretro/*.so *-corresponding-source.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-classic-auto-clean-arm64-not-ota
+          path: tools/classic-auto-clean/out/
+          if-no-files-found: error

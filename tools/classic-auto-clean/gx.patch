@@ -1,0 +1,223 @@
+--- a/core/vdp_render.c
++++ b/core/vdp_render.c
+@@ -1513,7 +1513,12 @@
+     const int wide=bitmap.viewport.h>192;
+     const int scroll=((reg[0]&0x40)&&line<16)?0:reg[8];
+     if(system_hw>SYSTEM_SMS) nt_mask|=0x400;
++    // Mode 4 scroll locks explicitly identify stationary screen regions.
++    // There is no extra nametable beyond these fixed regions; wrapping
++    // would copy HUD data from the opposite edge into the fringe.
++    if((reg[0]&0x40) && line<16 && reg[8])return;
+     for(int side=0;side<2;side++) {
++        if(side && (reg[0]&0x80) && vscroll)continue;
+         const int x0=side?256:-32, x1=side?288:0;
+         for(int x=x0;x<x1;) {
+             int yy=(line+((side && (reg[0]&0x80))?0:vscroll))%(wide?256:224);
+@@ -1734,13 +1739,13 @@
+     /* Plane A line buffer */
+     dst = (uint32 *)&linebuf[1][0x20 + (start << 4)];
+ 
+-    start_real = start + (config.h40_extra_columns / 4);
+-    end_real = end - (config.h40_extra_columns / 4);
++    start_real = config.h40_extra_columns / 4;
++    end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -1952,13 +1957,13 @@
+     /* Plane A line buffer */
+     dst = (uint32 *)&linebuf[1][0x20 + (start << 4)];
+ 
+-    start_real = start + (config.h40_extra_columns / 4);
+-    end_real = end - (config.h40_extra_columns / 4);
++    start_real = config.h40_extra_columns / 4;
++    end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -2272,13 +2277,13 @@
+     /* Plane A line buffer */
+     dst = (uint32 *)&linebuf[1][0x20 + (start << 4)];
+ 
+-    start_real = start + (config.h40_extra_columns / 4);
+-    end_real = end - (config.h40_extra_columns / 4);
++    start_real = config.h40_extra_columns / 4;
++    end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -2448,13 +2453,13 @@
+     /* Plane A line buffer */
+     dst = (uint32 *)&linebuf[1][0x20 + (start << 4)];
+ 
+-    start_real = start + (config.h40_extra_columns / 4);
+-    end_real = end - (config.h40_extra_columns / 4);
++    start_real = config.h40_extra_columns / 4;
++    end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN_IM2(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -2665,13 +2670,13 @@
+     /* Plane A line buffer */
+     dst = (uint32 *)&linebuf[1][0x20 + (start << 4)];
+ 
+-    start_real = start + (config.h40_extra_columns / 4);
+-    end_real = end - (config.h40_extra_columns / 4);
++    start_real = config.h40_extra_columns / 4;
++    end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN_IM2(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -2811,13 +2816,13 @@
+     /* Pattern row index */
+     v_line = (line & 7) << 3;
+ 
+-	int start_real = start + (config.h40_extra_columns / 4);
+-    int end_real = end - (config.h40_extra_columns / 4);
++	int start_real = config.h40_extra_columns / 4;
++    int end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -3011,13 +3016,13 @@
+     /* Pattern row index */
+     v_line = (line & 7) << 3;
+ 
+-    int start_real = start + (config.h40_extra_columns / 4);
+-    int end_real = end - (config.h40_extra_columns / 4);
++    int start_real = config.h40_extra_columns / 4;
++    int end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -3279,13 +3284,13 @@
+     /* Pattern row index */
+     v_line = (line & 7) << 3;
+ 
+-	int start_real = start + (config.h40_extra_columns / 4);
+-    int end_real = end - (config.h40_extra_columns / 4);
++	int start_real = config.h40_extra_columns / 4;
++    int end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -3569,13 +3574,13 @@
+     /* Pattern row index */
+     v_line = ((line & 7) << 1 | odd) << 3;
+ 
+-	int start_real = start + (config.h40_extra_columns / 4);
+-    int end_real = end - (config.h40_extra_columns / 4);
++	int start_real = config.h40_extra_columns / 4;
++    int end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -3771,13 +3776,13 @@
+     /* Pattern row index */
+     v_line = ((line & 7) << 1 | odd) << 3;
+ 
+-	int start_real = start + (config.h40_extra_columns / 4);
+-    int end_real = end - (config.h40_extra_columns / 4);
++	int start_real = config.h40_extra_columns / 4;
++    int end_real = start_real + 16 + ((reg[12]&1)<<2);
+ 
+     for(column = start; column < end; column++)
+     {
+-      atbuf = nt[column - (config.h40_extra_columns / 4)];
+       if ((column >= start_real) && (column < end_real)) {
++        atbuf = nt[column - start_real];
+         DRAW_COLUMN_IM2(atbuf, v_line)
+       } else {
+         *dst++ = 0; *dst++ = 0; *dst++ = 0; *dst++ = 0;
+@@ -5077,6 +5082,24 @@
+ /* Line rendering functions                                                 */
+ /*--------------------------------------------------------------------------*/
+ 
++static inline void mikeos_gx_window_bounds(void)
++{
++  const int native_cols=16+((reg[12]&1)<<2);
++  const int edge=config.h40_extra_columns/4;
++  const int cols=bitmap.viewport.w>>4;
++  if(cols!=native_cols+2*edge)return;
++  const int hf=(reg[17]>>7)&1;
++  int hp=reg[17]&31;
++  if(hp>native_cols)hp=native_cols;
++  const int split=hp?hp==native_cols?cols:hp+edge:0;
++  clip[hf^1].left=0;
++  clip[hf^1].right=split;
++  clip[hf^1].enable=split>0;
++  clip[hf].left=split;
++  clip[hf].right=cols;
++  clip[hf].enable=split<cols;
++}
++
+ void render_line(int line)
+ {
+   /* Check display status */
+@@ -5089,10 +5112,10 @@
+       bg_list_index = 0;
+     }
+ 
++    int mode5=(reg[1]&4) && ((system_hw & SYSTEM_PBC)==SYSTEM_MD);
++    if(mode5)mikeos_gx_window_bounds();
+     /* Render BG layer(s) */
+     render_bg(line);
+-
+-    int mode5=(reg[1]&4) && ((system_hw & SYSTEM_PBC)==SYSTEM_MD);
+     unsigned sm=ML_GX(mode5?3:1);
+     int size=bitmap.viewport.w;
+     int edge=mode5?config.h40_extra_columns*4:0;
