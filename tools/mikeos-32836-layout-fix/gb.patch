@@ -1,0 +1,71 @@
+--- a/native-gb/smbdx-open.h
++++ b/native-gb/smbdx-open.h
+@@ -73,7 +73,9 @@
+ static bool dx_overlay_bg(GB_gameboy_t*g,struct gb_layers l,uint32_t *out,uint8_t scx,uint8_t scy){
+     dx_layout_valid=false;
+     if(!dx_layout_requested)return dx_overlay_bg_legacy(g,l,out,scx,scy);
+-    if(!dx_active(g)||l.state[LAYER_BG]<LAYER_EXTEND||l.state[LAYER_WIN]==LAYER_EXTEND)return false;
++    /* Explicit Scene Layout wins over legacy Window Extend in the
++     * certified engine. The native HUD and world still require proof. */
++    if(!dx_active(g)||l.state[LAYER_BG]<LAYER_EXTEND)return false;
+     int cx=dx_scanx(g,scx),cy=dx_scany(g,scy);if(cy<48||cy>112)return false;
+     unsigned n,hits=dx_validate(g,cx,cy,scx,scy,&n);if(n<100||hits*100<n*90)return false;
+     bool hud=dx_hud_valid(g);
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -27,7 +27,7 @@
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+ static void scene_auto_mode(GB_gameboy_t*g,int mode,struct gb_layers layers){
+     if(scene_current==SCENE_WL2||(scene_current==SCENE_SMBDX&&dx_enabled)){ad_mode(g,false);return;}
+-    ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]==LAYER_AUTO)));
++    ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=ad_enabled?ad_live_sample:NULL;
+ }
+ static void scene_invalidate(void){if(ad_enabled)ad_reset(true);slg_clear();}
+--- a/native-gb/test-scene.c
++++ b/native-gb/test-scene.c
+@@ -33,6 +33,7 @@
+     for(int y=0;y<256;y+=8)for(int x=0;x<256;x+=8){unsigned t,attr;assert(dx_metatile(&g,128+x,80+y<256?80+y:255,&t,&attr));unsigned p=0x1800+(((80+y)&255)>>3)*32+(((128+x)&255)>>3);g.vram[p]=t;g.vram[0x2000+p]=attr;}
+     for(unsigned i=0;i<320*240;i++)out[i]=0x12345678;
+     struct gb_layers l=layers_auto_default();
++    l.layout=1; l.state[LAYER_BG]=LAYER_EXTEND; l.state[LAYER_WIN]=LAYER_EXTEND;
+     unsigned n;unsigned matched=dx_validate(&g,128,80,128,80,&n);assert(matched==n&&n==280);
+     assert(dx_overlay_bg(&g,l,out,128,80));
+     unsigned exterior=0,center=0;
+@@ -42,6 +43,8 @@
+         else{assert(v==dx_bg(&g,128+x,80+y).rgb);exterior++;}
+     }
+     assert(center==23040&&exterior==53760);
++    /* With Layout off the legacy Window Extend exclusion is unchanged. */
++    dx_layout_requested=false;assert(!dx_overlay_bg(&g,l,out,128,80));dx_layout_requested=true;assert(dx_overlay_bg(&g,l,out,128,80));
+     dx_append(-40,150,2,0);dx_append(220,150,4,0);dx_exec(&g,0xff80,0);
+     assert(dx_overlay_objects(&g,l,out,128,80)==2&&dx_left>0&&dx_right>0);
+     assert(out[(150+48)*320+40]==g.object_palettes_rgb[3]);
+--- a/native-gb/test-generic-layout.c
++++ b/native-gb/test-generic-layout.c
+@@ -3,6 +3,9 @@
+ #include "auto-scene-runtime.h"
+ #include "scene-layout.h"
+ #include "scene-layout-generic.h"
++#define MICHAELBOY_AUTO_RUNTIME 1
++#include "layer_profile.h"
++#include "scene-adapter.h"
+ #include <assert.h>
+ #include <stdio.h>
+ unsigned azgb_hide_flags;
+@@ -24,6 +27,15 @@
+  GB_gameboy_t g;GB_init(&g,GB_MODEL_CGB_E);
+  uint8_t *rom=calloc(65536,1);rom[0x143]=0x80;rom[0x148]=1;GB_load_rom_from_buffer(&g,rom,65536);free(rom);g.cgb_mode=true;
+  assert(g.ram_size>=32768&&g.vram_size>=16384);
++ /* Production mode gate: an enabled layout works with every exterior BG mode,
++  * never BG Off/On or native 144p. An opt-out leaves Auto Scene alone. */
++ for(unsigned on=0;on<2;on++)for(unsigned bg=0;bg<6;bg++){
++   struct gb_layers opts=layers_auto_default();opts.layout=on;opts.state[LAYER_BG]=bg;
++   scene_auto_mode(&g,240,opts);
++   assert(ad_enabled==(bg==LAYER_SCENE||(on&&bg>=LAYER_EXTEND)));
++   scene_auto_mode(&g,144,opts);assert(!ad_enabled);
++ }
++
+  for(unsigned i=0;i<256*8;i++)g.rom[3129+i]=random_word();
+  for(unsigned i=0;i<256*8;i+=2)g.rom[3129+i]&=0xef;
+  for(unsigned y=0;y<28;y++)for(unsigned x=0;x<64;x++){unsigned i=7017+y*80+x;g.ram[i]=(random_word()%16)*17;ad_tags_mem[0][i]=2345;ad_times_mem[0][i]=9;}
