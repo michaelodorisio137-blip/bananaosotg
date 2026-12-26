@@ -184,3 +184,5 @@ jobs:
           name: mikeos-32835-evidence
           path: evidence/32835-SHA256SUMS.txt
           if-no-files-found: error
+
+# Re-run after correcting the fixture's nonmonotonic touch timestamp.
