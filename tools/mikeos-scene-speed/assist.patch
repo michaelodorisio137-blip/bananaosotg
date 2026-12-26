@@ -1,0 +1,132 @@
+--- a/tools/remote-assist/monitor.go
++++ b/tools/remote-assist/monitor.go
+@@ -51,6 +51,8 @@
+ 	metrics     map[string]any
+ 	previousPID int
+ 	rendererDir string // fixed runtime storage, empty for test monitors
++ speedDir string
++ sched schedProbe
+ 	prevCPU     [2]uint64
+ 	workers     sync.WaitGroup
+ }
+@@ -67,6 +69,7 @@
+ 	m.mode = mode
+ 	if mode == 0 {
+ 		stopRendererProbe(m.rendererDir)
++        stopSpeed(m.speedDir);m.sched=schedProbe{}
+ 		m.events = nil
+ 		m.metrics = map[string]any{}
+ 		m.previousPID = 0
+@@ -448,6 +451,8 @@
+ 		return
+ 	}
+ 	oldpid := m.previousPID
++    if running {m.sched.sample(out,"/proc",n,time.Now())}else{m.sched=schedProbe{}}
++    if running && m.speedDir!="" && atomicWrite(m.speedDir,speedMarker,nil)==nil {speedReportRead(out,m.speedDir,engine,n,time.Now())} else {stopSpeed(m.speedDir)}
+ 	if running && engine == "gba" && keepRendererProbe(m.rendererDir) {
+ 		addRendererProbe(out, m.rendererDir, n, time.Now())
+ 	} else {
+--- a/tools/remote-assist/main.go
++++ b/tools/remote-assist/main.go
+@@ -533,6 +533,8 @@
+ 	// Never touch the device's marker in unit-test loopback runtimes.
+ 	if runtimeDir == "/run/banana/mikeos-assist" {
+ 		a.mon.rendererDir = "/run/banana"
++        a.mon.speedDir = runtimeDir
++        defer stopSpeed(a.mon.speedDir)
+ 		stopRendererProbe(a.mon.rendererDir)
+ 		defer stopRendererProbe(a.mon.rendererDir)
+ 	}
+--- /dev/null
++++ b/tools/remote-assist/speed_probe.go
+@@ -0,0 +1,73 @@
++package main
++
++import (
++ "bytes"
++ "encoding/json"
++ "io"
++ "math"
++ "os"
++ "path/filepath"
++ "sort"
++ "strconv"
++ "strings"
++ "time"
++)
++
++const speedMarker="speed-probe.enable"
++type speedReport struct {
++ Version int `json:"version"`
++ Epoch int64 `json:"epoch_seconds"`
++ PID int `json:"pid"`
++ Mode int `json:"mode"`
++ Frames int `json:"frames"`
++ Advanced int `json:"advanced"`
++ Late int `json:"late_frames"`
++ Window float64 `json:"window_ms"`
++ Target float64 `json:"target_fps"`
++ Avg []float64 `json:"avg_ms"`
++ Max []float64 `json:"max_ms"`
++}
++var speedNames=[]string{"core","exterior_inside_core","compose","present","audio","sleep","total"}
++func validSpeed(r speedReport,pid int,now time.Time)bool{
++ age:=now.Unix()-r.Epoch
++ if r.Version!=1||pid<2||r.PID!=pid||age< -1||age>5||r.Frames<1||r.Frames>2000||r.Advanced<0||r.Advanced>r.Frames||r.Late<0||r.Late>r.Frames||
++  (r.Mode!=144&&r.Mode!=240&&r.Mode!=480)||r.Window<500||r.Window>10000||r.Target<1||r.Target>240||len(r.Avg)!=7||len(r.Max)!=7{return false}
++ for i,a:=range r.Avg{b:=r.Max[i];if math.IsNaN(a)||math.IsInf(a,0)||a<0||a>10000||math.IsNaN(b)||math.IsInf(b,0)||b<a-.001||b>10000{return false}}
++ return true
++}
++func speedReportRead(out map[string]any,dir,engine string,pid int,now time.Time){
++ name:="";if engine=="gameman"{name="speed-gameman.json"}else if engine=="gba"{name="speed-gba.json"};if name==""{return}
++ b,e:=privateRegular(filepath.Join(dir,name),4096);if e!=nil{return}
++ var r speedReport;d:=json.NewDecoder(bytes.NewReader(b));d.DisallowUnknownFields();if d.Decode(&r)!=nil||d.Decode(new(any))!=io.EOF||!validSpeed(r,pid,now){return}
++ a,m:=map[string]float64{},map[string]float64{};for i,k:=range speedNames{a[k]=r.Avg[i];m[k]=r.Max[i]}
++ out["actual_emulator_fps"]=float64(r.Advanced)*1000/r.Window
++ out["speed_search"]=map[string]any{"mode":r.Mode,"target_fps":r.Target,"presented_fps":float64(r.Frames)*1000/r.Window,"frames":r.Frames,"advanced":r.Advanced,"late_frames":r.Late,"avg_ms":a,"max_ms":m}
++}
++func stopSpeed(dir string){if dir!=""{for _,f:=range []string{speedMarker,"speed-gameman.json","speed-gba.json"}{_ = os.Remove(filepath.Join(dir,f))}}}
++type schedPair struct{ run, wait uint64 }
++type schedProbe struct{ pid int; at time.Time; prior map[int]schedPair }
++func readSched(path string)(schedPair,bool){
++ f:=strings.Fields(limitedText(path,256));if len(f)!=3{return schedPair{},false}
++ a,e:=strconv.ParseUint(f[0],10,64);b,e2:=strconv.ParseUint(f[1],10,64)
++ return schedPair{a,b},e==nil&&e2==nil
++}
++func (s *schedProbe) sample(out map[string]any,proc string,pid int,now time.Time){
++ if pid<2{*s=schedProbe{};return}
++ p:=filepath.Join(proc,strconv.Itoa(pid),"task")
++ d,e:=os.Open(p);if e!=nil{*s=schedProbe{};return}
++ entries,_:=d.ReadDir(64);d.Close()
++ next:=make(map[int]schedPair);for _,x:=range entries{t,e:=strconv.Atoi(x.Name());if e!=nil||t<2{continue}
++  if v,ok:=readSched(filepath.Join(p,x.Name(),"schedstat"));ok{next[t]=v}}
++ span:=now.Sub(s.at).Seconds()*1e9
++ if s.pid==pid&&span>=500000000&&span<=10000000000{
++  type entry struct{cpu,wait float64;main bool}
++  rows:=[]entry{};sum:=0.0
++  for t,v:=range next{q,ok:=s.prior[t];if !ok||v.run<q.run||v.wait<q.wait{continue}
++   a:=float64(v.run-q.run)/span*100;b:=float64(v.wait-q.wait)/span*100
++   if a>110||b>110{continue};sum+=a;rows=append(rows,entry{a,b,t==pid})}
++  sort.Slice(rows,func(i,j int)bool{return rows[i].cpu>rows[j].cpu})
++  top:=[]map[string]any{};if len(rows)>8{rows=rows[:8]};for _,v:=range rows{top=append(top,map[string]any{"cpu_core_percent":v.cpu,"scheduler_wait_percent":v.wait,"main":v.main})}
++  if len(top)>0{out["process_speed"]=map[string]any{"cpu_core_percent":sum,"threads":top,"sampled_thread_count":len(next)}}
++ }
++ s.pid=pid;s.at=now;s.prior=next
++}
+--- /dev/null
++++ b/tools/remote-assist/speed_probe_test.go
+@@ -0,0 +1,14 @@
++package main
++import("testing";"time";"os";"path/filepath";"strings")
++func TestSpeedReport(t *testing.T){
++ now:=time.Now();r:=speedReport{Version:1,Epoch:now.Unix(),PID:23,Mode:240,Frames:60,Advanced:59,Late:2,Window:1000,Target:59.727,Avg:[]float64{2,1,2,3,1,8,16},Max:[]float64{3,2,3,4,2,9,18}}
++ if !validSpeed(r,23,now){t.Fatal("valid report rejected")}
++ if validSpeed(r,24,now)||validSpeed(r,23,now.Add(10*time.Second)){t.Fatal("stale PID/time accepted")}
++ r.Advanced=61;if validSpeed(r,23,now){t.Fatal("invalid advance accepted")}
++}
++func TestSchedDelta(t *testing.T){
++ p:=t.TempDir();d:=filepath.Join(p,"23","task","23");if e:=os.MkdirAll(d,0700);e!=nil{t.Fatal(e)};f:=filepath.Join(d,"schedstat")
++ _=os.WriteFile(f,[]byte("100000000 100000000 2\n"),0600);var s schedProbe;now:=time.Now();out:=map[string]any{};s.sample(out,p,23,now)
++ _=os.WriteFile(f,[]byte("600000000 300000000 4\n"),0600);s.sample(out,p,23,now.Add(time.Second));x,ok:=out["process_speed"].(map[string]any);if !ok||x["cpu_core_percent"]!=float64(50){t.Fatalf("bad delta %v",out)}
++ if strings.Contains(strings.TrimSpace(f),"rom") {t.Fatal("unexpected")}
++}
