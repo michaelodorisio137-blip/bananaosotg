@@ -56,7 +56,7 @@ jobs:
           defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
           clang -O2 gb/native-gb/test-auto-scene.c -o test-auto-scene
           ./test-auto-scene
-          for t in test-land test-dkl32 test-land1-probe test-land2-runtime; do
+          for t in test-land test-dkl32 test-dkl-romproof test-land1-probe test-land2-runtime; do
             clang -O2 -Igb/SameBoy gb/native-gb/$t.c -o "$t"
             "./$t"
           done
