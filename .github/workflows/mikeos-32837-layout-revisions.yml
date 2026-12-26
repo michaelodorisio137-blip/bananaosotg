@@ -1,0 +1,141 @@
+name: MikeOS 28.37 revision-independent scene layout
+on:
+  push:
+    branches: [mikeos-32837-layout-revisions]
+    paths: [".github/workflows/mikeos-32837-layout-revisions.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact provisioned sources, verify and package
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y clang build-essential cmake libsdl2-dev libgles-dev libegl-dev libgl1-mesa-dri libegl-mesa0 libfreetype6-dev zlib1g-dev squashfs-tools pkg-config
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.36
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51948907463" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51948907463" --jq .head_sha)" = 0698aa8d47dffcaf7985227a6a400fff35d53af4
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17912686645/zip" > firmware.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17911954249/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17913075185/zip" > evidence.zip
+          cat <<'EOF' | sha256sum -c -
+          a05b6ef4c4a4a847af61995a3fb3002e69293ff687d3479f35683763285f0cf9  firmware.zip
+          3a67ed1a52c92ec2f28e7e96bc49f206b3fea95ad53ef8e9d6eca5b35fc65255  sources.zip
+          c4aff3018da0a56ec0a28feddc37df10ed40758889501cbde7468ab77e445a7d  evidence.zip
+          EOF
+          mkdir ota evidence original gb out
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          (cd ota; sha256sum -c ../evidence/32836-SHA256SUMS.txt)
+          test "$(find ota -type f | wc -l)" -eq 48
+          old=banana-rgds-3.0.28.36.update.tar
+          new=banana-rgds-3.0.28.37.update.tar
+          echo 'dd6354774f800dbe9cebd819d501587f8fbaf7f5adc2f2e32353a61dac2de322  ota/banana-rgds-3.0.28.36.update.tar' | sha256sum -c -
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.36
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          p="$PWD/tools/mikeos-32837-layout-revisions"
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          (cd gb; patch -p1 < "$p/gb.patch")
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 gb/native-gb/test-auto-scene.c -o test-auto-scene
+          ./test-auto-scene
+          for t in test-scene test-wl2; do
+            clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/$t.c gb/SameBoy/Core/*.c -lm -o "$t"
+            "./$t"
+          done
+          clang -O2 "${defs[@]}" -DAZGB_LAYER_TEST -Igb/SameBoy gb/native-gb/layer_test.c gb/SameBoy/Core/*.c -lm -o test-layers
+          ./test-layers
+          for t in test-runtime test-generic-layout; do
+            clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/$t.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o "$t"
+            "./$t"
+          done
+          clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o test-water
+          font="$(find rootfs/usr/share/banana -name Anton-Regular.ttf -print -quit)"
+          test -n "$font"
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 ./test-water "$font"
+          clang -O3 "${defs[@]}" -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o out/gameman
+          # cc -O2 -DSP_DIR='"/tmp/mikeos-speed-fixture"' "$p/test-speed.c" -o test-speed
+          # ./test-speed
+          readelf -h out/gameman | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/gameman | grep NEEDED | sort) <(readelf -d out/gameman | grep NEEDED | sort)
+          sudo cp out/gameman rootfs/usr/bin/gameman
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.36
+          printf '%s\n' 3.0.28.37 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.37 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          assert a.keys()==b.keys()
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/gameman','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS exact overlay: only GB/GBC and version changed')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p gb/recipe/mikeos-32837-layout-revisions
+          cp "$p/"* gb/recipe/mikeos-32837-layout-revisions/
+          cp .github/workflows/mikeos-32837-layout-revisions.yml gb/recipe/mikeos-32837-layout-revisions/
+          tar --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb .
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; sha256sum * > ../evidence/32837-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32837-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32837-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32837-evidence
+          path: evidence/32837-SHA256SUMS.txt
+          if-no-files-found: error
