@@ -58,7 +58,13 @@ jobs:
           sudo cp "$p/httpsbridge.py" "$dest/httpsbridge.py"
           sudo install -m 0644 "$p/ping_queue.py" "$dest/ping_queue.py"
           # Existing SSH secret directory is already masked in every SFTP view.
-          grep -F 'mount --bind $V/empty-ssh $V/banana/banana/ssh' rootfs/usr/libexec/banana/sftp-session
+          if test -f rootfs/usr/libexec/banana/sftp-session; then
+            grep -F 'mount --bind $V/empty-ssh $V/banana/banana/ssh' rootfs/usr/libexec/banana/sftp-session
+          else
+            find rootfs/usr rootfs/etc -iname '*sftp*' -print
+            test ! -e rootfs/usr/libexec/banana/sftp-on
+            test ! -e rootfs/usr/libexec/gesftpserver
+          fi
           sudo python3 - <<'PY'
           from pathlib import Path
           p=Path('rootfs/usr/libexec/banana/share')
