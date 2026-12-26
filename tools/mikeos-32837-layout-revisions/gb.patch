@@ -1,0 +1,437 @@
+--- a/native-gb/smbdx-open.h
++++ b/native-gb/smbdx-open.h
+@@ -6,9 +6,11 @@
+ static bool dx_layout_valid,dx_layout_requested;
+ static uint8_t dx_camera_current=64;
+ static uint32_t dx_native_lcd[160*144];
+-static bool dx_enabled;
++static bool dx_enabled,dx_ro_candidate,dx_ro_enabled;
++static unsigned dx_table_base=0x48000,dx_ro_retry,dx_ro_frames;
++static bool dx_ro_verified;
+ static inline bool dx_key(const char *key){return !strcmp(key,"MARIO_DELUXAHYE-00-af5a78f29f7e5e70bfe4d0122bdb99d5d0e38a3e8912ff49c2630c7d6be7db67.layers")||!strcmp(key,"MARIO_DELUXAHYE-00-208861a211666695ca12e5a25d73892b913d42de351365c389d567f2c10997e0.layers");}
+-static inline bool dx_active(GB_gameboy_t *g){return dx_enabled&&g->cgb_mode&&g->ram_size>=0x8000&&g->rom_size==0x100000&&g->hram[0x35]==0x0b&&g->ram[0x161]<32;}
++static inline bool dx_active(GB_gameboy_t *g){return (dx_enabled||dx_ro_enabled)&&g->cgb_mode&&g->ram_size>=0x8000&&g->rom_size>=0x150&&g->hram[0x35]==0x0b&&g->ram[0x161]<32;}
+ static inline int dx_u16(const uint8_t *p){return p[0]+256*p[1];}
+ static inline int dx_scanx(GB_gameboy_t *g,uint8_t scx){int x=dx_u16(g->hram+0x38);return x+(int8_t)(scx-(uint8_t)x);}
+ static inline int dx_scany(GB_gameboy_t *g,uint8_t scy){int y=(int16_t)dx_u16(g->hram+0x3a);return y+(int8_t)(scy-(uint8_t)y);}
+@@ -17,9 +19,53 @@
+     if(y<0||x>=width||y>=272)return false;
+     if(x<0){if(!dx_layout_requested||y<240||g->ram[0x60f0]!=0x4e)return false;x&=15;}
+     if(y>=256){if(!dx_layout_requested)return false;unsigned bottom=g->ram[0x6000+(x>>8)*256+240+((x>>4)&15)];y=sl_floor_y(y,256,16,bottom==0x4e);if(y>=256)return false;}
+-    unsigned mid=g->ram[0x6000+(x>>8)*256+(y>>4)*16+((x>>4)&15)];if(mid==0x3f&&g->ram[0x1b3])mid=3;unsigned p=0x48000+8*mid+4*((y>>3)&1)+2*((x>>3)&1);*attr=g->rom[p];*tile=g->rom[p+1];return true;}
++    unsigned mid=g->ram[0x6000+(x>>8)*256+(y>>4)*16+((x>>4)&15)];if(mid==0x3f&&g->ram[0x1b3])mid=3;unsigned p=dx_table_base+8*mid+4*((y>>3)&1)+2*((x>>3)&1);if(p+1>=g->rom_size)return false;*attr=g->rom[p];*tile=g->rom[p+1];return true;}
+ static struct exterior_pixel dx_bg(GB_gameboy_t*g,int x,int y){unsigned tile,attr;if(!dx_metatile(g,x,y,&tile,&attr))return azgb_backdrop(g);unsigned addr=(g->io_registers[GB_IO_LCDC]&GB_LCDC_TILE_SEL)?tile*16:0x1000+(int8_t)tile*16;if(attr&8)addr+=0x2000;addr+=2*((y&7)^((attr&0x40)?7:0));unsigned bit=(x&7)^((attr&0x20)?0:7);unsigned raw=((g->vram[addr]>>bit)&1)|(((g->vram[addr+1]>>bit)&1)<<1);return (struct exterior_pixel){g->background_palettes_rgb[raw+4*(attr&7)],raw,!!(attr&0x80)};}
+ static unsigned dx_validate(GB_gameboy_t*g,int cx,int cy,uint8_t sx,uint8_t sy,unsigned *total){unsigned hits=0;*total=0;for(int y=32;y<144;y+=8)for(int x=0;x<160;x+=8){unsigned t,a;if(!dx_metatile(g,cx+x,cy+y,&t,&a))continue;unsigned map=(g->io_registers[GB_IO_LCDC]&GB_LCDC_BG_MAP)?0x1c00:0x1800;unsigned p=map+(((sy+y)&255)>>3)*32+(((sx+x)&255)>>3);hits+=(g->vram[p]==t&&g->vram[0x2000+p]==a);++*total;}return hits;}
++/* Read-only compatibility path. A relocated table is accepted only
++ * when complete 2x2 live VRAM tile+attribute quads identify a unique
++ * table and at least 95% of the independently sampled foreground-free
++ * BG tile cells match. No revision-specific patch is used in this path. */
++static bool dx_ro_grade(GB_gameboy_t*g,unsigned base,int cx,int cy,uint8_t sx,uint8_t sy){
++ if(base>g->rom_size||g->rom_size-base<2048)return false;
++ unsigned before=dx_table_base,n;dx_table_base=base;
++ unsigned hit=dx_validate(g,cx,cy,sx,sy,&n);
++ dx_table_base=before;
++ return n>=100&&hit*100>=n*95;
++}
++static bool dx_ro_locate(GB_gameboy_t*g,int cx,int cy,uint8_t sx,uint8_t sy){
++ if(dx_ro_grade(g,dx_table_base,cx,cy,sx,sy))return true;
++ if(dx_ro_retry){--dx_ro_retry;return false;}
++ dx_ro_retry=120;dx_ro_verified=false;dx_ro_frames=0;
++ unsigned map=(g->io_registers[GB_IO_LCDC]&GB_LCDC_BG_MAP)?0x1c00:0x1800;
++ unsigned width=((unsigned)g->ram[0x161]+1)*256;
++ /* Use several observed nonuniform metatiles; uniqueness checked over
++  * whole ROM, and never trust a table just because its position matches. */
++ unsigned winner=0,tries=0;bool got=false;
++ for(int y=32;y<120;y++)for(int x=0;x<144;x++){
++  int wx=cx+x,wy=cy+y;if(wx<0||wy<0||(wx&15)||(wy&15)||(unsigned)wx>=width||wy>=240)continue;
++  unsigned idx=0x6000+(wx>>8)*256+(wy>>4)*16+((wx>>4)&15);
++  if(idx>=g->ram_size)continue;unsigned id=g->ram[idx];if(id==0x3f&&g->ram[0x1b3])id=3;
++  uint8_t k[8];unsigned o=0;
++  for(int j=0;j<2;j++)for(int i=0;i<2;i++){
++   unsigned p=map+(((sy+y+j*8)&255)>>3)*32+(((sx+x+i*8)&255)>>3);
++   k[o++]=g->vram[0x2000+p];k[o++]=g->vram[p];
++  }
++  if(k[0]==k[2]&&k[0]==k[4]&&k[0]==k[6]&&k[1]==k[3]&&k[1]==k[5]&&k[1]==k[7])continue;
++  if(++tries>6)return got?(dx_table_base=winner,true):false;
++  const uint8_t*p=g->rom;size_t left=g->rom_size;unsigned occurrences=0;
++  while(left>=8){
++   const uint8_t*h=memmem(p,left,k,8);if(!h)break;size_t addr=h-g->rom;size_t used=h-p+1;p=h+1;left-=used;
++   if(++occurrences>64)break;
++   if(addr<id*8u)continue;unsigned base=addr-id*8u;
++   if(!dx_ro_grade(g,base,cx,cy,sx,sy))continue;
++   if(got&&base!=winner)return false;
++   winner=base;got=true;
++  }
++  if(got&&occurrences<=64){dx_table_base=winner;return true;}
++ }
++ return false;
++}
+ static void dx_bg_span(GB_gameboy_t*g,uint32_t *out,int cx,int cy,int y,int first,int end) {
+     int wy=cy+y;
+     uint32_t fallback=azgb_backdrop(g).rgb;
+@@ -77,6 +123,12 @@
+      * certified engine. The native HUD and world still require proof. */
+     if(!dx_active(g)||l.state[LAYER_BG]<LAYER_EXTEND)return false;
+     int cx=dx_scanx(g,scx),cy=dx_scany(g,scy);if(cy<48||cy>112)return false;
++    if(dx_ro_enabled){
++      if(!dx_ro_locate(g,cx,cy,scx,scy)){dx_ro_frames=0;dx_ro_verified=false;return false;}
++      if(dx_ro_frames<3)dx_ro_frames++;
++      if(dx_ro_frames<3)return false;
++      dx_ro_verified=true;
++    }
+     unsigned n,hits=dx_validate(g,cx,cy,scx,scy,&n);if(n<100||hits*100<n*90)return false;
+     bool hud=dx_hud_valid(g);
+     dx_layout=sl_make(cx,cy,cx,DX_LAYOUT_CAMERA,hud?8:0);
+@@ -138,7 +190,7 @@
+  * banks and metatile table retain the certified ABI. The actual guest VRAM
+  * match remains required every frame before replacing layout. */
+ static bool dx_compatible_code(GB_gameboy_t*g){
+-    if(g->rom_size!=0x100000||memcmp(g->rom+0x134,"MARIO DELUXAHYE",15))return false;
++    if(g->rom_size!=0x100000||memcmp(g->rom+0x134,"MARIO DELUX",11))return false;
+     struct layer_sha s={{0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19},{0},0,0};
+     static const unsigned begin[]={0,0xc000,0x20000,0x48000},end[]={0x4000,0x10000,0x24000,0x48800};
+     unsigned skip[]={0x14e,0x14f,0x2ad1,0x2c8e,0x22067,0x2834,0x28e1};
+@@ -147,16 +199,21 @@
+     uint8_t buf[256];for(unsigned k=0;k<4;k++)for(unsigned i=begin[k];i<end[k];i+=sizeof buf){
+       unsigned n=end[k]-i;if(n>sizeof buf)n=sizeof buf;memcpy(buf,g->rom+i,n);
+       for(unsigned j=0;j<sizeof skip/sizeof *skip;j++)if(skip[j]>=i&&skip[j]<i+n)buf[skip[j]-i]=0;
++      for(unsigned j=0x134;j<0x150;j++)if(j>=i&&j<i+n)buf[j-i]=0;
+       sha_update(&s,buf,n);
+     }
+     char hex[65];sha_finish(&s,hex);
+-    return !strcmp(hex,"e24a33cb2fdca7af52bfceecd2bb34489ac1ba9a376626f881e50d5bdbdeba41");
++    return !strcmp(hex,"8c7d479007b5b02faaf024f6e79ec2c6665e50cfd7ef2dfb423cead5582d1a3a");
+ }
+ static bool dx_configure(GB_gameboy_t*g,const char *key){
+-    dx_exact=dx_key(key);
+-    if(g->rom_size!=0x100000||!g->cgb_mode||(!dx_exact&&!dx_compatible_code(g)))return false;
+-    for(unsigned i=0;i<8;i++)if(g->rom[dx_cam_offsets[i]]!=dx_cam_expected[i])return false;
+-    for(unsigned i=0;i<5;i++){uint8_t v=g->rom[dx_act_offsets[i]];if(i<3?(v!=0xb0&&v!=0xe0):(v!=0xb8&&v!=0xf8))return false;dx_act_original[i]=v;}
++    dx_exact=dx_key(key);dx_eligible=false;dx_ro_candidate=false;dx_ro_enabled=false;
++    dx_ro_verified=false;dx_ro_frames=dx_ro_retry=0;dx_table_base=0x48000;
++    if(g->rom_size<0x150||g->rom_size>8*1024*1024||!g->cgb_mode)return false;
++    dx_ro_candidate=dx_exact||!memcmp(g->rom+0x134,"MARIO DELUX",11);
++    if(!dx_ro_candidate)return false;
++    if(g->rom_size!=0x100000||(!dx_exact&&!dx_compatible_code(g)))return true;
++    for(unsigned i=0;i<8;i++)if(g->rom[dx_cam_offsets[i]]!=dx_cam_expected[i])return true;
++    for(unsigned i=0;i<5;i++){uint8_t v=g->rom[dx_act_offsets[i]];if(i<3?(v!=0xb0&&v!=0xe0):(v!=0xb8&&v!=0xf8))return true;dx_act_original[i]=v;}
+     dx_ck_original[0]=g->rom[0x14e];dx_ck_original[1]=g->rom[0x14f];
+     return dx_eligible=true;
+ }
+@@ -166,7 +223,11 @@
+     g->rom[0x14e]=dx_ck_original[0];g->rom[0x14f]=dx_ck_original[1];dx_returning=false;
+ }
+ static void dx_set_mode(GB_gameboy_t*g,int mode){
+-    if(!dx_eligible)return;
++    if(!dx_eligible){
++        bool next=dx_ro_candidate&&dx_layout_requested&&mode!=144;
++        if(next!=dx_ro_enabled){dx_ro_enabled=next;dx_ro_frames=dx_ro_retry=0;dx_ro_verified=false;dx_table_base=0x48000;dx_layout_valid=false;}
++        return;
++    }
+     if(!dx_exact&&!dx_layout_requested)mode=144;
+     if(mode==144){
+         if(!dx_enabled)return;
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -21,23 +21,27 @@
+ static void scene_prepare_line(GB_gameboy_t*g,unsigned y){
+     if(scene_current==SCENE_WL2&&y==0)wl_begin(g,&wl_current);
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+-    else if((scene_current==SCENE_NONE||(scene_current==SCENE_SMBDX&&!dx_enabled))&&ad_enabled&&y==0)ad_prepare(g);
++    else if((scene_current==SCENE_NONE||(scene_current==SCENE_SMBDX&&!dx_enabled))&&ad_enabled){
++        if(dx_layout_requested&&y==0)ad_cache.ready=false;
++        if(y==(dx_layout_requested?32:0))ad_prepare(g);
++    }
+ #endif
+ }
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+ static void scene_auto_mode(GB_gameboy_t*g,int mode,struct gb_layers layers){
+-    if(scene_current==SCENE_WL2||(scene_current==SCENE_SMBDX&&dx_enabled)){ad_mode(g,false);return;}
++    if(scene_current==SCENE_WL2||(scene_current==SCENE_SMBDX&&(dx_enabled||dx_ro_verified))){ad_mode(g,false);return;}
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=ad_enabled?ad_live_sample:NULL;
+ }
+ static void scene_invalidate(void){if(ad_enabled)ad_reset(true);slg_clear();}
+ static void scene_shutdown(void){ad_finish();}
+ #endif
+-static void scene_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
+-    if(scene_current==SCENE_SMBDX&&dx_overlay_bg(g,l,out,sx,sy))
+-        dx_overlay_objects(g,l,out,sx,sy);
++static bool scene_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
++    if(scene_current==SCENE_SMBDX&&dx_overlay_bg(g,l,out,sx,sy)){
++        dx_overlay_objects(g,l,out,sx,sy);return l.layout&&dx_layout_valid;}
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+-    else if(scene_current==SCENE_NONE||(scene_current==SCENE_SMBDX&&!dx_enabled))slg_compose(g,l,out);
++    else if(l.layout)return slg_compose(g,l,out);
+ #endif
++    return false;
+ }
+ #endif
+--- a/native-gb/scene-layout-generic.h
++++ b/native-gb/scene-layout-generic.h
+@@ -4,62 +4,110 @@
+  * separate window-map HUD and a stable scrolling BG. Move that HUD up
+  * only when all reclaimed center tiles are independently world-map proven.
+  * Never assume a particular game's name, ROM address, glyph, or level. */
++/* Classify a fixed top band either as a separate hardware Window or as
++ * a raster split to a stationary BG map. A separate world map contains
++ * real tile data even when the HUD occludes it. Same-map raster splits
++ * still need the independent decoded world proof before any pixels move. */
++enum {SLG_PROVEN=0,SLG_WINDOW=1,SLG_RASTER=2};
+ struct sl_generic_state {
+- bool valid,world_seen;
++ bool valid,world_seen,bottom,last_bottom;
+  unsigned rows,stable,last_rows,motion;
+  uint8_t sx,sy,ctrl,last_sx,last_sy;
+- uint32_t palette;
++ uint32_t palette,world_palette[32];uint8_t world_bgp;
++ uint8_t kind,last_kind,hx,hy,hctrl,last_hx,last_hy,last_hctrl;
+ };
+ static struct sl_generic_state slg;
+ static void slg_clear(void){memset(&slg,0,sizeof slg);}
++static void slg_world(GB_gameboy_t*g,unsigned sx,unsigned sy,unsigned ctrl){
++ slg.world_seen=true;slg.sx=sx;slg.sy=sy;slg.ctrl=ctrl;slg.palette=azgb_palette_signature(g);memcpy(slg.world_palette,g->background_palettes_rgb,sizeof slg.world_palette);slg.world_bgp=g->io_registers[GB_IO_BGP];
++}
+ static void slg_observe(GB_gameboy_t*g,unsigned y){
+  unsigned ctrl=g->io_registers[GB_IO_LCDC];
+  uint8_t sx=g->io_registers[GB_IO_SCX],sy=g->io_registers[GB_IO_SCY];
+  bool separate=((ctrl&GB_LCDC_WIN_MAP)!=0)!=((ctrl&GB_LCDC_BG_MAP)!=0);
+- bool window=(ctrl&GB_LCDC_WIN_ENABLE)&&separate&&g->io_registers[GB_IO_WY]==0&&g->io_registers[GB_IO_WX]<=7;
++ bool window=(ctrl&GB_LCDC_WIN_ENABLE)&&separate&&g->io_registers[GB_IO_WY]<=y&&g->io_registers[GB_IO_WX]<=7;
+  unsigned world_ctrl=ctrl&(GB_LCDC_ENABLE|GB_LCDC_BG_EN|GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL);
+- if(y==0){slg.valid=true;slg.rows=0;slg.world_seen=false;slg.sx=sx;slg.sy=sy;slg.ctrl=world_ctrl;slg.palette=azgb_palette_signature(g);}
++ if(y==0){
++  slg.valid=true;slg.rows=0;slg.world_seen=false;slg.bottom=false;
++  slg.kind=window?SLG_WINDOW:SLG_RASTER;
++  slg.hx=window?g->io_registers[GB_IO_WX]:sx;slg.hy=window?g->io_registers[GB_IO_WY]:sy;
++  slg.hctrl=world_ctrl;slg.palette=azgb_palette_signature(g);
++ }
+  if(!slg.valid)return;
+- if(!(ctrl&GB_LCDC_ENABLE)||(!g->cgb_mode&&!(ctrl&GB_LCDC_BG_EN))||sx!=slg.sx||sy!=slg.sy||world_ctrl!=slg.ctrl||(y%8==0&&slg.palette!=azgb_palette_signature(g))){slg.valid=false;return;}
+- if(window){if(slg.world_seen||y>=32)slg.valid=false;else slg.rows++;}
+- else slg.world_seen=true;
++ if(!(ctrl&GB_LCDC_ENABLE)||(!g->cgb_mode&&!(ctrl&GB_LCDC_BG_EN))){slg.valid=false;return;}
++ if(!slg.world_seen){
++  bool hud=slg.kind==SLG_WINDOW?window&&g->io_registers[GB_IO_WX]==slg.hx:
++    !window&&sx==slg.hx&&sy==slg.hy&&world_ctrl==slg.hctrl;
++  if(hud){
++   if(y<32){slg.rows++;return;}
++   /* No top split. The first 32 lines are now the world plane; look
++    * for a stationary fixed band during the final 32 scanlines. */
++   if(slg.kind==SLG_WINDOW){slg.valid=false;return;}
++   slg.rows=0;slg_world(g,sx,sy,world_ctrl);return;
++  }
++  if(slg.rows<8||slg.rows%8||y!=slg.rows||window){slg.valid=false;return;}
++  slg_world(g,sx,sy,world_ctrl);
++ }else if(slg.bottom){
++  bool same=slg.kind==SLG_WINDOW?window&&g->io_registers[GB_IO_WX]==slg.hx:
++    !window&&sx==slg.hx&&sy==slg.hy&&world_ctrl==slg.hctrl;
++  if(!same||slg.rows>=32){slg.valid=false;return;}slg.rows++;
++ }else if(window||sx!=slg.sx||sy!=slg.sy||world_ctrl!=slg.ctrl||
++           (y%8==0&&slg.palette!=azgb_palette_signature(g))){
++  if(slg.rows||y<112||y%8){slg.valid=false;return;}
++  slg.bottom=true;slg.rows=1;slg.kind=window?SLG_WINDOW:SLG_RASTER;
++  slg.hx=window?g->io_registers[GB_IO_WX]:sx;slg.hy=window?g->io_registers[GB_IO_WY]:sy;slg.hctrl=world_ctrl;
++ }
+ }
+ static bool slg_certify(void){
+  if(!slg.valid||!slg.world_seen||!slg.rows||slg.rows>32||slg.rows%8){slg.stable=slg.motion=0;return false;}
+- if(slg.rows!=slg.last_rows){slg.stable=slg.motion=0;}
++ if(slg.rows!=slg.last_rows||slg.kind!=slg.last_kind||slg.bottom!=slg.last_bottom||
++   (slg.kind==SLG_RASTER&&(slg.hx!=slg.last_hx||slg.hy!=slg.last_hy||slg.hctrl!=slg.last_hctrl))){slg.stable=slg.motion=0;}
+  else {
+   int dx=abs((int8_t)(slg.sx-slg.last_sx)),dy=abs((int8_t)(slg.sy-slg.last_sy));
+   if(dx>24||dy>24){slg.stable=slg.motion=0;}
+   else{if(slg.stable<100)slg.stable++;if(slg.motion<128)slg.motion+=dx+dy;}
+  }
+- slg.last_rows=slg.rows;slg.last_sx=slg.sx;slg.last_sy=slg.sy;
++ slg.last_rows=slg.rows;slg.last_sx=slg.sx;slg.last_sy=slg.sy;slg.last_kind=slg.kind;slg.last_bottom=slg.bottom;
++ slg.last_hx=slg.hx;slg.last_hy=slg.hy;slg.last_hctrl=slg.hctrl;
+  return slg.stable>=3&&slg.motion>=8;
+ }
+ static uint32_t slg_reclaim[32][160];
+ static bool slg_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out){
+- if(!l.layout||!slg_certify()||!ad_enabled||!ad_cache.ready||ad_nlive==0||ad_cache.epoch!=ad_epoch||
+-   ad_cache.sx!=slg.sx||ad_cache.sy!=slg.sy||
+-   (ad_cache.lcdc&(GB_LCDC_ENABLE|GB_LCDC_BG_EN|GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL))!=slg.ctrl)return false;
++ if(!l.layout||l.state[LAYER_BG]<LAYER_EXTEND||!slg_certify())return false;
++ unsigned start=slg.bottom?144-slg.rows:0;
++ bool direct=(slg.kind==SLG_WINDOW&&!((slg.hctrl^slg.ctrl)&GB_LCDC_BG_MAP))||(slg.kind==SLG_RASTER&&((slg.hctrl^slg.ctrl)&GB_LCDC_BG_MAP));
++ bool proven=ad_enabled&&ad_cache.ready&&ad_nlive&&ad_cache.epoch==ad_epoch&&
++   ad_cache.sx==slg.sx&&ad_cache.sy==slg.sy&&
++   (ad_cache.lcdc&(GB_LCDC_ENABLE|GB_LCDC_BG_EN|GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL))==slg.ctrl;
++ if(!direct&&!proven)return false;
+  /* Never relocate overlapping visible sprites as part of the fixed HUD. */
+  if((g->io_registers[GB_IO_LCDC]&GB_LCDC_OBJ_EN)&&l.state[LAYER_OBJ]!=LAYER_OFF){
+   int h=(g->io_registers[GB_IO_LCDC]&GB_LCDC_OBJ_SIZE)?16:8;
+   for(int i=0;i<40;i++){const uint8_t*o=g->oam+4*i;int x=o[1]-8,y=o[0]-16;
+-   if(o[0]&&o[1]&&x<160&&x+8>0&&y<(int)slg.rows&&y+h>0)return false;}
++   if(o[0]&&o[1]&&x<160&&x+8>0&&y<(int)(start+slg.rows)&&y+h>(int)start)return false;}
+  }
+  struct admem m[3];struct adtags tags[2];ad_mem(g,m,tags);
+- for(unsigned y=0;y<slg.rows;y++)for(int x=0;x<160;){
+-  uint8_t tile,attr;if(!ad_consensus(ad_live,ad_nlive,m,tags,g->cgb_mode,ad_ax-ad_src_x,ad_ay-ad_src_y,x,y,&tile,&attr))return false;
++ for(unsigned y=start;y<start+slg.rows;y++)for(int x=0;x<160;){
++  uint8_t tile,attr;
++  if(!proven||!ad_consensus(ad_live,ad_nlive,m,tags,g->cgb_mode,ad_ax-ad_src_x,ad_ay-ad_src_y,x,y,&tile,&attr)){
++   if(!direct)return false;
++   unsigned mx=((x+slg.sx)&255)>>3,my=((y+slg.sy)&255)>>3;
++   unsigned p=((slg.ctrl&GB_LCDC_BG_MAP)?0x1c00:0x1800)+my*32+mx;
++   if(p>=g->vram_size||(GB_is_cgb(g)&&p+8192>=g->vram_size))return false;
++   tile=g->vram[p];attr=GB_is_cgb(g)?g->vram[p+8192]:0;
++  }
+   unsigned yy=(y+slg.sy)&7,xx=(x+slg.sx)&7,span=8-xx;if(span>(unsigned)(160-x))span=160-x;
+   unsigned addr=(slg.ctrl&GB_LCDC_TILE_SEL)?tile*16u:0x1000+(int8_t)tile*16;
+   if(attr&8)addr+=8192;addr+=2*(yy^((attr&0x40)?7:0));
+   if(addr+1>=g->vram_size)return false;unsigned lo=g->vram[addr],hi=g->vram[addr+1];
+   for(unsigned j=0;j<span;j++){unsigned bit=((xx+j)&7)^((attr&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
+-   unsigned color=g->cgb_mode?raw:((g->io_registers[GB_IO_BGP]>>(raw*2))&3);slg_reclaim[y][x+j]=g->background_palettes_rgb[color+4*(attr&7)];}
++   unsigned color=g->cgb_mode?raw:(((slg.kind==SLG_PROVEN?g->io_registers[GB_IO_BGP]:slg.world_bgp)>>(raw*2))&3);slg_reclaim[y-start][x+j]=(slg.kind==SLG_PROVEN?g->background_palettes_rgb:slg.world_palette)[color+4*(attr&7)];}
+   x+=span;
+  }
+  /* Commit as one operation; unknown pixels cause no change at all. */
+- for(unsigned y=0;y<slg.rows;y++){memcpy(out+(8+y)*320+80,out+(48+y)*320+80,160*sizeof(uint32_t));
+-  memcpy(out+(48+y)*320+80,slg_reclaim[y],160*sizeof(uint32_t));}
++ unsigned dest=slg.bottom?232-slg.rows:8;
++ for(unsigned y=0;y<slg.rows;y++){memcpy(out+(dest+y)*320+80,out+(48+start+y)*320+80,160*sizeof(uint32_t));
++  memcpy(out+(48+start+y)*320+80,slg_reclaim[y],160*sizeof(uint32_t));}
+  return true;
+ }
+ #endif
+--- a/native-gb/test-scene.c
++++ b/native-gb/test-scene.c
+@@ -62,6 +62,19 @@
+     assert(!sl_native_world(&moved,80,80)&&sl_native_world(&moved,80,88));
+     assert(sl_floor_y(263,256,16,true)==247&&sl_floor_y(263,256,16,false)==263);
+     assert(!sl_valid(&(struct sl_layout){80,110,0,0,8}));
++    /* Unknown revision: find a relocated metatile table with live tile and
++     * attr correspondence. Do not patch or depend on a retail ROM. */
++    scene_mode(&g,144);dx_restore(&g);memcpy(g.rom+0x134,"MARIO DELUXAHYP",15);g.rom[0x14c]=2;
++    assert(dx_configure(&g,"unknown")&&dx_ro_candidate&&!dx_eligible);
++    dx_layout_requested=true;scene_mode(&g,240);assert(dx_ro_enabled&&!dx_enabled);
++    uint32_t rng=0x9ebca123;for(unsigned k=0;k<2048;k++){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;g.rom[0x68000+k]=rng;}
++    memset(g.rom+0x48000,0,2048);dx_table_base=0x68000;
++    g.hram[0x35]=0x0b;g.hram[0x38]=128;g.hram[0x3a]=80;
++    g.io_registers[GB_IO_SCX]=128;g.io_registers[GB_IO_SCY]=80;
++    for(int y=0;y<144;y+=8)for(int x=0;x<160;x+=8){unsigned t,attr;assert(dx_metatile(&g,128+x,80+y,&t,&attr));unsigned addr=0x1800+(((80+y)&255)>>3)*32+(((128+x)&255)>>3);g.vram[addr]=t;g.vram[0x2000+addr]=attr;}
++    dx_table_base=0x48000;assert(dx_ro_locate(&g,128,80,128,80)&&dx_table_base==0x68000);
++    dx_ro_frames=3;assert(dx_overlay_bg(&g,l,out,128,80));
++    dx_layout_requested=false;scene_mode(&g,240);assert(!dx_ro_enabled&&!dx_enabled);
+     GB_free(&g);
+     puts("PASS unknown title fallback, exact center, 53,760 validated exterior pixels, signed shadow objects, reversible 144/240/480");
+     return 0;
+--- a/native-gb/test-generic-layout.c
++++ b/native-gb/test-generic-layout.c
+@@ -53,5 +53,45 @@
+  l.layout=1;assert(slg_compose(&g,l,output));
+  for(int y=0;y<16;y++)for(int x=0;x<160;x++){assert(output[(8+y)*320+x+80]==0x55667788);assert(output[(48+y)*320+x+80]==azgb_bg_sample(&g,x,y).rgb);}
+  memcpy(output,before,sizeof before);ad_cache.ready=false;assert(!slg_compose(&g,l,output)&&!memcmp(output,before,sizeof before));
+- ad_enabled=false;GB_free(&g);puts("PASS universal opt-in fixed HUD: 2,560 exact reconstructed world pixels, original unchanged when off or unproven");
++ ad_enabled=false;
++ /* Real scanline observations: independent Window and raster-split
++  * map HUDs now require no game signature and no decoded-map worker.
++  * Native center comparison against the actual tilemap is exact. */
++ for(int kind=SLG_WINDOW;kind<=SLG_RASTER;kind++){
++  slg_clear();ad_cache.ready=false;ad_nlive=0;
++  for(unsigned f=0;f<5;f++){
++   int sx=80+f*16,sy=64;
++   world(&g,sx,sy);
++   for(int y=0;y<144;y++){
++    g.io_registers[GB_IO_SCX]=kind==SLG_RASTER&&y<16?0:sx;
++    g.io_registers[GB_IO_SCY]=kind==SLG_RASTER&&y<16?0:sy;
++    g.io_registers[GB_IO_LCDC]=0x91|(y<16?(kind==SLG_WINDOW?(GB_LCDC_WIN_ENABLE|GB_LCDC_WIN_MAP):GB_LCDC_BG_MAP):0);
++    g.io_registers[GB_IO_WX]=7;g.io_registers[GB_IO_WY]=0;
++    slg_observe(&g,y);
++   }
++   memcpy(output,before,sizeof before);bool rendered=slg_compose(&g,l,output);
++   if(f<3)assert(!rendered);else{assert(rendered);for(int y=0;y<16;y++)for(int x=0;x<160;x++){
++    assert(output[(8+y)*320+80+x]==0x55667788);
++    assert(output[(48+y)*320+80+x]==azgb_bg_sample(&g,x,y).rgb);
++   }}
++  }
++ }
++ /* Bottom-window status bars are equally independent of game ID. */
++ slg_clear();
++ for(unsigned f=0;f<5;f++){
++   int sx=64+f*16,sy=64;world(&g,sx,sy);
++   for(int y=0;y<144;y++){
++    g.io_registers[GB_IO_SCX]=sx;g.io_registers[GB_IO_SCY]=sy;
++    g.io_registers[GB_IO_LCDC]=0x91|(y>=128?(GB_LCDC_WIN_ENABLE|GB_LCDC_WIN_MAP):0);
++    g.io_registers[GB_IO_WX]=7;g.io_registers[GB_IO_WY]=128;slg_observe(&g,y);
++   }
++   memcpy(output,before,sizeof before);for(int y=128;y<144;y++)for(int x=0;x<160;x++)output[(48+y)*320+80+x]=0x55667788;
++   bool rendered=slg_compose(&g,l,output);if(f<3)assert(!rendered);else{
++    assert(rendered&&slg.bottom);for(int y=0;y<16;y++)for(int x=0;x<160;x++){
++      assert(output[(216+y)*320+80+x]==0x55667788);
++      assert(output[(176+y)*320+80+x]==azgb_bg_sample(&g,x,128+y).rgb);
++    }
++   }
++ }
++ GB_free(&g);puts("PASS universal opt-in fixed HUD: 2,560 exact reconstructed world pixels, original unchanged when off or unproven");
+ }
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -25,7 +25,7 @@
+ static bool valid[NH];
+ static struct wc_cache clean_cache;
+ static uint32_t clean_fill;
+-static bool clean_ok;
++static bool clean_ok,scene_layout_applied;
+ static bool top_valid,bottom_valid;
+ static uint8_t first_scy,last_scy,first_scx,last_scx,first_lcdc,last_lcdc;
+ static SDL_AudioDeviceID audio;
+@@ -100,7 +100,7 @@
+     double t=sp_stamp(&speed);
+     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) { if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;return; }
+     scene_prepare_line(gb,y);
+-    if(layers.layout&&(scene_current==SCENE_NONE||(scene_current==SCENE_SMBDX&&!dx_enabled)))slg_observe(gb,y);
++    if(layers.layout)slg_observe(gb,y);
+     if(layers_observed(layers)){
+         if(y==0){clean_fill=azgb_clean_begin(gb,&clean_cache);clean_ok=true;}
+         if(clean_ok&&!(layers_auto(layers)?azgb_auto_capture(gb,&clean_cache,y):azgb_clean_capture(gb,&clean_cache,y)))clean_ok=false;
+@@ -150,7 +150,7 @@
+         } else if(vertical) memcpy(scene+y*CW,exterior[y],CW*sizeof(uint32_t));
+         else for(int x=0;x<CW;x++)scene[y*CW+x]=fill;
+     }
+-    if(bottom_valid)scene_compose(gb,layers,scene,last_scx,last_scy);
++    scene_layout_applied=bottom_valid&&scene_compose(gb,layers,scene,last_scx,last_scy);
+ }
+ static void draw480(void) {
+     for(int y=0;y<CH;y++) for(int x=0;x<CW;x++) {
+@@ -287,6 +287,7 @@
+             const uint32_t *pixels=lcd;int width=NW,height=NH;
+             if(mode!=144){compose(&gb);pixels=scene;width=CW;height=CH;if(mode==480){draw480();pixels=panel;width=PW;height=PH;}}
+             compose_cost=sp_stamp(&speed)-sp2;
++            water.layout_applied=mode!=144&&scene_layout_applied;
+             if(!water_present(&water,pixels,width,height,mode,layers)){fprintf(stderr,"GameMan top GLES context lost\n");run=false;break;}
+         }else{
+         SDL_SetRenderDrawColor(r,0,0,0,255);SDL_RenderClear(r);
+--- a/native-gb/water.h
++++ b/native-gb/water.h
+@@ -72,7 +72,7 @@
+ enum { WATER_SLOTS=3,WATER_W=160,WATER_H=120 };
+ struct water_wave{float x,y;uint64_t when;bool active;};
+ struct water_slot{SDL_atomic_t state;GLuint frame,hud;GLsync fence;unsigned serial;int hudmode,overlay;float ripple[3];};
+-struct water_ctx{SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height,mode;bool shown;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
++struct water_ctx{SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height,mode;bool shown,layout_applied;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
+ static GLuint water_compile(GLenum type,const char* src){GLuint s=glCreateShader(type);glShaderSource(s,1,&src,NULL);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){char buf[2048];glGetShaderInfoLog(s,sizeof(buf),NULL,buf);fprintf(stderr,"GameMan shader %s\n",buf);glDeleteShader(s);return 0;}return s;}
+ static GLuint water_program(const char* source){GLuint v=water_compile(GL_VERTEX_SHADER,water_vs),f=water_compile(GL_FRAGMENT_SHADER,source);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}GLuint p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);GLint ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(p);return 0;}return p;}
+ static void water_rect(struct water_ctx *w,int x,int y,int a,int b,uint8_t r,uint8_t g,uint8_t blue,uint8_t alpha){
+@@ -97,7 +97,7 @@
+    water_round(w,x+2,236,192,72,7,layers.state[i]?38:22,layers.state[i]?92:57,layers.state[i]?148:100,layers.state[i]?175:143);
+    water_label(w,x+10,243,names[i]);water_label(w,x+10,277,states[layers.state[i]]);}
+  water_button(w,16,320,608,layers.layout?"Scene Layout: On":"Scene Layout: Off",layers.layout);
+- water_label(w,26,396,"Per game layers");}
++ water_label(w,26,396,layers.layout?(mode==144?"Layout needs 240p/480p":w->layout_applied?"Layout active":"Layout searching"):"Per game layers");}
+ static uint64_t water_ms(void){return SDL_GetTicks64();}
+ static void water_start_hidden(struct water_ctx*w,uint64_t now){w->shown=false;w->last_activity=now;w->tapped=false;w->last_tap=0;}
+ static bool water_visible(struct water_ctx*w,uint64_t now){if(w->shown&&now-w->last_activity>=5000)w->shown=false;return w->shown;}
+@@ -210,7 +210,7 @@
+  glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,w->fbo);glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s->frame,0);
+  glBlitFramebuffer(0,0,640,480,0,0,WATER_W,WATER_H,GL_COLOR_BUFFER_BIT,GL_LINEAR);glBindFramebuffer(GL_FRAMEBUFFER,0);
+  s->overlay=water_visible(w,now);
+- int hudkey=mode|(layers_signature(layers)<<10);
++ int hudkey=mode|(layers_signature(layers)<<10)|(w->layout_applied?1<<20:0);
+  if(s->overlay&&s->hudmode!=hudkey){
+    if(w->mode!=hudkey){water_menu(w,mode,layers);w->mode=hudkey;}
+    glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,s->hud);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,w->ui);s->hudmode=hudkey;
