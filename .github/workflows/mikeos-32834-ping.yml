@@ -1,0 +1,138 @@
+name: MikeOS 28.34 private approval queue
+on:
+  push:
+    branches: [mikeos-32834-ping]
+    paths: [".github/workflows/mikeos-32834-ping.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact baseline and isolated approval-queue overlay
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.33
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51811129795" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51811129795" --jq .head_sha)" = dfeb2d30dd4c1023bdae877d2ade8eedee64beb5
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17857977700/zip" > firmware.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17857728255/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17859145318/zip" > evidence.zip
+          cat <<'EOF' | sha256sum -c -
+          bb1495e14e29d4baee513d72e4ea85bb277bddc955504bd09bfac11094aa4ceb  firmware.zip
+          7f1bc6484884dfe017b6b9e0b9127aba214dfc2db0c962bc6008eff3f60effb3  sources.zip
+          1bf6a9a8c20aefbab9e253a1d5d51e85e95907a218bfa215350e508994635e02  evidence.zip
+          EOF
+          mkdir ota evidence original src
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          (cd ota; sha256sum -c ../evidence/32833-SHA256SUMS.txt)
+          test "$(find ota -type f | wc -l)" -eq 46
+          old=banana-rgds-3.0.28.33.update.tar
+          new=banana-rgds-3.0.28.34.update.tar
+          echo '0094ab037be2906d7082be3890de6b6a972cf0117e4b05d9017e1d233e87ce74  ota/banana-rgds-3.0.28.33.update.tar' | sha256sum -c -
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.33
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          p=tools/mikeos-assist-ping
+          dest=rootfs/usr/libexec/banana/assist
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.33
+          tar xzf ota/mikeos-https-assist-corresponding-source.tar.gz -C src
+          cmp src/tools/remote-assist/httpsbridge.py "$dest/httpsbridge.py"
+          test ! -e "$dest/ping_queue.py"
+          sudo cp "$p/httpsbridge.py" "$dest/httpsbridge.py"
+          sudo install -m 0644 "$p/ping_queue.py" "$dest/ping_queue.py"
+          # Existing SSH secret directory is already masked in every SFTP view.
+          grep -F 'mount --bind $V/empty-ssh $V/banana/banana/ssh' rootfs/usr/libexec/banana/sftp-session
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          p=Path('rootfs/usr/libexec/banana/share')
+          s=p.read_text(); a=s.splitlines(keepends=True); i=[n for n,x in enumerate(a) if x.lstrip().startswith('veto files =')]
+          assert len(i)==1
+          j=i[0]; assert a[j].rstrip().endswith('/')
+          a[j]=a[j].rstrip()+'*mikeos-assist-ping*/\n';p.write_text(''.join(a))
+          PY
+          grep -F '*mikeos-assist-ping*/' rootfs/usr/libexec/banana/share
+          sudo install -m 0644 "$p/test-ping.py" "$dest/test-ping.py"
+          sudo chroot rootfs /usr/bin/python3.14 -B /usr/libexec/banana/assist/test-ping.py
+          sudo rm "$dest/test-ping.py"
+          sudo chroot rootfs /usr/bin/python3.14 -B -c "import sys;sys.path.insert(0,'/usr/libexec/banana/assist');import httpsbridge;assert httpsbridge.CONFIG.name=='mikeos-assist-ping.json'"
+          printf '%s\n' 3.0.28.34 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.34 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          assert set(b)-set(a)=={'usr/libexec/banana/assist/ping_queue.py'}
+          assert not set(a)-set(b)
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/libexec/banana/assist/httpsbridge.py','usr/libexec/banana/share','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          assert b['usr/libexec/banana/assist/ping_queue.py'][:3]==(stat.S_IFREG|0o644,0,0)
+          print('PASS exact firmware diff: only opt-in ping bridge, protected file sharing and version changed')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          cp "$p/httpsbridge.py" "$p/ping_queue.py" "$p/test-ping.py" src/tools/remote-assist/
+          mkdir -p src/recipe
+          cp .github/workflows/mikeos-32834-ping.yml src/recipe/
+          tar czf ota/mikeos-assist-ping-corresponding-source.tar.gz -C src tools recipe
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 47
+          (cd ota; sha256sum * > ../evidence/32834-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32834-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32834-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32834-evidence
+          path: evidence/32834-SHA256SUMS.txt
+          if-no-files-found: error
