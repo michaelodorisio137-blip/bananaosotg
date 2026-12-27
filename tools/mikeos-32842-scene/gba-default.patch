@@ -1,0 +1,25 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -54,6 +54,8 @@
+ static unsigned prefs_flags;
+ static int slot=1;
+ static void prefs_load(void){
++    /* On unless this ROM explicitly saved Scene Layout off. */
++    azAutoSceneEnable(true);
+     prefs_path=getenv("T2MGBA_PREFS_FILE");
+     if(!prefs_path || !*prefs_path)return;
+     FILE* f=fopen(prefs_path,"r");
+@@ -1207,6 +1209,13 @@
+     if(argc==4&&!strcmp(argv[1],"--render-probe-selftest"))return mp_fixture_test(argv[2],argv[3],false);
+     if(argc==4&&!strcmp(argv[1],"--render-probe-recovery-selftest"))return mp_fixture_test(argv[2],argv[3],true);
+     if(argc==2&&!strcmp(argv[1],"--layers-selftest"))return layers_selftest();
++    if(argc==3&&!strcmp(argv[1],"--scene-default-selftest")){
++        prefs_load();
++        const bool expected=!strcmp(argv[2],"on");
++        if(azAutoSceneEnabled()!=expected)return 1;
++        fprintf(stderr,"PASS: scene preference %s\n",expected?"on":"off");
++        return 0;
++    }
+     if((argc==4||argc==5)&&!strcmp(argv[1],"--layer-prefs-selftest"))return layer_prefs_selftest(atoi(argv[2]),atoi(argv[3]),argc==5);
+     if(argc==2&&!strcmp(argv[1],"--polygon-selftest"))return azPolygonSelfTest();
+     if(argc==2&&!strcmp(argv[1],"--scene-shader-selftest")){

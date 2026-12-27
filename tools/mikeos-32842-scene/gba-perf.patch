@@ -1,0 +1,75 @@
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -684,22 +684,33 @@
+ extern unsigned azSceneHudMask(void);
+ static int azSwAffineHistory[4][2][4],azSwAffineRise[4][4];
+ static unsigned azSwAffineValid[4];
+-static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,int live,mColor* color){
++/* Regular-text BG tile data is stable within this synchronous exterior row.
++ * Reuse the map word, flipped row address and palette bank for up to 8 pixels.
++ * Reset each composed row (including raster splits); never span guest writes. */
++struct azTextRowCache { int tileX; unsigned offset; uint16_t word; };
++static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,int live,mColor* color,struct azTextRowCache* cache,int providerLayer,unsigned hudMask){
+     const uint8_t* v=(const uint8_t*)r->d.vram;
+     if(b->mosaic){
+         x=azFloorMultiple(x,GBAMosaicControlGetBgH(r->mosaic)+1);
+         y=azFloorMultiple(y,GBAMosaicControlGetBgV(r->mosaic)+1);
+     }
+     if(mode==0||(mode==1&&b->index<2)){
+-        if((azSceneHudMask()&(1u<<b->index))&& !((b->x-b->offsetX)&511)&& !((b->y-b->offsetY)&511))return false;
+-        if((int)b->index==azDkcWorldLayer()){int n=azDkcWorldIndex(x,y);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
++        if((hudMask&(1u<<b->index))&& !((b->x-b->offsetX)&511)&& !((b->y-b->offsetY)&511))return false;
++        if((int)b->index==providerLayer){int n=azDkcWorldIndex(x,y);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
+         int qx=(x+b->x-b->offsetX)&((b->size&1)?511:255);
+         int qy=(y+b->y-b->offsetY)&((b->size&2)?511:255);
+-        unsigned page=(qx>>8)+(qy>>8)*((b->size&1)?2:1);
+-        unsigned a=(b->screenBase+page*2048+2*(((qy&255)>>3)*32+((qx&255)>>3)))&65535;
+-        unsigned t=azRead16(v,a),px=qx&7,py=qy&7;
+-        if(t&1024)px=7-px;if(t&2048)py=7-py;
+-        a=b->charBase+(t&1023)*(b->multipalette?64:32)+py*(b->multipalette?8:4)+(b->multipalette?px:px/2);
++        const int key=qx>>3;
++        if(cache->tileX!=key){
++            unsigned page=(qx>>8)+(qy>>8)*((b->size&1)?2:1);
++            unsigned a=(b->screenBase+page*2048+2*(((qy&255)>>3)*32+((qx&255)>>3)))&65535;
++            unsigned t=azRead16(v,a),py=qy&7;
++            if(t&2048)py=7-py;
++            cache->tileX=key;cache->word=t;
++            cache->offset=b->charBase+(t&1023)*(b->multipalette?64:32)+py*(b->multipalette?8:4);
++        }
++        unsigned t=cache->word,px=qx&7;
++        if(t&1024)px=7-px;
++        unsigned a=cache->offset+(b->multipalette?px:px/2);
+         if(a>=65536)return false;
+         unsigned n=v[a];
+         if(!b->multipalette){n=(n>>((px&1)*4))&15;if(n)n+=((t>>12)&15)*16;}
+@@ -759,9 +770,14 @@
+     const bool blank=GBARegisterDISPCNTIsForcedBlank(r->dispcnt);
+     const int bdflags=(r->target1Bd?1:0)|(r->target2Bd?2:0);
+     const int a=azMin(r->blda,16),b=azMin(r->bldb,16),d=azMin(r->bldy,16);
++    const int providerLayer=azDkcWorldLayer();
++    const unsigned hudMask=azSceneHudMask();
++    int bgFlags[4];for(int k=0;k<count;k++)bgFlags[k]=(order[k]->target1?1:0)|(order[k]->target2?2:0);
++    const int objFlags=(r->target1Obj?1:0)|(r->target2Obj?2:0);
+     for(int row=first;row<last;++row){
+         int y=row-origin;
+         uint16_t objLine[320];
++        struct azTextRowCache textCache[4]={{-1,0,0},{-1,0,0},{-1,0,0},{-1,0,0}};
+         bool drawObj=(azGbaExtendedLayers&16u) && y>=-40 && y<200 &&
+             !blank && !r->d.disableOBJ && GBARegisterDISPCNTIsObjEnable(r->dispcnt);
+         if(drawObj)azObjRow(objLine,&r->d,r->dispcnt,r->mosaic,y,r->objOffsetX,r->objOffsetY);
+@@ -774,12 +790,12 @@
+                 mColor c;int f;
+                 if(obj && (k==count || (unsigned)((obj>>9)&3)<=order[k]->priority)){
+                     c=r->normalPalette[obj&511];
+-                    f=(r->target1Obj?1:0)|(r->target2Obj?2:0)|((obj&2048)?5:0);
++                    f=objFlags|((obj&2048)?5:0);
+                     obj=0;--k;
+                 }else{
+                     if(k==count)break;
+-                    if(!azSampleBg(r,order[k],mode,x-40,y,live,&c))continue;
+-                    f=(order[k]->target1?1:0)|(order[k]->target2?2:0);
++                    if(!azSampleBg(r,order[k],mode,x-40,y,live,&c,&textCache[k],providerLayer,hudMask))continue;
++                    f=bgFlags[k];
+                 }
+                 if(!found){top=c;flags=f;found=true;if((r->blendEffect!=1&&!(flags&4))||!(flags&1))break;}
+                 else{second=c;flags2=f;break;}

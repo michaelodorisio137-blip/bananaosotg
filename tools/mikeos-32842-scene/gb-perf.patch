@@ -1,0 +1,54 @@
+--- a/native-gb/world-cache.h
++++ b/native-gb/world-cache.h
+@@ -36,6 +36,30 @@
+ static inline void wc_put(struct wc_cache*c,int x,int y,uint32_t rgb){if(!c->active)return;int32_t wx=c->wx+x,wy=c->wy+y;*wc_slot(c,wx,wy)=(struct wc_pixel){wx,wy,rgb,c->epoch,c->frame};
+  if(x==0||(wx&7)==0)*wc_owner_slot(c,wx,wy)=(struct wc_owner){wx-(wx&7),wy,c->epoch};}
+ static inline bool wc_get(struct wc_cache*c,int x,int y,uint32_t*rgb){if(!c->active)return false;int32_t wx=c->wx+x,wy=c->wy+y;struct wc_pixel*p=wc_slot(c,wx,wy);if(p->epoch!=c->epoch||p->x!=wx||p->y!=wy||(uint32_t)(c->frame-p->frame)>WC_MAX_AGE)return false;*rgb=p->rgb;return true;}
++/* Snapshot row addressing for the synchronous host compositor. Guest writes
++ * and cache flushes occur outside this row's lifetime. Full tags and age
++ * checks still run for every read; no bytes can escape stale ownership. */
++struct wc_reader { const struct wc_pixel *p;const struct wc_owner *owner;
++    int32_t world_x,world_y;uint32_t epoch,frame; };
++static inline struct wc_reader wc_row_reader(struct wc_cache*c,int y){
++    if(!c||!c->active)return (struct wc_reader){0};
++    int32_t wy=c->wy+y;
++    return (struct wc_reader){wc_slot(c,0,wy),wc_owner_slot(c,0,wy),c->wx,wy,c->epoch,c->frame};
++}
++static inline bool wc_row_get(const struct wc_reader*r,int x,uint32_t*rgb){
++    if(!r->p)return false;
++    int32_t wx=r->world_x+x;
++    const struct wc_pixel*p=r->p+((uint32_t)wx&(WC_SIDE-1));
++    if(p->epoch!=r->epoch||p->x!=wx||p->y!=r->world_y||(uint32_t)(r->frame-p->frame)>WC_MAX_AGE)return false;
++    *rgb=p->rgb;return true;
++}
++static inline bool wc_row_live_unique(const struct wc_reader*r,int x){
++    if(!r->owner)return false;
++    int32_t wx=r->world_x+x,tx=wx-(wx&7);
++    const struct wc_owner*o=r->owner+(((uint32_t)wx&255)>>3);
++    return o->epoch!=r->epoch||(o->x==tx&&o->y==r->world_y);
++}
++
+ /* Invalidate if a level changes without a scroll/mapping change. Compare only
+  * pixels whose coordinates have actually been observed; a streaming cache
+  * must not preserve a prior room just because the camera stayed still. */
+--- a/native-gb/exterior.h
++++ b/native-gb/exterior.h
+@@ -167,6 +167,7 @@
+     const bool cgb=GB_is_cgb(gb),color=gb->cgb_mode;
+     const unsigned sx=gb->io_registers[GB_IO_SCX],sy=gb->io_registers[GB_IO_SCY],bgp=gb->io_registers[GB_IO_BGP];
+     const unsigned bgmap=(ctrl&GB_LCDC_BG_MAP)?0x1c00:0x1800,winmap=(ctrl&GB_LCDC_WIN_MAP)?0x1c00:0x1800;
++    const struct wc_reader observed=wc_row_reader(clean,y);
+     azgb_rendering_row=true;++azgb_row_serial;
+     for(int x=-80;x<240;x++){
+         if(native&&x==0)x=160;
+@@ -176,8 +177,8 @@
+         else if((draw_bg||clean_bg)&&azgb_scene_bg&&azgb_scene_bg(gb,x,y,&p)) { /* validated game map */ }
+         else if(clean_bg){
+             uint32_t packed;
+-            if(clean&&wc_get(clean,x,y,&packed))p=azgb_unpack(packed);
+-            else if(layers_auto(layers)&&x>=-48&&x<208&&(!clean||wc_live_unique(clean,x,y)))
++            if(wc_row_get(&observed,x,&packed))p=azgb_unpack(packed);
++            else if(layers_auto(layers)&&x>=-48&&x<208&&(!clean||wc_row_live_unique(&observed,x)))
+                 /* One unique tile-map window: admit live lookahead unless
+                  * the same physical cell is known to belong to another world
+                  * position. On raster splits, use only the current scanline

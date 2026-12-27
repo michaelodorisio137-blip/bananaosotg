@@ -1,0 +1,546 @@
+--- a/native-gb/exterior.h
++++ b/native-gb/exterior.h
+@@ -10,6 +10,7 @@
+  * tile map is shown. Sprite projection uses live OAM and the original
+  * 10-object-per-row selection, with native DMG/CGB priority. */
+ struct exterior_pixel { uint32_t rgb; uint8_t raw,priority; };
++#include "scene-objects.h"
+ /* Registered game-owned background provider. Called only for exterior
+  * pixels of Extended/Auto/Clean BG; native LCD and original OAM mixer
+  * remain untouched. Null for all unrecognized titles. */
+@@ -152,6 +153,7 @@
+ static bool azgb_rendering_row;static uint64_t azgb_row_serial;
+ static void azgb_exterior_row_clean(GB_gameboy_t*gb,struct gb_layers layers,int y,int cap_line,uint32_t*row,struct wc_cache*clean,uint32_t clean_fill){
+     if(layers.layout)memset(azgb_exterior_obj_mask,0,sizeof azgb_exterior_obj_mask);
++    azgb_current_obj_winners.n=0;
+     uint8_t ctrl=gb->io_registers[GB_IO_LCDC];
+     bool native=y>=0&&y<144,enabled=(ctrl&GB_LCDC_ENABLE)!=0;
+     bool bg_enabled=enabled&&(gb->cgb_mode||(ctrl&GB_LCDC_BG_EN));
+@@ -220,10 +222,12 @@
+             unsigned p=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
+             if(!p)continue;
+             occupied[ix]=true;
+-            if(raw[ix]&&(ctrl&GB_LCDC_BG_EN)&&((o[3]&0x80)||priority[ix]))continue;
+             unsigned pal=gb->cgb_mode?(o[3]&7):((o[3]&0x10)>>4);
+             unsigned color=gb->cgb_mode?p:(gb->io_registers[pal?GB_IO_OBP1:GB_IO_OBP0]>>(p*2))&3;
+-            row[ix]=gb->object_palettes_rgb[pal*4+color];if(layers.layout)azgb_exterior_obj_mask[ix]=1;
++            uint32_t rgb=gb->object_palettes_rgb[pal*4+color];
++            if(native&&azgb_track_obj_winners)azgb_obj_winner_add(ix,rgb,!!(o[3]&0x80));
++            if(raw[ix]&&(ctrl&GB_LCDC_BG_EN)&&((o[3]&0x80)||priority[ix]))continue;
++            row[ix]=rgb;if(layers.layout)azgb_exterior_obj_mask[ix]=1;
+         }
+     }
+ }
+--- a/native-gb/auto-scene-runtime.h
++++ b/native-gb/auto-scene-runtime.h
+@@ -166,7 +166,7 @@
+ }
+ /* Row spans share one cache lookup and one tile-row read across up to
+  * eight pixels. This is bit-identical to ad_snapshot_sample. */
+-static void ad_snapshot_span(uint32_t*out,const uint8_t*mask,int y,int x,int end){
++static void ad_snapshot_span(uint32_t*out,const uint8_t*mask,int y,int x,int end,const struct azgb_world_obj_row*objects){
+  uint8_t sx=ad_cache.sx,sy=ad_cache.sy,ctrl=ad_cache.lcdc;
+  for(;x<end;){
+   unsigned span=8-((x+sx)&7);if(span>(unsigned)(end-x))span=end-x;
+@@ -179,7 +179,8 @@
+      int px=x+(int)j+80;if(mask&&mask[px])continue;
+      unsigned bit=((x+j+sx)&7)^((a&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
+      unsigned col=ad_cache.cgb?raw:((ad_snapshot_bgp>>(raw*2))&3);
+-     out[px]=ad_snapshot_palette[col+4*(a&7)];ad_used_exterior=true;
++     out[px]=ad_snapshot_palette[col+4*(a&7)];
++     azgb_obj_repair_pixel(objects,px,raw,!!(a&0x80),ctrl,&out[px]);ad_used_exterior=true;
+     }
+    }
+   }
+@@ -190,7 +191,9 @@
+  if(!ad_snapshot_valid||!ad_cache.ready)return;
+  for(int y=-48;y<192;y++){
+   if(y>=0&&y<144)continue;
+-  ad_snapshot_span(out+(y+48)*320,NULL,y,-80,240);
++  struct azgb_world_obj_row row;
++  bool projected=azgb_obj_matches(ad_cache.sx,ad_cache.sy,ad_cache.lcdc)&&azgb_obj_project(y,&row);
++  ad_snapshot_span(out+(y+48)*320,NULL,y,-80,240,projected?&row:NULL);
+  }
+ }
+ /* A ROM-backed 32x32 level proof establishes the same world phase even
+@@ -202,7 +205,12 @@
+  for(unsigned k=0;k<ad_nlive32;k++)if(!ad_live32[k].rom_proven)return;
+  for(int y=0;y<144;y++){
+   if(!valid[y])continue;uint32_t*row=out+(y+48)*320;
+-  ad_snapshot_span(row,mask[y],y,-80,0);ad_snapshot_span(row,mask[y],y,160,240);
++  struct azgb_world_obj_row objrow;
++  bool projected=azgb_obj_unpack_row(y,&objrow);
++  /* Proven BG re-evaluates even OAM that the provisional map hid. */
++  const uint8_t*protect=azgb_obj_capture_valid[y]?NULL:mask[y];
++  ad_snapshot_span(row,protect,y,-80,0,projected?&objrow:NULL);
++  ad_snapshot_span(row,protect,y,160,240,projected?&objrow:NULL);
+  }
+ }
+ /* The core cannot write VRAM or swap maps within the frontend's row
+--- a/native-gb/dkc-world.h
++++ b/native-gb/dkc-world.h
+@@ -1,5 +1,6 @@
+ #ifndef DKC_WORLD_H
+ #define DKC_WORLD_H
++#include "scene-objects.h"
+ /* SPDX-License-Identifier: MIT
+  * DKC GBC map metadata and compression format adapted from Kingizor's
+  * STripper (2014–2022) and dkcomp (2022), MIT.
+@@ -210,6 +211,10 @@
+  if(!dkc_map_equal(m,dkc_maps[dkc_current].raw,g->ram+0x1000))return false;
+  bool used=false;uint64_t count=0;
+  for(int y=-48;y<192;y++){
++  struct azgb_world_obj_row objrow;
++  bool native=y>=0&&y<144;
++  bool projected=native?azgb_obj_unpack_row(y,&objrow):
++      azgb_obj_matches((uint8_t)dkc_x,(uint8_t)dkc_y,dkc_ctrl)&&azgb_obj_project(y,&objrow);
+   for(int x=-80;x<240;){
+    if(y>=0&&y<144&&x>=0&&x<160){x=160;continue;}
+    int wx=dkc_x+x,wy=dkc_y+y;int span=8-(wx&7);int end=(y>=0&&y<144&&x<0)?0:240;if(span>end-x)span=end-x;
+@@ -217,10 +222,12 @@
+    unsigned lo=0,hi=0;
+    if(proven){unsigned v=((a&8)?8192:0)+4096+(int8_t)t*16+2*((wy&7)^((a&64)?7:0));lo=dkc_vram[v];hi=dkc_vram[v+1];}
+    for(int k=0;k<span;k++){
+-    int px=x+k+80;if(y>=0&&y<144&&(!valid[y]||mask[y][px]))continue;
+-    if(!proven){out[(y+48)*320+px]=dkc_palette[0];continue;}
++    int px=x+k+80;if(native&&(!valid[y]||(!azgb_obj_capture_valid[y]&&mask[y][px])))continue;
++    if(!proven){if(!native||!mask[y][px])out[(y+48)*320+px]=dkc_palette[0];continue;}
+     unsigned bit=((wx+k)&7)^((a&32)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
+-    out[(y+48)*320+px]=dkc_palette[4*(a&7)+raw];used=true;count++;
++    out[(y+48)*320+px]=dkc_palette[4*(a&7)+raw];
++    if(projected)azgb_obj_repair_pixel(&objrow,px,raw,!!(a&0x80),dkc_ctrl,&out[(y+48)*320+px]);
++    used=true;count++;
+    }
+    x+=span;
+   }
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -100,18 +100,34 @@
+ void azgb_capture_line(GB_gameboy_t *gb,unsigned y) {
+     if(!capture_exterior)return;
+     double t=sp_stamp(&speed);
+-    if(y==0){dkc_valid=false;ad_authoritative_scene=false;}
++    if(y==0){dkc_valid=false;ad_authoritative_scene=false;azgb_world_objs.valid=false;memset(azgb_obj_capture_valid,0,sizeof azgb_obj_capture_valid);}
+     if(y==32&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){dkc_observe(gb);ad_authoritative_scene=dkc_valid;}
+     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) { if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;return; }
+     scene_prepare_line(gb,y);
++    if(layers.layout&&layers.state[LAYER_OBJ]==LAYER_EXTEND){
++        if(y==32&&(dkc_valid||ad_cache.ready))azgb_obj_capture(gb);
++        else if(y>32)azgb_obj_observe(gb,y);
++    }
+     if(layers.layout)slg_observe(gb,y);
+     if(layers_observed(layers)){
+         if(y==0){clean_fill=azgb_clean_begin(gb,&clean_cache);clean_ok=true;}
+         if(clean_ok&&!(layers_auto(layers)?azgb_auto_capture(gb,&clean_cache,y):azgb_clean_capture(gb,&clean_cache,y)))clean_ok=false;
+     }else if(clean_cache.active)wc_flush(&clean_cache);
+     backdrop[y]=azgb_backdrop(gb).rgb;
++    const uint8_t sx=gb->io_registers[GB_IO_SCX],sy=gb->io_registers[GB_IO_SCY],ctrl=gb->io_registers[GB_IO_LCDC];
++    azgb_track_obj_winners=layers.layout&&layers.state[LAYER_OBJ]==LAYER_EXTEND&&
++        ((dkc_valid&&(uint8_t)dkc_x==sx&&(uint8_t)dkc_y==sy&&!((dkc_ctrl^ctrl)&AZGB_WORLD_CTRL))||
++         (ad_cache.ready&&ad_cache.sx==sx&&ad_cache.sy==sy&&!((ad_cache.lcdc^ctrl)&AZGB_WORLD_CTRL)));
++    /* A separately rastered/extended Window is not the reconstructed BG. */
++    if(layers.state[LAYER_WIN]==LAYER_EXTEND&&(ctrl&GB_LCDC_WIN_ENABLE)&&gb->wy_triggered)azgb_track_obj_winners=false;
+     azgb_exterior_row_clean(gb,layers,y,y,exterior[IY+y],clean_ok?&clean_cache:NULL,clean_fill);
+     if(layers.layout)memcpy(exterior_objs[y],azgb_exterior_obj_mask,CW);
++    azgb_obj_capture_valid[y]=azgb_track_obj_winners;
++    if(azgb_track_obj_winners){
++        azgb_scene_obj_winners[y].n=azgb_current_obj_winners.n;
++        memcpy(azgb_scene_obj_winners[y].pixel,azgb_current_obj_winners.pixel,azgb_current_obj_winners.n*sizeof(struct azgb_obj_winner));
++    }
++    azgb_track_obj_winners=false;
+     valid[y]=true;
+     if(y==0) {
+         first_scx=gb->io_registers[GB_IO_SCX]; first_scy=gb->io_registers[GB_IO_SCY];
+@@ -128,7 +144,7 @@
+     if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
+ }
+ void azgb_invalidate_observation(void) {
+-    scene_invalidate();
++    scene_invalidate();azgb_world_objs.valid=false;memset(azgb_obj_capture_valid,0,sizeof azgb_obj_capture_valid);
+     if(clean_cache.active)wc_flush(&clean_cache);
+     memset(valid,0,sizeof valid);top_valid=bottom_valid=clean_ok=false;
+ }
+--- a/native-gb/scene-layout-generic.h
++++ b/native-gb/scene-layout-generic.h
+@@ -10,16 +10,24 @@
+  * still need the independent decoded world proof before any pixels move. */
+ enum {SLG_PROVEN=0,SLG_WINDOW=1,SLG_RASTER=2};
+ struct sl_generic_state {
+- bool valid,world_seen,bottom,last_bottom;
++ bool valid,world_seen,bottom,last_bottom,hud_obj;
+  unsigned rows,stable,last_rows,motion;
+  uint8_t sx,sy,ctrl,last_sx,last_sy;
+  uint32_t palette,world_palette[32];uint8_t world_bgp;
+  uint8_t kind,last_kind,hx,hy,hctrl,last_hx,last_hy,last_hctrl;
+ };
+ static struct sl_generic_state slg;
+-static void slg_clear(void){memset(&slg,0,sizeof slg);}
++static uint8_t slg_world_vram[16384];static size_t slg_world_vram_size;
++static void slg_clear(void){memset(&slg,0,sizeof slg);slg_world_vram_size=0;}
+ static void slg_world(GB_gameboy_t*g,unsigned sx,unsigned sy,unsigned ctrl){
+  slg.world_seen=true;slg.sx=sx;slg.sy=sy;slg.ctrl=ctrl;slg.palette=azgb_palette_signature(g);memcpy(slg.world_palette,g->background_palettes_rgb,sizeof slg.world_palette);slg.world_bgp=g->io_registers[GB_IO_BGP];
++ /* Keep actual world-raster tile data before a VBlank streamer can
++  * recycle the hidden map cells. Only candidate HUD frames need it;
++  * the first bottom-HUD frame cannot certify yet. */
++ slg_world_vram_size=0;
++ if((slg.rows||slg.last_rows)&&g->vram&&g->vram_size<=sizeof slg_world_vram){
++  slg_world_vram_size=g->vram_size;memcpy(slg_world_vram,g->vram,g->vram_size);
++ }
+ }
+ static void slg_observe(GB_gameboy_t*g,unsigned y){
+  unsigned ctrl=g->io_registers[GB_IO_LCDC];
+@@ -28,7 +36,7 @@
+  bool window=(ctrl&GB_LCDC_WIN_ENABLE)&&separate&&g->io_registers[GB_IO_WY]<=y&&g->io_registers[GB_IO_WX]<=7;
+  unsigned world_ctrl=ctrl&(GB_LCDC_ENABLE|GB_LCDC_BG_EN|GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL);
+  if(y==0){
+-  slg.valid=true;slg.rows=0;slg.world_seen=false;slg.bottom=false;
++  slg.valid=true;slg.rows=0;slg.world_seen=false;slg.bottom=false;slg.hud_obj=false;slg_world_vram_size=0;
+   slg.kind=window?SLG_WINDOW:SLG_RASTER;
+   slg.hx=window?g->io_registers[GB_IO_WX]:sx;slg.hy=window?g->io_registers[GB_IO_WY]:sy;
+   slg.hctrl=world_ctrl;slg.palette=azgb_palette_signature(g);
+@@ -36,32 +44,32 @@
+  if(!slg.valid)return;
+  if(!(ctrl&GB_LCDC_ENABLE)||(!g->cgb_mode&&!(ctrl&GB_LCDC_BG_EN))){slg.valid=false;return;}
+  if(!slg.world_seen){
+-  bool hud=slg.kind==SLG_WINDOW?window&&g->io_registers[GB_IO_WX]==slg.hx:
++  bool hud=slg.kind==SLG_WINDOW?window&&g->io_registers[GB_IO_WX]==slg.hx&&g->io_registers[GB_IO_WY]==slg.hy&&world_ctrl==slg.hctrl:
+     !window&&sx==slg.hx&&sy==slg.hy&&world_ctrl==slg.hctrl;
+   if(hud){
+-   if(y<32){slg.rows++;return;}
++   if(y<32){slg.rows++;slg.hud_obj=slg.hud_obj||azgb_obj_native_overlap(g,y);return;}
+    /* No top split. The first 32 lines are now the world plane; look
+     * for a stationary fixed band during the final 32 scanlines. */
+    if(slg.kind==SLG_WINDOW){slg.valid=false;return;}
+-   slg.rows=0;slg_world(g,sx,sy,world_ctrl);return;
++   slg.rows=0;slg.hud_obj=false;slg_world(g,sx,sy,world_ctrl);return;
+   }
+   if(slg.rows<8||slg.rows%8||y!=slg.rows||window){slg.valid=false;return;}
+   slg_world(g,sx,sy,world_ctrl);
+  }else if(slg.bottom){
+-  bool same=slg.kind==SLG_WINDOW?window&&g->io_registers[GB_IO_WX]==slg.hx:
++  bool same=slg.kind==SLG_WINDOW?window&&g->io_registers[GB_IO_WX]==slg.hx&&g->io_registers[GB_IO_WY]==slg.hy&&world_ctrl==slg.hctrl:
+     !window&&sx==slg.hx&&sy==slg.hy&&world_ctrl==slg.hctrl;
+-  if(!same||slg.rows>=32){slg.valid=false;return;}slg.rows++;
++  if(!same||slg.rows>=32){slg.valid=false;return;}slg.rows++;slg.hud_obj=slg.hud_obj||azgb_obj_native_overlap(g,y);
+  }else if(window||sx!=slg.sx||sy!=slg.sy||world_ctrl!=slg.ctrl||
+            (y%8==0&&slg.palette!=azgb_palette_signature(g))){
+   if(slg.rows||y<112||y%8){slg.valid=false;return;}
+-  slg.bottom=true;slg.rows=1;slg.kind=window?SLG_WINDOW:SLG_RASTER;
++  slg.bottom=true;slg.rows=1;slg.kind=window?SLG_WINDOW:SLG_RASTER;slg.hud_obj=azgb_obj_native_overlap(g,y);
+   slg.hx=window?g->io_registers[GB_IO_WX]:sx;slg.hy=window?g->io_registers[GB_IO_WY]:sy;slg.hctrl=world_ctrl;
+  }
+ }
+ static bool slg_certify(void){
+  if(!slg.valid||!slg.world_seen||!slg.rows||slg.rows>32||slg.rows%8){slg.stable=slg.motion=0;return false;}
+  if(slg.rows!=slg.last_rows||slg.kind!=slg.last_kind||slg.bottom!=slg.last_bottom||
+-   (slg.kind==SLG_RASTER&&(slg.hx!=slg.last_hx||slg.hy!=slg.last_hy||slg.hctrl!=slg.last_hctrl))){slg.stable=slg.motion=0;}
++   (slg.hx!=slg.last_hx||slg.hy!=slg.last_hy||slg.hctrl!=slg.last_hctrl)){slg.stable=slg.motion=0;}
+  else {
+   int dx=abs((int8_t)(slg.sx-slg.last_sx)),dy=abs((int8_t)(slg.sy-slg.last_sy));
+   if(dx>24||dy>24){slg.stable=slg.motion=0;}
+@@ -80,11 +88,20 @@
+    ad_cache.sx==slg.sx&&ad_cache.sy==slg.sy&&
+    (ad_cache.lcdc&(GB_LCDC_ENABLE|GB_LCDC_BG_EN|GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL))==slg.ctrl;
+  if(!direct&&!proven)return false;
+- /* Never relocate overlapping visible sprites as part of the fixed HUD. */
+- if((g->io_registers[GB_IO_LCDC]&GB_LCDC_OBJ_EN)&&l.state[LAYER_OBJ]!=LAYER_OFF){
+-  int h=(g->io_registers[GB_IO_LCDC]&GB_LCDC_OBJ_SIZE)?16:8;
+-  for(int i=0;i<40;i++){const uint8_t*o=g->oam+4*i;int x=o[1]-8,y=o[0]-16;
+-   if(o[0]&&o[1]&&x<160&&x+8>0&&y<(int)(start+slg.rows)&&y+h>(int)start)return false;}
++ const uint8_t*vram=slg.kind==SLG_PROVEN?g->vram:slg_world_vram;
++ size_t vram_size=slg.kind==SLG_PROVEN?g->vram_size:slg_world_vram_size;
++ if(!vram||!vram_size)return false;
++ if(slg.kind==SLG_WINDOW&&l.state[LAYER_WIN]==LAYER_OFF)return false;
++ /* A sprite actually participating in the observed HUD raster must
++  * not become part of a relocated HUD rectangle. VBlank OAM may already
++  * belong to an entirely different frame. Also avoid covering proven
++  * edge-continuation objects at the selected outer HUD anchor. */
++ if(l.state[LAYER_OBJ]!=LAYER_OFF&&slg.hud_obj)return false;
++ unsigned dest=slg.bottom?232-slg.rows:8;
++ if(l.state[LAYER_OBJ]==LAYER_EXTEND&&azgb_obj_matches(slg.sx,slg.sy,slg.ctrl)){
++  struct azgb_world_obj_row objrow;
++  for(unsigned y=dest;y<dest+slg.rows;y++)if(azgb_obj_project((int)y-48,&objrow))
++   for(int x=80;x<240;x++)if(objrow.flags[x])return false;
+  }
+  struct admem m[3];struct adtags tags[2];ad_mem(g,m,tags);
+  for(unsigned y=start;y<start+slg.rows;y++)for(int x=0;x<160;){
+@@ -93,19 +110,18 @@
+    if(!direct)return false;
+    unsigned mx=((x+slg.sx)&255)>>3,my=((y+slg.sy)&255)>>3;
+    unsigned p=((slg.ctrl&GB_LCDC_BG_MAP)?0x1c00:0x1800)+my*32+mx;
+-   if(p>=g->vram_size||(GB_is_cgb(g)&&p+8192>=g->vram_size))return false;
+-   tile=g->vram[p];attr=GB_is_cgb(g)?g->vram[p+8192]:0;
++   if(p>=vram_size||(GB_is_cgb(g)&&p+8192>=vram_size))return false;
++   tile=vram[p];attr=GB_is_cgb(g)?vram[p+8192]:0;
+   }
+   unsigned yy=(y+slg.sy)&7,xx=(x+slg.sx)&7,span=8-xx;if(span>(unsigned)(160-x))span=160-x;
+   unsigned addr=(slg.ctrl&GB_LCDC_TILE_SEL)?tile*16u:0x1000+(int8_t)tile*16;
+   if(attr&8)addr+=8192;addr+=2*(yy^((attr&0x40)?7:0));
+-  if(addr+1>=g->vram_size)return false;unsigned lo=g->vram[addr],hi=g->vram[addr+1];
++  if(addr+1>=vram_size)return false;unsigned lo=vram[addr],hi=vram[addr+1];
+   for(unsigned j=0;j<span;j++){unsigned bit=((xx+j)&7)^((attr&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
+    unsigned color=g->cgb_mode?raw:(((slg.kind==SLG_PROVEN?g->io_registers[GB_IO_BGP]:slg.world_bgp)>>(raw*2))&3);slg_reclaim[y-start][x+j]=(slg.kind==SLG_PROVEN?g->background_palettes_rgb:slg.world_palette)[color+4*(attr&7)];}
+   x+=span;
+  }
+  /* Commit as one operation; unknown pixels cause no change at all. */
+- unsigned dest=slg.bottom?232-slg.rows:8;
+  for(unsigned y=0;y<slg.rows;y++){memcpy(out+(dest+y)*320+80,out+(48+start+y)*320+80,160*sizeof(uint32_t));
+   memcpy(out+(48+start+y)*320+80,slg_reclaim[y],160*sizeof(uint32_t));}
+  return true;
+--- /dev/null
++++ b/native-gb/scene-objects.h
+@@ -0,0 +1,150 @@
++#ifndef MICHAELBOY_SCENE_OBJECTS_H
++#define MICHAELBOY_SCENE_OBJECTS_H
++/* Read-only world-phase OAM projection for margin repairs. The native
++ * framebuffer is never a target. Only stable live object commands are
++ * used, never guessed signed coordinates or stale RAM object tables. */
++struct azgb_world_objects {
++    bool valid,cgb,color;
++    uint8_t sx,sy,ctrl,obp[2],height,priority;
++    uint8_t oam[160],tiles[8192],eligible[40];
++    uint32_t palettes[32];
++};
++enum { AZGB_WORLD_CTRL=GB_LCDC_ENABLE|GB_LCDC_BG_EN|GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL };
++struct azgb_world_obj_row { uint32_t rgb[320]; uint8_t flags[320]; };
++/* bit 0: winning opaque OBJ exists; bit 1: its own behind-BG flag. */
++static struct azgb_world_objects azgb_world_objs;
++/* A row has at most 10 OAM slots × 8 opaque winning pixels. Compact
++ * storage avoids copying a full RGBA row per scanline. */
++struct azgb_obj_winner { uint32_t rgb; uint16_t x; uint8_t behind; };
++struct azgb_obj_winners { unsigned n; struct azgb_obj_winner pixel[80]; };
++static struct azgb_obj_winners azgb_current_obj_winners,azgb_scene_obj_winners[144];
++static bool azgb_track_obj_winners;
++static bool azgb_obj_capture_valid[144];
++static inline void azgb_obj_winner_add(int x,uint32_t rgb,bool behind){
++    struct azgb_obj_winners*s=&azgb_current_obj_winners;
++    if(azgb_track_obj_winners&&s->n<80)s->pixel[s->n++]=(struct azgb_obj_winner){rgb,(uint16_t)x,(uint8_t)behind};
++}
++static inline bool azgb_obj_unpack_row(unsigned y,struct azgb_world_obj_row*row){
++    if(y>=144||!azgb_obj_capture_valid[y]||!azgb_scene_obj_winners[y].n)return false;
++    memset(row->flags,0,sizeof row->flags);
++    const struct azgb_obj_winners*s=&azgb_scene_obj_winners[y];
++    for(unsigned n=0;n<s->n;n++){const struct azgb_obj_winner*p=&s->pixel[n];row->rgb[p->x]=p->rgb;row->flags[p->x]=1|(p->behind?2:0);}
++    return true;
++}
++
++static void azgb_obj_capture(GB_gameboy_t*g){
++    struct azgb_world_objects*s=&azgb_world_objs;
++    s->valid=false;
++    unsigned ctrl=g->io_registers[GB_IO_LCDC];
++    if(!(ctrl&GB_LCDC_ENABLE)||!(ctrl&GB_LCDC_OBJ_EN)||!g->vram)return;
++    s->cgb=GB_is_cgb(g);s->color=g->cgb_mode;
++    if(g->vram_size<(s->cgb?0x3000u:0x1000u))return;
++    s->sx=g->io_registers[GB_IO_SCX];s->sy=g->io_registers[GB_IO_SCY];s->ctrl=ctrl;
++    s->obp[0]=g->io_registers[GB_IO_OBP0];s->obp[1]=g->io_registers[GB_IO_OBP1];
++    s->height=(ctrl&GB_LCDC_OBJ_SIZE)?16:8;s->priority=g->object_priority;
++    memcpy(s->oam,g->oam,sizeof s->oam);
++    memcpy(s->tiles,g->vram,4096);if(s->cgb)memcpy(s->tiles+4096,g->vram+8192,4096);
++    memcpy(s->palettes,g->object_palettes_rgb,sizeof s->palettes);
++    /* Certify only edge continuations of actual live objects that have
++     * an opaque visible LCD pixel in a selected OAM slot. Fully hidden
++     * object slots have no generic offscreen semantics. */
++    memset(s->eligible,0,sizeof s->eligible);
++    for(int y=0;y<144;y++){
++        if(y==16)y=128; /* only continuations of edge-crossing objects */
++        unsigned count=0;
++        for(unsigned i=0;i<40&&count<10;i++){
++            const uint8_t*o=s->oam+4*i;int line=y-((int)o[0]-16);
++            if(line<0||line>=s->height)continue;
++            count++;int x=(int)o[1]-8;
++            if(s->eligible[i]||!o[0]||!o[1]||x>=160||x+8<=0)continue;
++            if(o[3]&0x40)line=s->height-1-line;
++            unsigned tile=s->height==16?o[2]&0xfe:o[2],p=16*tile+2*line+(s->cgb&&(o[3]&8)?4096:0);
++            unsigned opaque=s->tiles[p]|s->tiles[p+1];
++            for(int j=0;j<8;j++)if(x+j>=0&&x+j<160&&(opaque&(1u<<((o[3]&0x20)?j:7-j)))){s->eligible[i]=1;break;}
++        }
++    }
++    s->valid=true;
++}
++static inline bool azgb_obj_matches(uint8_t sx,uint8_t sy,uint8_t ctrl){
++    const struct azgb_world_objects*s=&azgb_world_objs;
++    return s->valid&&s->sx==sx&&s->sy==sy&&!((s->ctrl^ctrl)&AZGB_WORLD_CTRL);
++}
++/* A later world-phase scanline that changes OAM or object interpretation
++ * is evidence of raster multiplexing, not a safe stationary projection.
++ * HUD-only phase changes are excluded. Compare graphics at one late
++ * world line; snapshot bytes remain exact even during mid-frame changes. */
++static inline void azgb_obj_observe(GB_gameboy_t*g,unsigned y){
++    struct azgb_world_objects*s=&azgb_world_objs;
++    unsigned ctrl=g->io_registers[GB_IO_LCDC];
++    if(!azgb_obj_matches(g->io_registers[GB_IO_SCX],g->io_registers[GB_IO_SCY],ctrl))return;
++    if(((ctrl^s->ctrl)&(GB_LCDC_OBJ_EN|GB_LCDC_OBJ_SIZE))||
++       s->priority!=g->object_priority||s->color!=g->cgb_mode||
++       memcmp(s->oam,g->oam,sizeof s->oam)||
++       (!s->color&&(s->obp[0]!=g->io_registers[GB_IO_OBP0]||s->obp[1]!=g->io_registers[GB_IO_OBP1]))||
++       memcmp(s->palettes,g->object_palettes_rgb,sizeof s->palettes)){
++        s->valid=false;return;
++    }
++    if(y==111&&(memcmp(s->tiles,g->vram,4096)||(s->cgb&&memcmp(s->tiles+4096,g->vram+8192,4096))))s->valid=false;
++}
++static bool azgb_obj_project(int y,struct azgb_world_obj_row*row){
++    const struct azgb_world_objects*s=&azgb_world_objs;
++    memset(row->flags,0,sizeof row->flags);
++    if(!s->valid||y<-15||y>158)return false;
++    unsigned order[10],count=0;
++    for(unsigned i=0;i<40&&count<10;i++){
++        const uint8_t*o=s->oam+i*4;int sy=(int)o[0]-16;
++        if(y>=sy&&y<sy+s->height)order[count++]=i;
++    }
++    /* Respect hardware ordering, including invisible/hidden slots taking
++     * a scanline slot. Transparent pixels never mask lower-priority OAM. */
++    if(s->priority==GB_OBJECT_PRIORITY_X)
++        for(unsigned i=1;i<count;i++){
++            unsigned k=order[i],j=i;
++            while(j&&s->oam[4*order[j-1]+1]>s->oam[4*k+1]){order[j]=order[j-1];j--;}
++            order[j]=k;
++        }
++    bool any=false;
++    for(unsigned j=0;j<count;j++){
++        const uint8_t*o=s->oam+4*order[j];if(!o[0]||!o[1]||!s->eligible[order[j]])continue;
++        int x=(int)o[1]-8;
++        unsigned line=y-((int)o[0]-16);if(o[3]&0x40)line=s->height-1-line;
++        unsigned tile=s->height==16?o[2]&0xfe:o[2];
++        unsigned p=16*tile+2*line+(s->cgb&&(o[3]&8)?4096:0);
++        unsigned lo=s->tiles[p],hi=s->tiles[p+1];
++        unsigned pal=s->color?o[3]&7:(o[3]&0x10)>>4;
++        for(unsigned i=0;i<8;i++){
++            int k=x+(int)i+80;if(k<0||k>=320||row->flags[k])continue;
++            unsigned bit=o[3]&0x20?i:7-i,raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++            if(!raw)continue;
++            unsigned color=s->color?raw:(s->obp[pal]>>(raw*2))&3;
++            row->rgb[k]=s->palettes[4*pal+color];row->flags[k]=1|((o[3]&0x80)?2:0);any=true;
++        }
++    }
++    return any;
++}
++static inline bool azgb_obj_repair_pixel(const struct azgb_world_obj_row*row,int x,unsigned raw,bool priority,uint8_t ctrl,uint32_t*out){
++    if(!row||!(row->flags[x]&1))return false;
++    if(raw&&(ctrl&GB_LCDC_BG_EN)&&((row->flags[x]&2)||priority))return false;
++    *out=row->rgb[x];return true;
++}
++/* A native HUD row may contain an actual sprite. Projected OAM can be
++ * relocated by VBlank, so inspect the current native scanline, not the
++ * final game's object list. Conservatively veto any opaque OBJ pixel
++ * entering the 160-pixel LCD, even if hardware BG priority hides it. */
++static bool azgb_obj_native_overlap(GB_gameboy_t*g,unsigned y){
++    unsigned ctrl=g->io_registers[GB_IO_LCDC];
++    if(!(ctrl&GB_LCDC_OBJ_EN)||!g->vram)return false;
++    unsigned h=(ctrl&GB_LCDC_OBJ_SIZE)?16:8,n=0;
++    for(unsigned i=0;i<40&&n<10;i++){
++        const uint8_t*o=g->oam+i*4;int row=(int)y-((int)o[0]-16),x=(int)o[1]-8;
++        if(row<0||row>=(int)h)continue;
++        n++;if(!o[0]||!o[1]||x>=160||x+8<=0)continue;
++        if(o[3]&0x40)row=h-1-row;
++        unsigned t=h==16?o[2]&0xfe:o[2],p=t*16+2*row+(GB_is_cgb(g)&&(o[3]&8)?8192:0);
++        if(p+1>=g->vram_size)return true;
++        unsigned opaque=g->vram[p]|g->vram[p+1];
++        for(int j=0;j<8;j++)if(x+j>=0&&x+j<160&&(opaque&(1u<<((o[3]&0x20)?j:7-j))))return true;
++    }
++    return false;
++}
++#endif
+--- /dev/null
++++ b/native-gb/test-scene-objects.c
+@@ -0,0 +1,101 @@
++#include "Core/gb.h"
++#include "exterior.h"
++#define MICHAELBOY_AUTO_RUNTIME 1
++#include "layer_profile.h"
++#include "scene-adapter.h"
++#include <assert.h>
++#include <stdio.h>
++unsigned azgb_hide_flags;
++void azgb_invalidate_observation(void){}
++void azgb_capture_line(GB_gameboy_t*g,unsigned y){}
++bool azgb_camera_tile(GB_gameboy_t*g,uint16_t a,uint8_t*p){return false;}
++static uint32_t canvas[320*240],before[320*240];
++static void oam(GB_gameboy_t*g,unsigned n,unsigned y,unsigned x,unsigned tile,unsigned attr){
++    g->oam[n*4]=y;g->oam[n*4+1]=x;g->oam[n*4+2]=tile;g->oam[n*4+3]=attr;
++}
++static void setup(GB_gameboy_t*g,bool cgb){
++    GB_init(g,cgb?GB_MODEL_CGB_E:GB_MODEL_DMG_B);g->cgb_mode=cgb;
++    g->io_registers[GB_IO_LCDC]=0x93;g->io_registers[GB_IO_BGP]=0xe4;
++    g->io_registers[GB_IO_OBP0]=0xe4;g->io_registers[GB_IO_OBP1]=0x1b;
++    for(unsigned i=0;i<32;i++){g->background_palettes_rgb[i]=0xff000000|i;g->object_palettes_rgb[i]=0xff550000|i;}
++    memset(g->vram+16,0xff,16); /* raw3 */
++    if(cgb){memset(g->vram+8192+32,0,16);for(unsigned y=0;y<8;y++)g->vram[8192+32+2*y]=0xff;} /* raw1 */
++}
++static void test_obj(bool cgb){
++    GB_gameboy_t g;setup(&g,cgb);
++    /* Top and bottom partial LCD sprites plus hidden fully offscreen slot. */
++    oam(&g,0,12,20,1,0x80); /* y=-4..3, behind BG */
++    oam(&g,1,156,30,1,0);  /* y=140..147 */
++    oam(&g,2,176,60,1,0);  /* y=160..167, not proven */
++    if(cgb)oam(&g,3,156,50,2,0x0b); /* CGB bank 1, palette 3 */
++    azgb_obj_capture(&g);assert(azgb_world_objs.valid&&azgb_world_objs.eligible[0]&&azgb_world_objs.eligible[1]&&!azgb_world_objs.eligible[2]);
++    struct azgb_world_obj_row row;assert(azgb_obj_project(-1,&row));
++    unsigned x=92;uint32_t out=0x11223344;
++    assert(row.flags[x]==3&&!azgb_obj_repair_pixel(&row,x,1,false,0x93,&out)&&out==0x11223344);
++    assert(azgb_obj_repair_pixel(&row,x,0,true,0x93,&out)&&out==0xff550003);
++    assert(azgb_obj_project(146,&row));assert(row.flags[102]==1);
++    out=0x11223344;assert(!azgb_obj_repair_pixel(&row,102,2,true,0x93,&out)&&out==0x11223344);
++    assert(azgb_obj_repair_pixel(&row,102,2,true,0x92,&out)&&out==0xff550003);
++    if(cgb)assert(row.rgb[122]==0xff55000d&&row.flags[122]==1);
++    assert(!azgb_obj_project(163,&row));assert(!azgb_obj_project(-16,&row));
++    /* Mid-world OAM changes invalidate edge projection. HUD-only phase
++     * changes don't look like world-phase motion. */
++    g.io_registers[GB_IO_SCX]=12;g.oam[1]++;
++    azgb_obj_observe(&g,48);assert(azgb_world_objs.valid);
++    g.io_registers[GB_IO_SCX]=0;azgb_obj_observe(&g,49);assert(!azgb_world_objs.valid);
++    /* Native row winners include genuine opaque OBJ hidden by provisional
++     * BG priority. Re-evaluation on a proven raw0 map can reveal them. */
++    memset(g.oam,0,sizeof g.oam);oam(&g,0,24,172,1,0x80);
++    memset(g.vram,0xff,16); /* every map cell tile0, raw3 */
++    struct gb_layers l=layers_default();l.layout=1;
++    uint32_t raster[320];for(unsigned i=0;i<320;i++)raster[i]=0x11223344;
++    azgb_track_obj_winners=true;azgb_exterior_row(&g,l,8,8,raster);
++    assert(azgb_current_obj_winners.n==8&&azgb_exterior_obj_mask[244]==0);
++    azgb_scene_obj_winners[8]=azgb_current_obj_winners;azgb_obj_capture_valid[8]=true;
++    assert(azgb_obj_unpack_row(8,&row)&&row.flags[244]==3);
++    assert(azgb_obj_repair_pixel(&row,244,0,false,0x93,&out)&&out==0xff550003);
++    assert(raster[80]==0x11223344&&raster[239]==0x11223344);
++    azgb_track_obj_winners=false;
++    GB_free(&g);memset(azgb_obj_capture_valid,0,sizeof azgb_obj_capture_valid);
++}
++static void test_hud(void){
++    GB_gameboy_t g;setup(&g,true);
++    struct gb_layers l=layers_auto_default();l.layout=1;
++    for(unsigned f=0;f<5;f++){
++        memset(g.oam,0,sizeof g.oam);unsigned sx=16*f;
++        for(unsigned y=0;y<144;y++){
++            g.io_registers[GB_IO_WX]=7;g.io_registers[GB_IO_WY]=0;
++            g.io_registers[GB_IO_SCX]=sx;g.io_registers[GB_IO_LCDC]=y<16?0xf3:0x93;
++            /* Genuine opaque sprite during the HUD, cleared by VBlank. */
++            if(y==0)oam(&g,0,16,20,1,0);
++            if(y==16)memset(g.oam,0,sizeof g.oam);
++            slg_observe(&g,y);
++        }
++        assert(slg.hud_obj);for(unsigned i=0;i<320*240;i++)before[i]=0xffaa5500;
++        memcpy(canvas,before,sizeof before);
++        assert(!slg_compose(&g,l,canvas)&&!memcmp(canvas,before,sizeof canvas));
++    }
++    /* A VBlank-only object must not prohibit safe HUD placement. */
++    slg_clear();
++    for(unsigned f=0;f<5;f++){
++        memset(g.oam,0,sizeof g.oam);unsigned sx=16*f;
++        for(unsigned y=0;y<144;y++){
++            g.io_registers[GB_IO_WX]=7;g.io_registers[GB_IO_WY]=0;
++            g.io_registers[GB_IO_SCX]=sx;g.io_registers[GB_IO_LCDC]=y<16?0xf3:0x93;
++            slg_observe(&g,y);
++        }
++        assert(!slg.hud_obj);oam(&g,0,16,20,1,0);
++        memcpy(canvas,before,sizeof before);
++        /* The game can recycle BG tile bytes after the last observed
++         * scanline. Reclaim must use the snapshot, not VBlank bytes. */
++        g.vram[0x1800+(sx>>3)]=1;
++        bool active=slg_compose(&g,l,canvas);assert(active==(f>=3));
++        if(active)assert(canvas[48*320+80]==0xff000000);
++        g.vram[0x1800+(sx>>3)]=0;
++    }
++    /* Deliberately hidden Window cannot be reclassified as a visible HUD. */
++    l.state[LAYER_WIN]=LAYER_OFF;memcpy(canvas,before,sizeof before);
++    assert(!slg_compose(&g,l,canvas)&&!memcmp(canvas,before,sizeof canvas));
++    GB_free(&g);
++}
++int main(void){test_obj(false);test_obj(true);test_hud();puts("PASS proven edge OBJ, native-row priority repair and scanline HUD veto: DMG/CGB");}

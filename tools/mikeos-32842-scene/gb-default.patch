@@ -1,0 +1,46 @@
+--- a/native-gb/layers.h
++++ b/native-gb/layers.h
+@@ -12,9 +12,10 @@
+ }
+ /* Auto is the default for an unconfigured game; an existing exact-ROM
+  * profile retains every selected manual mode. Window stays native in Auto
+- * unless deliberately changed by the player. */
++ * unless deliberately changed by the player. Scene Layout is on for
++ * unconfigured/legacy v1 games; explicit v2 choices remain authoritative. */
+ static inline struct gb_layers layers_auto_default(void) {
+-    return (struct gb_layers){{LAYER_AUTO,LAYER_ON,LAYER_EXTEND}};
++    return (struct gb_layers){{LAYER_AUTO,LAYER_ON,LAYER_EXTEND},1};
+ }
+ static inline bool layers_auto(struct gb_layers l) {
+     return l.state[LAYER_BG]==LAYER_AUTO||l.state[LAYER_BG]==LAYER_SCENE;
+@@ -36,7 +37,7 @@
+ static inline bool layers_parse(struct gb_layers *l,const char *s) {
+     unsigned a,b,c,d=0;char trailing;
+     int n=sscanf(s,"MichaelGB-layers-v2 %u %u %u %u %c",&a,&b,&c,&d,&trailing);
+-    if(n!=4){d=0;if(sscanf(s,"MichaelGB-layers-v1 %u %u %u %c",&a,&b,&c,&trailing)!=3)return false;}
++    if(n!=4){d=1;if(sscanf(s,"MichaelGB-layers-v1 %u %u %u %c",&a,&b,&c,&trailing)!=3)return false;}
+     if(a>5||b>2||c>2||d>1)return false;
+     *l=(struct gb_layers){{a,b,c},d};return true;
+ }
+--- a/native-gb/layer_test.c
++++ b/native-gb/layer_test.c
+@@ -174,7 +174,7 @@
+  assert(layers_auto(m)&&layers_observed(m));
+  assert(profile_save(path,m)&&profile_load(path,&m)&&m.state[LAYER_BG]==LAYER_SCENE);
+  assert(layers_cycle(&m,LAYER_BG)&&m.state[LAYER_BG]==LAYER_OFF);
+- assert(!m.layout);m.layout=1;assert(profile_save(path,m)&&profile_load(path,&l)&&l.layout==1);assert(layers_parse(&l,"MichaelGB-layers-v1 2 1 2")&&!l.layout);
++ assert(m.layout);m.layout=0;assert(profile_save(path,m)&&profile_load(path,&l)&&l.layout==0);assert(layers_parse(&l,"MichaelGB-layers-v1 2 1 2")&&l.layout==1);m.layout=1;assert(profile_save(path,m)&&profile_load(path,&l)&&l.layout==1);
+  unlink(path);snprintf(save,sizeof save,"%s/.michaelgb-layers",tmp);rmdir(save);rmdir(tmp);
+ }
+ int main(void){tests(false);tests(true);profiles();clean_tests(false);clean_tests(true);auto_tests(false);auto_tests(true);bench();puts("PASS: DMG/CGB actual native line and FIFO mixer, true tile/window/OAM exterior, stable SHA256 profiles");return 0;}
+--- a/native-gb/test-generic-layout.c
++++ b/native-gb/test-generic-layout.c
+@@ -49,7 +49,7 @@
+  for(int i=0;i<320*240;i++)before[i]=0x11223344;for(int y=0;y<16;y++)for(int x=0;x<160;x++)before[(48+y)*320+80+x]=0x55667788;
+  memcpy(output,before,sizeof before);
+  struct gb_layers l=layers_auto_default();slg=(struct sl_generic_state){.valid=true,.world_seen=true,.rows=16,.stable=4,.last_rows=16,.motion=16,.sx=128,.sy=64,.ctrl=0x91,.last_sx=128,.last_sy=64};
+- assert(!l.layout&&!slg_compose(&g,l,output)&&!memcmp(output,before,sizeof before));
++ l.layout=0;assert(!l.layout&&!slg_compose(&g,l,output)&&!memcmp(output,before,sizeof before));
+  l.layout=1;assert(slg_compose(&g,l,output));
+  for(int y=0;y<16;y++)for(int x=0;x<160;x++){assert(output[(8+y)*320+x+80]==0x55667788);assert(output[(48+y)*320+x+80]==azgb_bg_sample(&g,x,y).rgb);}
+  memcpy(output,before,sizeof before);ad_cache.ready=false;assert(!slg_compose(&g,l,output)&&!memcmp(output,before,sizeof before));
