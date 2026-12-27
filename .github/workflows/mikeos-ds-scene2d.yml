@@ -1,0 +1,75 @@
+name: MichaelDS 2D Scene Layout ARM64 overlay
+on:
+  push:
+    branches: [mikeos-ds-scene2d]
+    paths: [".github/workflows/mikeos-ds-scene2d.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ds:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rebuild tested DS executable and corresponding source
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential cmake pkg-config libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev squashfs-tools
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52037751828" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52037751828" --jq .head_sha)" = aad6db19294d06dab3aaf14621770d3ae032e0c7
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17947406121/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17946802191/zip" > firmware.zip
+          cat <<'HASHES' | sha256sum -c -
+          e799a6e42e0cfc281988cb97540e32302e4406031a8d18282d8f4935bfffb06a  sources.zip
+          75dce0b13ddc7a49d94d83636bad6ee76cbef019a6fdf653eedd7eb1162bf182  firmware.zip
+          HASHES
+          mkdir ds ota root out
+          unzip -q sources.zip -d ota
+          unzip -q firmware.zip -d ota
+          echo 'bd358e45384c9baf075ddcd1c827d99b96e7c2f71562016db0a3cb4e68b39c97  ota/mikeos-ds-live-filter-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/mikeos-ds-live-filter-corresponding-source.tar.gz -C ds
+          echo 'd5314d3df3d5b6f74b853b883d5a99cf2aefe391431297e44443da3bfa2c45da  ota/banana-rgds-3.0.28.41.update.tar' | sha256sum -c -
+          tar xf ota/banana-rgds-3.0.28.41.update.tar -C root
+          rootfs="$(find root -name rootfs.squashfs -print -quit)"
+          sudo unsquashfs -no-progress -d board "$rootfs"
+          # This is the pinned upstream third-party rcheevos source required by the shipped frontend.
+          curl -fsSL --retry 3 https://codeload.github.com/JorreFog/SuperDrastic/tar.gz/e54aaa8e2693352ad9f33a0d3d75ea4b887f1957 -o sd.tar.gz
+          echo 'fee17b53b965c6116759b4e63786a635ba28045e22874de918b574c797099a42  sd.tar.gz' | sha256sum -c -
+          tar xzf sd.tar.gz --strip-components=1 -C ds --wildcards '*/src/third_party/rcheevos/*'
+          p="$PWD/tools/mikeos-ds-scene2d"
+          (cd ds; patch -p1 < "$p/ds-scene.patch")
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Ids/bananads/gpu2d ds/bananads/tests/scene2d_test.cpp -o scene2d-test
+          ./scene2d-test
+          g++ -std=c++17 -fsyntax-only -DBANANADS_2D=1 -Ids/bananads/gpu2d -Ids/melonds/src -Ids/melonds/src/teakra/include ds/bananads/gpu2d/GPU_Banana.cpp ds/bananads/gpu2d/GPU2D_Banana.cpp
+          cc -std=c11 -fsyntax-only -Ids/bananads/src ds/bananads/src/menu.c
+          cmake -S ds/bananads -B ds/build -DCMAKE_BUILD_TYPE=Release -DBANANADS_MELONDS_DIR="$PWD/ds/melonds" -DBANANADS_MELONDS_PATCHES=OFF -DBANANADS_JIT=melonds -DBANANADS_SDL=OFF -DBANANADS_ALSA=ON -DBANANADS_KMS=ON -DBANANADS_LAN=OFF -DBANANADS_CPU=cortex-a55 -DBANANADS_LTO=ON
+          cmake --build ds/build --target bananads --parallel 4
+          bin="$PWD/ds/build/bananads"
+          board="$PWD/board"
+          readelf -h "$bin" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/bananads" | grep NEEDED | sed -E 's/^.*Shared library: //' | grep -v '^\[ld-linux-aarch64.so.1\]$' | sort) <(readelf -d "$bin" | grep NEEDED | sed -E 's/^.*Shared library: //' | grep -v '^\[ld-linux-aarch64.so.1\]$' | sort)
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --version
+          for marker in 'Engine A: BG0 / 3D' 'Engine B: OBJ' 'input.cpad_stick' 'usrcheat-analog.dat' 'right-stick events received' '240p directional coverage' 'Scene Layout' 'render.scene_layout'; do
+            strings "$bin" | grep -F "$marker" >/dev/null
+          done
+          install -Dm755 "$bin" out/root-overlay/usr/bin/bananads
+          strip --strip-unneeded out/root-overlay/usr/bin/bananads
+          mkdir -p ds/ds-recipe/mikeos-ds-scene2d
+          cp "$p/"* ds/ds-recipe/mikeos-ds-scene2d/
+          cp .github/workflows/mikeos-ds-scene2d.yml ds/ds-recipe/mikeos-ds-scene2d/
+          tar --exclude=.git --exclude='*.o' --exclude='*.a' -czf out/mikeos-ds-live-filter-corresponding-source.tar.gz -C ds bananads melonds src/third_party/rcheevos ds-recipe
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE-COMMIT
+          (cd out; find root-overlay -type f | sort > INSTALL-MANIFEST; find . -type f ! -name SHA256SUMS |sort |xargs sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-ds-scene2d-arm64-not-ota
+          path: out/
+          compression-level: 0
+          if-no-files-found: error
