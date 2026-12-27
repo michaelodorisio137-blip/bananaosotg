@@ -1,0 +1,102 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -12,6 +12,11 @@
+ #include "dimps-world.h"
+ #include "wario4-world.h"
+ #include "mario-world.h"
++#include "dkc-catalog-world.h"
++#include "klonoa-world.h"
++#include "vv-world.h"
++#include "banjo-world.h"
++#include "kirby-gba-world.h"
+ /* Select one proven engine family per frame; never sample a stale provider. */
+ static unsigned azEngineScene;
+ static bool azEngineWasEnabled;
+@@ -28,14 +33,14 @@
+  while(n<expected){if(pos>=size)goto fail;unsigned flags=r[pos++];for(unsigned i=0;i<8&&n<expected;i++){
+  if(flags&(128u>>i)){if(pos+2>size)goto fail;unsigned a=r[pos++],b=r[pos++],dist=((a&15)<<8|b)+1,count=(a>>4)+3;if(dist>n)goto fail;while(count--&&n<expected){d[n]=d[n-dist];n++;}}
+  else {if(pos>=size)goto fail;d[n++]=r[pos++];}}}return d;fail:free(d);return NULL;}
+-void azDkcWorldClose(void){czReset();dmReset();azWario4Reset();maReset();azEngineScene=0;azEngineWasEnabled=false;free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
+-void azDkcWorldInit(struct GBA*g){azDkcWorldClose();if(!g||g->romCrc32!=0x12f7a968u||g->memory.romSize!=0x800000)return;const uint8_t*r=(const uint8_t*)g->memory.rom;size_t z=g->memory.romSize;
++void azDkcWorldClose(void){czReset();dmReset();azWario4Reset();maReset();azKlonoaReset();vvReset();bjReset();kgaReset();dkCatalogClose();azEngineScene=0;azEngineWasEnabled=false;free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
++void azDkcWorldInit(struct GBA*g){azDkcWorldClose();dkCatalogInit(g);if(!g||g->romCrc32!=0x12f7a968u||g->memory.romSize!=0x800000)return;const uint8_t*r=(const uint8_t*)g->memory.rom;size_t z=g->memory.romSize;
+  azDkcTiles=azDkcLz(r,z,0x2d7cdc,0xe9e0);azDkcRaw=azDkcLz(r,z,0x4a57fc,0x5e4c);azDkcLayout=azDkcLz(r,z,0x4eaf90,0x1508);
+  if(!azDkcTiles||!azDkcRaw||!azDkcLayout)goto fail;azDkcN=azDkc16(azDkcRaw)&0x3fff;azDkcW=azDkc16(azDkcLayout);azDkcH=azDkc16(azDkcLayout+2);azDkcTileCount=0xe9e0/32;
+  if(azDkcN!=894||azDkcW!=168||azDkcH!=16||2+27*azDkcN!=0x5e4c||4+2*azDkcW*azDkcH>0x1508)goto fail;
+  for(unsigned i=0;i<azDkcW*azDkcH;i++)if(azDkc16(azDkcLayout+4+2*i)>=azDkcN)goto fail;
+  for(unsigned i=0;i<9*azDkcN;i++)if(azDkc16(azDkcRaw+2+2*i)>=azDkcTileCount)goto fail;
+- azDkcG=g;return;fail:azDkcWorldClose();}
++ azDkcG=g;return;fail:azDkcWorldClose();dkCatalogInit(g);}
+ static bool azDkcMeta(int x,int y,unsigned *tile,unsigned *attr){if(x<0||y<0||x>=(int)azDkcW*24||y>=(int)azDkcH*24)return false;unsigned group=azDkc16(azDkcLayout+4+2*((unsigned)y/24*azDkcW+(unsigned)x/24));unsigned i=group*9+((y/8)%3)*3+(x/8)%3;*tile=azDkc16(azDkcRaw+2+2*i);*attr=azDkcRaw[2+18*azDkcN+i];return true;}
+ bool azKnownDkcPrepare(void){azDkcActive=false;if(!azDkcG)return false;struct GBA*g=azDkcG;const uint16_t*io=g->memory.io;if((io[0]&0x87)!=0||!(io[0]&0x100)||io[4]!=0x1f01)return false;
+  int sx=io[8]&255,sy=io[9]&255;int cx=(int32_t)g->memory.iwram[0x1a8/4]>>8,cy=(int32_t)g->memory.iwram[0x1ac/4]>>8;
+@@ -56,7 +61,7 @@
+ bool azDkcWorldPrepare(void){
+  unsigned previous=azEngineScene;azEngineScene=0;
+  if(!azAutoSceneEnabled()){azDkcActive=false;czActive=false;asReset();
+-  if(azEngineWasEnabled){dmReset();azWario4Reset();maReset();azEngineWasEnabled=false;}
++  if(azEngineWasEnabled){dmReset();azWario4Reset();maReset();azKlonoaReset();vvReset();bjReset();kgaReset();dkActive=dkMotion=false;dkConfirm=0;azEngineWasEnabled=false;}
+   return false;
+  }
+  azEngineWasEnabled=true;
+@@ -68,6 +73,11 @@
+  if(dmPrepare(asG))azEngineScene=1;
+  else if(azWario4Prepare(asG))azEngineScene=2;
+  else if(maPrepare(asG))azEngineScene=3;
++ else if(dkCatalogPrepare())azEngineScene=4;
++ else if(azKlonoaPrepare(asG))azEngineScene=5;
++ else if(vvPrepare(asG))azEngineScene=6;
++ else if(bjPrepare(asG))azEngineScene=7;
++ else if(kgaPrepare(asG))azEngineScene=8;
+  if(azEngineScene){if(previous!=azEngineScene||asKnownObj||asActive||wsActive)asReset();return true;}
+  if(previous||asKnownObj)asReset();
+  if(!azAutoScenePrepare()){asHudReset();return false;}
+@@ -85,18 +95,29 @@
+  if(azEngineScene==1)return azDimpsWorldIndex(bg,x,y,sx,sy);
+  if(azEngineScene==2)return azWario4Index(bg,x,y,sx,sy);
+  if(azEngineScene==3)return maIndex(bg,x,y,sx,sy);
++ if(azEngineScene==4)return dkCatalogIndex(bg,x,y,sx,sy);
++ if(azEngineScene==6)return azVVWorldIndex(bg,x,y,sx,sy);
++ if(azEngineScene==7)return azBanjoWorldIndex(bg,x,y,sx,sy);
++ if(azEngineScene==8)return bg==2&&kgaActive&&!((sx-kgaC.x)&(kgaC.geom.sw-1))&&!((sy-kgaC.y)&(kgaC.geom.sh-1))?kgaIndex(asG,x,y):-1;
+  return -1;
+ }
++bool azTitleAffineActive(void){return azAutoSceneEnabled()&&azEngineScene==5&&azKlonoaActive();}
++int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
+ static unsigned azSceneProviderId(void){
+  if(!azAutoSceneEnabled())return 0;
+  if(czActive)return 1;
++ if(azEngineScene==4)return 8;
++ if(azEngineScene==5)return 9;
++ if(azEngineScene==6)return 10;
++ if(azEngineScene==7)return 11;
++ if(azEngineScene==8)return 12;
+  if(azEngineScene)return azEngineScene+1;
+  if(azKnownDkcActive())return 5;
+  if(azAutoSceneActive())return wsActive?6:7;
+  return 0;
+ }
+ static const char*azSceneProviderName(void){
+- static const char*const names[]={"Detect world","Chunk stream","Dimps stage","Wario4 room","Mario World","DKC map","Tilemap","Metatile"};
++ static const char*const names[]={"Detect world","Chunk stream","Dimps stage","Wario4 room","Mario Advance","DKC map","Tilemap","Metatile","DKC room","Klonoa room","VV stage","Banjo room","Kirby room"};
+  return names[azSceneProviderId()];
+ }
+ const uint8_t* azDkcWorldImage(void){if(!azAutoSceneEnabled())return NULL;return azKnownDkcActive()?azKnownDkcImage():azAutoSceneImage();}
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -682,6 +682,7 @@
+ extern int azDkcWorldIndex(int,int);
+ extern int azDkcWorldLayer(void);
+ extern bool azTitleWorldActive(void);
++extern int azTitleAffineIndex(unsigned,int,int,int,int);
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
+ extern unsigned azSceneHudMask(void);
+ static int azSwAffineHistory[4][2][4],azSwAffineRise[4][4];
+@@ -731,6 +732,7 @@
+                 ((rise[3]+x*rise[1])*span)/8;
+         }
+     }
++    if(titleWorld){int n=azTitleAffineIndex(b->index,x,y,u,vcoord);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
+     int qx=u>>8,qy=vcoord>>8;
+     if(!azSampleAffine(r,b,mode,qx,qy,color))return false;
+     if(azGbaAffineFilter&&!b->mosaic){

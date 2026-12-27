@@ -1,0 +1,118 @@
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -845,6 +845,12 @@
+ extern int azDkcWorldLayer(void);
+ extern unsigned azSceneHudMask(void);
+ extern const uint8_t* azDkcWorldImage(void);
++extern bool azTitleWorldActive(void);
++extern int azTitleWorldIndex(unsigned,int,int,int,int);
++static GLuint azTitleMapTex;
++static GLint azTitleMapValidLoc,azTitleAffineLoc;
++extern bool azTitleAffineActive(void);
++extern int azTitleAffineIndex(unsigned,int,int,int,int);
+ static GLuint azDkcWorldTex;static GLint azDkcWorldValidLoc,azSceneHudMaskLoc;
+ static GLuint azExtFbo,azExtTex,azExtProgram,azExtVao,azExtLines,azExtObjTex;
+ static GLint azExtObjFlags,azUseWindowLoc;
+@@ -879,6 +885,7 @@
+     if(azExtObjTex)glDeleteTextures(1,&azExtObjTex);
+     azExtObjTex=0;
+     if(azDkcWorldTex)glDeleteTextures(1,&azDkcWorldTex);azDkcWorldTex=0;
++    if(azTitleMapTex)glDeleteTextures(1,&azTitleMapTex);azTitleMapTex=0;
+     azExtProgram=azExtVao=azExtFbo=azExtTex=azExtLines=0;
+ }
+ static void azExteriorInit(void) {
+@@ -913,6 +920,9 @@
+ "uniform isampler2D azWindow;\n"
+ "uniform usampler2D azDkcMap;\n"
+ "uniform int azDkcMapValid;\n"
++"uniform usampler2D azTitleMap;\n"
++"uniform int azTitleMapValid;\n"
++"uniform int azTitleAffine;\n"
+ "uniform int azSceneHudMask;\n"
+ "uniform int azUseWindow;\n"
+ "uniform int objFlags; // -1 off, otherwise target bits\n"
+@@ -966,6 +976,13 @@
+ "        pos=floor(pos/vec2(mosaicSize))*vec2(mosaicSize);\n"
+ "    }\n"
+ "    if(text && (azSceneHudMask&(1<<i))!=0 && (l.x&511)==0 && ((l.x>>12)&511)==0)return false;\n"
++"    if(azTitleMapValid!=0 && (text || (azTitleAffine!=0 && i==2)) && (e.w==0 || all(equal(mosaicSize,ivec2(1))))) {\n"
++"        ivec2 xy=ivec2(floor(pos))+ivec2(40);\n"
++"        if(all(greaterThanEqual(xy,ivec2(0))) && all(lessThan(xy,ivec2(320,240)))) {\n"
++"            uint n=texelFetch(azTitleMap,xy,0)[i];\n"
++"            if(n!=65535u) {if(n==0u)return false;c=palette(int(n),y);return true;}\n"
++"        }\n"
++"    }\n"
+ "    if(azDkcMapValid!=0 && i==azDkcMapValid-1 && text) {\n"
+ "        ivec2 xy=ivec2(floor(pos))+ivec2(40);\n"
+ "        if(any(lessThan(xy,ivec2(0))) || any(greaterThanEqual(xy,ivec2(320,240))))return false;\n"
+@@ -1082,6 +1099,13 @@
+     glUniform1i(glGetUniformLocation(azExtProgram,"azDkcMap"),5);
+     azDkcWorldValidLoc=glGetUniformLocation(azExtProgram,"azDkcMapValid");
+     azSceneHudMaskLoc=glGetUniformLocation(azExtProgram,"azSceneHudMask");
++    glUniform1i(glGetUniformLocation(azExtProgram,"azTitleMap"),6);
++    azTitleMapValidLoc=glGetUniformLocation(azExtProgram,"azTitleMapValid");
++    azTitleAffineLoc=glGetUniformLocation(azExtProgram,"azTitleAffine");
++    glGenTextures(1,&azTitleMapTex);glBindTexture(GL_TEXTURE_2D,azTitleMapTex);
++    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA16UI,320,240);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+     glGenTextures(1,&azDkcWorldTex);glBindTexture(GL_TEXTURE_2D,azDkcWorldTex);
+     glTexStorage2D(GL_TEXTURE_2D,1,GL_R8UI,320,240);
+     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+@@ -1126,7 +1150,7 @@
+ 
+ int azDkcSceneShaderSelfTest(void){
+     azExteriorInit();
+-    int ok=azExtProgram&&azExtFbo&&azDkcWorldTex&&azDkcWorldValidLoc>=0&&azSceneHudMaskLoc>=0;
++    int ok=azExtProgram&&azExtFbo&&azDkcWorldTex&&azDkcWorldValidLoc>=0&&azSceneHudMaskLoc>=0&&azTitleMapTex&&azTitleMapValidLoc>=0&&azTitleAffineLoc>=0;
+     azExteriorDeinit();
+     return ok;
+ }
+@@ -1220,11 +1244,46 @@
+     glActiveTexture(GL_TEXTURE4);
+     glBindTexture(GL_TEXTURE_2D,r->layers[GBA_GL_TEX_WINDOW]);
+     glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D,azDkcWorldTex);
+-    if(first==0 && azDkcWorldActive()){
++    if(first==0 && azDkcWorldLayer()>=0){
+         const uint8_t*pic=azDkcWorldImage();
+         if(pic)glTexSubImage2D(GL_TEXTURE_2D,0,0,0,320,240,GL_RED_INTEGER,GL_UNSIGNED_BYTE,pic);
+     }
+     glUniform1i(azDkcWorldValidLoc,azDkcWorldLayer()+1);
++    /* Multi-layer title maps are generated only for the exposed rows, with
++     * each batch's real scroll values. 0 is a proven transparent texel;
++     * 65535 asks the GPU to use its original VRAM sampler. Keep native
++     * center, hardware priority/blending/window and affine subpixels intact. */
++    const bool titleAffine=azTitleAffineActive()&&mode==1;
++    const bool title=azTitleWorldActive()&&(mode==0||mode==1);
++    glUniform1i(azTitleAffineLoc,titleAffine);
++    glUniform1i(azTitleMapValidLoc,title);
++    glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D,azTitleMapTex);
++    if(title){
++        static uint16_t titleRows[240][320][4];
++        const int lo=first==0?0:40+first,hi=last==159?240:41+last;
++        for(int row=lo;row<hi;row++){
++            const int y=row-40,vy=y<0?0:y>159?159:y;
++            memset(titleRows[row],0xff,sizeof titleRows[row]);
++            for(int k=0;k<count;k++){
++                const int bg=order[k];const bool affine=mode==1&&bg>=2;
++                if((affine&&(!titleAffine||bg!=2))||
++                   (extra[bg][3]&&(GBAMosaicControlGetBgH(r->mosaic)||GBAMosaicControlGetBgV(r->mosaic)))||vy<extra[bg][0])continue;
++                if(affine && y>=160 && (rise[bg][0]||rise[bg][1]||rise[bg][2]||rise[bg][3]))continue;
++                const int sx=rows[vy][bg][0]&511,sy=(rows[vy][bg][0]>>12)&511;
++                for(int px=0;px<320;px++){
++                    if(y>=0&&y<160&&px==40){px=279;continue;}
++                    int x=px-40,n;
++                    if(affine){
++                        const GLint*l=rows[vy][bg];int64_t u=(int64_t)l[2]+x*(int64_t)l[0]+(y-vy)*(int64_t)extra[bg][1];
++                        int64_t v=(int64_t)l[3]+x*(int64_t)l[1]+(y-vy)*(int64_t)extra[bg][2];
++                        n=(u<INT32_MIN||u>INT32_MAX||v<INT32_MIN||v>INT32_MAX)?-1:azTitleAffineIndex(bg,x,y,(int)u,(int)v);
++                    }else n=azTitleWorldIndex(bg,x,y,sx,sy);
++                    if(n>=0&&n<=255)titleRows[row][px][bg]=(uint16_t)n;
++                }
++            }
++        }
++        glTexSubImage2D(GL_TEXTURE_2D,0,0,lo,320,hi-lo,GL_RGBA_INTEGER,GL_UNSIGNED_SHORT,titleRows[lo]);
++    }
+     glUniform1i(azSceneHudMaskLoc,(int)azSceneHudMask());
+     glDrawArrays(GL_TRIANGLES,0,azDualPanels?30:24);
+     glBindVertexArray(0);glActiveTexture(GL_TEXTURE0);
