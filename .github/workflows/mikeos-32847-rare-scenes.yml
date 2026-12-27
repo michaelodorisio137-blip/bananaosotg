@@ -106,7 +106,7 @@ jobs:
           T2MGBA_PREFS_FILE="$PWD/scene-legacy.conf" gba/build/t2mgba --scene-default-selftest on
           printf 'auto_scene = 1\n' > scene-on.conf
           T2MGBA_PREFS_FILE="$PWD/scene-on.conf" gba/build/t2mgba --scene-default-selftest on
-          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior/test-gba-coverage.c" -o test-gba-coverage
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior/test-gba-coverage.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c -o test-gba-coverage
           ./test-gba-coverage
           cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include gba/recipe/mikeos-32843-titles/test-crash-chunk.c -o test-crash-chunk
           ./test-crash-chunk
@@ -114,7 +114,7 @@ jobs:
           ./test-wide-external
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 python3 "$prior45/test_title_gpu.py" gba/mgba/src/gba/renderers/gl.c
           for t in test-dimps test-mario test-mario3 test-mario4 test-wario4-v2 test-klonoa test-banjo test-kirby-gba-world; do
-            cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior45/$t.c" -o "$t"
+            cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior45/$t.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c -o "$t"
             "./$t"
           done
 
