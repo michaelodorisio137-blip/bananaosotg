@@ -1,0 +1,539 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -9,6 +9,12 @@
+ #include <stdint.h>
+ #include <stdbool.h>
+ #include "crash-world.h"
++#include "dimps-world.h"
++#include "wario4-world.h"
++#include "mario-world.h"
++/* Select one proven engine family per frame; never sample a stale provider. */
++static unsigned azEngineScene;
++static bool azEngineWasEnabled;
+ static struct GBA* azDkcG;
+ static uint8_t *azDkcTiles,*azDkcRaw,*azDkcLayout;
+ static unsigned azDkcW,azDkcH,azDkcN,azDkcTileCount;
+@@ -22,7 +28,7 @@
+  while(n<expected){if(pos>=size)goto fail;unsigned flags=r[pos++];for(unsigned i=0;i<8&&n<expected;i++){
+  if(flags&(128u>>i)){if(pos+2>size)goto fail;unsigned a=r[pos++],b=r[pos++],dist=((a&15)<<8|b)+1,count=(a>>4)+3;if(dist>n)goto fail;while(count--&&n<expected){d[n]=d[n-dist];n++;}}
+  else {if(pos>=size)goto fail;d[n++]=r[pos++];}}}return d;fail:free(d);return NULL;}
+-void azDkcWorldClose(void){czReset();free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
++void azDkcWorldClose(void){czReset();dmReset();azWario4Reset();maReset();azEngineScene=0;azEngineWasEnabled=false;free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
+ void azDkcWorldInit(struct GBA*g){azDkcWorldClose();if(!g||g->romCrc32!=0x12f7a968u||g->memory.romSize!=0x800000)return;const uint8_t*r=(const uint8_t*)g->memory.rom;size_t z=g->memory.romSize;
+  azDkcTiles=azDkcLz(r,z,0x2d7cdc,0xe9e0);azDkcRaw=azDkcLz(r,z,0x4a57fc,0x5e4c);azDkcLayout=azDkcLz(r,z,0x4eaf90,0x1508);
+  if(!azDkcTiles||!azDkcRaw||!azDkcLayout)goto fail;azDkcN=azDkc16(azDkcRaw)&0x3fff;azDkcW=azDkc16(azDkcLayout);azDkcH=azDkc16(azDkcLayout+2);azDkcTileCount=0xe9e0/32;
+@@ -48,20 +54,50 @@
+  * compatible live data without a ROM ID; both use the same existing
+  * exterior source, palette, masks, priority and compositor. */
+ bool azDkcWorldPrepare(void){
+- if(!azAutoSceneEnabled()){azDkcActive=false;czActive=false;asReset();return false;}
++ unsigned previous=azEngineScene;azEngineScene=0;
++ if(!azAutoSceneEnabled()){azDkcActive=false;czActive=false;asReset();
++  if(azEngineWasEnabled){dmReset();azWario4Reset();maReset();azEngineWasEnabled=false;}
++  return false;
++ }
++ azEngineWasEnabled=true;
+  if(czPrepare(asG)){azDkcActive=false;asActive=false;asKnownObj=true;asObjUpdate(czLayer[0].x,czLayer[0].y);asHudReset();return true;}
+  if(azKnownDkcPrepare()){
+   if(!asKnownObj)asReset();
+   asObjUpdate(azDkcX,azDkcY);asKnownObj=true;asHudUpdate(azDkcG,0,azDkcX,azDkcY);return true;
+  }
+- if(asKnownObj)asReset();
++ if(dmPrepare(asG))azEngineScene=1;
++ else if(azWario4Prepare(asG))azEngineScene=2;
++ else if(maPrepare(asG))azEngineScene=3;
++ if(azEngineScene){if(previous!=azEngineScene||asKnownObj||asActive||wsActive)asReset();return true;}
++ if(previous||asKnownObj)asReset();
+  if(!azAutoScenePrepare()){asHudReset();return false;}
+  if(wsActive)asHudUpdate(asG,wsCandidate.bg,wsCandidate.x,wsCandidate.y);
+  else asHudUpdate(asG,0,asCandidate.x,asCandidate.y);
+  return true;
+ }
+-bool azDkcWorldActive(void){return azAutoSceneEnabled()&&(czActive||azKnownDkcActive()||azAutoSceneActive());}
+-int azDkcWorldLayer(void){return czActive?-1:azDkcWorldActive()?(azKnownDkcActive()?0:azAutoSceneLayer()):-1;}
++bool azDkcWorldActive(void){return azAutoSceneEnabled()&&(azEngineScene||czActive||azKnownDkcActive()||azAutoSceneActive());}
++int azDkcWorldLayer(void){return (czActive||azEngineScene)?-1:azDkcWorldActive()?(azKnownDkcActive()?0:azAutoSceneLayer()):-1;}
+ int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
++/* Called only for exterior samples of enabled text BG layers. */
++bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
++int azTitleWorldIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(czActive)return azCrashWorldIndex(bg,x,y,sx,sy);
++ if(azEngineScene==1)return azDimpsWorldIndex(bg,x,y,sx,sy);
++ if(azEngineScene==2)return azWario4Index(bg,x,y,sx,sy);
++ if(azEngineScene==3)return maIndex(bg,x,y,sx,sy);
++ return -1;
++}
++static unsigned azSceneProviderId(void){
++ if(!azAutoSceneEnabled())return 0;
++ if(czActive)return 1;
++ if(azEngineScene)return azEngineScene+1;
++ if(azKnownDkcActive())return 5;
++ if(azAutoSceneActive())return wsActive?6:7;
++ return 0;
++}
++static const char*azSceneProviderName(void){
++ static const char*const names[]={"Detect world","Chunk stream","Dimps stage","Wario4 room","Mario World","DKC map","Tilemap","Metatile"};
++ return names[azSceneProviderId()];
++}
+ const uint8_t* azDkcWorldImage(void){if(!azAutoSceneEnabled())return NULL;return azKnownDkcActive()?azKnownDkcImage():azAutoSceneImage();}
+ #endif
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -681,8 +681,8 @@
+ extern bool azDkcWorldPrepare(void);
+ extern int azDkcWorldIndex(int,int);
+ extern int azDkcWorldLayer(void);
+-extern bool azCrashWorldActive(void);
+-extern int azCrashWorldIndex(unsigned,int,int,int,int);
++extern bool azTitleWorldActive(void);
++extern int azTitleWorldIndex(unsigned,int,int,int,int);
+ extern unsigned azSceneHudMask(void);
+ static int azSwAffineHistory[4][2][4],azSwAffineRise[4][4];
+ static unsigned azSwAffineValid[4];
+@@ -690,7 +690,7 @@
+  * Reuse the map word, flipped row address and palette bank for up to 8 pixels.
+  * Reset each composed row (including raster splits); never span guest writes. */
+ struct azTextRowCache { int tileX; unsigned offset; uint16_t word; };
+-static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,int live,mColor* color,struct azTextRowCache* cache,int providerLayer,unsigned hudMask,bool crashWorld){
++static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,int live,mColor* color,struct azTextRowCache* cache,int providerLayer,unsigned hudMask,bool titleWorld){
+     const uint8_t* v=(const uint8_t*)r->d.vram;
+     if(b->mosaic){
+         x=azFloorMultiple(x,GBAMosaicControlGetBgH(r->mosaic)+1);
+@@ -698,7 +698,7 @@
+     }
+     if(mode==0||(mode==1&&b->index<2)){
+         if((hudMask&(1u<<b->index))&& !((b->x-b->offsetX)&511)&& !((b->y-b->offsetY)&511))return false;
+-        if(crashWorld){int n=azCrashWorldIndex(b->index,x,y,b->x-b->offsetX,b->y-b->offsetY);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
++        if(titleWorld){int n=azTitleWorldIndex(b->index,x,y,b->x-b->offsetX,b->y-b->offsetY);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
+         if((int)b->index==providerLayer){int n=azDkcWorldIndex(x,y);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
+         int qx=(x+b->x-b->offsetX)&((b->size&1)?511:255);
+         int qy=(y+b->y-b->offsetY)&((b->size&2)?511:255);
+@@ -775,7 +775,7 @@
+     const int a=azMin(r->blda,16),b=azMin(r->bldb,16),d=azMin(r->bldy,16);
+     const int providerLayer=azDkcWorldLayer();
+     const unsigned hudMask=azSceneHudMask();
+-    const bool crashWorld=azCrashWorldActive();
++    const bool titleWorld=azTitleWorldActive();
+     int bgFlags[4];for(int k=0;k<count;k++)bgFlags[k]=(order[k]->target1?1:0)|(order[k]->target2?2:0);
+     const int objFlags=(r->target1Obj?1:0)|(r->target2Obj?2:0);
+     for(int row=first;row<last;++row){
+@@ -798,7 +798,7 @@
+                     obj=0;--k;
+                 }else{
+                     if(k==count)break;
+-                    if(!azSampleBg(r,order[k],mode,x-40,y,live,&c,&textCache[k],providerLayer,hudMask,crashWorld))continue;
++                    if(!azSampleBg(r,order[k],mode,x-40,y,live,&c,&textCache[k],providerLayer,hudMask,titleWorld))continue;
+                     f=bgFlags[k];
+                 }
+                 if(!found){top=c;flags=f;found=true;if((r->blendEffect!=1&&!(flags&4))||!(flags&1))break;}
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -693,7 +693,7 @@
+         }
+         tile(428,242,196,48,azAutoSceneEnabled()?"Scene Layout On":"Scene Layout Off",azAutoSceneEnabled());
+         label(433,297,2,azAutoSceneEnabled()?(azDkcWorldActive()?"Active":"Searching"):"Disabled",0xdcecff);
+-        label(433,322,2,"Detect world",0xdcecff);
++        label(433,322,2,azSceneProviderName(),0xdcecff);
+         label(20,344,2,"On: LCD  Extend: LCD + margin",0xdcecff);
+         tile(16,380,608,48,"Show all",hidden_layers==0);
+     }else if(panel_tab==0){
+@@ -1387,7 +1387,7 @@
+         if(rewind_held!=was_rewinding){SDL_ClearQueuedAudio(audio);if(stream)SDL_AudioStreamClear(stream);was_rewinding=rewind_held;}
+         double sp0=sp_begin(&speed),spRun=sp0;
+         double a=now();int advance=rewind_mem?rewind_step(c):1;
+-        if(advance){c->runFrame(c);spRun=sp_stamp(&speed);azDkcCapture(c);azTraceTick();mp_tick(c);}static bool lastSceneActive;bool sceneActive=azDkcWorldActive();if(sceneActive!=lastSceneActive){panel_dirty=1;lastSceneActive=sceneActive;}double b=now();double sp1=sp_stamp(&speed);
++        if(advance){c->runFrame(c);spRun=sp_stamp(&speed);azDkcCapture(c);azTraceTick();mp_tick(c);}static unsigned lastSceneProvider;unsigned sceneProvider=azSceneProviderId();if(sceneProvider!=lastSceneProvider){panel_dirty=1;lastSceneProvider=sceneProvider;}double b=now();double sp1=sp_stamp(&speed);
+         if(raster_scale==1){
+             mColor* scene=azGbaSoftwareScene();
+             for(int y=0;y<160;++y)memcpy(scene+(40+y)*320+40,software_lcd+y*240,240*sizeof(mColor));
+--- /dev/null
++++ b/dimps-world.h
+@@ -0,0 +1,152 @@
++#ifndef MIKEOS_DIMPS_WORLD_H
++#define MIKEOS_DIMPS_WORLD_H
++/* Read-only 8/16-bit Dimps stage layout bridge. Descriptor shape described by
++ * gba-rom DimpsMapLayerDesc/DimpsCollisionDesc reference (docs.rs/gba-rom/latest/gba_rom/formats/dimps_stage/). No ROM assets,
++ * hard-coded revision offsets, or guest writes. Runtime map, tile and motion
++ * proof is required before an exterior pixel can be supplied. */
++#include <stdint.h>
++#include <stdbool.h>
++#include <string.h>
++#include <mgba/internal/gba/gba.h>
++#define DM_MAX 128
++#define DM_SCAN 131072
++#define DM_SEARCH 32768
++typedef struct {unsigned ptr,tw,th,w,h,tiles,nt,mt,nm,layout[2],bpp;} DMStage;
++typedef struct {unsigned stage,layer,bc,sw,sh; int x,y; unsigned count; bool moved,active;} DMCamera;
++static struct GBA *dmOwner;
++static const uint8_t *dmRom;
++static size_t dmSize,dmScan;
++static DMStage dmStages[DM_MAX];
++static unsigned dmCount,dmDelay;
++static bool dmOverflow;
++static DMCamera dmCam[4];
++/* Exterior character validation is at most once per referenced tile/frame. */
++static uint8_t dmTileState[4][1024];
++static unsigned dm16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
++static uint32_t dm32(const uint8_t*p){return dm16(p)|(uint32_t)dm16(p+2)<<16;}
++static bool dmBound(size_t n,size_t p,size_t k){return p<=n&&k<=n-p;}
++static bool dmPtr(const uint8_t*p,unsigned*out){uint32_t a=dm32(p);if(a<0x08000000||!dmBound(dmSize,a-0x08000000,1))return false;*out=a-0x08000000;return true;}
++static bool dmNear(unsigned a,size_t k,unsigned b){return b>=a&&b-a>=k&&b-a-k<=3;}
++static bool dmDesc(unsigned p,DMStage*out){
++ if(!dmBound(dmSize,p,0x64))return false;
++ const uint8_t*d=dmRom+p,*e=d+0x24,*c=d+0x48;
++ unsigned tw=dm16(d),th=dm16(d+2),w=dm16(d+32),h=dm16(d+34);
++ if(tw<4||tw>16||th<4||th>16||w<2||w>1024||h<2||h>256||
++    w*tw<30||h*th<20||w*h>131072||dm16(e)!=tw||dm16(e+2)!=th||
++    dm16(e+32)!=w||dm16(e+34)!=h||dm16(c+24)!=w||dm16(c+26)!=h)return false;
++ if(memcmp(d+8,e+8,20))return false;
++ unsigned tile,pal,mt,fg,bg,hm,angle,flags,cm,cf,cb;
++ if(!dmPtr(d+8,&tile)||!dmPtr(d+16,&pal)||!dmPtr(d+24,&mt)||!dmPtr(d+28,&fg)||!dmPtr(e+28,&bg)||
++    !dmPtr(c,&hm)||!dmPtr(c+4,&angle)||!dmPtr(c+8,&cm)||!dmPtr(c+12,&cf)||!dmPtr(c+16,&cb)||!dmPtr(c+20,&flags)||
++    cm!=mt||cf!=fg||cb!=bg||!(pal<tile&&tile<hm&&hm<angle&&angle<mt&&mt<fg&&fg<bg&&bg<p))return false;
++ unsigned ts=dm32(d+12),pc=dm16(d+22),po=dm16(d+20);
++ if(!ts||ts%32||ts/32>1024||!pc||po+pc>256||!dmNear(pal,pc*2,tile)||
++    !dmBound(hm,tile,ts)||((fg-mt)%(tw*th*2)))return false;
++ unsigned nm=(fg-mt)/(tw*th*2),n=w*h,bpp;
++ if(!nm||nm>65536)return false;
++ if(angle<flags&&flags<mt&&dmNear(fg,n*2,bg)&&dmNear(bg,n*2,p))bpp=2;
++ else if(bg<flags&&flags<p&&dmNear(fg,n,bg)&&dmNear(bg,n,flags))bpp=1;
++ else return false;
++ /* All stage IDs must be within the decoded metatile table. */
++ for(unsigned l=0;l<2;l++)for(unsigned i=0;i<n;i++){
++  unsigned q=(l?bg:fg)+bpp*i;
++  if((bpp==2?dm16(dmRom+q):dmRom[q])>=nm)return false;
++ }
++ *out=(DMStage){p,tw,th,w,h,tile,ts/32,mt,nm,{fg,bg},bpp};return true;
++}
++static unsigned dmRaw(const DMStage*s,unsigned l,unsigned x,unsigned y){
++ if(x>=s->w*s->tw||y>=s->h*s->th)return 0x10000;
++ unsigned q=s->layout[l]+s->bpp*(y/s->th*s->w+x/s->tw);
++ unsigned id=s->bpp==2?dm16(dmRom+q):dmRom[q];
++ return dm16(dmRom+s->mt+2*(id*s->tw*s->th+y%s->th*s->tw+x%s->tw));
++}
++static unsigned dmHw(const uint8_t*v,unsigned bc,unsigned sw,unsigned sh,unsigned x,unsigned y){
++ x&=sw-1;y&=sh-1;
++ return dm16(v+2048*((bc>>8&31)+(x>>5)+(y>>5)*(sw/32))+2*((y&31)*32+(x&31)));
++}
++static bool dmTile(const uint8_t*v,unsigned bc,const DMStage*s,unsigned raw){
++ unsigned t=raw&1023,pos=((bc>>2)&3)*16384+t*32;
++ return t<s->nt&&dmBound(65536,pos,32)&&!memcmp(dmRom+s->tiles+t*32,v+pos,32);
++}
++static bool dmMatch(const uint8_t*v,const DMStage*s,unsigned l,unsigned bc,unsigned sw,unsigned sh,int cx,int cy){
++ if(cx<0||cy<0||cx+239>=(int)(s->tw*s->w*8)||cy+159>=(int)(s->th*s->h*8))return false;
++ unsigned x0=cx/8,y0=cy/8,x1=(cx+239)/8,y1=(cy+159)/8;
++ /* Cheap anchor rejection before exact full-area proof. */
++ for(unsigned j=0;j<9;j++){unsigned x=x0+(x1-x0)*(j%3)/2,y=y0+(y1-y0)*(j/3)/2;
++ if(dmRaw(s,l,x,y)!=dmHw(v,bc,sw,sh,x,y))return false;}
++ unsigned seen[32]={0},unique=0,samples=0;
++ for(unsigned y=y0;y<=y1;y++)for(unsigned x=x0;x<=x1;x++){
++  unsigned raw=dmRaw(s,l,x,y),tile=raw&1023;
++  if(raw!=dmHw(v,bc,sw,sh,x,y)||tile>=s->nt)return false;
++  if(!(seen[tile/32]&(1u<<(tile%32)))){seen[tile/32]|=1u<<(tile%32);if(!dmTile(v,bc,s,raw))return false;unique+=tile!=0;}
++  samples+=tile!=0;
++ }
++ return unique>=24&&samples>=100;
++}
++static bool dmFamily(struct GBA*g){
++ return g&&g->memory.romSize>=0xc0&&!memcmp((const uint8_t*)g->memory.rom+0xa0,"SONIC",5);
++}
++static void dmReset(void){dmOwner=NULL;dmRom=NULL;dmSize=dmScan=dmCount=dmDelay=0;dmOverflow=false;memset(dmCam,0,sizeof dmCam);}
++static bool dmPrepare(struct GBA*g){
++ const uint8_t*r=g?(const uint8_t*)g->memory.rom:NULL;
++ if(dmOwner!=g||dmRom!=r||dmSize!=(g?g->memory.romSize:0)){dmReset();dmOwner=g;dmRom=r;dmSize=g?g->memory.romSize:0;}
++ if(!r||!dmFamily(g))return false;
++ memset(dmTileState,0,sizeof dmTileState);
++ for(unsigned bg=0;bg<4;bg++)dmCam[bg].active=false;
++ /* Incremental discovery, independent of revision. Refuse partial catalogs. */
++ if(dmScan+0x64<=dmSize&&!dmOverflow){
++  size_t end=dmScan+DM_SCAN;if(end>dmSize-0x63)end=dmSize-0x63;
++  for(;dmScan<end;dmScan+=4){DMStage s;if(dmDesc(dmScan,&s)){
++   if(dmCount==DM_MAX){dmOverflow=true;break;}dmStages[dmCount++]=s;
++  }}
++ }
++ if(dmOverflow||dmScan+0x64<=dmSize||!dmCount)return false;
++ const uint16_t*io=g->memory.io;const uint8_t*v=(const uint8_t*)g->video.vram;
++ if(!v||(io[0]&0xe007)>1){memset(dmCam,0,sizeof dmCam);return false;}
++ bool any=false;
++ for(unsigned bg=0;bg<4;bg++){
++  DMCamera *c=&dmCam[bg];unsigned bc=io[4+bg],sw=32u<<((bc>>14)&1),sh=32u<<((bc>>15)&1);
++  if(!(io[0]&(0x100<<bg))||((io[0]&7)==1&&bg>=2)||(bc&0xc0)||((bc>>8&31)+sw*sh/1024>32)){
++   memset(c,0,sizeof *c);continue;
++  }
++  unsigned sx=io[8+2*bg]&(sw*8-1),sy=io[9+2*bg]&(sh*8-1);
++  if(c->count&&c->bc==bc&&c->sw==sw&&c->sh==sh){
++   int dx=(int)((sx-c->x+sw*4)&(sw*8-1))-(int)sw*4,dy=(int)((sy-c->y+sh*4)&(sh*8-1))-(int)sh*4;
++   if(dx>=-32&&dx<=32&&dy>=-32&&dy<=32&&dmMatch(v,&dmStages[c->stage],c->layer,bc,sw,sh,c->x+dx,c->y+dy)){
++    c->x+=dx;c->y+=dy;c->moved|=dx||dy;if(c->count<3)c->count++;
++    c->active=c->moved&&c->count>=3;any|=c->active;continue;
++   }
++  }
++  memset(c,0,sizeof *c);
++  /* A global search has a strict per-layer work ceiling. */
++  if(dmDelay)continue;
++  unsigned found=0,budget=DM_SEARCH;DMCamera next={0};
++  for(unsigned i=0;i<dmCount&&found<=1&&budget;i++){
++   const DMStage*s=&dmStages[i];
++   for(unsigned l=0;l<2&&found<=1&&budget;l++)for(unsigned y=sy;y+159<s->h*s->th*8&&found<=1&&budget;y+=sh*8)
++    for(unsigned x=sx;x+239<s->w*s->tw*8&&found<=1&&budget;x+=sw*8){
++     budget--;if(dmMatch(v,s,l,bc,sw,sh,x,y)){found++;next=(DMCamera){i,l,bc,sw,sh,x,y,1,false,false};}
++    }
++  }
++  if(found==1&&budget)*c=next;
++ }
++ if(dmDelay)dmDelay--;else dmDelay=29;
++ return any;
++}
++bool azDimpsWorldCamera(unsigned bg,int*x,int*y){if(bg>=4||!dmCam[bg].active||!x||!y)return false;*x=dmCam[bg].x;*y=dmCam[bg].y;return true;}
++bool azDimpsWorldActive(void){for(unsigned i=0;i<4;i++)if(dmCam[i].active)return true;return false;}
++int azDimpsWorldIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(bg>=4||!dmCam[bg].active)return -1;
++ DMCamera*c=&dmCam[bg];const DMStage*s=&dmStages[c->stage];const uint8_t*v=(const uint8_t*)dmOwner->video.vram;
++ if(((sx-c->x)&(c->sw*8-1))||((sy-c->y)&(c->sh*8-1)))return -1;
++ int wx=c->x+x,wy=c->y+y;
++ if(wx<0||wy<0||wx>=(int)(s->w*s->tw*8)||wy>=(int)(s->h*s->th*8))return 0;
++ unsigned raw=dmRaw(s,c->layer,wx/8,wy/8);
++ unsigned t=raw&1023;
++ if(!dmTileState[bg][t])dmTileState[bg][t]=dmTile(v,c->bc,s,raw)?1:2;
++ if(dmTileState[bg][t]!=1)return -1;
++ unsigned px=(wx&7)^((raw&0x400)?7:0),py=(wy&7)^((raw&0x800)?7:0);
++ unsigned n=dmRom[s->tiles+(raw&1023)*32+py*4+px/2]>>(4*(px&1))&15;
++ return n?(raw>>12)*16+n:0;
++}
++#endif
+--- /dev/null
++++ b/mario-world.h
+@@ -0,0 +1,127 @@
++#ifndef MIKEOS_MARIO_WORLD_H
++#define MIKEOS_MARIO_WORLD_H
++/* SMA2 foreground observer. Technical layout verified from public SMA2
++ * disassembly (0800EE28, 0800F77C, 08001866, 080D8DE0). No assets included.
++ * Candidate only: requires complete native visible tile-word and scroll
++ * agreement on moving frames, never modifies guest state. */
++#include <stdint.h>
++#include <stdbool.h>
++#include <string.h>
++#include <mgba/internal/gba/gba.h>
++typedef struct { unsigned sc,ch,sw,sh,deep; int role; } MA_BG;
++static struct GBA *maOwner;
++static const uint8_t *maRom;
++static MA_BG maBg[2];
++static uint16_t maWords[2][42*32];
++static unsigned maCols,maRows,maConfirm,maState,maMode,maScreenCount,maLevel;
++static bool maValid[42*32];
++static int maCamX,maCamY,maLeft,maTop;
++static bool maMoved,maActive;
++static unsigned ma16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
++static unsigned ma32(const uint8_t*p){return ma16(p)|(uint32_t)ma16(p+2)<<16;}
++static void maReset(void){maOwner=NULL;maRom=NULL;maConfirm=0;maMoved=maActive=false;maState=0;}
++static const uint8_t *maPtr(struct GBA*g,unsigned addr,unsigned count){
++ if(addr>=0x02000000&&addr<0x02040000&&count<=0x02040000-addr)return (const uint8_t*)g->memory.wram+addr-0x02000000;
++ if(addr>=0x03000000&&addr<0x03008000&&count<=0x03008000-addr)return (const uint8_t*)g->memory.iwram+addr-0x03000000;
++ if(addr>=0x08000000&&(size_t)(addr-0x08000000)<=g->memory.romSize&&count<=g->memory.romSize-(size_t)(addr-0x08000000))return (const uint8_t*)g->memory.rom+addr-0x08000000;
++ return NULL;
++}
++static bool maGeometry(struct GBA*g,unsigned bg,MA_BG*out){
++ unsigned bc=g->memory.io[4+bg];
++ if(!(g->memory.io[0]&(0x100u<<bg))||(bc&0x40))return false;
++ *out=(MA_BG){((bc>>8)&31)*0x800,((bc>>2)&3)*0x4000,(bc&0x4000)?512:256,(bc&0x8000)?512:256,(bc>>7)&1,-1};
++ return out->sc+out->sw*out->sh/32<=0x10000;
++}
++static unsigned maHW(struct GBA*g,MA_BG b,unsigned x,unsigned y){
++ x&=b.sw/8-1;y&=b.sh/8-1;
++ return ma16((const uint8_t*)g->video.vram+b.sc+((y/32)*(b.sw/256)+x/32)*0x800+2*((y&31)*32+(x&31)));
++}
++static bool maWord(struct GBA*g,const uint8_t*s,unsigned mode,unsigned count,int x,int y,uint16_t*out,unsigned*pri){
++ /* Mode 00/01/02 are documented 16×27-block horizontally paged L1.
++  * Other modes intentionally fall back until their page geometry is verified. */
++ if(mode>2||count>16||x<0||y<0||x>=(int)count*32||y>=54)return false;
++ unsigned cell=(unsigned)(y/2)*16+((unsigned)x/2&15),screen=(unsigned)x/32;
++ unsigned index=screen*432+cell;
++ const uint8_t*e=(const uint8_t*)g->memory.wram;
++ unsigned id=e[0x2800+index]|(unsigned)e[0x6000+index]<<8;
++ if(id>=512)return false;
++ const uint8_t*table=maPtr(g,ma32(s+0xe8+id*4),8),*flags=maPtr(g,ma32(s+0x8f0+id*4),1);
++ if(!table||!flags)return false;
++ unsigned q=(x&1)*2+(y&1);
++ *out=ma16(table+2*q);*pri=(*flags>>(3-q))&1;
++ return true;
++}
++static unsigned maTileValid(MA_BG b,unsigned word){return b.ch+(word&1023)*(b.deep?64:32)+(b.deep?64:32)<=0x10000;}
++static bool maPrepare(struct GBA*g){
++ const uint8_t*r=g?(const uint8_t*)g->memory.rom:NULL;
++ if(maOwner!=g||maRom!=r){maReset();maOwner=g;maRom=r;}maActive=false;
++ if(!g||!r||g->memory.romSize<0xc0||memcmp(r+0xac,"AA2E",4)||r[0xbc]!=0)goto reject;
++ /* No special scanline/window mode, forced blank, affine or mosaic. */
++ if((g->memory.io[0]&0xe087)!=0)goto reject;
++ const uint8_t*i=(const uint8_t*)g->memory.iwram;
++ if(i[0x2bc6]!=0x24)goto reject;
++ unsigned addr=ma32(i+0x3f98);const uint8_t*s=maPtr(g,addr,0x1190);
++ if(!s||addr<0x03000000||addr>=0x03008000)goto reject;
++ unsigned mode=ma16(s+4),count=s[0x1175],level=ma16(s+0x8ee);
++ if(mode>2||count<2||count>16||s[0x1176]!=1||(ma16(s+0x1e)&1))goto reject;
++ int cx=(int16_t)ma16(i+0x2c04),cy=(int16_t)ma16(i+0x2c08);
++ if(cx<0||cy<0||cx+239>=(int)count*256||cy+159>=432)goto reject;
++ MA_BG b[2];if(!maGeometry(g,0,&b[0])||!maGeometry(g,1,&b[1]))goto reject;
++ for(unsigned bg=0;bg<2;bg++)if(((g->memory.io[8+bg*2]-cx)&(b[bg].sw-1))||((g->memory.io[9+bg*2]-cy)&(b[bg].sh-1)))goto reject;
++ int left=cx/8,top=cy/8,right=(cx+239)/8,bottom=(cy+159)/8;
++ unsigned matches=0,roles=3,unique=0;uint16_t prev=0xffff;
++ /* Normal and priority layers must jointly prove every native word. Role 0
++  * emits non-priority words; role 1 emits priority words. Test both orders. */
++ for(int y=top;y<=bottom;y++)for(int x=left;x<=right;x++){
++  uint16_t w;unsigned pri;if(!maWord(g,s,mode,count,x,y,&w,&pri))goto reject;
++  unsigned raw0=maHW(g,b[0],x,y),raw1=maHW(g,b[1],x,y),lo=pri?0xf8:w,hi=pri?w:0xf8;
++  if(raw0!=lo||raw1!=hi)roles&=~1u;
++  if(raw0!=hi||raw1!=lo)roles&=~2u;
++  if(!roles)goto reject;
++  if(w!=prev)unique++;
++  prev=w;matches++;
++ }
++ if(matches<600||unique<32||(roles!=1&&roles!=2))goto reject;
++ b[0].role=roles==1?0:1;b[1].role=1-b[0].role;
++ if(!maTileValid(b[0],0xf8)||!maTileValid(b[1],0xf8))goto reject;
++ /* Prove all sampled foreground tile graphics lie inside live VRAM. */
++ for(int y=top;y<=bottom;y++)for(int x=left;x<=right;x++){
++  uint16_t w;unsigned pri;if(!maWord(g,s,mode,count,x,y,&w,&pri)||!maTileValid(b[b[0].role==((int)pri)?0:1],w))goto reject;
++ }
++ if(maState!=addr||maMode!=mode||maLevel!=level||maScreenCount!=count||maBg[0].role!=b[0].role){maConfirm=0;maMoved=false;}
++ if(maConfirm)maMoved|=maCamX!=cx||maCamY!=cy;
++ maState=addr;maMode=mode;maLevel=level;maScreenCount=count;maCamX=cx;maCamY=cy;maBg[0]=b[0];maBg[1]=b[1];
++ if(maConfirm<3)maConfirm++;
++ if(maConfirm<3||!maMoved)return false;
++ maLeft=(cx-40>=0?(cx-40)/8:0);maTop=(cy-40>=0?(cy-40)/8:0);
++ maCols=((cx+279)/8-maLeft)+1;maRows=((cy+199)/8-maTop)+1;
++ if(maCols>42||maRows>32)goto reject;
++ for(unsigned yy=0;yy<maRows;yy++)for(unsigned xx=0;xx<maCols;xx++){
++  uint16_t w;unsigned pri;
++  maValid[yy*42+xx]=maWord(g,s,mode,count,maLeft+xx,maTop+yy,&w,&pri);
++  if(!maValid[yy*42+xx])continue;
++  for(unsigned bg=0;bg<2;bg++){
++   unsigned v=(int)pri==b[bg].role?w:0xf8;
++   if(!maTileValid(b[bg],v))goto reject;
++   maWords[bg][yy*42+xx]=v;
++  }
++ }
++ maActive=true;return true;
++reject:maConfirm=0;maMoved=false;maActive=false;return false;
++}
++static int maIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(!maActive||bg>=2)return -1;
++ MA_BG b=maBg[bg];if(((sx-maCamX)&(b.sw-1))||((sy-maCamY)&(b.sh-1)))return -1;
++ /* Native center remains owned by existing renderer. */
++ if(x>=0&&x<240&&y>=0&&y<160)return -1;
++ int wx=maCamX+x,wy=maCamY+y;
++ if(wx<0||wy<0||wx>=(int)maScreenCount*256||wy>=432)return 0;
++ int tx=wx/8-maLeft,ty=wy/8-maTop;
++ if(tx<0||ty<0||tx>=(int)maCols||ty>=(int)maRows)return -1;
++ if(!maValid[ty*42+tx])return -1;
++ unsigned w=maWords[bg][ty*42+tx],px=(wx&7)^((w&0x400)?7:0),py=(wy&7)^((w&0x800)?7:0);
++ const uint8_t*v=(const uint8_t*)maOwner->video.vram+b.ch+(w&1023)*(b.deep?64:32);
++ unsigned n=b.deep?v[py*8+px]:(v[py*4+px/2]>>(4*(px&1)))&15;
++ return !n?0:b.deep?n:((w>>12)*16+n);
++}
++#endif
+--- /dev/null
++++ b/wario4-world.h
+@@ -0,0 +1,103 @@
++#ifndef MIKEOS_WARIO4_WORLD_H
++#define MIKEOS_WARIO4_WORLD_H
++/* Read-only Wario Land 4 map16 room adapter. Runtime map pointers/size
++ * are the live room's decompressed layer data (including destroyed blocks).
++ * Room fields and map16 table match are proved against native HW tilemap.
++ * References: lilDavid/warioland4 linker.ld (gBackgroundInfo, current room,
++ * BG1 scroll), disasm_bg_clip.s; WL4Editor Tileset.cpp; Toge-Docs stages.
++ * Unknown revisions, unsupported layers, and ambiguous geometry decline.
++ * No guest writes, sprite activation, or palette changes. */
++#include <stdint.h>
++#include <stdbool.h>
++#include <string.h>
++
++typedef struct {unsigned map,table,w,h,bc; int cx,cy; bool valid;} AZW4Layer;
++static struct GBA *azW4Owner;
++static AZW4Layer azW4L[4];
++static uint16_t azW416(const uint8_t*p){return (unsigned)p[0]|(unsigned)p[1]<<8;}
++static uint32_t azW432(const uint8_t*p){return azW416(p)|(uint32_t)azW416(p+2)<<16;}
++static bool azW4Bounds(size_t n,unsigned p,size_t len){return p<=n&&len<=n-p;}
++static bool azW4Ptr(uint32_t addr,unsigned base,size_t n,size_t len,unsigned*out){
++ if(addr<base||!azW4Bounds(n,addr-base,len))return false;*out=addr-base;return true;
++}
++void azWario4Reset(void){azW4Owner=NULL;memset(azW4L,0,sizeof azW4L);}
++static bool azW4Family(struct GBA*g){
++ return g&&g->memory.rom&&g->memory.romSize>=0xc0&&!memcmp((uint8_t*)g->memory.rom+0xac,"AWA",3);
++}
++static int azW4Word(struct GBA*g,const AZW4Layer*l,unsigned tx,unsigned ty){
++ if(tx>=l->w*2||ty>=l->h*2)return -1;
++ unsigned id=azW416((uint8_t*)g->memory.wram+l->map+2*((ty/2)*l->w+tx/2));
++ if(id>=0x300||!azW4Bounds(g->memory.romSize,l->table+id*8,8))return -1;
++ return azW416((uint8_t*)g->memory.rom+l->table+id*8+2*((ty&1)*2+(tx&1)));
++}
++static int azW4HW(struct GBA*g,unsigned bc,int tx,int ty){
++ unsigned tw=(bc&0x4000)?64:32,th=(bc&0x8000)?64:32;
++ unsigned qx=tx&(tw-1),qy=ty&(th-1);
++ unsigned a=((bc>>8)&31)*2048+((qx/32)+(qy/32)*(tw/32))*2048+2*((qy&31)*32+(qx&31));
++ if(!azW4Bounds(0x10000,a,2))return -1;
++ return azW416((const uint8_t*)g->video.vram+a);
++}
++static bool azW4Match(struct GBA*g,const AZW4Layer*l,int cx,int cy){
++ if(cx<0||cy<0||cx+239>=(int)l->w*16||cy+159>=(int)l->h*16)return false;
++ unsigned varied=0;int first=-1;
++ for(int y=cy/8;y<=(cy+159)/8;y++)for(int x=cx/8;x<=(cx+239)/8;x++){
++  int expected=azW4Word(g,l,x,y); if(expected<0||expected!=azW4HW(g,l->bc,x,y))return false;
++  if(first<0)first=expected;else if(expected!=first)varied++;
++ }
++ return varied>=16;
++}
++bool azWario4Prepare(struct GBA*g){
++ azWario4Reset();
++ if(!azW4Family(g)||!g->memory.wram||!g->memory.iwram||!g->video.vram)return false;
++ const uint8_t *i=(const uint8_t*)g->memory.iwram,*r=(const uint8_t*)g->memory.rom;
++ const uint16_t *io=g->memory.io;size_t n=g->memory.romSize;
++ /* The current room header is 44 bytes; metadata offsets in linker map.
++  * The documented USA/Europe tileset table may be relocated in revisions:
++  * every alternative must match actual native VRAM, never use guessed data. */
++ if((io[0]&0x0087)!=0)return false;
++ unsigned id=i[0x74],tileset=0x3f2298+36*id,table;
++ if(id>=92||!azW4Bounds(n,tileset,36)||!azW4Ptr(azW432(r+tileset+0x14),0x08000000,n,8,&table))return false;
++ bool active=false;
++ for(unsigned bg=0;bg<3;bg++){
++  if(!(io[0]&(0x100<<bg))||(io[4+bg]&0xc0))continue; /* no mosaic or 8bpp */
++  if((i[0x75+bg]&0xf0)!=0x10)continue; /* live map16, not repeated 8x8 layer */
++  unsigned room;
++  if(!azW4Ptr(azW432(i+0x7c+4*bg),0x08000000,n,2,&room))continue;
++  unsigned base=0x54+8*bg,w=azW416(i+base+4),h=azW416(i+base+6),map;
++  if(w<15||h<10||w>255||h>255||w!=r[room]||h!=r[room+1]||
++     !azW4Ptr(azW432(i+base),0x02000000,0x40000,2u*w*h,&map))continue;
++  if(map&1)continue;
++  AZW4Layer l={map,table,w,h,io[4+bg],0,0,false};
++  /* Search only camera positions congruent to the real BG scroll and
++   * hardware screenblock geometry. Ambiguous repeating rooms decline.
++   * A unique full tile-word match proves actual room position. */
++  unsigned mx=(l.bc&0x4000)?511:255,my=(l.bc&0x8000)?511:255;
++  unsigned hx=io[8+2*bg]&mx,hy=io[9+2*bg]&my;
++  unsigned found=0;
++  /* bounded scan, typically one or two candidates; cap pathological rooms */
++  if(((w*16)/(mx+1)+1)*((h*16)/(my+1)+1)>128)continue;
++  for(int y=hy;y+159<(int)h*16&&found<=1;y+=my+1)
++   for(int x=hx;x+239<(int)w*16&&found<=1;x+=mx+1)
++    if(azW4Match(g,&l,x,y)){l.cx=x;l.cy=y;found++;}
++  if(found!=1)continue;
++  l.valid=true;azW4L[bg]=l;active=true;
++ }
++ if(active)azW4Owner=g;
++ return active;
++}
++bool azWario4Active(void){return azW4Owner!=NULL;}
++int azWario4Index(unsigned bg,int x,int y,int sx,int sy){
++ if(!azW4Owner||bg>=4||!azW4L[bg].valid)return -1;
++ AZW4Layer*l=&azW4L[bg]; struct GBA*g=azW4Owner;
++ unsigned mx=(l->bc&0x4000)?511:255,my=(l->bc&0x8000)?511:255;
++ if(((sx-l->cx)&mx)||((sy-l->cy)&my))return -1;
++ int wx=l->cx+x,wy=l->cy+y;
++ if(wx<0||wy<0||wx>=(int)l->w*16||wy>=(int)l->h*16)return 0;
++ int word=azW4Word(g,l,wx/8,wy/8); if(word<0)return -1;
++ unsigned ch=((l->bc>>2)&3)*0x4000,pos=ch+(word&1023)*32;
++ if(!azW4Bounds(0x10000,pos,32))return -1;
++ unsigned px=wx&7,py=wy&7; if(word&0x400)px^=7;if(word&0x800)py^=7;
++ unsigned n=(((uint8_t*)g->video.vram)[pos+py*4+px/2]>>(4*(px&1)))&15;
++ return n?n+((unsigned)word>>12)*16:0;
++}
++#endif

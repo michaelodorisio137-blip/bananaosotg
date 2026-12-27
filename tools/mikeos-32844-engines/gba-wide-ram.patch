@@ -1,0 +1,84 @@
+--- a/wide-scene.h
++++ b/wide-scene.h
+@@ -7,7 +7,7 @@
+  * geometries, all regular BGs (mode 0; mode 1 BG0/BG1), EWRAM and IWRAM.
+  * Only one regular layer is selected at a time; scans are bounded/rotating.
+  */
+-typedef struct {unsigned offset,w,h,sc,ch,sw,sh; int x,y; unsigned bg,deep,small;} WSC;
++typedef struct {unsigned offset,w,h,sc,ch,sw,sh; int x,y; unsigned bg,deep,small,wideHeader;} WSC;
+ static WSC wsCandidate;
+ static unsigned wsConfirm,wsWait,wsSearch,wsStaticFrames;
+ static bool wsMoved,wsActive;
+@@ -28,19 +28,21 @@
+  unsigned block=(y/32)*(c.sw/256)+x/32;
+  return as16(v+c.sc+block*0x800+2*((y&31)*32+(x&31)));
+ }
++static unsigned wsHeader(WSC c){return c.wideHeader?8:4;}
++static unsigned wsDim(const uint8_t*e,WSC c,unsigned axis){return c.wideHeader?as32(e+c.offset+axis*4):as16(e+c.offset+axis*2);}
+ static bool wsBounds(WSC c){
+- unsigned cap=wsSize(c);
+- return c.w>=30&&c.w<=256&&c.h>=20&&c.h<=256&&c.offset<=cap-4&&
+- c.w*c.h<=(cap-c.offset-4)/2&&
++ unsigned cap=wsSize(c),header=wsHeader(c);
++ return c.w>=30&&c.w<=256&&c.h>=20&&c.h<=256&&c.offset<=cap-header&&
++ c.w*c.h<=(cap-c.offset-header)/2&&
+  (c.w>30||c.h>20)&&c.x>=0&&c.y>=0&&c.x+239<(int)(8*c.w)&&c.y+159<(int)(8*c.h);
+ }
+ static bool wsWord(const uint8_t*e,WSC c,int x,int y,unsigned*word){
+  if(x<0||y<0||x>=(int)(c.w*8)||y>=(int)(c.h*8))return false;
+- *word=as16(e+c.offset+4+2*((unsigned)y/8*c.w+(unsigned)x/8));return true;
++ *word=as16(e+c.offset+wsHeader(c)+2*((unsigned)y/8*c.w+(unsigned)x/8));return true;
+ }
+ static bool wsMatch(struct GBA*g,WSC c,unsigned sx,unsigned sy,unsigned*budget){
+  const uint8_t*e=wsMemory(g,c),*v=(const uint8_t*)g->video.vram;
+- if(!wsBounds(c)||as16(e+c.offset)!=c.w||as16(e+c.offset+2)!=c.h)return false;
++ if(!wsBounds(c)||wsDim(e,c,0)!=c.w||wsDim(e,c,1)!=c.h)return false;
+  unsigned seen[32],nseen=0,nonzero=0,bytes=c.deep?64:32;
+  uint8_t tileState[1024]={0};static const uint8_t zero[64]={0};
+  /* Reject unsuitable candidates in a handful of reads before full proof. */
+@@ -68,24 +70,38 @@
+  return true;
+ }
+ static bool wsDiscover(struct GBA*g,unsigned sx,unsigned sy,WSC geom,WSC*out){
+- const uint8_t*i=(const uint8_t*)g->memory.iwram;
++ /* Some engines keep their scene-controller object and all its pointers
++  * in external RAM, not in fast internal RAM. Scan both banks within the
++  * existing discovery window; qualify geometry before spending a
++  * candidate slot. No persistent scan per frame once locked. */
++ const uint8_t* banks[2]={(const uint8_t*)g->memory.iwram,(const uint8_t*)g->memory.wram};
++ const unsigned sizes[2]={AS_I,AS_E};
+  unsigned budget=32000,seen[512],count=0;bool found=false;
+- for(unsigned j=0;j<AS_I;j+=4){
+-  unsigned ptr=as32(i+j),offset,small;
++ for(unsigned bank=0;bank<2;bank++)for(unsigned j=0;j<sizes[bank];j+=4){
++  unsigned ptr=as32(banks[bank]+j),offset,small;
+   if(ptr&1)continue;
+   if(ptr>=0x02000000u&&ptr<=0x0203fffcu){offset=ptr-0x02000000u;small=0;}
+   else if(ptr>=0x03000000u&&ptr<=0x03007ffcu){offset=ptr-0x03000000u;small=1;}
+   else continue;
+-  bool duplicate=false;for(unsigned k=0;k<count;k++)duplicate|=seen[k]==ptr;
+-  if(duplicate)continue;if(count==512)return false;seen[count++]=ptr;
+-  WSC c=geom;c.offset=offset;c.small=small;const uint8_t*e=wsMemory(g,c);
+-  c.w=as16(e+offset);c.h=as16(e+offset+2);c.x=(int)sx;c.y=(int)sy;
++  /* Common controllers point either at the dimensions or at cell zero.
++   * Qualify 16-bit and 32-bit dimension prefixes independently. */
++  for(unsigned wide=0;wide<2;wide++)for(unsigned dataPtr=0;dataPtr<2;dataPtr++){
++  WSC c=geom;c.small=small;c.wideHeader=wide;unsigned header=wsHeader(c);
++  if(dataPtr&&offset<header)continue;
++  c.offset=offset-(dataPtr?header:0);
++  if(c.offset>wsSize(c)-header)continue;
++  const uint8_t*e=wsMemory(g,c);
++  c.w=wsDim(e,c,0);c.h=wsDim(e,c,1);c.x=(int)sx;c.y=(int)sy;
+   if(!wsBounds(c))continue;
++  unsigned id=(small?0x03000000u:0x02000000u)+c.offset+wide;
++  bool duplicate=false;for(unsigned k=0;k<count;k++)duplicate|=seen[k]==id;
++  if(duplicate)continue;if(count==512)return false;seen[count++]=id;
+   for(c.y=(int)sy;c.y+159<(int)c.h*8;c.y+=(int)c.sh)
+    for(c.x=(int)sx;c.x+239<(int)c.w*8;c.x+=(int)c.sw){
+     if(!budget)return false;if(!wsMatch(g,c,sx,sy,&budget)||!wsExterior(g,c))continue;
+     if(found)return false;*out=c;found=true;
+    }
++  }
+  }
+  return found&&budget>0;
+ }

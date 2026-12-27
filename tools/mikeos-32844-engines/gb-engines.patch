@@ -1,0 +1,748 @@
+--- a/native-gb/land1-probe.h
++++ b/native-gb/land1-probe.h
+@@ -1,9 +1,9 @@
+ #ifndef MIKEOS_LAND1_PROBE_H
+ #define MIKEOS_LAND1_PROBE_H
+ #include "land-world.h"
+-/* Static SML1 level-stream correspondence diagnostic only. Never register
+- * as an exterior provider until destroyed/collected block history and live
+- * color attributes are reconciled. */
++/* Static SML1 live stream correspondence certificate. The runtime provider
++ * may consume only forward, unseen columns; historical and CGB use are not
++ * authorized by this certificate. */
+ struct land1_probe_result {int camera;unsigned matches,total,distinct;bool certified;};
+ static bool land1_family(const GB_gameboy_t*g){
+  return g&&g->rom&&g->rom_size>=0x10000&&
+@@ -29,8 +29,15 @@
+   int camera=c*8+(sx&7);unsigned match=0,total=0,distinct=0;uint8_t seen[256]={0};
+   for(unsigned xx=4;xx<160;xx+=8){
+    unsigned worldcol=(camera+xx)>>3,livecol=((sx+xx)&255)>>3;
++   size_t table,pos;
++   if(!land1_ptr(bank,0x4000,level*2,&table)||worldcol/20>=128||
++      table+2*(worldcol/20)>=0x4000||bank[table+2*(worldcol/20)]==0xff||
++      !land1_ptr(bank,0x4000,table+2*(worldcol/20),&pos))continue;
++   uint8_t tiles[16];bool decoded=true;
++   for(unsigned k=0;k<=worldcol%20;k++)if(!land1_column(bank,0x4000,&pos,tiles,0x2c)){decoded=false;break;}
++   if(!decoded)continue;
+    for(unsigned row=0;row<16;row++){
+-    uint8_t tile;if(!land1_sample(bank,0x4000,level,worldcol,row,0x2c,&tile))continue;
++    uint8_t tile=tiles[row];
+     total++;if(g->vram[0x1840+row*32+livecol]==tile){match++;if(!seen[tile]){seen[tile]=1;distinct++;}}
+    }
+   }
+--- /dev/null
++++ b/native-gb/land1-runtime.h
+@@ -0,0 +1,61 @@
++#ifndef MIKEOS_LAND1_RUNTIME_H
++#define MIKEOS_LAND1_RUNTIME_H
++#include "land1-probe.h"
++/* Forward-only original SML1 stream provider. Never resurrect collected blocks
++ * behind the furthest observed native right edge. The static source is accepted
++ * only while distinct live native columns independently identify its camera.
++ * Color conversion hacks need independent attribute evidence, not DMG colors. */
++struct land1_live {
++ bool valid,seen;
++ unsigned stable,motion,level,ctrl,sx,screen,col;
++ int camera,lastx,furthest;
++ unsigned cached_first,cached_n;
++ uint8_t columns[12][16],ok[12];
++};
++static struct land1_live land1_current;
++static void land1_reset(void){memset(&land1_current,0,sizeof land1_current);}
++static bool land1_begin(GB_gameboy_t*g){
++ struct land1_live*s=&land1_current;struct land1_probe_result proof;
++ s->valid=false;
++ /* Keep high-water mark across a transient failure within the same level.
++  * A different level or explicit frontend reset starts a new history. */
++ if(!land1_probe(g,&proof)||(uint8_t)proof.camera!=g->io_registers[GB_IO_SCX]||
++ (g->io_registers[GB_IO_LCDC]&GB_LCDC_TILE_SEL)){s->stable=s->motion=0;return false;}
++ unsigned level=g->hram[0x64];
++ int x=proof.camera,dx=x-s->lastx;
++ if(!s->seen||level!=s->level){land1_reset();s->furthest=x+159;}
++ else if(dx<0||dx>16){s->stable=s->motion=0;if(x+159>s->furthest)s->furthest=x+159;}
++ else{if(s->stable<8)s->stable++;if(s->motion<32)s->motion+=dx;
++      if(x+159>s->furthest)s->furthest=x+159;}
++ s->seen=true;s->level=level;s->lastx=s->camera=x;
++ s->ctrl=g->io_registers[GB_IO_LCDC];s->sx=g->io_registers[GB_IO_SCX];
++ s->screen=g->hram[0x65];s->col=g->hram[0x66];
++ if(s->stable<3||s->motion<4)return false;
++ unsigned banks[4]={2,1,3,1};const uint8_t*b=g->rom+0x4000*banks[level/3];
++ s->cached_first=(s->furthest>>3)+1;s->cached_n=0;
++ for(unsigned c=s->cached_first;c<=((unsigned)(x+239)>>3)&&s->cached_n<12;c++){
++  unsigned i=s->cached_n++;s->ok[i]=1;
++  size_t table,pos;
++  if(!land1_ptr(b,0x4000,level*2,&table)||c/20>=128||
++     table+2*(c/20)>=0x4000||b[table+2*(c/20)]==0xff||
++     !land1_ptr(b,0x4000,table+2*(c/20),&pos)){s->ok[i]=0;continue;}
++  for(unsigned k=0;k<=c%20;k++)
++   if(!land1_column(b,0x4000,&pos,s->columns[i],0x2c)){s->ok[i]=0;break;}
++ }
++ return s->valid=s->cached_n>0;
++}
++static bool land1_bg(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){
++ const struct land1_live*s=&land1_current;
++ if(!s->valid||g->cgb_mode||x<160||x>=240||y<16||y>=144||
++ s->ctrl!=g->io_registers[GB_IO_LCDC]||s->sx!=g->io_registers[GB_IO_SCX]||g->io_registers[GB_IO_SCY]||
++ s->level!=g->hram[0x64]||s->screen!=g->hram[0x65]||s->col!=g->hram[0x66]||
++ (g->hram[0x33]!=0&&g->hram[0x33]!=0x0d))return false;
++ int wx=x+s->camera;unsigned col=wx>>3;
++ if(col<s->cached_first||col-s->cached_first>=s->cached_n||!s->ok[col-s->cached_first])return false;
++ unsigned t=s->columns[col-s->cached_first][(y-16)>>3],a=0x1000+(int8_t)t*16+2*(y&7);
++ if(a+1>=g->vram_size)return false;
++ unsigned bit=7-(wx&7),raw=((g->vram[a]>>bit)&1)|(((g->vram[a+1]>>bit)&1)<<1);
++ unsigned color=(g->io_registers[GB_IO_BGP]>>(raw*2))&3;
++ *p=(struct exterior_pixel){g->background_palettes_rgb[color],raw,0};return true;
++}
++#endif
+--- a/native-gb/land2-runtime.h
++++ b/native-gb/land2-runtime.h
+@@ -9,12 +9,15 @@
+ #include <stdbool.h>
+ #include <string.h>
+ struct land2_attr {uint16_t cell,lastframe;uint8_t value,frames;bool other,conflict;};
++/* Direct-mapped bounded observations, with full coordinate and tile identity.
++ * Collisions merely discard knowledge; they can never transfer attributes. */
++struct land2_cell_attr {uint16_t coord,key,lastframe;uint8_t value,frames,tile;bool conflict;};
+ struct land2_live {
+  int x,y,left,right,top,bottom,lastx,lasty;
+  unsigned stable,motion;
+  uint8_t ctrl,sx,sy,level,room;
+  bool valid,seen,cgb;
+- uint16_t frames;struct land2_attr attr[512];
++ uint16_t frames;struct land2_attr attr[512];struct land2_cell_attr cells[4096];
+ };
+ static struct land2_live land2_current;
+ static bool land2_family(const GB_gameboy_t*g){
+@@ -44,6 +47,19 @@
+  if(!a->frames){a->value=value;a->cell=cell;a->lastframe=s->frames;a->frames=1;return;}
+  if(a->value!=value){a->conflict=true;return;}
+  if(cell!=a->cell)a->other=true;
++ if(a->lastframe!=s->frames){a->lastframe=s->frames;if(a->frames<3)a->frames++;}
++}
++static struct land2_cell_attr *land2_cell_slot(struct land2_live*s,unsigned cell,unsigned key){
++ unsigned coord=cell*4+(key&3);
++ return &s->cells[(coord^(coord>>5))&4095];
++}
++static void land2_observe_cell(struct land2_live*s,unsigned key,unsigned cell,uint8_t tile,uint8_t attr){
++ struct land2_cell_attr*a=land2_cell_slot(s,cell,key);
++ unsigned coord=cell*4+(key&3);
++ if(!a->frames||a->coord!=coord||a->key!=key||a->tile!=tile){
++  *a=(struct land2_cell_attr){coord,key,s->frames,attr,1,tile,false};return;
++ }
++ if(a->value!=attr){a->conflict=true;return;}
+  if(a->lastframe!=s->frames){a->lastframe=s->frames;if(a->frames<3)a->frames++;}
+ }
+ static bool land2_begin(GB_gameboy_t*g,struct land2_live*s){
+@@ -85,34 +101,41 @@
+  if(total<340||ok*100<total*98||distinct<8){land2_reset(s);return false;}
+  unsigned room=r[0x812];
+  int dx=s->lastx-x,dy=s->lasty-y;if(dx<0)dx=-dx;if(dy<0)dy=-dy;
+- if(!s->seen||s->level!=level||s->room!=room||s->cgb!=g->cgb_mode||dx>24||dy>24){s->stable=0;s->motion=0;s->frames=0;memset(s->attr,0,sizeof s->attr);}
++ if(!s->seen||s->level!=level||s->room!=room||s->cgb!=g->cgb_mode||dx>24||dy>24){s->stable=0;s->motion=0;s->frames=0;memset(s->attr,0,sizeof s->attr);memset(s->cells,0,sizeof s->cells);}
+  else{if(s->stable<8)s->stable++;if(s->motion<32)s->motion+=dx+dy;}
+  s->seen=true;s->level=level;s->room=room;s->cgb=g->cgb_mode;
+  if(g->cgb_mode){
+-  if(++s->frames==0){memset(s->attr,0,sizeof s->attr);s->frames=1;}
++  if(++s->frames==0){memset(s->attr,0,sizeof s->attr);memset(s->cells,0,sizeof s->cells);s->frames=1;}
+   for(int yy=4;yy<144;yy+=8)for(int xx=4;xx<160;xx+=8){
+    uint8_t t;unsigned key,cell;if(!land2_live_key(g,x+xx,y+yy,&t,&key,&cell))continue;
+    unsigned p=0x1800+(((y+yy)&255)>>3)*32+(((x+xx)&255)>>3);
+-   if(g->vram[p]==t)land2_observe_attr(s,key,cell,g->vram[p+0x2000]);
++   if(g->vram[p]==t){land2_observe_attr(s,key,cell,g->vram[p+0x2000]);land2_observe_cell(s,key,cell,t,g->vram[p+0x2000]);}
+   }
+  }
+  s->lastx=s->x=x;s->lasty=s->y=y;s->left=left;s->right=right;s->top=top;s->bottom=bottom;
+  s->ctrl=ctrl;s->sx=sx;s->sy=sy;
+  return s->valid=s->stable>=3&&s->motion>=4;
+ }
+-static bool land2_sample(GB_gameboy_t*g,const struct land2_live*s,int x,int y,struct exterior_pixel*p){
++static bool land2_runtime_sample(GB_gameboy_t*g,const struct land2_live*s,int x,int y,struct exterior_pixel*p){
+  if(!s->valid||!land2_memory(g)||s->cgb!=g->cgb_mode||s->ctrl!=g->io_registers[GB_IO_LCDC]||
+  s->sx!=g->io_registers[GB_IO_SCX]||s->sy!=g->io_registers[GB_IO_SCY]||
+  g->hram[0x1b]!=4||g->mbc_ram[0x269]!=s->level||g->mbc_ram[0x812]!=s->room||
+  g->mbc_ram[0x20e]||g->mbc_ram[0x28b])return false;
+  x+=s->x;y+=s->y;
+  if(x<s->left||x>=s->right||y<s->top||y>=s->bottom)return false;
+- uint8_t t,attr=0;unsigned key;
+- if(!land2_live_key(g,x,y,&t,&key,NULL))return false;
++ uint8_t t,attr=0;unsigned key,cell;
++ if(!land2_live_key(g,x,y,&t,&key,&cell))return false;
+  if(g->cgb_mode){
+   const struct land2_attr*e=&s->attr[key];
+-  if(e->conflict||e->frames<3||!e->other)return false;
+-  attr=e->value;
++  unsigned coord=cell*4+(key&3);
++  const struct land2_cell_attr*c=&s->cells[(coord^(coord>>5))&4095];
++  bool exact=c->frames&&c->coord==coord&&c->key==key&&c->tile==t;
++  if(exact&&c->conflict)return false;
++  if(exact&&c->frames>=3)attr=c->value;
++  else{
++   if(e->conflict||e->frames<3||!e->other||(exact&&c->value!=e->value))return false;
++   attr=e->value;
++  }
+  }
+  unsigned a=0x1000+(int8_t)t*16+((attr&8)?0x2000:0)+2*((y&7)^((attr&0x40)?7:0));
+  if(a+1>=g->vram_size)return false;
+@@ -120,5 +143,5 @@
+  unsigned color=g->cgb_mode?raw:(g->io_registers[GB_IO_BGP]>>(raw*2))&3;
+  *p=(struct exterior_pixel){g->background_palettes_rgb[color+4*(attr&7)],raw,!!(attr&0x80)};return true;
+ }
+-static bool land2_bg(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){return land2_sample(g,&land2_current,x,y,p);}
++static bool land2_bg(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){return land2_runtime_sample(g,&land2_current,x,y,p);}
+ #endif
+--- /dev/null
++++ b/native-gb/metroid2-runtime.h
+@@ -0,0 +1,97 @@
++#ifndef MIKEOS_METROID2_RUNTIME_H
++#define MIKEOS_METROID2_RUNTIME_H
++/* Metroid II read-only map adapter; public technical references M2RoS
++ * SRC/bank_000.asm mapUpdate_getSrcAndDest, mapUpdate_writeToBuffer,
++ * convertCameraToScroll; SRC/ram/wram.asm and hram.asm.
++ * No title data, authored levels, or cartridge mutation. */
++#include <stdint.h>
++#include <stdbool.h>
++#include <string.h>
++struct m2_scene {
++ int x,y; unsigned stable,motion;
++ uint8_t bank,ctrl,sx,sy;
++ bool valid,seen;
++ /* One frame of original tile IDs across the exposed canvas. */
++ int tx,ty;
++ uint16_t tiles[41*31];
++};
++static struct m2_scene m2_current;
++static bool m2_family(const GB_gameboy_t*g){
++ return g&&g->rom&&g->rom_size>=0x150&&!memcmp(g->rom+0x134,"METROID2",8);
++}
++static void m2_reset(struct m2_scene*s){memset(s,0,sizeof *s);}
++static bool m2_mem(const GB_gameboy_t*g){
++ return g&&g->ram&&g->ram_size>=0x2000&&g->vram&&g->vram_size>=0x2000&&
++ !g->cgb_mode&&g->cgb_ram_bank==1;
++}
++static bool m2_tile(const GB_gameboy_t*g,unsigned bank,int x,int y,uint8_t*t){
++ if(x<0||y<0||x>=4096||y>=4096||!bank||bank>=g->rom_size/0x4000)return false;
++ unsigned screen=((unsigned)y>>8)*16+((unsigned)x>>8);
++ const uint8_t*r=g->rom+bank*0x4000;
++ unsigned ptr=r[screen*2]|((unsigned)r[screen*2+1]<<8);
++ if(ptr<0x4200||ptr>0x7f00)return false;
++ unsigned block=(((unsigned)y&255)>>4)*16+(((unsigned)x&255)>>4);
++ unsigned id=r[ptr-0x4000+block];
++ if(id>=128)return false;
++ unsigned q=id*4+(((unsigned)y>>3)&1)*2+(((unsigned)x>>3)&1);
++ *t=g->ram[0x1a00+q];return true;
++}
++static bool m2_state(GB_gameboy_t*g,unsigned *bank,int*x,int*y){
++ if(!m2_family(g)||!m2_mem(g)||g->hram[0x1b]!=4||
++    g->ram[0x100e]||g->ram[0x109b])return false;
++ unsigned ctrl=g->io_registers[GB_IO_LCDC];
++ if((ctrl&(GB_LCDC_ENABLE|GB_LCDC_BG_EN|GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL))!=(GB_LCDC_ENABLE|GB_LCDC_BG_EN))return false;
++ if(g->hram[0x49]>=16||g->hram[0x4b]>=16)return false;
++ *x=(g->hram[0x4b]<<8)+g->hram[0x4a]-80;
++ *y=(g->hram[0x49]<<8)+g->hram[0x48]-72;
++ *bank=g->ram[0x1058];
++ return *bank>0&&*bank<g->rom_size/0x4000&&*x>=0&&*y>=0&&
++ *x+160<=4096&&*y+144<=4096&&(uint8_t)*x==g->io_registers[GB_IO_SCX]&&
++ (uint8_t)*y==g->io_registers[GB_IO_SCY];
++}
++static bool m2_begin(GB_gameboy_t*g,struct m2_scene*s){
++ s->valid=false;
++ int x,y;unsigned bank;
++ if(!m2_state(g,&bank,&x,&y)){m2_reset(s);return false;}
++ unsigned distinct=0,total=0;uint8_t ids[256]={0};
++ /* Validate every native background tile, including partially seen edge
++  * tiles. Window is an independent HUD, never used as map evidence. Strict
++  * match rejects destructible scenery, doors, incompatible maps and fades. */
++ for(int yy=y&~7;yy<y+144;yy+=8)for(int xx=x&~7;xx<x+160;xx+=8){
++  uint8_t t;
++  unsigned i=0x1800+((yy&255)>>3)*32+((xx&255)>>3);
++  if(!m2_tile(g,bank,xx,yy,&t)||t!=g->vram[i]){m2_reset(s);return false;}
++  total++;if(!ids[t]){ids[t]=1;distinct++;}
++ }
++ if(total<360||distinct<8){m2_reset(s);return false;}
++ int dx=s->x-x,dy=s->y-y;if(dx<0)dx=-dx;if(dy<0)dy=-dy;
++ if(!s->seen||s->bank!=bank||dx>16||dy>16){s->stable=0;s->motion=0;}
++ else{if(s->stable<8)s->stable++;if(s->motion<16)s->motion+=dx+dy;}
++ s->seen=true;s->bank=bank;s->x=x;s->y=y;
++ s->ctrl=g->io_registers[GB_IO_LCDC];s->sx=x;s->sy=y;
++ if(s->stable<3||s->motion<4)return false;
++ s->tx=(x-80)&~7;s->ty=(y-48)&~7;
++ for(int j=0;j<31;j++)for(int i=0;i<41;i++){
++  uint8_t t;int xx=s->tx+i*8,yy=s->ty+j*8;
++  s->tiles[j*41+i]=m2_tile(g,bank,xx,yy,&t)?t:256;
++ }
++ return s->valid=true;
++}
++static bool m2_bg(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){
++ const struct m2_scene*s=&m2_current;
++ if(!s->valid||!m2_mem(g)||g->hram[0x1b]!=4||g->ram[0x1058]!=s->bank||
++ g->ram[0x100e]||g->ram[0x109b]||g->io_registers[GB_IO_LCDC]!=s->ctrl||
++ g->io_registers[GB_IO_SCX]!=s->sx||g->io_registers[GB_IO_SCY]!=s->sy)return false;
++ if(x<-80||x>=240||y<-48||y>=192)return false;
++ x+=s->x;y+=s->y;
++ if(x<0||y<0||x>=4096||y>=4096)return false;
++ unsigned i=(x-s->tx)>>3,j=(y-s->ty)>>3;
++ if(i>=41||j>=31)return false;
++ unsigned t=s->tiles[j*41+i];if(t>255)return false;
++ /* Native tile pattern and palette, no scaling or color guesses. */
++ unsigned a=0x1000+(int8_t)t*16+2*(y&7),bit=7-(x&7);
++ unsigned raw=((g->vram[a]>>bit)&1)|(((g->vram[a+1]>>bit)&1)<<1);
++ unsigned color=(g->io_registers[GB_IO_BGP]>>(2*raw))&3;
++ *p=(struct exterior_pixel){g->background_palettes_rgb[color],raw,0};return true;
++}
++#endif
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -8,24 +8,37 @@
+ #include "smbdx-open.h"
+ #include "wl2-world.h"
+ #include "land2-runtime.h"
++#include "land1-runtime.h"
++#include "metroid2-runtime.h"
++#include "wario13-runtime.h"
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+ #include "auto-scene-runtime.h"
+ #include "scene-layout-generic.h"
+ #endif
+-typedef enum { SCENE_NONE, SCENE_SMBDX, SCENE_WL2, SCENE_LAND2 } scene_kind;
++typedef enum { SCENE_NONE, SCENE_SMBDX, SCENE_WL2, SCENE_LAND2, SCENE_LAND1, SCENE_M2 } scene_kind;
+ static scene_kind scene_current;
+ static bool scene_fixed_panel;
+-static bool land2_enabled,land2_used;
++static bool land2_enabled,land2_used,land1_enabled,land1_used,m2_enabled,m2_used;
++static int w13_kind;static bool w13_enabled,w13_used;
+ static void scene_detect(GB_gameboy_t*g,const char*key){
+     scene_fixed_panel=fixed_panel_gallery(g->rom,g->rom_size);
+-    scene_current=dx_configure(g,key)?SCENE_SMBDX:wl_configure(g,key)?SCENE_WL2:land2_family(g)?SCENE_LAND2:SCENE_NONE;
+-    land2_enabled=land2_used=false;land2_reset(&land2_current);azgb_scene_bg=scene_current==SCENE_WL2?wl_bg:NULL;
++    scene_current=dx_configure(g,key)?SCENE_SMBDX:wl_configure(g,key)?SCENE_WL2:land2_family(g)?SCENE_LAND2:land1_family(g)?SCENE_LAND1:m2_family(g)?SCENE_M2:SCENE_NONE;
++    w13_kind=scene_current==SCENE_NONE?w13_family(g):0;w13_enabled=w13_used=false;w13_reset(&w13_current);
++    m2_enabled=m2_used=false;m2_reset(&m2_current);
++    land1_enabled=land1_used=land2_enabled=land2_used=false;land1_reset();land2_reset(&land2_current);azgb_scene_bg=scene_current==SCENE_WL2?wl_bg:NULL;
+ }
+ static void scene_mode(GB_gameboy_t*g,int mode){
++    if(w13_kind){bool next=mode!=144&&dx_layout_requested;if(next!=w13_enabled){w13_enabled=next;w13_used=false;w13_reset(&w13_current);}}
+     if(scene_current==SCENE_SMBDX)dx_set_mode(g,mode);
+     else if(scene_current==SCENE_WL2){
+         bool next=mode!=144&&(wl_exact||dx_layout_requested);
+         if(next!=wl_enabled){wl_enabled=next;wl_reset();}
++    }else if(scene_current==SCENE_LAND1){
++        bool next=mode!=144&&dx_layout_requested;
++        if(next!=land1_enabled){land1_enabled=next;land1_used=false;land1_reset();}
++    }else if(scene_current==SCENE_M2){
++        bool next=mode!=144&&dx_layout_requested;
++        if(next!=m2_enabled){m2_enabled=next;m2_used=false;m2_reset(&m2_current);}
+     }else if(scene_current==SCENE_LAND2){
+         bool next=mode!=144&&dx_layout_requested;
+         if(next!=land2_enabled){land2_enabled=next;land2_used=false;land2_reset(&land2_current);}
+@@ -34,12 +47,14 @@
+ static void scene_after_frame(GB_gameboy_t*g){if(scene_current==SCENE_SMBDX)dx_post_frame(g);}
+ static void scene_prepare_line(GB_gameboy_t*g,unsigned y){
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+-    if(y==0){ad_used_exterior=false;ad_snapshot_valid=false;land2_used=false;}
++    if(y==0){w13_used=false;if(w13_enabled)w13_begin(g,&w13_current,w13_kind);else if(w13_kind)w13_reset(&w13_current);ad_used_exterior=false;ad_snapshot_valid=false;land2_used=false;land1_used=false;m2_used=false;}
+ #endif
+     if(scene_current==SCENE_WL2&&y==0){if(wl_enabled)wl_begin(g,&wl_current);else wl_reset();}
++    if(scene_current==SCENE_M2&&y==0){if(m2_enabled)m2_begin(g,&m2_current);else m2_reset(&m2_current);}
++    if(scene_current==SCENE_LAND1&&y==0){if(land1_enabled)land1_begin(g);else land1_reset();}
+     if(scene_current==SCENE_LAND2&&y==0){if(land2_enabled)land2_begin(g,&land2_current);else land2_reset(&land2_current);}
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+-    if((scene_current==SCENE_NONE||scene_current==SCENE_LAND2||(scene_current==SCENE_WL2&&!wl_current.valid)||(scene_current==SCENE_SMBDX&&!dx_enabled))&&ad_enabled){
++    if((scene_current==SCENE_NONE||scene_current==SCENE_M2||scene_current==SCENE_LAND1||scene_current==SCENE_LAND2||(scene_current==SCENE_WL2&&!wl_current.valid)||(scene_current==SCENE_SMBDX&&!dx_enabled))&&ad_enabled){
+         if(dx_layout_requested&&y==0)ad_cache.ready=false;
+         if(y==(dx_layout_requested?32:0))ad_prepare(g);
+     }
+@@ -47,8 +62,20 @@
+ }
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+ static bool wl_or_auto(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){return wl_bg(g,x,y,p)||(ad_enabled&&ad_live_sample(g,x,y,p));}
++static bool land1_or_auto(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){
++ if(land1_enabled&&land1_bg(g,x,y,p)){land1_used=true;return true;}
++ return ad_enabled&&ad_live_sample(g,x,y,p);
++}
+ static bool land2_or_auto(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){
+  if(land2_enabled&&land2_bg(g,x,y,p)){land2_used=true;return true;}
++ return ad_enabled&&ad_live_sample(g,x,y,p);
++}
++static bool m2_or_auto(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){
++    if(m2_enabled&&m2_bg(g,x,y,p)){m2_used=true;return true;}
++    return ad_enabled&&ad_live_sample(g,x,y,p);
++}
++static bool w13_or_auto(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){
++ if(w13_enabled&&w13_bg(g,x,y,p)){w13_used=true;return true;}
+  return ad_enabled&&ad_live_sample(g,x,y,p);
+ }
+ static void scene_auto_mode(GB_gameboy_t*g,int mode,struct gb_layers layers){
+@@ -56,17 +83,18 @@
+     if(scene_current==SCENE_WL2&&wl_enabled&&wl_current.valid){ad_mode(g,false);azgb_scene_bg=wl_bg;return;}
+     if(scene_current==SCENE_SMBDX&&(dx_enabled||dx_ro_verified)){ad_mode(g,false);return;}
+     if(scene_current==SCENE_LAND2&&land2_enabled&&land2_current.valid&&!g->cgb_mode){ad_mode(g,false);azgb_scene_bg=land2_or_auto;return;}
++    if(scene_current==SCENE_M2&&m2_enabled&&m2_current.valid){ad_mode(g,false);azgb_scene_bg=m2_or_auto;return;}
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+-    azgb_scene_bg=scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:ad_enabled?ad_live_sample:NULL;
++    azgb_scene_bg=w13_enabled?w13_or_auto:scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:scene_current==SCENE_LAND1?land1_or_auto:scene_current==SCENE_M2?m2_or_auto:ad_enabled?ad_live_sample:NULL;
+ }
+-static void scene_invalidate(void){if(ad_enabled)ad_reset(true);slg_clear();land2_reset(&land2_current);}
++static void scene_invalidate(void){if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;}
+ static void scene_shutdown(void){ad_finish();}
+ #endif
+ static bool scene_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
+     if(scene_current==SCENE_SMBDX&&dx_overlay_bg(g,l,out,sx,sy)){
+         dx_overlay_objects(g,l,out,sx,sy);return l.layout&&dx_layout_valid;}
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+-    else if(l.layout){if(slg_compose(g,l,out))return true;if(scene_current==SCENE_WL2&&wl_current.valid&&wl_rendered>0)return true;if(scene_current==SCENE_LAND2&&land2_used)return true;if(ad_used_exterior)return true;}
++    else if(l.layout){if(scene_current==SCENE_M2&&m2_used)return true;if(slg_compose(g,l,out))return true;if(scene_current==SCENE_WL2&&wl_current.valid&&wl_rendered>0)return true;if(scene_current==SCENE_LAND2&&land2_used)return true;if(scene_current==SCENE_LAND1&&land1_used)return true;if(w13_used||ad_used_exterior)return true;}
+ #endif
+     return false;
+ }
+--- /dev/null
++++ b/native-gb/test-land1-runtime.c
+@@ -0,0 +1,52 @@
++#define GB_INTERNAL
++#include "Core/gb.h"
++struct exterior_pixel {uint32_t rgb;uint8_t raw,priority;};
++#include "land1-runtime.h"
++#include <assert.h>
++#include <stdio.h>
++int main(void){
++ static uint8_t rom[0x10000],vram[0x2000];
++ GB_gameboy_t g={0};g.rom=rom;g.rom_size=sizeof rom;g.vram=vram;g.vram_size=sizeof vram;
++ memcpy(rom+0x134,"SUPER MARIOLAND",15);
++ uint8_t*b=rom+2*0x4000;b[0]=0;b[1]=0x41;
++ for(unsigned block=0;block<4;block++){
++  unsigned k=0x400+block*0x200;
++  b[0x100+2*block]=k&255;b[0x101+2*block]=0x40+(k>>8);
++  for(unsigned x=0;x<20;x++){b[k++]=0;
++   for(unsigned y=0;y<16;y++)b[k++]=(block*53+x*19+y*7)%0xfc;
++   b[k++]=0xfe;
++  }
++ }
++ b[0x108]=0xff;
++ for(unsigned i=0x800;i<0x1800;i++)vram[i]=i*17;
++ for(unsigned i=0;i<4;i++)g.background_palettes_rgb[i]=0xff112200|i;
++ g.io_registers[GB_IO_BGP]=0xe4;
++ unsigned cam=80+3;g.io_registers[GB_IO_SCX]=cam;g.io_registers[GB_IO_LCDC]=0xc3;g.hram[0x65]=1;g.hram[0x66]=17;
++ for(unsigned xx=4;xx<160;xx+=8)for(unsigned y=0;y<16;y++){
++  unsigned col=(cam+xx)>>3;
++  vram[0x1840+y*32+(((cam+xx)&255)>>3)]=(col/20*53+col%20*19+y*7)%0xfc;
++ }
++ struct exterior_pixel p;
++ for(unsigned f=0;f<4;f++){
++  cam=80+f*2;g.io_registers[GB_IO_SCX]=cam;
++  g.hram[0x65]=1;g.hram[0x66]=17;
++  for(unsigned xx=4;xx<160;xx+=8)for(unsigned y=0;y<16;y++){
++   unsigned col=(cam+xx)>>3;
++   vram[0x1840+y*32+(((cam+xx)&255)>>3)]=(col/20*53+col%20*19+y*7)%0xfc;
++  }
++  assert(land1_begin(&g)==(f==3));
++ }
++ unsigned n=0;
++ for(int y=16;y<144;y++)for(int x=160;x<240;x++){
++  unsigned wx=cam+x,col=wx>>3,t=(col/20*53+col%20*19+((y-16)>>3)*7)%0xfc;
++  unsigned a=0x1000+(int8_t)t*16+2*(y&7),bit=7-(wx&7);
++  unsigned raw=((vram[a]>>bit)&1)|(((vram[a+1]>>bit)&1)<<1);
++  if((wx>>3)<=((cam+159)>>3)){assert(!land1_bg(&g,x,y,&p));continue;}
++  assert(land1_bg(&g,x,y,&p)&&p.raw==raw&&p.rgb==g.background_palettes_rgb[raw]);n++;
++ }
++ assert(n>9000&&!land1_bg(&g,-1,32,&p)&&!land1_bg(&g,200,0,&p)&&!land1_bg(&g,200,144,&p));
++ g.hram[0x33]=1;assert(!land1_bg(&g,200,32,&p));assert(!land1_begin(&g));g.hram[0x33]=0;
++ g.cgb_mode=true;assert(!land1_begin(&g));g.cgb_mode=false;
++ memset(vram+0x1800,0xff,1024);assert(!land1_begin(&g));
++ printf("PASS SML1 forward-only independent stream: %u exterior pixel samples, bounds/HUD/CGB/transition fallback.\n",n);
++}
+--- a/native-gb/test-land2-runtime.c
++++ b/native-gb/test-land2-runtime.c
+@@ -65,7 +65,9 @@
+  for(int yy=-48;yy<192;yy++)for(int xx=-80;xx<240;xx++){
+   int x=606+xx,wy=320+yy;unsigned i=(wy>>4)*256+(x>>4),id=i<4096?sram[4096+i]:ram[i-4096];
+   unsigned k=4*id+((wy>>3)&1)*2+((x>>3)&1);const struct land2_attr*e=&land2_current.attr[k];
+-  if(!e->other||e->frames<3){assert(!land2_bg(&g,xx,yy,&p));unknown++;continue;}
++  unsigned coord=i*4+(k&3);const struct land2_cell_attr*c=&land2_current.cells[(coord^(coord>>5))&4095];
++  bool exact=c->frames>=3&&c->coord==coord&&c->key==k&&c->tile==sram[0x600+k]&&!c->conflict;
++  if(!exact&&(!e->other||e->frames<3)){assert(!land2_bg(&g,xx,yy,&p));unknown++;continue;}
+   uint8_t a=(k*17)^0x8b;unsigned off=0x1000+(int8_t)sram[0x600+k]*16+((a&8)?8192:0)+2*((wy&7)^((a&64)?7:0));
+   unsigned bit=(x&7)^((a&32)?0:7),raw=((vram[off]>>bit)&1)|(((vram[off+1]>>bit)&1)<<1);
+   assert(land2_bg(&g,xx,yy,&p)&&p.rgb==g.background_palettes_rgb[4*(a&7)+raw]&&p.priority==!!(a&128));proven++;
+@@ -76,5 +78,14 @@
+  unsigned pos=0x1800+(((320+4)&255)>>3)*32+(((606+4)&255)>>3);
+  vram[0x2000+pos]^=1;assert(land2_begin(&g,&land2_current));assert(land2_current.attr[key].conflict);assert(!land2_bg(&g,4,4,&p));
+  printf("PASS synthetic CGB mod inference: %u proven pixels, %u unknown fallback, conflict revoked\n",proven,unknown);
++ /* Repeated observations of two cells with identical tile ID but different
++  * contextual palette/flip/priority must not revoke their local witnesses. */
++ struct land2_live ctx={0};unsigned q=4,ca=290,cb=291;
++ for(unsigned f=1;f<=3;f++){ctx.frames=f;land2_observe_attr(&ctx,q,ca,0x8a);land2_observe_attr(&ctx,q,cb,0x61);
++   land2_observe_cell(&ctx,q,ca,19,0x8a);land2_observe_cell(&ctx,q,cb,19,0x61);}
++ assert(ctx.attr[q].conflict&&land2_cell_slot(&ctx,ca,q)->frames==3&&land2_cell_slot(&ctx,ca,q)->value==0x8a);
++ assert(land2_cell_slot(&ctx,cb,q)->frames==3&&land2_cell_slot(&ctx,cb,q)->value==0x61);
++ ctx.frames++;land2_observe_cell(&ctx,q,ca,19,0x85);assert(land2_cell_slot(&ctx,ca,q)->conflict);
++ puts("PASS contextual witness separation and mutation rejection");
+  puts("PASS live SML2 candidate: all 3 memory sections/230400 pixel samples, VRAM verification, signed tiles, fail-closed bank/CGB/transition/edge guards");
+ }
+--- /dev/null
++++ b/native-gb/test-metroid2-runtime.c
+@@ -0,0 +1,56 @@
++#define GB_INTERNAL
++#include "Core/gb.h"
++#include <assert.h>
++#include <stdio.h>
++struct exterior_pixel{uint32_t rgb;uint8_t raw,priority;};
++#include "metroid2-runtime.h"
++static uint8_t rom[0x10000],ram[0x2000],vram[0x2000];
++static void setpos(GB_gameboy_t*g,int x,int y){
++ int cx=x+80,cy=y+72;
++ g->hram[0x4a]=cx;g->hram[0x4b]=cx>>8;g->hram[0x48]=cy;g->hram[0x49]=cy>>8;
++ g->io_registers[GB_IO_SCX]=x;g->io_registers[GB_IO_SCY]=y;
++ for(int yy=y&~7;yy<y+144;yy+=8)for(int xx=x&~7;xx<x+160;xx+=8){
++  unsigned screen=(yy>>8)*16+(xx>>8),block=((yy&255)>>4)*16+((xx&255)>>4);
++  unsigned id=((screen%4)*19+block*7)%128;
++  unsigned t=(id*4+((yy>>3)&1)*2+((xx>>3)&1))*17%251;
++  vram[0x1800+((yy&255)>>3)*32+((xx&255)>>3)]=t;
++ }
++}
++int main(void){
++ GB_gameboy_t g={0};g.rom=rom;g.rom_size=sizeof rom;memcpy(rom+0x134,"METROID2",8);
++ g.ram=ram;g.ram_size=sizeof ram;g.vram=vram;g.vram_size=sizeof vram;g.cgb_ram_bank=1;
++ g.hram[0x1b]=4;g.io_registers[GB_IO_LCDC]=0xe3;g.io_registers[GB_IO_BGP]=0x1b;
++ ram[0x1058]=2;
++ for(unsigned s=0;s<256;s++){unsigned off=0x4200+(s%4)*256;rom[0x8000+2*s]=off;rom[0x8000+2*s+1]=off>>8;}
++ /* Different screens can intentionally share a room record; fixture
++  * uses four neighboring screens with independent block records. */
++ for(unsigned s=0;s<4;s++)for(unsigned b=0;b<256;b++)rom[0x8200+s*256+b]=(s*19+b*7)%128;
++ for(unsigned i=0;i<512;i++)ram[0x1a00+i]=i*17%251;
++ for(unsigned i=0;i<0x1800;i++)vram[i]=i*19+i/9;
++ for(unsigned i=0;i<4;i++)g.background_palettes_rgb[i]=0xff665500|i;
++ /* For no alias in the synthetic oracle, choose y=80 and x crossing
++  * screens 0 and 1; neighboring horizontal extension covers both. */
++ unsigned matched=0;
++ for(unsigned f=0;f<8;f++){
++  int x=180+f*2,y=80;setpos(&g,x,y);assert(m2_begin(&g,&m2_current)==(f>=3));
++  if(f<3)continue;
++  for(int yy=-48;yy<192;yy++)for(int xx=-80;xx<240;xx++){
++   int wx=x+xx,wy=y+yy;unsigned screen=(wy>>8)*16+(wx>>8);
++   unsigned block=((wy&255)>>4)*16+((wx&255)>>4);
++   unsigned id=((screen%4)*19+block*7)%128;
++   unsigned t=(id*4+((wy>>3)&1)*2+((wx>>3)&1))*17%251;
++   unsigned a=0x1000+(int8_t)t*16+2*(wy&7),bit=7-(wx&7);
++   unsigned raw=((vram[a]>>bit)&1)|(((vram[a+1]>>bit)&1)<<1);
++   struct exterior_pixel p;assert(m2_bg(&g,xx,yy,&p)&&p.raw==raw&&p.rgb==g.background_palettes_rgb[3-raw]);matched++;
++  }
++ }
++ /* No guest edits; unsafe geometry, mismatches, transitions, CGB and
++  * changed scroll reject; invalid pointer is rejected even if in bounds. */
++ struct exterior_pixel p;
++ g.io_registers[GB_IO_SCX]++;assert(!m2_bg(&g,0,0,&p));g.io_registers[GB_IO_SCX]--;
++ ram[0x100e]=1;assert(!m2_begin(&g,&m2_current));ram[0x100e]=0;
++ setpos(&g,200,80);vram[0x1800+10*32+25]^=1;assert(!m2_begin(&g,&m2_current));
++ g.cgb_mode=true;assert(!m2_begin(&g,&m2_current));g.cgb_mode=false;
++ rom[0x8000]=0;rom[0x8001]=0;uint8_t t;assert(!m2_tile(&g,2,0,0,&t));
++ printf("%u exact native+exterior pixel comparisons, transition/mismatch/CGB/pointer rejection passed\n",matched);
++}
+--- /dev/null
++++ b/native-gb/test-wario13-runtime.c
+@@ -0,0 +1,69 @@
++#define GB_INTERNAL
++#include "Core/gb.h"
++#include <assert.h>
++#include <stdio.h>
++struct exterior_pixel{uint32_t rgb;uint8_t raw,priority;};
++#include "wario13-runtime.h"
++static uint8_t rom[0x8000],ram[0x8000],sram[0x8000],vram[0x4000];
++static void be(uint8_t*p,int n){p[0]=n>>8;p[1]=n;}
++static unsigned key(int kind,int x,int y){
++ unsigned index=(y/16)*256+x/16;
++ unsigned block=kind==3?sram[0x2000+index]:ram[index]&127;
++ return block*4+(y/8%2)*2+x/8%2;
++}
++static void setpos(GB_gameboy_t*g,int kind,int x,int y,int table){
++ if(kind==1){be(sram+0x953,x);be(sram+0x951,y);}
++ else{be(ram+0xac6,x);be(ram+0xac4,y);}
++ g->io_registers[GB_IO_SCX]=x;g->io_registers[GB_IO_SCY]=y;
++ memset(vram+0x1800,0xfe,1024);memset(vram+0x3800,0xfe,1024);
++ for(int yy=0;yy<144;yy+=8)for(int xx=0;xx<160;xx+=8){
++  unsigned k=key(kind,x+xx,y+yy),p=0x1800+((y+yy)&255)/8*32+((x+xx)&255)/8;
++  vram[p]=kind==3?ram[table+k]:sram[0xd00+k];
++  if(g->cgb_mode)vram[p+0x2000]=kind==3?ram[0x3300+k]:((k*13)^0xab);
++ }
++}
++static void init(GB_gameboy_t*g,int kind,bool cgb,int table){
++ memset(g,0,sizeof *g);memset(rom,0,sizeof rom);memset(ram,0,sizeof ram);memset(sram,0,sizeof sram);
++ memcpy(rom+0x134,kind==3?"WARIOLAND3":"WARIOLAND",kind==3?10:9);
++ g->rom=rom;g->rom_size=sizeof rom;
++ g->ram=ram;g->ram_size=cgb?sizeof ram:0x2000;g->mbc_ram=sram;g->mbc_ram_size=kind==3?sizeof sram:0x2000;
++ g->vram=vram;g->vram_size=cgb?sizeof vram:0x2000;g->cgb_ram_bank=1;g->cgb_mode=cgb;
++ g->io_registers[GB_IO_LCDC]=0xe3;g->io_registers[GB_IO_BGP]=0xe4;
++ for(unsigned i=0;i<32;i++)g->background_palettes_rgb[i]=0xffca0000|i;
++ for(unsigned i=0;i<0x1800;i++){vram[i]=i*19;vram[0x2000+i]=i*23;}
++ for(unsigned i=0;i<0x2000;i++)ram[i]=(i*11+(i/256)*19)&0x8f;
++ for(unsigned i=0;i<0x3000;i++)sram[0x2000+i]=(i*7+(i/256)*11)&31;
++ for(unsigned i=0;i<512;i++){
++  sram[0xd00+i]=(i*11+i/4)%251;
++  if(kind==3){ram[table+i]=(i*11+i/4)%251;ram[0x3300+i]=(i*13)^0xab;}
++ }
++ sram[0x8c3]=3;sram[0x804]=7;ram[0xb7]=0;ram[0xb6]=3;ram[0xb8]=1;ram[0xb9]=9;ram[0xc8]=3;ram[0xc9]=8;w13_reset(&w13_current);
++}
++static unsigned verify(GB_gameboy_t*g,int kind,int x,int y,int table){
++ unsigned n=0;for(int yy=-48;yy<192;yy++)for(int xx=-80;xx<240;xx++){
++  int wx=x+xx,wy=y+yy;struct exterior_pixel p;bool ok=w13_bg(g,xx,yy,&p);
++  if(wx<w13_current.left||wx>=w13_current.right||wy<w13_current.top||wy>=w13_current.bottom){assert(!ok);continue;}
++  unsigned k=key(kind,wx,wy);
++  if(kind==1&&g->cgb_mode&&(!w13_current.other[k]||w13_current.votes[k]<3)){assert(!ok);continue;}
++  unsigned at=kind==3?ram[0x3300+k]:g->cgb_mode?((k*13)^0xab)&255:0;
++  uint8_t tile=kind==3?ram[table+k]:sram[0xd00+k];
++  unsigned a=0x1000+(int8_t)tile*16+((at&8)?8192:0)+2*((wy&7)^((at&64)?7:0));
++  unsigned bit=(wx&7)^((at&32)?0:7),raw=((vram[a]>>bit)&1)|(((vram[a+1]>>bit)&1)<<1);
++  assert(ok&&p.raw==raw&&p.rgb==g->background_palettes_rgb[4*(at&7)+raw]&&p.priority==!!(at&128));n++;
++ }return n;
++}
++int main(void){
++ GB_gameboy_t g;unsigned total=0;
++ for(int k=1;k<=3;k+=2)for(int cgb=k==3;cgb<=1;cgb++){
++  int table=0x641,base=540,y=64;init(&g,k,cgb,table);assert(w13_family(&g)==k);
++  for(int i=0;i<5;i++){setpos(&g,k,base+i*2,y,table);assert(w13_begin(&g,&w13_current,k)==(i>=3));}
++  unsigned n=verify(&g,k,base+8,y,table);assert(n>30000);total+=n;
++  printf("WL%d %s %u exact scene pixels\n",k,cgb?"CGB":"DMG",n);
++  struct exterior_pixel p;g.io_registers[GB_IO_SCX]++;assert(!w13_bg(&g,0,0,&p));
++  setpos(&g,k,base+8,y,table);vram[w13_vp(g.io_registers[GB_IO_LCDC],base+16,y+8)]^=1;assert(!w13_begin(&g,&w13_current,k));
++  assert(!w13_bg(&g,0,0,&p));
++ }
++ init(&g,1,0,0);memcpy(rom+0x134,"WARIOLANDII",11);assert(!w13_family(&g));
++ init(&g,1,0,0);sram[0x8c3]=2;setpos(&g,1,540,64,0);assert(!w13_begin(&g,&w13_current,1));
++ printf("PASS %u exact synthetic pixel samples; transitions, stale/bad VRAM, bounds, CGB attributes, WLII exclusion\n",total);
++}
+--- /dev/null
++++ b/native-gb/wario13-runtime.h
+@@ -0,0 +1,135 @@
++#ifndef MIKEOS_WARIO13_RUNTIME_H
++#define MIKEOS_WARIO13_RUNTIME_H
++/* Read-only Wario 1/3 world providers, from documented live memory formats:
++ * Kak2X/wl src/{memory,constants,bank00}.asm (WL1);
++ * ElectroDeoxys/warioland3 src/{ram/wram,ram/sram,engine/level/scroll,
++ * home/load_room,home/decompress_level_data}.asm (WL3).
++ * The guest owns the map, tile bytes and palette. Unknown layouts fail closed.
++ * Room transitions / cross-region tiles require fresh native evidence. */
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++struct w13_live {
++ int kind,x,y,left,right,top,bottom,table,lastx,lasty;
++ unsigned stable,motion; uint8_t sx,sy,ctrl,room,level,signature[512];
++ bool valid,seen,cgb;
++ uint8_t votes[512],attr[512],retry; uint16_t first_cell[512]; bool other[512],conflict[512];
++};
++static struct w13_live w13_current;
++static void w13_reset(struct w13_live*s){memset(s,0,sizeof *s);}
++static int w13_family(const GB_gameboy_t*g){
++ if(!g||!g->rom||g->rom_size<0x150)return 0;
++ const uint8_t*t=g->rom+0x134;
++ if(!memcmp(t,"WARIOLAND3",10)||!memcmp(t,"WARIO LAND 3",12)||!memcmp(t,"WARIOLANDIII",12)||!memcmp(g->rom+0x13f,"AW8",3))return 3;
++ if((!memcmp(t,"WARIOLAND",9)&&(t[9]==0||t[9]==' '||t[9]=='1')&&t[10]!='I'&&t[10]!='2')||
++    (!memcmp(t,"WARIO LAND",10)&&(t[10]==0||t[10]==' '||t[10]=='1')&&t[11]!='I'&&t[11]!='2'))return 1;
++ return 0;
++}
++static int w13_be16(const uint8_t*p){return p[0]*256+p[1];}
++static bool w13_memory(const GB_gameboy_t*g,int kind){
++ return g&&g->ram&&g->ram_size>=0x2000&&g->mbc_ram&&
++ g->mbc_ram_size>=(kind==3?0x6000u:0x2000u)&&g->vram&&
++ g->vram_size>=(g->cgb_mode?0x4000u:0x2000u)&&
++ (kind!=3||(g->cgb_mode&&g->ram_size>=0x4000));
++}
++/* WL1: 256 columns x 32 rows, live actors use id bit 7. WL3: 160 block
++ * columns per 256-byte row, bank 1/2 interleave object map in free columns.
++ * WL3 stores 48 rows; no data beyond the nominal level extent. */
++static bool w13_key(const GB_gameboy_t*g,int kind,int x,int y,unsigned*k,unsigned*cell){
++ if(x<0||y<0||x>=(kind==3?2560:4096)||y>=(kind==3?768:512))return false;
++ unsigned i=((unsigned)y>>4)*256+((unsigned)x>>4);
++ unsigned id;
++ if(kind==3){if(i>=0x3000||0x2000+i>=g->mbc_ram_size)return false;id=g->mbc_ram[0x2000+i];if(id>=128)return false;}
++ else id=g->ram[i]&127;
++ *k=id*4+((y&8)?2:0)+((x&8)?1:0);
++ if(cell)*cell=i;
++ return true;
++}
++static uint8_t w13_tile(const GB_gameboy_t*g,int kind,int table,unsigned k){return kind==3?g->ram[table+k]:g->mbc_ram[0xd00+k];}
++static unsigned w13_vp(uint8_t ctrl,int x,int y){return ((ctrl&8)?0x1c00:0x1800)+(((y&255)>>3)*32)+((x&255)>>3);}
++static bool w13_proof(const GB_gameboy_t*g,int kind,int table,int x,int y,uint8_t ctrl,uint8_t sx,uint8_t sy){
++ unsigned total=0,distinct=0;uint8_t ids[256]={0};
++ /* Entire native tile grid must corroborate exact table, including flags on WL3. */
++ for(int yy=8;yy<136;yy+=8)for(int xx=8;xx<152;xx+=8){
++  unsigned k;if(!w13_key(g,kind,x+xx,y+yy,&k,NULL))return false;
++  unsigned p=w13_vp(ctrl,sx+xx,sy+yy);uint8_t t=w13_tile(g,kind,table,k);
++  if(t!=g->vram[p]||(kind==3&&g->ram[0x3300+k]!=g->vram[p+0x2000]))return false;
++  if(!ids[t]){ids[t]=1;distinct++;}
++  total++;
++ }
++ return total>=288&&distinct>=8;
++}
++static bool w13_begin(GB_gameboy_t*g,struct w13_live*s,int kind){
++ if(!w13_memory(g,kind)){w13_reset(s);return false;}
++ const uint8_t*r=g->ram,*a=g->mbc_ram;
++ uint8_t ctrl=g->io_registers[GB_IO_LCDC],sx=g->io_registers[GB_IO_SCX],sy=g->io_registers[GB_IO_SCY];
++ int x,y,left,right,top,bottom,table=0;uint8_t room,level;
++ if(!(ctrl&0x80)||!(ctrl&1)){w13_reset(s);return false;}
++ if(s->retry){s->retry--;s->valid=false;return false;}
++ if(kind==1){
++  if(a[0x8c3]!=3||a[0x99d]>=0x30||g->mbc_ram_bank!=0||g->cgb_ram_bank!=1){w13_reset(s);return false;}
++  x=w13_be16(a+0x953);y=w13_be16(a+0x951);level=a[0x804];room=a[0x938];
++  /* Never project current tile table into a sector not yet corroborated.
++   * Keep current screen's sector union; a door may change the loaded set. */
++  left=(x>>8)*256;right=((x+159)>>8)*256+256;
++  top=(y>>8)*256;bottom=((y+143)>>8)*256+256;
++ }else{
++  x=w13_be16(r+0xac6);y=w13_be16(r+0xac4);room=r[0xc9];level=r[0xc8];
++  top=r[0xb7]*256;bottom=r[0xb6]*256;left=r[0xb8]*256;right=r[0xb9]*256;
++  if(left>=right||top>=bottom){w13_reset(s);return false;}
++ }
++ if(x<left||x+160>right||y<top||y+144>bottom||
++ right>(kind==3?2560:4096)||bottom>(kind==3?768:512)||
++ ((x-sx)&7)||((y-sy)&7)){w13_reset(s);return false;}
++ if(kind==1){if(!w13_proof(g,kind,0,x,y,ctrl,sx,sy)){w13_reset(s);return false;}}
++ else{
++  /* WRAM table placement varies across linked revisions. Locate the exact
++   * 128x4 table against native tile IDs AND the bank-3 attribute table;
++   * no runtime scan once the current address still corroborates the frame. */
++  if(s->table>=0x400&&s->table<=0x9ff&&w13_proof(g,kind,s->table,x,y,ctrl,sx,sy))table=s->table;
++  else for(int t=0x400;t<=0x9ff;t++){if(w13_proof(g,kind,t,x,y,ctrl,sx,sy)){if(table){w13_reset(s);s->retry=15;return false;}table=t;}}
++  if(!table){w13_reset(s);s->retry=15;return false;}
++ }
++ const uint8_t*tiles=kind==1?a+0xd00:r+table;
++ int dx=x-s->lastx,dy=y-s->lasty;if(dx<0)dx=-dx;if(dy<0)dy=-dy;
++ if(!s->seen||s->kind!=kind||s->cgb!=g->cgb_mode||s->room!=room||s->level!=level||s->table!=table||
++ dx>12||dy>12||memcmp(s->signature,tiles,512)){
++  s->stable=0;s->motion=0;memset(s->votes,0,sizeof s->votes);memset(s->other,0,sizeof s->other);memset(s->conflict,0,sizeof s->conflict);
++  memcpy(s->signature,tiles,512);
++ }else{if(s->stable<8)s->stable++;if(s->motion<32)s->motion+=dx+dy;}
++ if(kind==1&&g->cgb_mode){
++  bool voted[512]={0};
++  for(int yy=8;yy<136;yy+=8)for(int xx=8;xx<152;xx+=8){
++   unsigned k,cell;if(!w13_key(g,kind,x+xx,y+yy,&k,&cell))continue;
++   uint8_t at=g->vram[w13_vp(ctrl,sx+xx,sy+yy)+0x2000];
++   if(!s->votes[k]){s->attr[k]=at;s->first_cell[k]=cell;}
++   if(s->attr[k]!=at)s->conflict[k]=true;
++   if(s->first_cell[k]!=cell)s->other[k]=true;
++   if(!voted[k]&&s->votes[k]<255){s->votes[k]++;voted[k]=true;}
++  }
++ }
++ if(kind==3)memcpy(s->attr,r+0x3300,512);
++ s->kind=kind;s->seen=true;s->cgb=g->cgb_mode;s->room=room;s->level=level;s->table=table;
++ s->lastx=s->x=x;s->lasty=s->y=y;s->left=left;s->right=right;s->top=top;s->bottom=bottom;s->sx=sx;s->sy=sy;s->ctrl=ctrl;
++ return s->valid=s->stable>=3&&s->motion>=4;
++}
++static bool w13_sample(GB_gameboy_t*g,const struct w13_live*s,int x,int y,struct exterior_pixel*p){
++ if(!s->valid||!w13_memory(g,s->kind)||g->cgb_mode!=s->cgb||
++ s->ctrl!=g->io_registers[GB_IO_LCDC]||s->sx!=g->io_registers[GB_IO_SCX]||s->sy!=g->io_registers[GB_IO_SCY])return false;
++ const uint8_t*a=g->mbc_ram,*r=g->ram;
++ if(s->kind==1){if(a[0x8c3]!=3||a[0x804]!=s->level||a[0x938]!=s->room||g->mbc_ram_bank!=0||g->cgb_ram_bank!=1)return false;}
++ else if(r[0xc9]!=s->room||r[0xc8]!=s->level||r[0xb7]*256!=s->top||r[0xb6]*256!=s->bottom||r[0xb8]*256!=s->left||r[0xb9]*256!=s->right)return false;
++ x+=s->x;y+=s->y;if(x<s->left||x>=s->right||y<s->top||y>=s->bottom)return false;
++ unsigned k;if(!w13_key(g,s->kind,x,y,&k,NULL))return false;
++ uint8_t tile=w13_tile(g,s->kind,s->table,k),at=0;
++ if(tile!=s->signature[k])return false;
++ if(s->kind==3){at=r[0x3300+k];if(at!=s->attr[k])return false;}
++ else if(g->cgb_mode){if(s->votes[k]<3||!s->other[k]||s->conflict[k])return false;at=s->attr[k];}
++ unsigned addr=((s->ctrl&0x10)?(unsigned)tile*16:0x1000+(int8_t)tile*16)+((at&8)?0x2000:0)+2*((y&7)^((at&0x40)?7:0));
++ if(addr+1>=g->vram_size)return false;
++ unsigned bit=(x&7)^((at&0x20)?0:7),raw=((g->vram[addr]>>bit)&1)|(((g->vram[addr+1]>>bit)&1)<<1);
++ unsigned col=g->cgb_mode?raw:(g->io_registers[GB_IO_BGP]>>(raw*2))&3;
++ *p=(struct exterior_pixel){g->background_palettes_rgb[col+4*(at&7)],raw,!!(at&0x80)};return true;
++}
++static bool w13_bg(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){return w13_sample(g,&w13_current,x,y,p);}
++#endif
