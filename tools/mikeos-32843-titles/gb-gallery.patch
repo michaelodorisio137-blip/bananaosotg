@@ -1,0 +1,96 @@
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -4,6 +4,7 @@
+  * every unrecognized image; normal PPU exterior, layer menus and saves stay
+  * on the existing path. Registered engines use their own decoded world and
+  * sprite output and never overwrite the original LCD pixels. */
++#include "fixed-panel.h"
+ #include "smbdx-open.h"
+ #include "wl2-world.h"
+ #include "land2-runtime.h"
+@@ -13,8 +14,10 @@
+ #endif
+ typedef enum { SCENE_NONE, SCENE_SMBDX, SCENE_WL2, SCENE_LAND2 } scene_kind;
+ static scene_kind scene_current;
++static bool scene_fixed_panel;
+ static bool land2_enabled,land2_used;
+ static void scene_detect(GB_gameboy_t*g,const char*key){
++    scene_fixed_panel=fixed_panel_gallery(g->rom,g->rom_size);
+     scene_current=dx_configure(g,key)?SCENE_SMBDX:wl_configure(g,key)?SCENE_WL2:land2_family(g)?SCENE_LAND2:SCENE_NONE;
+     land2_enabled=land2_used=false;land2_reset(&land2_current);azgb_scene_bg=scene_current==SCENE_WL2?wl_bg:NULL;
+ }
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -133,13 +133,13 @@
+         first_scx=gb->io_registers[GB_IO_SCX]; first_scy=gb->io_registers[GB_IO_SCY];
+         first_lcdc=gb->io_registers[GB_IO_LCDC];
+         top_valid=true;
+-        for(int yy=0;yy<IY;yy++) azgb_exterior_row_clean(gb,layers,yy-IY,0,exterior[yy],clean_ok?&clean_cache:NULL,clean_fill);
++        if(!fixed_panel_enabled(scene_fixed_panel,layers))for(int yy=0;yy<IY;yy++) azgb_exterior_row_clean(gb,layers,yy-IY,0,exterior[yy],clean_ok?&clean_cache:NULL,clean_fill);
+     }
+     if(y==NH-1) {
+         last_scx=gb->io_registers[GB_IO_SCX]; last_scy=gb->io_registers[GB_IO_SCY];
+         last_lcdc=gb->io_registers[GB_IO_LCDC];
+         bottom_valid=true;
+-        for(int yy=0;yy<IY;yy++) azgb_exterior_row_clean(gb,layers,NH+yy,NH-1,exterior[IY+NH+yy],clean_ok?&clean_cache:NULL,clean_fill);
++        if(!fixed_panel_enabled(scene_fixed_panel,layers))for(int yy=0;yy<IY;yy++) azgb_exterior_row_clean(gb,layers,NH+yy,NH-1,exterior[IY+NH+yy],clean_ok?&clean_cache:NULL,clean_fill);
+     }
+     if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
+ }
+@@ -168,7 +168,7 @@
+                 for(int x=0;x<IX;x++)scene[y*CW+x]=scene[y*CW+IX+NW+x]=fill;
+             }
+             memcpy(scene+y*CW+IX,lcd+ly*NW,NW*sizeof(uint32_t));
+-        } else if(vertical) memcpy(scene+y*CW,exterior[y],CW*sizeof(uint32_t));
++        } else if(vertical&&!fixed_panel_enabled(scene_fixed_panel,layers)) memcpy(scene+y*CW,exterior[y],CW*sizeof(uint32_t));
+         else for(int x=0;x<CW;x++)scene[y*CW+x]=fill;
+     }
+     if(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
+@@ -177,6 +177,19 @@
+     }
+     bool dkc_rendered=layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND&&dkc_draw(gb,scene,exterior_objs,valid);
+     scene_layout_applied=(bottom_valid&&scene_compose(gb,layers,scene,last_scx,last_scy))||dkc_rendered;
++    if(fixed_panel_enabled(scene_fixed_panel,layers)){
++        /* These minigames have a fixed vertical playfield. Adjacent
++         * map columns are usable; rows beyond the authored LCD are not.
++         * Retain all genuine horizontal scenery, and replace only the
++         * unowned vertical rows with the actual boundary palette. */
++        const uint32_t top=valid[0]?backdrop[0]:0xff000000;
++        const uint32_t bottom=valid[NH-1]?backdrop[NH-1]:0xff000000;
++        for(int y=0;y<IY;y++)for(int x=0;x<CW;x++){
++            scene[y*CW+x]=top;
++            scene[(IY+NH+y)*CW+x]=bottom;
++        }
++        scene_layout_applied|=top_valid||bottom_valid;
++    }
+ }
+ static void draw480(void) {
+     for(int y=0;y<CH;y++) for(int x=0;x<CW;x++) {
+--- /dev/null
++++ b/native-gb/fixed-panel.h
+@@ -0,0 +1,25 @@
++#ifndef MICHAELBOY_FIXED_PANEL_H
++#define MICHAELBOY_FIXED_PANEL_H
++#include <stdbool.h>
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++#include "layers.h"
++/* Game & Watch Gallery 2/3 have fixed vertical playfields. Their
++ * VRAM above/below the LCD contains recycled screen assets. Use only
++ * a title-header-qualified vertical palette backdrop in Scene Layout;
++ * manual layer controls and the native framebuffer remain unchanged. */
++static inline bool fixed_panel_gallery(const uint8_t *rom,size_t n) {
++    if(!rom||n<0x150||rom[0x143]!=0x80||rom[0x147]!=0x1b||
++       rom[0x14b]!=0x33||rom[0x144]!='0'||rom[0x145]!='1')return false;
++    uint8_t check=0;
++    for(unsigned i=0x134;i<=0x14c;i++)check=(uint8_t)(check-rom[i]-1);
++    if(check!=rom[0x14d])return false;
++    static const uint8_t g2[15]={'G','&','W',' ','G','A','L','L','E','R','Y','2',0,0,0};
++    static const uint8_t g3[15]={'G','&','W','G','A','L','L','E','R','Y','3','A','G','Q','E'};
++    return !memcmp(rom+0x134,g2,sizeof g2)||!memcmp(rom+0x134,g3,sizeof g3);
++}
++static inline bool fixed_panel_enabled(bool family,struct gb_layers l) {
++    return family&&l.layout&&layers_auto(l)&&l.state[LAYER_WIN]!=LAYER_EXTEND;
++}
++#endif

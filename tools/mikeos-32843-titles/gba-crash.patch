@@ -1,0 +1,229 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -8,6 +8,7 @@
+ #include <string.h>
+ #include <stdint.h>
+ #include <stdbool.h>
++#include "crash-world.h"
+ static struct GBA* azDkcG;
+ static uint8_t *azDkcTiles,*azDkcRaw,*azDkcLayout;
+ static unsigned azDkcW,azDkcH,azDkcN,azDkcTileCount;
+@@ -21,7 +22,7 @@
+  while(n<expected){if(pos>=size)goto fail;unsigned flags=r[pos++];for(unsigned i=0;i<8&&n<expected;i++){
+  if(flags&(128u>>i)){if(pos+2>size)goto fail;unsigned a=r[pos++],b=r[pos++],dist=((a&15)<<8|b)+1,count=(a>>4)+3;if(dist>n)goto fail;while(count--&&n<expected){d[n]=d[n-dist];n++;}}
+  else {if(pos>=size)goto fail;d[n++]=r[pos++];}}}return d;fail:free(d);return NULL;}
+-void azDkcWorldClose(void){free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
++void azDkcWorldClose(void){czReset();free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
+ void azDkcWorldInit(struct GBA*g){azDkcWorldClose();if(!g||g->romCrc32!=0x12f7a968u||g->memory.romSize!=0x800000)return;const uint8_t*r=(const uint8_t*)g->memory.rom;size_t z=g->memory.romSize;
+  azDkcTiles=azDkcLz(r,z,0x2d7cdc,0xe9e0);azDkcRaw=azDkcLz(r,z,0x4a57fc,0x5e4c);azDkcLayout=azDkcLz(r,z,0x4eaf90,0x1508);
+  if(!azDkcTiles||!azDkcRaw||!azDkcLayout)goto fail;azDkcN=azDkc16(azDkcRaw)&0x3fff;azDkcW=azDkc16(azDkcLayout);azDkcH=azDkc16(azDkcLayout+2);azDkcTileCount=0xe9e0/32;
+@@ -47,7 +48,8 @@
+  * compatible live data without a ROM ID; both use the same existing
+  * exterior source, palette, masks, priority and compositor. */
+ bool azDkcWorldPrepare(void){
+- if(!azAutoSceneEnabled()){azDkcActive=false;asReset();return false;}
++ if(!azAutoSceneEnabled()){azDkcActive=false;czActive=false;asReset();return false;}
++ if(czPrepare(asG)){azDkcActive=false;asActive=false;asKnownObj=true;asObjUpdate(czLayer[0].x,czLayer[0].y);asHudReset();return true;}
+  if(azKnownDkcPrepare()){
+   if(!asKnownObj)asReset();
+   asObjUpdate(azDkcX,azDkcY);asKnownObj=true;asHudUpdate(azDkcG,0,azDkcX,azDkcY);return true;
+@@ -58,8 +60,8 @@
+  else asHudUpdate(asG,0,asCandidate.x,asCandidate.y);
+  return true;
+ }
+-bool azDkcWorldActive(void){return azAutoSceneEnabled()&&(azKnownDkcActive()||azAutoSceneActive());}
+-int azDkcWorldLayer(void){return azDkcWorldActive()?(azKnownDkcActive()?0:azAutoSceneLayer()):-1;}
++bool azDkcWorldActive(void){return azAutoSceneEnabled()&&(czActive||azKnownDkcActive()||azAutoSceneActive());}
++int azDkcWorldLayer(void){return czActive?-1:azDkcWorldActive()?(azKnownDkcActive()?0:azAutoSceneLayer()):-1;}
+ int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
+ const uint8_t* azDkcWorldImage(void){if(!azAutoSceneEnabled())return NULL;return azKnownDkcActive()?azKnownDkcImage():azAutoSceneImage();}
+ #endif
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -681,6 +681,8 @@
+ extern bool azDkcWorldPrepare(void);
+ extern int azDkcWorldIndex(int,int);
+ extern int azDkcWorldLayer(void);
++extern bool azCrashWorldActive(void);
++extern int azCrashWorldIndex(unsigned,int,int,int,int);
+ extern unsigned azSceneHudMask(void);
+ static int azSwAffineHistory[4][2][4],azSwAffineRise[4][4];
+ static unsigned azSwAffineValid[4];
+@@ -688,7 +690,7 @@
+  * Reuse the map word, flipped row address and palette bank for up to 8 pixels.
+  * Reset each composed row (including raster splits); never span guest writes. */
+ struct azTextRowCache { int tileX; unsigned offset; uint16_t word; };
+-static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,int live,mColor* color,struct azTextRowCache* cache,int providerLayer,unsigned hudMask){
++static inline bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,int live,mColor* color,struct azTextRowCache* cache,int providerLayer,unsigned hudMask,bool crashWorld){
+     const uint8_t* v=(const uint8_t*)r->d.vram;
+     if(b->mosaic){
+         x=azFloorMultiple(x,GBAMosaicControlGetBgH(r->mosaic)+1);
+@@ -696,6 +698,7 @@
+     }
+     if(mode==0||(mode==1&&b->index<2)){
+         if((hudMask&(1u<<b->index))&& !((b->x-b->offsetX)&511)&& !((b->y-b->offsetY)&511))return false;
++        if(crashWorld){int n=azCrashWorldIndex(b->index,x,y,b->x-b->offsetX,b->y-b->offsetY);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
+         if((int)b->index==providerLayer){int n=azDkcWorldIndex(x,y);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
+         int qx=(x+b->x-b->offsetX)&((b->size&1)?511:255);
+         int qy=(y+b->y-b->offsetY)&((b->size&2)?511:255);
+@@ -772,6 +775,7 @@
+     const int a=azMin(r->blda,16),b=azMin(r->bldb,16),d=azMin(r->bldy,16);
+     const int providerLayer=azDkcWorldLayer();
+     const unsigned hudMask=azSceneHudMask();
++    const bool crashWorld=azCrashWorldActive();
+     int bgFlags[4];for(int k=0;k<count;k++)bgFlags[k]=(order[k]->target1?1:0)|(order[k]->target2?2:0);
+     const int objFlags=(r->target1Obj?1:0)|(r->target2Obj?2:0);
+     for(int row=first;row<last;++row){
+@@ -794,7 +798,7 @@
+                     obj=0;--k;
+                 }else{
+                     if(k==count)break;
+-                    if(!azSampleBg(r,order[k],mode,x-40,y,live,&c,&textCache[k],providerLayer,hudMask))continue;
++                    if(!azSampleBg(r,order[k],mode,x-40,y,live,&c,&textCache[k],providerLayer,hudMask,crashWorld))continue;
+                     f=bgFlags[k];
+                 }
+                 if(!found){top=c;flags=f;found=true;if((r->blendEffect!=1&&!(flags&4))||!(flags&1))break;}
+--- /dev/null
++++ b/crash-world.h
+@@ -0,0 +1,141 @@
++#ifndef MIKEOS_CRASH_WORLD_H
++#define MIKEOS_CRASH_WORLD_H
++/* Read-only Vicarious Visions chunk-streamed world adapter. No game assets
++ * or fixed ROM/RAM addresses: live camera objects supply the descriptors.
++ * The 16x8 RLE/delta chunks and original foreground character data are
++ * independently proved against every visible hardware map word/character.
++ * No writes to guest state, no early gameplay activation. */
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdbool.h>
++#include <string.h>
++#include <mgba/internal/gba/gba.h>
++typedef struct { unsigned camera,desc,stream,gfx,w,h; int x,y; uint16_t *map; } CZW;
++static CZW czLayer[4];
++static struct GBA *czOwner;
++static const uint8_t *czRom;
++static unsigned czWait;
++static bool czActive,czMoved;
++static unsigned czConfirm;
++static int czPriorX,czPriorY;
++static unsigned cz16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
++static unsigned cz32(const uint8_t*p){return cz16(p)|(uint32_t)cz16(p+2)<<16;}
++static bool czBound(size_t n,unsigned offset,size_t count){return offset<=n&&count<=n-offset;}
++static bool czPtr(unsigned a,unsigned base,size_t n,size_t need,unsigned*out){
++ if(a<base||!czBound(n,a-base,need))return false;*out=a-base;return true;
++}
++static void czReset(void){for(unsigned i=0;i<4;i++){free(czLayer[i].map);memset(&czLayer[i],0,sizeof czLayer[i]);}czOwner=NULL;czRom=NULL;czWait=czConfirm=0;czActive=czMoved=false;}
++static bool czChunk(const uint8_t*r,size_t n,unsigned base,unsigned id,uint16_t*out){
++ if(!czBound(n,base,2))return false;
++ unsigned table=cz16(r+base)*4;
++ if(table<4||!czBound(n,base,table)||id>=table/2)return false;
++ unsigned start=cz16(r+base+2*id)*4;
++ if(start<table||!czBound(n,base,start))return false;
++ unsigned p=base+start,end=(unsigned)n;
++ if(id+1<table/2){unsigned next=cz16(r+base+2*(id+1))*4;if(next>start&&czBound(n,base,next))end=base+next;}
++ unsigned used=0;
++ while(used<128){
++  if(!czBound(end,p,2))return false;unsigned op=cz16(r+p),count=op&0x3fff;p+=2;
++  if(!count||count>128-used||(op&0xc000)==0xc000)return false;
++  if(op&0x8000){if(!czBound(end,p,2))return false;unsigned v=cz16(r+p);p+=2;while(count--)out[used++]=v;}
++  else if(op&0x4000){unsigned span=2+2*(count/2);if(!czBound(end,p,span))return false;unsigned v=cz16(r+p);out[used++]=v;for(unsigned j=1;j<count;j++){v=(uint16_t)(v+(int8_t)r[p+1+j]);out[used++]=v;}p+=span;}
++  else {if(!czBound(end,p,count*2))return false;while(count--){out[used++]=cz16(r+p);p+=2;}}
++ }
++ return true;
++}
++static bool czDecode(const uint8_t*r,size_t n,CZW*c){
++ unsigned grid;
++ if(!czBound(n,c->desc,32)||!czPtr(cz32(r+c->desc),0x08000000,n,2,&grid))return false;
++ unsigned cw=cz16(r+c->desc+22),ch=cz16(r+c->desc+24);
++ if(cw!=(c->w+15)/16||ch!=(c->h+7)/8||cz16(r+c->desc+26)!=c->w||cz16(r+c->desc+28)!=c->h||cz16(r+c->desc+30)!=2||!czBound(n,grid,cw*ch*2))return false;
++ uint16_t *map=malloc(c->w*c->h*sizeof(*map));if(!map)return false;
++ for(unsigned by=0;by<ch;by++)for(unsigned bx=0;bx<cw;bx++){
++  uint16_t t[128];unsigned id=cz16(r+grid+2*(by*cw+bx));
++  if(!czChunk(r,n,c->stream,id,t)){free(map);return false;}
++  for(unsigned y=0;y<8&&by*8+y<c->h;y++)for(unsigned x=0;x<16&&bx*16+x<c->w;x++)map[(by*8+y)*c->w+bx*16+x]=t[y*16+x];
++ }
++ c->map=map;return true;
++}
++static bool czCamera(struct GBA*g,unsigned bg,unsigned off,CZW*out){
++ const uint8_t*e=(const uint8_t*)g->memory.wram,*r=(const uint8_t*)g->memory.rom;
++ const uint16_t*io=g->memory.io;size_t n=g->memory.romSize;
++ if(!czBound(0x40000,off,0x60))return false;const uint8_t*p=e+off;unsigned bc=io[4+bg],q,desc,stream;
++ if(cz32(p+0x34)!=bc||cz32(p+0x38)!=0x04000008+2*bg||cz32(p+0x4c)!=0x06000000+((bc>>8)&31)*2048)return false;
++ unsigned w=cz32(p+0x18),h=cz32(p+0x1c);
++ if(w<30||w>1024||h<20||h>256||cz32(p+0x10)!=w*8||cz32(p+0x14)!=h*8)return false;
++ if(!czPtr(cz32(p+0x2c),0x02000000,0x40000,12,&q)||!czPtr(cz32(e+q),0x08000000,n,32,&desc)||!czPtr(cz32(e+q+4),0x08000000,n,2,&stream))return false;
++ if(cz16(r+desc+26)!=w||cz16(r+desc+28)!=h)return false;
++ unsigned gfx=0;
++ if(bg==0){if(!czPtr(cz32(p+0x50),0x08000000,n,68,&gfx)||cz32(r+desc+8)!=cz32(p+0x50))return false;gfx+=4;}
++ int x=(int32_t)cz32(p),y=(int32_t)cz32(p+4);
++ int dx=(int8_t)((io[8+2*bg]&255)-x),dy=(int8_t)((io[9+2*bg]&255)-y);
++ if(abs(dx)>8||abs(dy)>8)return false;x+=dx;y+=dy;
++ if(x<0||y<0||x+239>=(int)(w*8)||y+159>=(int)(h*8))return false;
++ *out=(CZW){off,desc,stream,gfx,w,h,x,y,NULL};return true;
++}
++static bool czSame(CZW a,CZW b){return a.desc==b.desc&&a.stream==b.stream&&a.gfx==b.gfx&&a.w==b.w&&a.h==b.h;}
++static bool czMatch(struct GBA*g,unsigned bg,CZW c){
++ const uint8_t*v=(const uint8_t*)g->video.vram,*r=(const uint8_t*)g->memory.rom;size_t n=g->memory.romSize;unsigned bc=g->memory.io[4+bg],sc=((bc>>8)&31)*2048,ch=((bc>>2)&3)*0x4000;
++ unsigned samples=0;
++ for(int y=c.y/8;y<=(c.y+159)/8;y++)for(int x=c.x/8;x<=(c.x+239)/8;x++){
++  unsigned raw=c.map[y*c.w+x],hw=cz16(v+sc+2*((y&31)*32+(x&31))),pos;
++  if(bg==0){
++   unsigned tile=raw&0x3fff;
++   pos=c.gfx+tile*64;
++   if(!czBound(n,pos,64)||!czBound(0x10000,ch+(hw&1023)*64,64)||((raw>>4)&0xc00)!=(hw&0xc00)||memcmp(r+pos,v+ch+(hw&1023)*64,64))return false;
++   samples+=tile!=0;
++  }else{
++   if(raw!=hw||!czBound(0x10000,ch+(raw&1023)*32,32))return false;
++  }
++ }
++ return bg!=0||samples>=16;
++}
++static bool czFamily(struct GBA*g){return g&&g->memory.romSize>=0xc0&&!memcmp((const uint8_t*)g->memory.rom+0xa0,"CRASH",5)&&!memcmp((const uint8_t*)g->memory.rom+0xac,"ACQ",3);}
++static bool czPrepare(struct GBA*g){
++ const uint8_t*r=g?(const uint8_t*)g->memory.rom:NULL;
++ if(czOwner!=g||czRom!=r){czReset();czOwner=g;czRom=r;}
++ czActive=false;
++ if(!g||!r||g->memory.romSize<0xc0)return false;
++ const bool known=czFamily(g);
++ const uint16_t*io=g->memory.io;
++ /* Prove the known streamed 8bpp foreground, three regular 4bpp
++  * parallax layers, no window/mosaic or special video mode. */
++ if((io[0]&0xef87)!=0x0f00){czConfirm=0;czMoved=false;return false;}
++ for(unsigned i=0;i<4;i++)if((io[4+i]&0xc0c0)!=(i?0:0x80)){czConfirm=0;czMoved=false;return false;}
++ if(czWait){czWait--;return false;}
++ for(unsigned bg=0;bg<4;bg++){
++  CZW next={0};bool located=czLayer[bg].map&&czCamera(g,bg,czLayer[bg].camera,&next);
++  if(!located){
++   unsigned found=0;
++   for(unsigned p=0;p+0x60<0x40000;p+=4){CZW c;if(czCamera(g,bg,p,&c)){next=c;if(++found>1)break;}}
++   if(found!=1){czWait=known?15:119;czConfirm=0;czMoved=false;return false;}
++  }
++  if(czLayer[bg].map&&czSame(czLayer[bg],next))next.map=czLayer[bg].map;
++  else {if(!czDecode(r,g->memory.romSize,&next)){czWait=known?15:119;czConfirm=0;czMoved=false;return false;}free(czLayer[bg].map);}
++  czLayer[bg]=next;
++  if(!czMatch(g,bg,next)){if(!known)czWait=119;czConfirm=0;czMoved=false;return false;}
++ }
++ if(czConfirm)czMoved|=czPriorX!=czLayer[0].x||czPriorY!=czLayer[0].y;
++ czPriorX=czLayer[0].x;czPriorY=czLayer[0].y;if(czConfirm<3)czConfirm++;
++ czActive=known||(czConfirm>=3&&czMoved);return czActive;
++}
++bool azCrashWorldActive(void){return czActive;}
++int azCrashWorldIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(!czActive||bg>=4)return -1;CZW*c=&czLayer[bg];
++ if(((sx-c->x)&255)||((sy-c->y)&255))return -1;
++ int wx=c->x+x,wy=c->y+y;
++ if(wx<0||wy<0||wx>=(int)c->w*8||wy>=(int)c->h*8)return 0;
++ unsigned raw=c->map[wy/8*c->w+wx/8],px=wx&7,py=wy&7;
++ if(bg==0){
++  unsigned pos=c->gfx+(raw&0x3fff)*64;
++  if(!czBound(czOwner->memory.romSize,pos,64))return 0;
++  px^=(raw&0x4000)?7:0;py^=(raw&0x8000)?7:0;
++  return czRom[pos+py*8+px];
++ }
++ unsigned ch=((czOwner->memory.io[4+bg]>>2)&3)*0x4000,pos=ch+(raw&1023)*32;
++ if(!czBound(0x10000,pos,32))return 0;
++ px^=(raw&0x400)?7:0;py^=(raw&0x800)?7:0;
++ unsigned n=((const uint8_t*)czOwner->video.vram)[pos+py*4+px/2]>>(4*(px&1))&15;
++ return n?((raw>>12)*16+n):0;
++}
++#endif
