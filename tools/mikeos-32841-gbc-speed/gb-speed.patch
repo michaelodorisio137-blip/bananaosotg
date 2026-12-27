@@ -1,0 +1,232 @@
+--- a/native-gb/exterior.h
++++ b/native-gb/exterior.h
+@@ -42,6 +42,24 @@
+     return azgb_tile_sample(gb,x+gb->io_registers[GB_IO_SCX],y+gb->io_registers[GB_IO_SCY],
+         (gb->io_registers[GB_IO_LCDC]&GB_LCDC_BG_MAP)?0x1c00:0x1800);
+ }
++/* A scanline has immutable VRAM and palette data while this presenter
++ * runs. Reuse one tile-row decode for adjacent pixels, never across lines. */
++struct azgb_row_tile { unsigned key,lo,hi;const uint32_t*pal;uint8_t flip,priority;bool valid; };
++static inline struct exterior_pixel azgb_row_sample(GB_gameboy_t*g,struct azgb_row_tile*c,int px,int py,unsigned map,
++                                                     uint8_t ctrl,bool cgb,bool color,uint8_t bgp){
++ unsigned x=(uint8_t)px,y=(uint8_t)py,i=map+(y>>3)*32+(x>>3);
++ unsigned key=(i<<3)|(y&7);
++ if(!c->valid||c->key!=key){
++  unsigned tile=g->vram[i],attr=cgb?g->vram[0x2000+i]:0;
++  unsigned addr=(ctrl&GB_LCDC_TILE_SEL)?tile*16:0x1000+(int8_t)tile*16;
++  if(attr&8)addr+=0x2000;addr+=2*((y&7)^((attr&0x40)?7:0));
++  c->key=key;c->lo=g->vram[addr];c->hi=g->vram[addr+1];c->pal=g->background_palettes_rgb+4*(attr&7);
++  c->flip=(attr&0x20)?0:7;c->priority=!!(attr&0x80);c->valid=true;
++ }
++ unsigned bit=(x&7)^c->flip,raw=((c->lo>>bit)&1)|(((c->hi>>bit)&1)<<1);
++ unsigned col=color?raw:(bgp>>(raw*2))&3;
++ return (struct exterior_pixel){c->pal[col],raw,c->priority};
++}
+ static uint32_t azgb_palette_signature(GB_gameboy_t*gb) {
+     uint32_t h=UINT32_C(2166136261);
+     unsigned n=gb->cgb_mode?32:4;
+@@ -102,11 +120,19 @@
+         if(narrow&&x<32&&span>(unsigned)(32-x))span=(unsigned)(32-x);
+         int32_t wx=c->wx+x,wy=c->wy+(int)y;
+         *wc_owner_slot(c,wx,wy)=(struct wc_owner){wx-(wx&7),wy,c->epoch};
++        /* The tile span never crosses a 512-pixel cache boundary.
++         * The owner was already recorded above; avoid per-pixel hash,
++         * epoch/active checks and redundant owner writes. */
++        uint32_t packed[4];unsigned pr=!!(attr&0x80),bgp=gb->io_registers[GB_IO_BGP];
++        for(unsigned raw=0;raw<4;raw++){
++            unsigned color=gb->cgb_mode?raw:(bgp>>(raw*2))&3;
++            packed[raw]=azgb_pack((struct exterior_pixel){gb->background_palettes_rgb[color+4*(attr&7)],raw,pr});
++        }
++        struct wc_pixel*slot=wc_slot(c,wx,wy);
++        unsigned flip=(attr&0x20)?0:7;
+         for(unsigned j=0;j<span;j++){
+-            unsigned bit=((px+j)&7)^((attr&0x20)?0:7);
+-            unsigned raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
+-            unsigned color=gb->cgb_mode?raw:(gb->io_registers[GB_IO_BGP]>>(raw*2))&3;
+-            wc_put(c,x+j,y,azgb_pack((struct exterior_pixel){gb->background_palettes_rgb[color+4*(attr&7)],raw,!!(attr&0x80)}));
++            unsigned bit=((px+j)&7)^flip,raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++            slot[j]=(struct wc_pixel){wx+(int)j,wy,packed[raw],c->epoch,c->frame};
+         }
+         x+=span;
+     }
+@@ -123,6 +149,7 @@
+ /* Layout proof composition may replace exterior background; protect each
+  * actual visible sprite pixel emitted by the original raster. */
+ static uint8_t azgb_exterior_obj_mask[320];
++static bool azgb_rendering_row;static uint64_t azgb_row_serial;
+ static void azgb_exterior_row_clean(GB_gameboy_t*gb,struct gb_layers layers,int y,int cap_line,uint32_t*row,struct wc_cache*clean,uint32_t clean_fill){
+     if(layers.layout)memset(azgb_exterior_obj_mask,0,sizeof azgb_exterior_obj_mask);
+     uint8_t ctrl=gb->io_registers[GB_IO_LCDC];
+@@ -136,11 +163,16 @@
+     if(y<0||wy<0||wy>=256)draw_win=false;
+     struct exterior_pixel base=azgb_backdrop(gb);
+     uint8_t raw[320]={0},priority[320]={0};
++    struct azgb_row_tile bg_tile={0},win_tile={0};
++    const bool cgb=GB_is_cgb(gb),color=gb->cgb_mode;
++    const unsigned sx=gb->io_registers[GB_IO_SCX],sy=gb->io_registers[GB_IO_SCY],bgp=gb->io_registers[GB_IO_BGP];
++    const unsigned bgmap=(ctrl&GB_LCDC_BG_MAP)?0x1c00:0x1800,winmap=(ctrl&GB_LCDC_WIN_MAP)?0x1c00:0x1800;
++    azgb_rendering_row=true;++azgb_row_serial;
+     for(int x=-80;x<240;x++){
+-        if(native&&x>=0&&x<160)continue;
++        if(native&&x==0)x=160;
+         struct exterior_pixel p=base;
+         if(draw_win&&x>=wx&&x>=0&&x-wx<256)
+-            p=azgb_tile_sample(gb,x-wx,wy,(ctrl&GB_LCDC_WIN_MAP)?0x1c00:0x1800);
++            p=azgb_row_sample(gb,&win_tile,x-wx,wy,winmap,ctrl,cgb,color,bgp);
+         else if((draw_bg||clean_bg)&&azgb_scene_bg&&azgb_scene_bg(gb,x,y,&p)) { /* validated game map */ }
+         else if(clean_bg){
+             uint32_t packed;
+@@ -150,13 +182,14 @@
+                  * the same physical cell is known to belong to another world
+                  * position. On raster splits, use only the current scanline
+                  * instead of carrying uncertain history across the split. Cached observed data is preferred on reuse. */
+-                p=azgb_bg_sample(gb,x,y);
++                p=azgb_row_sample(gb,&bg_tile,x+(int)sx,y+(int)sy,bgmap,ctrl,cgb,color,bgp);
+             else p=(struct exterior_pixel){clean_fill,0,0};
+         }
+         else if(draw_bg&&x>=-48&&x<208)
+-            p=azgb_tile_sample(gb,x+gb->io_registers[GB_IO_SCX],y+gb->io_registers[GB_IO_SCY],(ctrl&GB_LCDC_BG_MAP)?0x1c00:0x1800);
++            p=azgb_row_sample(gb,&bg_tile,x+(int)sx,y+(int)sy,bgmap,ctrl,cgb,color,bgp);
+         row[x+80]=p.rgb;raw[x+80]=p.raw;priority[x+80]=p.priority;
+     }
++    azgb_rendering_row=false;
+     if(!enabled||!(ctrl&GB_LCDC_OBJ_EN)||layers.state[LAYER_OBJ]!=LAYER_EXTEND)return;
+     unsigned order[10],count=0,height=(ctrl&GB_LCDC_OBJ_SIZE)?16:8;
+     for(unsigned i=0;i<40&&count<10;i++){
+--- a/native-gb/dkc-world.h
++++ b/native-gb/dkc-world.h
+@@ -189,9 +189,11 @@
+    int cx,cy;if(!dkc_camera(g,m,live,&cx,&cy))continue;
+    /* Verify all live tile graphics independently against cartridge art. */
+    bool ok=true;
+-   for(unsigned b=0;b<2&&ok;b++)for(unsigned t=0;t<256;t++){
+-    unsigned v=b*8192+4096+(int8_t)t*16;
+-    if(memcmp(g->vram+v,g->rom+m->art+b*4096+t*16,16)){ok=false;break;}
++   /* Signed tile indices rotate the contiguous 4KiB atlas by 2KiB.
++    * Four bulk comparisons verify exactly the same 512 tile bytesets. */
++   for(unsigned b=0;b<2&&ok;b++){
++    const uint8_t*v=g->vram+b*8192,*art=g->rom+m->art+b*4096;
++    ok=!memcmp(v+4096,art,2048)&&!memcmp(v+2048,art+2048,2048);
+    }
+    if(!ok)continue;
+    if(found>=0){dkc_current=-1;return;}
+@@ -206,7 +208,7 @@
+ static bool dkc_draw(GB_gameboy_t*g,uint32_t*out,const uint8_t mask[144][320],const bool valid[144]){
+  if(!dkc_valid||dkc_current<0)return false;const struct dkc_meta*m=&dkc_levels[dkc_current];
+  if(!dkc_map_equal(m,dkc_maps[dkc_current].raw,g->ram+0x1000))return false;
+- bool used=false;
++ bool used=false;uint64_t count=0;
+  for(int y=-48;y<192;y++){
+   for(int x=-80;x<240;){
+    if(y>=0&&y<144&&x>=0&&x<160){x=160;continue;}
+@@ -218,11 +220,11 @@
+     int px=x+k+80;if(y>=0&&y<144&&(!valid[y]||mask[y][px]))continue;
+     if(!proven){out[(y+48)*320+px]=dkc_palette[0];continue;}
+     unsigned bit=((wx+k)&7)^((a&32)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
+-    out[(y+48)*320+px]=dkc_palette[4*(a&7)+raw];used=true;dkc_pixels++;
++    out[(y+48)*320+px]=dkc_palette[4*(a&7)+raw];used=true;count++;
+    }
+    x+=span;
+   }
+  }
+- return used;
++ dkc_pixels+=count;return used;
+ }
+ #endif
+--- a/native-gb/auto-scene-runtime.h
++++ b/native-gb/auto-scene-runtime.h
+@@ -23,6 +23,7 @@
+ static uint32_t ad_tags_mem[2][32768],ad_times_mem[2][32768],ad_epoch=1,ad_frame=1,ad_retry;
+ static int ad_ax,ad_ay,ad_src_x,ad_src_y;static uint8_t ad_lastx,ad_lasty;
+ static bool ad_enabled,ad_have_scroll,ad_used_exterior,ad_snapshot_requested,ad_snapshot_valid;
++static bool ad_authoritative_scene; /* Separate proven title adapter already supplies this frame. */
+ static uint8_t ad_snapshot_vram[16384],ad_snapshot_bgp;
+ static uint32_t ad_snapshot_palette[32];
+ static size_t ad_snapshot_vram_size;
+@@ -134,6 +135,13 @@
+    if(!keep){ad_reset(false);return;}
+    bool rom_proven=true;for(unsigned k=0;k<ad_nlive32;k++)if(!ad_live32[k].rom_proven)rom_proven=false;
+    if(rom_proven||abs(ax)+abs(ay)>=16)ad_cached32(m,t,g->cgb_mode,ax,ay,sx,sy,ctrl);
++ }else if(ad_authoritative_scene){
++   /* DKC's verified full level already replaces the margins. Do not
++    * launch a competing ROM scan (or keep one burning host CPU) while
++    * that proof is present. Existing live tracks are still validated.
++    * When the authoritative proof is lost, discovery can start again. */
++   if(ad_pending&&!SDL_AtomicGet(&ad_pending->done))SDL_AtomicSet(&ad_pending->cancel,1);
++   ad_retry=ad_frame;
+  }else if(ad_frame>=ad_retry&&!ad_pending){ad_start(g,sx,sy,ctrl);ad_retry=ad_frame+120;}
+  if(ad_snapshot_requested&&ad_cache.ready){
+    ad_snapshot_vram_size=g->vram_size;memcpy(ad_snapshot_vram,g->vram,g->vram_size);
+@@ -197,9 +205,33 @@
+   ad_snapshot_span(row,mask[y],y,-80,0);ad_snapshot_span(row,mask[y],y,160,240);
+  }
+ }
++/* The core cannot write VRAM or swap maps within the frontend's row
++ * compositor. Keep only one decoded tile row, with exact lifetime. */
++static struct {uint64_t serial;int tile;bool hit;struct exterior_pixel p[8];} ad_row_sample;
+ static bool ad_live_sample(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){
++ if(!ad_enabled||!ad_cache.ready)return false;
++ if(azgb_rendering_row){
++  unsigned pixel=(x+ad_cache.sx)&7;int tile=x-(int)pixel;
++  if(ad_row_sample.serial!=azgb_row_serial||ad_row_sample.tile!=tile){
++   ad_row_sample.serial=azgb_row_serial;ad_row_sample.tile=tile;ad_row_sample.hit=false;
++   uint8_t sx=g->io_registers[GB_IO_SCX],sy=g->io_registers[GB_IO_SCY],ctrl=g->io_registers[GB_IO_LCDC],t,a;
++   if(ad_cached_q(&ad_cache,ad_epoch,sx,sy,ctrl,g->cgb_mode,x,y,&t,&a)){
++    unsigned addr=(ctrl&0x10)?t*16u:0x1000+(int8_t)t*16;if(a&8)addr+=0x2000;
++    addr+=2*(((y+sy)&7)^((a&0x40)?7:0));
++    if(addr+1<g->vram_size){
++     unsigned lo=g->vram[addr],hi=g->vram[addr+1],flip=(a&0x20)?0:7,bgp=g->io_registers[GB_IO_BGP];
++     const uint32_t*pal=g->background_palettes_rgb+4*(a&7);
++     for(unsigned k=0;k<8;k++){unsigned bit=k^flip,raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);unsigned col=g->cgb_mode?raw:(bgp>>(raw*2))&3;
++      ad_row_sample.p[k]=(struct exterior_pixel){pal[col],raw,!!(a&0x80)};}
++     ad_row_sample.hit=true;
++    }
++   }
++  }
++  if(!ad_row_sample.hit)return false;
++  *p=ad_row_sample.p[pixel];ad_used_exterior=true;return true;
++ }
+  uint8_t sx=g->io_registers[GB_IO_SCX],sy=g->io_registers[GB_IO_SCY],ctrl=g->io_registers[GB_IO_LCDC],t,a;
+- if(!ad_enabled||!ad_cached_q(&ad_cache,ad_epoch,sx,sy,ctrl,g->cgb_mode,x,y,&t,&a))return false;
++ if(!ad_cached_q(&ad_cache,ad_epoch,sx,sy,ctrl,g->cgb_mode,x,y,&t,&a))return false;
+  unsigned addr=(ctrl&0x10)?t*16u:0x1000+(int8_t)t*16;if(a&8)addr+=0x2000;
+  addr+=2*(((y+sy)&7)^((a&0x40)?7:0));if(addr+1>=g->vram_size)return false;unsigned bit=((x+sx)&7)^((a&0x20)?0:7);
+  unsigned raw=((g->vram[addr]>>bit)&1u)|(((g->vram[addr+1]>>bit)&1u)<<1);unsigned col=g->cgb_mode?raw:((g->io_registers[GB_IO_BGP]>>(raw*2))&3);
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -99,9 +99,9 @@
+  * exact framebuffer; extended rows are drawn solely from live VRAM/OAM. */
+ void azgb_capture_line(GB_gameboy_t *gb,unsigned y) {
+     if(!capture_exterior)return;
+-    if(y==0)dkc_valid=false;
+-    if(y==32&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)dkc_observe(gb);
+     double t=sp_stamp(&speed);
++    if(y==0){dkc_valid=false;ad_authoritative_scene=false;}
++    if(y==32&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){dkc_observe(gb);ad_authoritative_scene=dkc_valid;}
+     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) { if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;return; }
+     scene_prepare_line(gb,y);
+     if(layers.layout)slg_observe(gb,y);
+--- a/native-gb/test-dkl32-runtime.c
++++ b/native-gb/test-dkl32-runtime.c
+@@ -49,6 +49,21 @@
+   assert(p.raw==raw&&p.rgb==g.background_palettes_rgb[raw+4*(attr&7)]&&p.priority==!!(attr&128));n++;
+  }
+  assert(n>50&&ad_used_exterior&&ad_snapshot_valid);
++ /* Optimized per-row cache must agree with independent scalar lookup,
++  * including failed cells, flip, bank, priority and wrap. */
++ unsigned row_verified=0;
++ for(int yy=-48;yy<192;yy++){
++  ++azgb_row_serial;
++  for(int xx=-80;xx<240;xx++){
++   struct exterior_pixel scalar,fast;
++   azgb_rendering_row=false;bool a=ad_live_sample(&g,xx,yy,&scalar);
++   azgb_rendering_row=true;bool b=ad_live_sample(&g,xx,yy,&fast);
++   assert(a==b);if(a){assert(scalar.rgb==fast.rgb&&scalar.raw==fast.raw&&scalar.priority==fast.priority);row_verified++;}
++  }
++  azgb_rendering_row=false;
++ }
++ assert(row_verified>1000);printf("PASS row-cached sample equivalence: %u exact pixels\n",row_verified);
++
+  /* Synthetic absolute-map proof isolates the compositor; per-track
+   * qualification has separate ROM-proof/decoder unit tests. */
+  ad_live32[0].rom_proven=true;
