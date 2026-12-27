@@ -1,0 +1,255 @@
+--- a/native-gb/land2-runtime.h
++++ b/native-gb/land2-runtime.h
+@@ -14,7 +14,7 @@
+ struct land2_cell_attr {uint16_t coord,key,lastframe;uint8_t value,frames,tile;bool conflict;};
+ struct land2_live {
+  int x,y,left,right,top,bottom,lastx,lasty;
+- unsigned stable,motion;
++ unsigned stable,motion,misses;uint8_t identity[560];
+  uint8_t ctrl,sx,sy,level,room;
+  bool valid,seen,cgb;
+  uint16_t frames;struct land2_attr attr[512];struct land2_cell_attr cells[4096];
+@@ -64,53 +64,90 @@
+  if(a->value!=attr){a->conflict=true;return;}
+  if(a->lastframe!=s->frames){a->lastframe=s->frames;if(a->frames<3)a->frames++;}
+ }
++/* $0154 latches the prior scroll values in VBlank; $2062 computes
++ * camera-minus-(80,72+pan) later in gameplay. $052F/082D load different
++ * temporary offsets. Therefore compare world coordinates to tilemap cells
++ * via *hardware* scroll, not world position modulo 256. Never guess lag:
++ * nearby phase-compatible world candidates must yield a unique certificate. */
++#define LAND2_WORLD_CTRL (GB_LCDC_ENABLE|GB_LCDC_BG_EN|GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL)
++static unsigned land2_pos(unsigned ctrl,unsigned sx,unsigned sy,int x,int y){
++ return ((ctrl&GB_LCDC_BG_MAP)?0x1c00u:0x1800u)+(((sy+y)&255)>>3)*32+(((sx+x)&255)>>3);
++}
++struct land2_grid {unsigned n;uint8_t xx[360],yy[360];uint16_t pos[360];};
++static void land2_grid(GB_gameboy_t*g,struct land2_grid*grid,unsigned ctrl,unsigned sx,unsigned sy){
++ grid->n=0;
++ /* A separate hardware window draws the HUD at $9C00 (07DB). Do not
++  * qualify any hidden BG tile whose pixels overlap the programmed window.
++  * Only whole tiles entirely inside the LCD are graded. */
++ int wx=(int)g->io_registers[GB_IO_WX]-7,wy=g->io_registers[GB_IO_WY];
++ bool hud=(ctrl&GB_LCDC_WIN_ENABLE)&&wx<160&&wy<144;
++ int x0=(-sx)&7,y0=(-sy)&7;
++ for(int yy=y0;yy+8<=144;yy+=8)for(int xx=x0;xx+8<=160;xx+=8){
++  if(hud&&yy+7>=wy&&xx+7>=wx)continue;
++  unsigned i=grid->n++;grid->xx[i]=xx;grid->yy[i]=yy;grid->pos[i]=land2_pos(ctrl,sx,sy,xx,yy);
++ }
++}
++static bool land2_grade(GB_gameboy_t*g,const struct land2_grid*grid,int x,int y){
++ unsigned ok=0,distinct=0,bad=0,limit=grid->n*2/100;uint8_t ids[256]={0};
++ if(grid->n<240)return false; /* at least two-thirds of original 360 tiles */
++ for(unsigned k=0;k<grid->n;k++){
++  uint8_t t;
++  if(!land2_live_tile(g,x+grid->xx[k],y+grid->yy[k],&t)||g->vram[grid->pos[k]]!=t){
++   if(++bad>limit)return false;continue;
++  }
++  ok++;if(!ids[t]){ids[t]=1;distinct++;}
++ }
++ return distinct>=8&&ok*100>=grid->n*98;
++}
++static bool land2_same_identity(const struct land2_live*s,GB_gameboy_t*g,unsigned level,unsigned room,const uint8_t*r){
++ return s->seen&&s->level==level&&s->room==room&&s->cgb==g->cgb_mode&&!memcmp(s->identity,r+0x600,512)&&!memcmp(s->identity+512,r+0x960,48);
++}
++static bool land2_miss(struct land2_live*s,bool same,int x,int y){
++ int dx=s->lastx-x,dy=s->lasty-y;if(dx<0)dx=-dx;if(dy<0)dy=-dy;
++ /* A failed frame cannot render. Up to two same-room bounded misses keep
++  * previous evidence, not output, so a succeeding frame can recover without
++  * making the player wait for the discovery/attribute history anew. */
++ if(!same||dx>24||dy>24||++s->misses>2)land2_reset(s);
++ return false;
++}
+ static bool land2_begin(GB_gameboy_t*g,struct land2_live*s){
+  s->valid=false;
+  if(!land2_family(g)||!land2_memory(g)){land2_reset(s);return false;}
+  const uint8_t*r=g->mbc_ram;
+- /* State 4 is gameplay (HUD updater gate). Ignore transitions, scene scripts,
+- * load/pauses and alternate display modes. For ordinary gameplay BG map is
+- * 9800, signed tile addressing; the HUD uses the separate window at 9C00. */
+  unsigned ctrl=g->io_registers[GB_IO_LCDC],sx=g->io_registers[GB_IO_SCX],sy=g->io_registers[GB_IO_SCY];
+- if(g->hram[0x1b]!=4||r[0x20e]||r[0x28b]||
+-    (ctrl&(GB_LCDC_ENABLE|GB_LCDC_BG_EN|GB_LCDC_BG_MAP|GB_LCDC_TILE_SEL))!=(GB_LCDC_ENABLE|GB_LCDC_BG_EN)){
++ if(g->hram[0x1b]!=4||r[0x20e]||r[0x28b]||!(ctrl&GB_LCDC_ENABLE)||(!g->cgb_mode&&!(ctrl&GB_LCDC_BG_EN))){
+   land2_reset(s);return false;
+  }
+  int cx=g->hram[0x4a]+256*g->hram[0x4b],cy=g->hram[0x48]+256*g->hram[0x49];
+- int x=cx-80,y=cy-72;unsigned level=r[0x269];
+- if(cx>=4096||cy>=768||(uint8_t)x!=sx||level>=32){land2_reset(s);return false;}
+- /* Pan timer can shift the latched BG vertically by 0..3 pixels. */
+- int pan=(uint8_t)(y-sy);if(pan>3){land2_reset(s);return false;}y-=pan;
++ int nominalx=cx-80,nominaly=cy-72;unsigned level=r[0x269],room=r[0x812];
++ if(cx>=4096||cy>=768||level>=32){land2_reset(s);return false;}
++ bool same=land2_same_identity(s,g,level,room,r);
+  int xi=cx>>8,yi=cy>>8;
+- /* Use the decoded room boundary map, not the entire physical allocation.
+- * Conservative rectangular intersection of lock limits for native-covered
+- * sectors. No room-transition expansion from this adapter. */
+  const uint8_t*edges=r+0x960;int left=0,right=4096,top=0,bottom=768;
+  for(int k=xi;k>=0;k--)if(edges[yi*16+k]&2){left=k*256;break;}
+  for(int k=xi;k<16;k++)if(edges[yi*16+k]&1){right=(k+1)*256;break;}
+  for(int k=yi;k>=0;k--)if(edges[k*16+xi]&4){top=k*256;break;}
+  for(int k=yi;k<3;k++)if(edges[k*16+xi]&8){int b=k*256+264;if(b<bottom)bottom=b;break;}
+- if(x<left||x+160>right||y<top||y+144>bottom){land2_reset(s);return false;}
+- /* Refuse an unfamiliar map even if a header was inherited by a color mod.
+- * Count unique matching tile IDs and exact correspondence on live VRAM.
+- * Full center/world proof avoids accepting an all-blank stale map. */
+- unsigned total=0,ok=0,distinct=0;uint8_t ids[256]={0};
+- for(int yy=4;yy<144;yy+=8)for(int xx=4;xx<160;xx+=8){
+-  uint8_t t;if(!land2_live_tile(g,x+xx,y+yy,&t))continue;
+-  unsigned p=0x1800+(((y+yy)&255)>>3)*32+(((x+xx)&255)>>3);
+-  total++;if(g->vram[p]==t){ok++;if(!ids[t]){ids[t]=1;distinct++;}}
+- }
+- if(total<340||ok*100<total*98||distinct<8){land2_reset(s);return false;}
+- unsigned room=r[0x812];
++ struct land2_grid grid;land2_grid(g,&grid,ctrl,sx,sy);
++ int x=0,y=0;unsigned winners=0;
++ /* Nearby candidates cover up to one tile of camera motion and pan.
++  * Low 3 bits must match the live raster; higher offset bits map to
++  * different physical VRAM cells. Ambiguous patterned maps fail closed. */
++ for(int yy=nominaly-11;yy<=nominaly+8;yy++)if(((yy-(int)sy)&7)==0&&yy>=top&&yy+144<=bottom)
++  for(int xx=nominalx-8;xx<=nominalx+8;xx++)if(((xx-(int)sx)&7)==0&&xx>=left&&xx+160<=right){
++   if(land2_grade(g,&grid,xx,yy)){x=xx;y=yy;if(++winners>1)break;}
++  }
++ if(winners!=1)return land2_miss(s,same,nominalx,nominaly);
+  int dx=s->lastx-x,dy=s->lasty-y;if(dx<0)dx=-dx;if(dy<0)dy=-dy;
+- if(!s->seen||s->level!=level||s->room!=room||s->cgb!=g->cgb_mode||dx>24||dy>24){s->stable=0;s->motion=0;s->frames=0;memset(s->attr,0,sizeof s->attr);memset(s->cells,0,sizeof s->cells);}
++ if(!same||dx>24||dy>24){land2_reset(s);}
+  else{if(s->stable<8)s->stable++;if(s->motion<32)s->motion+=dx+dy;}
+- s->seen=true;s->level=level;s->room=room;s->cgb=g->cgb_mode;
++ s->seen=true;s->level=level;s->room=room;s->cgb=g->cgb_mode;s->misses=0;
++ memcpy(s->identity,r+0x600,512);memcpy(s->identity+512,r+0x960,48);
+  if(g->cgb_mode){
+   if(++s->frames==0){memset(s->attr,0,sizeof s->attr);memset(s->cells,0,sizeof s->cells);s->frames=1;}
+-  for(int yy=4;yy<144;yy+=8)for(int xx=4;xx<160;xx+=8){
+-   uint8_t t;unsigned key,cell;if(!land2_live_key(g,x+xx,y+yy,&t,&key,&cell))continue;
+-   unsigned p=0x1800+(((y+yy)&255)>>3)*32+(((x+xx)&255)>>3);
++  for(unsigned k=0;k<grid.n;k++){
++   uint8_t t;unsigned key,cell;if(!land2_live_key(g,x+grid.xx[k],y+grid.yy[k],&t,&key,&cell))continue;
++   unsigned p=grid.pos[k];
+    if(g->vram[p]==t){land2_observe_attr(s,key,cell,g->vram[p+0x2000]);land2_observe_cell(s,key,cell,t,g->vram[p+0x2000]);}
+   }
+  }
+@@ -119,14 +156,14 @@
+  return s->valid=s->stable>=3&&s->motion>=4;
+ }
+ static bool land2_runtime_sample(GB_gameboy_t*g,const struct land2_live*s,int x,int y,struct exterior_pixel*p){
+- if(!s->valid||!land2_memory(g)||s->cgb!=g->cgb_mode||s->ctrl!=g->io_registers[GB_IO_LCDC]||
++ if(!s->valid||!land2_memory(g)||s->cgb!=g->cgb_mode||((s->ctrl^g->io_registers[GB_IO_LCDC])&LAND2_WORLD_CTRL)||
+  s->sx!=g->io_registers[GB_IO_SCX]||s->sy!=g->io_registers[GB_IO_SCY]||
+  g->hram[0x1b]!=4||g->mbc_ram[0x269]!=s->level||g->mbc_ram[0x812]!=s->room||
+  g->mbc_ram[0x20e]||g->mbc_ram[0x28b])return false;
+  x+=s->x;y+=s->y;
+  if(x<s->left||x>=s->right||y<s->top||y>=s->bottom)return false;
+  uint8_t t,attr=0;unsigned key,cell;
+- if(!land2_live_key(g,x,y,&t,&key,&cell))return false;
++ if(!land2_live_key(g,x,y,&t,&key,&cell)||s->identity[key]!=t)return false;
+  if(g->cgb_mode){
+   const struct land2_attr*e=&s->attr[key];
+   unsigned coord=cell*4+(key&3);
+@@ -139,7 +176,7 @@
+    attr=e->value;
+   }
+  }
+- unsigned a=0x1000+(int8_t)t*16+((attr&8)?0x2000:0)+2*((y&7)^((attr&0x40)?7:0));
++ unsigned a=((s->ctrl&GB_LCDC_TILE_SEL)?t*16u:0x1000+(int8_t)t*16)+((attr&8)?0x2000:0)+2*((y&7)^((attr&0x40)?7:0));
+  if(a+1>=g->vram_size)return false;
+  unsigned bit=(x&7)^((attr&0x20)?0:7),raw=((g->vram[a]>>bit)&1)|(((g->vram[a+1]>>bit)&1)<<1);
+  unsigned color=g->cgb_mode?raw:(g->io_registers[GB_IO_BGP]>>(raw*2))&3;
+--- a/native-gb/test-land2-runtime.c
++++ b/native-gb/test-land2-runtime.c
+@@ -5,24 +5,25 @@
+ struct exterior_pixel {uint32_t rgb;uint8_t raw,priority;};
+ #include "land2-runtime.h"
+ static uint8_t rom[0x8000],ram[0x8000],sram[0x2000],vram[0x4000];
+-static void setpos(GB_gameboy_t*g,int x,int y){
+- int cx=x+80,cy=y+72;
++static void setphase(GB_gameboy_t*g,int x,int y,int nominalx,int nominaly,int sx,int sy){
++ int cx=nominalx+80,cy=nominaly+72;
+  g->hram[0x4a]=cx&255;g->hram[0x4b]=cx>>8;g->hram[0x48]=cy&255;g->hram[0x49]=cy>>8;
+- g->io_registers[GB_IO_SCX]=x&255;g->io_registers[GB_IO_SCY]=y&255;
+- memset(vram+0x1800,0xfe,1024);
++ g->io_registers[GB_IO_SCX]=sx&255;g->io_registers[GB_IO_SCY]=sy&255;
++ unsigned map=(g->io_registers[GB_IO_LCDC]&GB_LCDC_BG_MAP)?0x1c00:0x1800;memset(vram+map,0xfe,1024);
+  for(int yy=4;yy<144;yy+=8)for(int xx=4;xx<160;xx+=8){
+   unsigned px=x+xx,py=y+yy,i=(py>>4)*256+(px>>4);
+   unsigned id=i<4096?sram[4096+i]:ram[i-4096];
+   unsigned k=4*id+((py>>3)&1)*2+((px>>3)&1);
+-  unsigned pos=0x1800+((py&255)>>3)*32+((px&255)>>3);vram[pos]=sram[0x600+k];
++  unsigned pos=map+(((sy+yy)&255)>>3)*32+(((sx+xx)&255)>>3);vram[pos]=sram[0x600+k];
+   if(g->cgb_mode)vram[0x2000+pos]=(k*17)^0x8b;
+  }
+ }
++static void setpos(GB_gameboy_t*g,int x,int y){setphase(g,x,y,x,y,x,y);}
+ int main(void){
+  GB_gameboy_t g={0};g.rom=rom;g.rom_size=sizeof rom;memcpy(rom+0x134,"MARIOLAND2",10);
+  g.ram=ram;g.ram_size=0x2000;g.mbc_ram=sram;g.mbc_ram_size=sizeof sram;
+  g.vram=vram;g.vram_size=0x2000;g.cgb_ram_bank=1;g.hram[0x1b]=4;
+- g.io_registers[GB_IO_LCDC]=0xe3;g.io_registers[GB_IO_BGP]=0xe4;
++ g.io_registers[GB_IO_LCDC]=0xc3;g.io_registers[GB_IO_BGP]=0xe4;
+  for(unsigned i=0;i<12288;i++){uint8_t v=(i*13+(i/256)*7)&127;if(i<4096)sram[4096+i]=v;else ram[i-4096]=v;}
+  for(unsigned i=0;i<512;i++)sram[0x600+i]=(i*11+i/4)%251;
+  for(unsigned i=0;i<0x1800;i++)vram[i]=i*19;
+@@ -88,5 +89,48 @@
+  assert(land2_cell_slot(&ctx,cb,q)->frames==3&&land2_cell_slot(&ctx,cb,q)->value==0x61);
+  ctx.frames++;land2_observe_cell(&ctx,q,ca,19,0x85);assert(land2_cell_slot(&ctx,ca,q)->conflict);
+  puts("PASS contextual witness separation and mutation rejection");
++ /* DX-like raster phase, 3px camera lag, +32/-48 ring mapping offset,
++  * actual bottom Window, alternate BG map and unsigned tile addressing.
++  * Hidden HUD cells deliberately contain mismatching tiles and attrs. */
++ land2_reset(&land2_current);
++ g.io_registers[GB_IO_LCDC]=0xfb;g.io_registers[GB_IO_WX]=7;g.io_registers[GB_IO_WY]=128;
++ for(unsigned f=0;f<4;f++){
++  unsigned x=600+2*f,y=320;
++  setphase(&g,x,y,x+3,y+3,x+32,y-48);
++  for(int yy=132;yy<144;yy+=8)for(int xx=4;xx<160;xx+=8){
++   unsigned p=land2_pos(0xfb,x+32,y-48,xx,yy);vram[p]^=0xaa;vram[p+8192]^=0xff;
++  }
++  assert(land2_begin(&g,&land2_current)==(f==3));
++ }
++ assert(land2_current.x==606&&land2_current.y==320);
++ unsigned phase_count=0;
++ for(int yy=-48;yy<192;yy++)for(int xx=-80;xx<240;xx++){
++  if(xx>=0&&xx<160&&yy>=0&&yy<144)continue;
++  int wx=606+xx,wy=320+yy;uint8_t t;unsigned k;
++  assert(land2_live_key(&g,wx,wy,&t,&k,NULL));
++  if(!land2_bg(&g,xx,yy,&p))continue;
++  unsigned at=(k*17)^0x8b,off=t*16u+((at&8)?8192:0)+2*((wy&7)^((at&64)?7:0));
++  unsigned bit=(wx&7)^((at&32)?0:7),raw=((vram[off]>>bit)&1)|(((vram[off+1]>>bit)&1)<<1);
++  assert(p.rgb==g.background_palettes_rgb[4*(at&7)+raw]&&p.raw==raw&&p.priority==!!(at&128));phase_count++;
++ }
++ assert(phase_count>5000);
++ /* One failed certificate may retain evidence but must emit no output.
++  * Successful next-frame qualification recovers immediately, not after 3+ frames. */
++ uint16_t prev_frames=land2_current.frames;
++ memset(vram+0x1c00,0xfe,1024);assert(!land2_begin(&g,&land2_current)&&land2_current.frames==prev_frames&&!land2_bg(&g,-50,10,&p));
++ setphase(&g,608,320,611,323,640,272);assert(land2_begin(&g,&land2_current)&&land2_current.frames==prev_frames+1);
++ /* Changes in window or sprite enable do not change BG identity, but changing
++  * the BG address/tile mode does. */
++ assert(land2_bg(&g,4,4,&p));g.io_registers[GB_IO_LCDC]^=GB_LCDC_WIN_ENABLE;assert(land2_bg(&g,4,4,&p));
++ g.io_registers[GB_IO_LCDC]^=GB_LCDC_WIN_ENABLE|GB_LCDC_BG_MAP;assert(!land2_bg(&g,4,4,&p));g.io_registers[GB_IO_LCDC]^=GB_LCDC_BG_MAP;
++ /* Repeated corrupt frames revoke witnesses completely. */
++ for(unsigned f=0;f<3;f++){memset(vram+0x1c00,0xfe,1024);assert(!land2_begin(&g,&land2_current));}
++ assert(!land2_current.seen&&!land2_current.frames);
++ /* A room or definition reload is not a transient miss. */
++ for(unsigned f=0;f<4;f++){setphase(&g,600+2*f,320,603+2*f,323,632+2*f,272);assert(land2_begin(&g,&land2_current)==(f==3));}
++ sram[0x812]++;setphase(&g,608,320,611,323,640,272);assert(!land2_begin(&g,&land2_current));assert(land2_current.frames==1);
++ sram[0x600+4]^=1;setphase(&g,610,320,613,323,642,272);assert(!land2_begin(&g,&land2_current));assert(land2_current.frames==1);
++ printf("PASS hardware-phase offsets + lag + bottom HUD with %u independently matched exterior pixels; transient recovery, no failed-frame output, reload invalidation\n",phase_count);
++
+  puts("PASS live SML2 candidate: all 3 memory sections/230400 pixel samples, VRAM verification, signed tiles, physical-bank-independent proof/CGB/transition/edge guards");
+ }
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -63,8 +63,10 @@
+      * its scanline-15 IRQ; validate the gameplay raster instead. */
+     if(scene_current==SCENE_LAND1&&y==0)land1_current.valid=false;
+     if(scene_current==SCENE_LAND1&&y==24){if(land1_enabled)land1_begin(g);else land1_reset();}
+-    if(scene_current==SCENE_LAND2&&y==0)land2_current.valid=false;
+-    if(scene_current==SCENE_LAND2&&y==32){if(land2_enabled)land2_begin(g,&land2_current);else land2_reset(&land2_current);}
++    /* SML2 has a bottom Window HUD, not SML1's top raster split.
++     * VBlank $0154 already latched the world scroll before line zero.
++     * Certify before drawing the top 32 rows and top exterior. */
++    if(scene_current==SCENE_LAND2&&y==0){if(land2_enabled)land2_begin(g,&land2_current);else land2_reset(&land2_current);}
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+     if((scene_current==SCENE_NONE||scene_current==SCENE_M2||scene_current==SCENE_K1||scene_current==SCENE_LAND1||scene_current==SCENE_LAND2||(scene_current==SCENE_WL2&&!wl_current.valid)||(scene_current==SCENE_SMBDX&&!dx_enabled))&&ad_enabled){
+         if(dx_layout_requested&&y==0)ad_cache.ready=false;

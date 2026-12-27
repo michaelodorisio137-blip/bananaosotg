@@ -1,0 +1,41 @@
+#!/bin/sh
+# Read one supported ROM from a local ZIP/7z into an already-created temp file.
+# No archive paths are extracted onto the filesystem. No external network.
+set -eu
+[ "$#" = 3 ] || exit 2
+kind=$1
+archive=$2
+target=$3
+case "$kind" in gb) re='[.](gb|gbc)$'; max=8388608;; gba) re='[.]gba$'; max=33554432;; *) exit 2;; esac
+[ -r "$archive" ] && [ -f "$target" ] && [ ! -L "$target" ] || exit 2
+command -v 7zz >/dev/null || exit 2
+listing=$(LC_ALL=C 7zz l -slt -ba -- "$archive") || exit 2
+# Record metadata. Only accept exactly one non-directory, unencrypted,
+# regular member with the declared extension and safe size.
+result=$(printf '%s\n' "$listing" | awk -v re="$re" -v max="$max" '
+BEGIN{RS="";FS="\n";hits=0;invalid=0}
+{
+ p="";s="";folder="";encrypted="";attr=""
+ for(i=1;i<=NF;i++){
+  if($i~/^Path = /)p=substr($i,8)
+  else if($i~/^Size = /)s=substr($i,8)
+  else if($i~/^Folder = /)folder=substr($i,10)
+  else if($i~/^Encrypted = /)encrypted=substr($i,13)
+  else if($i~/^Attributes = /)attr=substr($i,14)
+ }
+ if(tolower(p)~re){
+   hits++;if(s!~/^[0-9]+$/||s+0<1||s+0>max||folder=="+"||encrypted=="+"||attr~/^D/||attr~/lrwx/||p~/[[:cntrl:]]/)invalid=1
+   member=p;size=s
+ }
+}
+END{if(hits==1&&!invalid)printf "%s\n%s",size,member;else exit 2}
+') || exit 2
+size=$(printf '%s\n' "$result" | sed -n '1p')
+member=$(printf '%s\n' "$result" | sed '1d')
+case "$member" in ""|*'
+'*) exit 2;; esac
+# 7zz -spd disables wildcard interpretation; -so emits only the exact
+# member, with filename never used as a filesystem extraction target.
+(ulimit -f 65536; 7zz x -so -y -spd -- "$archive" "$member" > "$target") || exit 2
+[ "$(wc -c < "$target")" -eq "$size" ] || exit 2
+printf '%s\n' "$member"

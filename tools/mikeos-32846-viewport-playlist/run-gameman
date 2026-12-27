@@ -1,0 +1,58 @@
+#!/bin/sh
+/usr/bin/banana-perf performance
+set -u
+legacy=/usr/libexec/banana/run-retroarch
+[ "$#" -eq 2 ] || exit 2
+rom=$2
+original_rom=$rom
+temp=
+fail_or_legacy() {
+    if [ -n "$temp" ]; then rm -f "$temp"; fi
+    [ "${MIKEOS_VIEWPORT_TEST:-0}" = 1 ] && { printf 'Viewport test: native MichaelBoy launch failed; no legacy fallback.\n' >&2; exit 2; }
+    exec "$legacy" "$@"
+}
+case "$rom" in *.[gG][bB]|*.[gG][bB][cC]|*.[zZ][iI][pP]|*.[7][zZ]) ;; *) fail_or_legacy "$@";; esac
+if [ -f /data/banana/gameman.disable ] || [ -n "${BANANA_DRM_LEASE_FD:-}" ]; then
+    fail_or_legacy "$@"
+fi
+mkdir -p /data/saves/gameman /data/banana/launch-logs /data/banana/gameman-cache || fail_or_legacy "$@"
+mode=$(cat /data/banana/gameman.mode 2>/dev/null || :)
+case "$mode" in 144|240|480) ;; *) mode=240 ;; esac
+[ "${MIKEOS_VIEWPORT_TEST:-0}" != 1 ] || mode=240
+name=$(basename "$original_rom")
+id=$(printf '%s' "$original_rom" | cksum | awk '{print $1}')
+# Preserve original archive identity for native save paths. Raw ROM saves
+# remain exactly where the previous launcher put them.
+case "$rom" in
+    *.[zZ][iI][pP]|*.[7][zZ])
+        temp=$(mktemp /data/banana/gameman-cache/rom.XXXXXX) || fail_or_legacy "$@"
+        member=$(/usr/libexec/banana/unpack-viewport-rom gb "$rom" "$temp") || fail_or_legacy "$@"
+        rom=$temp
+        ;;
+esac
+save="/data/saves/gameman/$id-$name.sav"
+# BananaSDL otherwise lists the RG DS bottom panel first.
+export SDL_KMSDRM_FIRST="${BANANA_TOP:-DSI-2}"
+export GAMEMAN_DISPLAY=0
+export SDL_VIDEODRIVER=kmsdrm
+log=/data/banana/launch-logs/gameman.log
+printf 'GameMan: %s mode=%s viewport_test=%s\n' "$original_rom" "$mode" "${MIKEOS_VIEWPORT_TEST:-0}" > "$log"
+# The dual-display worker must never run against stock KMSDRM SDL.
+run_gameman_scoped() {
+    private_sdl=/usr/libexec/banana/dual-display-sdl
+    if [ -r "$private_sdl/libSDL2-2.0.so.0" ]; then
+        MIKEOS_SAFE_DUAL_SDL=1 LD_LIBRARY_PATH="$private_sdl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" /usr/bin/gameman "$@"
+    else
+        MIKEOS_SAFE_DUAL_SDL=0 /usr/bin/gameman "$@"
+    fi
+}
+if run_gameman_scoped "$rom" "$mode" /usr/share/gameman "$save" >> "$log" 2>&1; then
+    [ -z "$temp" ] || rm -f "$temp"
+    sync
+    exit 0
+else
+    rc=$?
+    printf 'GameMan exit=%s\n' "$rc" >> "$log"
+    unset SDL_VIDEODRIVER
+    fail_or_legacy "$@"
+fi
