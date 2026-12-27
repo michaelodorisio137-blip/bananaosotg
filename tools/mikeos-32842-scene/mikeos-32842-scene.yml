@@ -108,9 +108,9 @@ jobs:
           done
           python3 gba/recipe/patch-wide-scene.py gba/mgba
           (cd gba/mgba; patch -p1 < "$p/gba-default.patch")
-          (cd gb; patch -p1 < "$p/gb-coverage.patch")
-          mkdir -p oldheaders; cp gb/native-gb/{exterior.h,world-cache.h} oldheaders/
-          (cd gb; patch -p1 < "$p/gb-perf.patch")A
+          (cd gba/mgba; patch -p1 < "$p/gba-coverage.patch")
+          cp gba/mgba/src/gba/renderers/video-software.c before-gba-perf.c
+          (cd gba/mgba; patch -p1 < "$p/gba-perf.patch")
           cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build gba/build --target t2mgba --parallel 4
           defs=$(sed -n 's/^C_DEFINES = //p' gba/build/CMakeFiles/mgba.dir/flags.make)
