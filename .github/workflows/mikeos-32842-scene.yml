@@ -108,6 +108,7 @@ jobs:
           done
           python3 gba/recipe/patch-wide-scene.py gba/mgba
           (cd gba/mgba; patch -p1 < "$p/gba-default.patch")
+          # Apply coverage against the exact released DKC gate, not the pre-release working header.
           (cd gba/mgba; patch -p1 < "$p/gba-coverage.patch")
           cp gba/mgba/src/gba/renderers/video-software.c before-gba-perf.c
           (cd gba/mgba; patch -p1 < "$p/gba-perf.patch")

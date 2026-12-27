@@ -295,22 +295,11 @@
  #endif
 --- a/dkc-world.h
 +++ b/dkc-world.h
-@@ -39,15 +39,27 @@
- /* Only motion-verified, non-affine priority-1 horizontal records. No
-  * hidden x=240 sentinel, vertical offscreen HUD, or native OAM change. */
- bool azDkcWorldSideObj(int affine,int priority,int sx,int sy,int bw,int bh){
-- return azDkcActive&&!affine&&priority==1&&sy<160&&sy+bh>0&&sx<280&&sx+bw>-40&&(sx>240||sx+bw<=0);
-+ return azAutoSceneEnabled()&&azDkcActive&&!affine&&priority==1&&sy<160&&sy+bh>0&&sx<280&&sx+bw>-40&&(sx>240||sx+bw<=0);
- }
- int azKnownDkcIndex(int x,int y){if(!azDkcActive)return -1;unsigned t,a;int wx=azDkcX+x,wy=azDkcY+y;if(!azDkcMeta(wx,wy,&t,&a))return 0;unsigned px=(wx&7)^((a&4)?7:0),py=(wy&7)^((a&8)?7:0);unsigned v=azDkcTiles[t*32+py*4+px/2];unsigned n=(v>>(4*(px&1)))&15;return n?((a>>4)*16+n):0;}
- const uint8_t* azKnownDkcImage(void){if(!azDkcActive)return NULL;for(int y=0;y<240;y++)for(int x=0;x<320;x++)azDkcIndexImage[y*320+x]=azKnownDkcIndex(x-40,y-40);return azDkcIndexImage;}
+@@ -46,8 +46,20 @@
  /* Known verified DKC adapter remains independent. Auto Scene discovers
   * compatible live data without a ROM ID; both use the same existing
   * exterior source, palette, masks, priority and compositor. */
--bool azDkcWorldPrepare(void){if(azKnownDkcPrepare()){asReset();return true;}return azAutoScenePrepare();}
--bool azDkcWorldActive(void){return azKnownDkcActive()||azAutoSceneActive();}
--int azDkcWorldIndex(int x,int y){return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
--const uint8_t* azDkcWorldImage(void){return azKnownDkcActive()?azKnownDkcImage():azAutoSceneImage();}
+-bool azDkcWorldPrepare(void){if(!azAutoSceneEnabled()){azDkcActive=false;asReset();return false;}if(azKnownDkcPrepare()){asReset();return true;}return azAutoScenePrepare();}
 +bool azDkcWorldPrepare(void){
 + if(!azAutoSceneEnabled()){azDkcActive=false;asReset();return false;}
 + if(azKnownDkcPrepare()){
@@ -323,10 +312,10 @@
 + else asHudUpdate(asG,0,asCandidate.x,asCandidate.y);
 + return true;
 +}
-+bool azDkcWorldActive(void){return azAutoSceneEnabled()&&(azKnownDkcActive()||azAutoSceneActive());}
+ bool azDkcWorldActive(void){return azAutoSceneEnabled()&&(azKnownDkcActive()||azAutoSceneActive());}
 +int azDkcWorldLayer(void){return azDkcWorldActive()?(azKnownDkcActive()?0:azAutoSceneLayer()):-1;}
-+int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
-+const uint8_t* azDkcWorldImage(void){if(!azAutoSceneEnabled())return NULL;return azKnownDkcActive()?azKnownDkcImage():azAutoSceneImage();}
+ int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
+ const uint8_t* azDkcWorldImage(void){if(!azAutoSceneEnabled())return NULL;return azKnownDkcActive()?azKnownDkcImage():azAutoSceneImage();}
  #endif
 --- a/src/gba/renderers/video-software.c
 +++ b/src/gba/renderers/video-software.c
