@@ -1,5 +1,6 @@
 name: MikeOS 28.43 title-specific scenes
 on:
+  workflow_dispatch:
   push:
     branches: [mikeos-32843-titles]
     paths: [".github/workflows/mikeos-32843-titles.yml"]
