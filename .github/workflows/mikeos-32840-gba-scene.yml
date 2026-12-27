@@ -1,0 +1,157 @@
+name: MikeOS 28.40 MichaelBoyAdvance scene layout
+on:
+  push:
+    branches: [mikeos-32840-gba-scene]
+    paths: [".github/workflows/mikeos-32840-gba-scene.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact provisioned sources, verify and package
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y clang build-essential cmake libsdl2-dev libgles-dev libegl-dev libgl1-mesa-dri libegl-mesa0 libfreetype6-dev zlib1g-dev squashfs-tools pkg-config
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.39
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52028797880" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52028797880" --jq .head_sha)" = 052ae48a6d9013dcd5b33529e8c287dc04617674
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17943408535/zip" > firmware.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17943672152/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17943282958/zip" > evidence.zip
+          cat <<'EOF' | sha256sum -c -
+          cf6fd5aa9bc1b9e4a75319bb408a4cae8cc936dcd7a2ae24fb7136a5e9e74623  firmware.zip
+          5d132ea19435c33fd3c02be438ad7c14e7113be4375ea13018da61c79d43ef7b  sources.zip
+          881473c194aea37e1c2a377c2ae81a7123dba7e28c8d97b3ef6737db3afe347e  evidence.zip
+          EOF
+          mkdir ota evidence original gba out
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          (cd ota; sha256sum -c ../evidence/32839-SHA256SUMS.txt)
+          test "$(find ota -type f | wc -l)" -eq 48
+          old=banana-rgds-3.0.28.39.update.tar
+          new=banana-rgds-3.0.28.40.update.tar
+          echo '915b079f028dc9af644daf6371a043072ff5fd1fcaa9624839efdda20dedb317  ota/banana-rgds-3.0.28.39.update.tar' | sha256sum -c -
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.39
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          p="$PWD/tools/mikeos-32840-gba-scene"
+          echo 'a87ae341963dcd297e079ea8036195833854f025760fef2920e6afad23b58399  ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba
+          mkdir gba/mgba
+          tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          python3 gba/recipe/mgba-gles-preview.py gba/mgba
+          python3 gba/recipe/mgba-polygon-trace.py gba/mgba
+          python3 gba/recipe/layers.py render gba/mgba
+          python3 gba/recipe/gba-fix.py core gba/mgba
+          python3 gba/recipe/t2mgba-integrate.py build gba/mgba
+          for t in patch-gba-render-probe.py patch-gba-overlay-recovery.py patch-dkc-world.py patch-auto-scene.py patch-gba-speed.py; do
+            python3 "gba/recipe/$t" gba/mgba
+          done
+          python3 "$p/patch-wide-scene.py" gba/mgba
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build gba/build --target t2mgba --parallel 4
+          defs=$(sed -n 's/^C_DEFINES = //p' gba/build/CMakeFiles/mgba.dir/flags.make)
+          for t in test-wide-scene test-meta-dimensions; do
+            cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$p/$t.c" -o "$t"
+            "./$t"
+          done
+          sed 's/#include "auto-scene.h"/#include <auto-scene.h>/' gba/recipe/test-auto-scene.c > old-test.c
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include old-test.c -o test-old
+          ./test-old
+          cc -O2 $defs -Igba/mgba/include -Igba/build/include -Igba/recipe gba/recipe/test-dkc-world.c -o test-dkc-world
+          ./test-dkc-world
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest
+          python3 gba/recipe/smbjr_overlay_probe.py --selftest
+          python3 gba/recipe/test-gba-overlay-recovery.py "$PWD/gba/build/t2mgba"
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          ! readelf -Ws gba/build/t2mgba | grep -E ' retro_(run|init|load_game)$'
+          bin="$PWD/gba/build/t2mgba"
+          board="$PWD/rootfs"
+          readelf -h "$bin" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/t2mgba"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort) <(readelf -d "$bin"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort)
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --version
+          python3 gba/recipe/test-gba-overlay-recovery.py "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin"
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --layers-selftest
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --polygon-selftest
+          install -Dm755 "$bin" out/t2mgba
+          strip --strip-unneeded out/t2mgba
+          sudo cp out/t2mgba rootfs/usr/bin/t2mgba
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.39
+          printf '%s\n' 3.0.28.40 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.40 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          assert a.keys()==b.keys()
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/t2mgba','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS exact overlay: only GBA and version changed')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          cp "$p/"* gba/recipe/
+          cp .github/workflows/mikeos-32840-gba-scene.yml gba/recipe/
+          tar --exclude='__pycache__' --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba recipe
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; sha256sum * > ../evidence/32840-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32840-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32840-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32840-evidence
+          path: evidence/32840-SHA256SUMS.txt
+          if-no-files-found: error
