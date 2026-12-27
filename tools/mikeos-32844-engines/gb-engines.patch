@@ -538,7 +538,7 @@
 +}
 --- /dev/null
 +++ b/native-gb/test-wario13-runtime.c
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,82 @@
 +#define GB_INTERNAL
 +#include "Core/gb.h"
 +#include <assert.h>
@@ -606,11 +606,24 @@
 + }
 + init(&g,1,0,0);memcpy(rom+0x134,"WARIOLANDII",11);assert(!w13_family(&g));
 + init(&g,1,0,0);sram[0x8c3]=2;setpos(&g,1,540,64,0);assert(!w13_begin(&g,&w13_current,1));
++ /* Two identical table candidates are not evidence of table identity. */
++ init(&g,3,1,0x641);memcpy(ram+0x400,ram+0x641,512);setpos(&g,3,540,64,0x641);
++ assert(!w13_begin(&g,&w13_current,3));assert(w13_current.retry==15);
++ /* Bounds and tile/palette mutations after proof revoke the affected pixel. */
++ init(&g,3,1,0x641);for(int i=0;i<4;i++){setpos(&g,3,540+2*i,64,0x641);w13_begin(&g,&w13_current,3);}
++ assert(w13_current.valid);struct exterior_pixel p;
++ assert(w13_bg(&g,180,0,&p));unsigned ak=key(3,546+180,64);
++ ram[0x3300+ak]^=1;assert(!w13_bg(&g,180,0,&p));ram[0x3300+ak]^=1;
++ ram[0xb9]--;assert(!w13_bg(&g,180,0,&p));
++ /* DX header normalization must not steal the Wario II CGB path. */
++ memset(rom+0x134,0,15);memcpy(rom+0x134,"CGBWARIOLAND2DX",15);assert(!w13_family(&g));
++ memset(rom+0x134,0,15);memcpy(rom+0x134,"CGBWARIOLANDDX",14);assert(w13_family(&g)==1);
++ memset(rom+0x134,0,15);memcpy(rom+0x134,"CGBWARIOLANDIII",15);assert(w13_family(&g)==3);
 + printf("PASS %u exact synthetic pixel samples; transitions, stale/bad VRAM, bounds, CGB attributes, WLII exclusion\n",total);
 +}
 --- /dev/null
 +++ b/native-gb/wario13-runtime.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,140 @@
 +#ifndef MIKEOS_WARIO13_RUNTIME_H
 +#define MIKEOS_WARIO13_RUNTIME_H
 +/* Read-only Wario 1/3 world providers, from documented live memory formats:
@@ -632,10 +645,15 @@
 +static void w13_reset(struct w13_live*s){memset(s,0,sizeof *s);}
 +static int w13_family(const GB_gameboy_t*g){
 + if(!g||!g->rom||g->rom_size<0x150)return 0;
-+ const uint8_t*t=g->rom+0x134;
-+ if(!memcmp(t,"WARIOLAND3",10)||!memcmp(t,"WARIO LAND 3",12)||!memcmp(t,"WARIOLANDIII",12)||!memcmp(g->rom+0x13f,"AW8",3))return 3;
-+ if((!memcmp(t,"WARIOLAND",9)&&(t[9]==0||t[9]==' '||t[9]=='1')&&t[10]!='I'&&t[10]!='2')||
-+    (!memcmp(t,"WARIO LAND",10)&&(t[10]==0||t[10]==' '||t[10]=='1')&&t[11]!='I'&&t[11]!='2'))return 1;
++ /* CGB mod headers often prefix CGB and use DX suffix. */
++ char title[17];unsigned n=0;
++ for(unsigned i=0x134;i<0x143;i++){
++  unsigned c=g->rom[i];if(!c)break;if(c>='a'&&c<='z')c-=32;
++  if((c>='A'&&c<='Z')||(c>='0'&&c<='9'))title[n++]=(char)c;
++ }
++ title[n]=0;const char*t=title;if(!strncmp(t,"CGB",3))t+=3;
++ if(!strncmp(t,"WARIOLAND3",10)||!strncmp(t,"WARIOLANDIII",12)||!memcmp(g->rom+0x13f,"AW8",3))return 3;
++ if(!strcmp(t,"WARIOLAND")||!strncmp(t,"WARIOLAND1",10)||!strncmp(t,"WARIOLANDDX",11)||!strcmp(t,"SUPERMARIOLAND3"))return 1;
 + return 0;
 +}
 +static int w13_be16(const uint8_t*p){return p[0]*256+p[1];}
