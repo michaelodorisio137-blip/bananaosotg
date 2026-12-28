@@ -54,7 +54,12 @@ jobs:
           p="$PWD/tools/mikeos-32849-gb-session"
           tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
           (cd gb; patch -p1 < "$p/gb-session.patch")
-          cp "$p/session-tools.h" "$p/test-session-tools.c" gb/native-gb/
+          cp "$p/session-tools.h" "$p/test-session-tools.c" "$p/cheat-db.h" "$p/test-cheat-db.c" gb/native-gb/
+          sudo cp --preserve=all rootfs/usr/libexec/banana/run-gameman launcher-baseline
+          (cd rootfs; sudo patch -p1 < "$p/gb-launcher.patch")
+          sudo chown --reference=launcher-baseline rootfs/usr/libexec/banana/run-gameman
+          sudo chmod --reference=launcher-baseline rootfs/usr/libexec/banana/run-gameman
+          sh -n rootfs/usr/libexec/banana/run-gameman
           clang -O2 -Igb/native-gb gb/recipe/mikeos-32843-titles/test-gallery-panel.c -o test-gallery-panel
           ./test-gallery-panel
           defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
@@ -62,6 +67,11 @@ jobs:
           ./test-dkc
           clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-session-tools.c gb/SameBoy/Core/*.c -lm -o test-session-tools
           ./test-session-tools
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-cheat-db.c gb/SameBoy/Core/*.c -lm -o test-cheat-db
+          ./test-cheat-db
+          ./test-cheat-db "$PWD/rootfs/usr/share/libretro/cheats" "Wario Land - Super Mario Land 3 (World).gb" 0
+          ./test-cheat-db "$PWD/rootfs/usr/share/libretro/cheats" "Wario Land 3 (World) (En,Ja).gbc" 0
+          ./test-cheat-db "$PWD/rootfs/usr/share/libretro/cheats" "Super Mario Land (World).gb" 0
           clang -O2 gb/native-gb/test-auto-scene.c -o test-auto-scene
           ./test-auto-scene
           for t in test-land test-dkl32 test-dkl-romproof test-land1-probe test-land2-runtime test-land1-runtime test-metroid2-runtime-45 test-wario13-runtime test-dkl-series-rom test-land1-dx-runtime test-kirby1-runtime; do
@@ -114,7 +124,7 @@ jobs:
           a,b=tree('baseline-root'),tree('verified-root')
           assert a.keys()==b.keys()
           changed={k for k in a if a[k]!=b[k]}
-          assert changed=={'usr/bin/gameman','etc/banana/version'},changed
+          assert changed=={'usr/bin/gameman','usr/libexec/banana/run-gameman','etc/banana/version'},changed
           assert all(a[k][:3]==b[k][:3] for k in changed)
           print('PASS exact overlay: only GB/GBC and version changed')
           PY

@@ -1,0 +1,18 @@
+--- a/usr/libexec/banana/run-gameman
++++ b/usr/libexec/banana/run-gameman
+@@ -5,6 +5,7 @@
+ [ "$#" -eq 2 ] || exit 2
+ rom=$2
+ original_rom=$rom
++export MIKEOS_GB_ROM_NAME="$original_rom"
+ temp=
+ fail_or_legacy() {
+     if [ -n "$temp" ]; then rm -f "$temp"; fi
+@@ -28,6 +29,7 @@
+         temp=$(mktemp /data/banana/gameman-cache/rom.XXXXXX) || fail_or_legacy "$@"
+         member=$(/usr/libexec/banana/unpack-viewport-rom gb "$rom" "$temp") || fail_or_legacy "$@"
+         rom=$temp
++        export MIKEOS_GB_ROM_NAME="$member"
+         ;;
+ esac
+ save="/data/saves/gameman/$id-$name.sav"
