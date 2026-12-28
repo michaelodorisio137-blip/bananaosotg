@@ -1,0 +1,211 @@
+--- a/bananads/gpu2d/GPU_Banana.cpp
++++ b/bananads/gpu2d/GPU_Banana.cpp
+@@ -1305,10 +1305,86 @@
+ }
+ 
+ 
++void BananaRenderer::AzYoshiPrepare()
++{
++    auto& nds=GPU.NDS;
++    const auto* cart=nds.GetNDSCart();
++    if(!AzSceneEnabled() || !cart || memcmp(cart->GetHeader().GameCode,"AYWE",4) ||
++       !GPU.ScreensEnabled || GPU.CaptureEnable) {
++        for(auto& e:YoshiCamera)for(auto& c:e)c={};
++        return;
++    }
++    const uint8_t* ram=nds.MainRAM;
++    unsigned size=nds.MainRAMMask+1;
++    ++YoshiFrame;
++    // The game keeps an unpacked SET container in RAM while a room is live.
++    // Probe only on a bounded cadence, and check the exact compressed bytes.
++    // No cartridge data, level RAM or gameplay state is modified.
++    bool reload=YoshiScene.offset==~0u || YoshiMiss>=60;
++    if(!reload && (YoshiScene.offset>size || YoshiScene.size>size-YoshiScene.offset ||
++       !azyoshi::tag(ram+YoshiScene.offset,"SET\0") ||
++       azyoshi::u32(ram+YoshiScene.offset+4)+8!=YoshiScene.size))reload=true;
++    if(!reload && YoshiFrame%30==0 &&
++       YoshiScene.mapSignature(ram)!=YoshiScene.stamp)reload=true;
++    if(reload){
++        YoshiScene.clear();YoshiMiss=0;for(auto& e:YoshiCamera)for(auto& c:e)c={};
++        if(YoshiFrame%30!=1)return;
++        // SET is aligned to words; scan the game's own loaded RAM only.
++        for(unsigned n=0;n<size/4;++n){
++            unsigned i=(YoshiScan+n*4)&(size-1);
++            if(i+16>=size||!azyoshi::tag(ram+i,"SET\0")||!azyoshi::tag(ram+i+8,"SCEN"))continue;
++            if(YoshiScene.load(ram,size,i)){YoshiScan=(i+4)&(size-1);break;}
++        }
++        if(YoshiScene.offset==~0u)return;
++    }
++    auto& bottom=GPU.ScreenSwap?GPU.GPU2D_B:GPU.GPU2D_A;
++    auto& top=GPU.ScreenSwap?GPU.GPU2D_A:GPU.GPU2D_B;
++    for(unsigned screen=0;screen<2;++screen){
++        auto& g=screen?top:bottom;
++        unsigned dc=g.DispCnt;
++        if(!g.Enabled || ((dc>>16)&3)!=1 || (dc&7) || (dc&0xe088u)) {
++            for(auto& c:YoshiCamera[g.Num])c={};continue;
++        }
++        for(unsigned l=1;l<=3;++l){
++            auto& camera=YoshiCamera[g.Num][l];
++            const auto& map=YoshiScene.map[l];
++            unsigned bc=g.BGCnt[l];
++            if(!(dc&(1u<<(8+l))) || (bc&0x40) || map.cells.empty()){
++                camera={};continue;
++            }
++            int mw=(bc&0x4000)?64:32,mh=(bc&0x8000)?64:32;
++            unsigned sx=g.BGXPos[l]&(mw*8-1),sy=g.BGYPos[l]&(mh*8-1);
++            unsigned base=((bc&0x1f00)<<3)+(g.Num?0:((dc&0x38000000)>>11));
++            auto read=[&](unsigned x,unsigned y)->uint16_t {
++                unsigned a=base+((x>>5)+(y>>5)*(mw/32))*2048+(y&31)*64+(x&31)*2;
++                if(!GPU.ExpandedBGAddressMapped(g.Num!=0,a))return 0xffff;
++                return g.Num?GPU.ReadVRAM_BBG<u16>(a):GPU.ReadVRAM_ABG<u16>(a);
++            };
++            azyoshi::Camera result{};
++            // The two LCDs are cameras of a single continuous level, 256
++            // guest pixels apart in this engine. An otherwise blank upper
++            // plane may borrow the proven camera, only if all its own live
++            // tile entries also verify at the inferred world position.
++            if(screen){
++                const auto& peer=YoshiCamera[bottom.Num][l];
++                if(peer.valid&&peer.x>=0&&peer.y>=256&&
++                    (peer.x&(mw*8-1))==(int)sx && ((peer.y-256)&(mh*8-1))==(int)sy){
++                    unsigned real=0;
++                    if(azyoshi::proof(map,peer.x/8,(peer.y-256)/8,sx,sy,mw,mh,read,real))
++                        result={true,peer.x,peer.y-256,sx,sy,bc,dc};
++                }
++            }
++            if(!result.valid)result=azyoshi::qualify(map,sx,sy,mw,mh,bc,dc,camera,read);
++            camera=result;
++        }
++    }
++    if(YoshiCamera[bottom.Num][2].valid)YoshiMiss=0;else ++YoshiMiss;
++}
++
+ void BananaRenderer::AzCaptureExterior(u32 row)
+ {
+     const unsigned back=AzFront^1u;
+-    if(row==0) memset(AzValid[back],0,sizeof AzValid[back]);
++    if(row==0) {memset(AzValid[back],0,sizeof AzValid[back]); AzYoshiPrepare();}
+     if(row>=192 || GPU.VCount>=192) return;
+     const int line=GPU.VCount;
+     for(unsigned screen=0;screen<2;++screen) {
+@@ -1413,11 +1489,19 @@
+         const unsigned generation=evidence.generation;
+         int hudLayer=-1, hudX=0, hudY=0;
+         AzHudShift(bg, screen==0, GPU.CaptureEnable, hudLayer, hudX, hudY);
++        bool authoredLayer[4]={};
++        if(scene)for(unsigned k=0;k<count;++k){
++            const auto& l=layers[k];
++            const auto& c=YoshiCamera[bg.Num][l.i];
++            authoredLayer[l.i]=l.i!=0&&!l.kind&&(int)l.i!=hudLayer&&c.valid&&c.bc==l.bc&&c.dc==dc&&
++                c.sx==(bg.BGXPos[l.i]&((l.bc&0x4000)?511:255))&&
++                c.sy==(bg.BGYPos[l.i]&((l.bc&0x8000)?511:255));
++        }
+         if(scene) for(unsigned i=0;i<4;++i) {
+             bool active=false;
+             for(unsigned k=0;k<count;++k) {
+                 const auto& l=layers[k];
+-                if(l.i!=i || l.kind || (int)i==hudLayer || (l.bc&0x40)) continue;
++                if(l.i!=i || l.kind || (int)i==hudLayer || (l.bc&0x40) || authoredLayer[i]) continue;
+                 active=true;
+                 history[i].prepare((uint64_t(dc)<<32)|l.bc,
+                                    (l.bc&0x4000)?512:256,(l.bc&0x8000)?512:256,
+@@ -1427,7 +1511,7 @@
+         }
+         for(unsigned k=0;k<count;++k) {
+             const auto& l=layers[k];
+-            if(l.kind) continue;
++            if(l.kind || authoredLayer[l.i]) continue;
+             unsigned sx=bg.BGXPos[l.i], sy=(line+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
+             const unsigned nx=((sx&7u)+255u)/8u+1;
+             for(unsigned tx=0;tx<nx;++tx) {
+@@ -1519,22 +1603,31 @@
+                 }
+                 const unsigned xx=(unsigned)(sx+bg.BGXPos[l.i])&((l.bc&0x4000)?511u:255u);
+                 const unsigned yy=(unsigned)(sy+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
+-                const unsigned a=addr(l,xx,yy);
+                 auto& cached=reads[k];
+-                if(cached.map!=a) {
+-                    cached.map=a;
+-                    cached.mapped=GPU.ExpandedBGAddressMapped(bg.Num!=0,a);
+-                    if(cached.mapped) {
+-                        cached.tile=read16(a);
+-                        const unsigned nkey=key(l,cached.tile);
+-                        cached.verified=evidence.stamps[k][nkey>>6]==generation && ((evidence.bits[k][nkey>>6]>>(nkey&63))&1u)!=0;
++                unsigned t=0;
++                if(authoredLayer[l.i]){
++                    const auto& camera=YoshiCamera[bg.Num][l.i];
++                    const auto& map=YoshiScene.map[l.i];
++                    uint16_t cell=0;
++                    if(!map.get(azscene2d::floor8(camera.x+sx),azscene2d::floor8(camera.y+sy),cell)||!cell)continue;
++                    t=azyoshi::convert(l.i,cell);
++                }else{
++                    const unsigned a=addr(l,xx,yy);
++                    if(cached.map!=a) {
++                        cached.map=a;
++                        cached.mapped=GPU.ExpandedBGAddressMapped(bg.Num!=0,a);
++                        if(cached.mapped) {
++                            cached.tile=read16(a);
++                            const unsigned nkey=key(l,cached.tile);
++                            cached.verified=evidence.stamps[k][nkey>>6]==generation && ((evidence.bits[k][nkey>>6]>>(nkey&63))&1u)!=0;
++                        }
++                    }
++                    if(!cached.mapped)continue;
++                    t=cached.tile;
++                    if(!hud&&!cached.verified) {
++                        const auto& h=history[l.i];
++                        if(!scene || !h.proven(azscene2d::floor8(h.wx+sx),azscene2d::floor8(h.wy+sy),uint16_t(t)))continue;
+                     }
+-                }
+-                if(!cached.mapped)continue;
+-                const unsigned t=cached.tile;
+-                if(!hud&&!cached.verified) {
+-                    const auto& h=history[l.i];
+-                    if(!scene || !h.proven(azscene2d::floor8(h.wx+sx),azscene2d::floor8(h.wy+sy),uint16_t(t)))continue;
+                 }
+                 unsigned tx=xx&7,ty=yy&7;
+                 if(t&0x400) tx=7-tx;
+@@ -2477,6 +2570,7 @@
+     Drain2D();
+     memset(AzValid,0,sizeof AzValid);
+     AzFront=0;
++    YoshiScene.clear();YoshiFrame=YoshiMiss=YoshiScan=0;
+     AzSceneReset(0); AzSceneReset(1);
+     SoftRenderer::Reset();
+     for (auto& b : HiFB)
+@@ -2496,6 +2590,7 @@
+ 
+ void BananaRenderer::PostSavestate()
+ {
++    YoshiScene.clear();YoshiFrame=YoshiMiss=YoshiScan=0;
+     AzSceneReset(0); AzSceneReset(1);
+     Resync2D();
+     memset(AzValid,0,sizeof AzValid);
+--- a/bananads/gpu2d/GPU_Banana.h
++++ b/bananads/gpu2d/GPU_Banana.h
+@@ -30,6 +30,7 @@
+ #include "GPU_Soft.h"
+ #include "GPU2D_Banana.h"
+ #include "AzScene2D.h"
++#include "AzYoshiScene.h"
+ 
+ namespace melonDS
+ {
+@@ -65,6 +66,10 @@
+             AzPixels[AzFront][bottom?1:0][row] : nullptr;
+     }
+     void AzCaptureExterior(u32 line);
++    void AzYoshiPrepare();
++    azyoshi::Scene YoshiScene;
++    azyoshi::Camera YoshiCamera[2][4]{};
++    unsigned YoshiFrame=0, YoshiMiss=0, YoshiScan=0;
+     u32 AzPixels[2][2][240][320]={};
+     bool AzValid[2][2][240]={};
+     unsigned AzFront=0;
+@@ -74,6 +79,7 @@
+     void AzSceneReset(unsigned e) {
+         for(auto& h:AzSceneHistory[e]) h.reset();
+         AzSceneObjects[e].reset(); AzSceneActive[e]=false;
++        for(auto& c:YoshiCamera[e])c={};
+     }
+     void DrawScanline(u32 line) override;
+     void DrawSprites(u32 line) override;

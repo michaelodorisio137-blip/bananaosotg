@@ -1,0 +1,136 @@
+name: MikeOS 28.56 Yoshi Island DS scene expansion
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32856-yoshi-ds]
+    paths: [".github/workflows/mikeos-32856-yoshi-ds.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact provisioned sources, verify and package
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential cmake pkg-config libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev squashfs-tools
+          case "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" in v3.0.28.55) ;; *) exit 1;; esac
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52232235586" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52232235586" --jq .head_sha)" = 61e11d44491d82b37fcbe9df4c5ab4c9b60c79d3
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18023943367/zip" > firmware.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18025525340/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18023663719/zip" > evidence.zip
+          cat <<'EOF' | sha256sum -c -
+          72c9607452c4d3119305438d4d95e0202c957e26723b0149c680fc8bbc2f387c  firmware.zip
+          38a292f6c0c8de8934e9174c70a5ac6900278ea2c13a902e6a71009ee3abbc05  sources.zip
+          1d9e2f70e0cb005642a48dd2604e078f61f384ac254a738bc10638cfd4ccacfb  evidence.zip
+          EOF
+          mkdir ota evidence original ds out
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          (cd ota; sha256sum -c ../evidence/32855-SHA256SUMS.txt)
+          test "$(find ota -type f | wc -l)" -eq 48
+          old=banana-rgds-3.0.28.55.update.tar
+          new=banana-rgds-3.0.28.56.update.tar
+          echo 'cc85f5ed09b50dd079595bc093b7e42f2eb0b5e1214d8b43b290d9a3f2d557ab  ota/banana-rgds-3.0.28.55.update.tar' | sha256sum -c -
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.55
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          p="$PWD/tools/mikeos-32856-yoshi-ds"
+          echo 'eb6d2f19d1b5e26bb31d070f349692a2a84c8f9de500ca5e19076290988a163b  ota/mikeos-ds-live-filter-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/mikeos-ds-live-filter-corresponding-source.tar.gz -C ds
+          (cd ds; patch -p1 < "$p/yoshi-scene.patch")
+          cp "$p/AzYoshiScene.h" ds/bananads/gpu2d/
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Ids/bananads/gpu2d "$p/test-yoshi-scene.cpp" -o test-yoshi
+          ./test-yoshi
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Ids/bananads/gpu2d ds/bananads/tests/scene2d_test.cpp -o scene2d-test
+          ./scene2d-test
+          cmake -S ds/bananads -B ds/build -DCMAKE_BUILD_TYPE=Release -DBANANADS_MELONDS_DIR="$PWD/ds/melonds" -DBANANADS_MELONDS_PATCHES=OFF -DBANANADS_JIT=melonds -DBANANADS_SDL=OFF -DBANANADS_ALSA=ON -DBANANADS_KMS=ON -DBANANADS_LAN=OFF -DBANANADS_CPU=cortex-a55 -DBANANADS_LTO=ON
+          cmake --build ds/build --target bananads --parallel 4
+          bin="$PWD/ds/build/bananads"
+          board="$PWD/rootfs"
+          readelf -h "$bin" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/bananads"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort) <(readelf -d "$bin"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort)
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --version
+          install -Dm755 "$bin" out/bananads
+          strip --strip-unneeded out/bananads
+          sudo cp out/bananads rootfs/usr/bin/bananads
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.55
+          printf '%s\n' 3.0.28.56 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.56 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          assert a.keys()==b.keys()
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/bananads','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS exact overlay: only DS and version changed')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p ds/ds-recipe/mikeos-32856-yoshi-ds
+          cp "$p/"* ds/ds-recipe/mikeos-32856-yoshi-ds/
+          cp .github/workflows/mikeos-32856-yoshi-ds.yml ds/ds-recipe/mikeos-32856-yoshi-ds/
+          tar --exclude=.git --exclude='*.o' --exclude='*.a' -czf ota/mikeos-ds-live-filter-corresponding-source.tar.gz -C ds bananads melonds src/third_party/rcheevos ds-recipe
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; sha256sum * > ../evidence/32856-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32856-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32856-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32856-evidence
+          path: evidence/32856-SHA256SUMS.txt
+          if-no-files-found: error
+
