@@ -1,0 +1,184 @@
+name: MikeOS 28.63 optional wide stereo
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32863-stereo-width]
+    paths: [".github/workflows/mikeos-32863-stereo-width.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build verified ALSA playback stereo overlay
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld build-essential cmake libsdl2-dev libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config
+          case "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" in v3.0.28.61|v3.0.28.62) ;; *) exit 1;; esac
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/161968640034" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52365688406" --jq .head_sha)" = bbadecf671f4de0e2b2efba07ffa565679b24a97
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18077704582/zip" > firmware.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18077509885/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18078718193/zip" > evidence.zip
+          cat <<'EOF' | sha256sum -c -
+          8261298edd426d895d3cf79b656face2694b5dbb94d94a7464f30c2b7c8050d9  firmware.zip
+          ea14f10795796c8cf0aafef2e3504f9cd26ed4ff61742c18e0418e0cae1e8314  sources.zip
+          debe27bb429e9b4a2fd9a2c5e3933d68d8bd74e7a8553a95fd08ca0879261682  evidence.zip
+          EOF
+          mkdir ota evidence original ui-src gb out board-links
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          (cd ota; sha256sum -c ../evidence/32862-SHA256SUMS.txt)
+          test "$(find ota -type f | wc -l)" -eq 48
+          old=banana-rgds-3.0.28.62.update.tar
+          new=banana-rgds-3.0.28.63.update.tar
+          echo '09a67c96228ebb6d2b016fe52d945b66c3b03460479e740f4cb806ea352dad1b  ota/banana-rgds-3.0.28.62.update.tar' | sha256sum -c -
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.62
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          board="$PWD/rootfs"
+          p="$PWD/tools/mikeos-32863-stereo-width"
+          cat <<'EOF' | sha256sum -c -
+          95c2694c1bd3c0e509d5d5c0c2a5e8580ea307097f435b81f4dd9e19dc061972  rootfs/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so
+          415074b620d440ad869f768fcbf72ce6b5ad4c1f1f592e59c510337d7641d376  rootfs/usr/bin/banana-ui
+          fbcae1033c90a32bbda2d88296ba104ee0527dcbe2fec4380b1cee65f895b89c  rootfs/usr/share/alsa/alsa.conf
+          1f038071a8b559ab0b7adae7683a48b6f5f3585fbfd3847bd0f9efc979b7042a  rootfs/etc/banana/settings.conf
+          cd44ca66a2657b1110e51026523f2a4653bfc9880e2c1d614c3acb22c8893453  ota/mikeos-pairing-qr-corresponding-source.tar.gz
+          EOF
+          tar xzf ota/mikeos-pairing-qr-corresponding-source.tar.gz -C ui-src
+          ui="$PWD/ui-src/source/ui"
+          cmp "$ui/banana-ui" "$board/usr/bin/banana-ui"
+          mkdir -p stereo62/old-src root-overlay/usr/share/alsa root-overlay/etc/banana
+          cp "$ui/src/eq/"* stereo62/old-src/
+          cp "$board/usr/share/alsa/alsa.conf" root-overlay/usr/share/alsa/
+          cp "$board/etc/banana/settings.conf" root-overlay/etc/banana/
+          (cd "$ui"; patch -p1 < "$p/stereo-ui.patch")
+          (cd root-overlay; patch -p1 < "$p/stereo-rootfs.patch")
+          gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$ui/src/eq" "$p/test-width.c" -o test-width
+          ./test-width
+          gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -I"$ui/src/eq" "$p/test-width.c" -o test-width-asan
+          ./test-width-asan
+          gcc -O2 -shared -fPIC -DPIC $(pkg-config --cflags alsa) stereo62/old-src/pcm_banana_eq.c $(pkg-config --libs alsa) -lm -o stereo62/libeq-original.so
+          gcc -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -shared -fPIC -DPIC $(pkg-config --cflags alsa) -DMIKEOS_AIRPLAY_TAP='"stereo62/pcm-tap.sock"' "$ui/src/eq/pcm_banana_eq.c" $(pkg-config --libs alsa) -lm -o stereo62/libeq-test.so
+          gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -I"$ui/src/eq" "$p/test-hook.c" $(pkg-config --cflags --libs alsa) -o test-hook
+          ./test-hook "$PWD/stereo62/libeq-test.so"
+          python3 - <<'PY2'
+          from pathlib import Path
+          cwd=Path.cwd()/'stereo62'
+          cfg=Path('root-overlay/usr/share/alsa/alsa.conf').read_text()
+          for path in ('/etc/asound.conf','/usr/etc/asound.conf'):
+              cfg=cfg.replace(path,str(cwd/'fixture-asound.conf'))
+          cfg=cfg.replace('/run/banana/stereo-width-route.conf',str(cwd/'fixture-width-route.conf'))
+          (cwd/'fixture-alsa.conf').write_text(cfg)
+          PY2
+          MIKEOS_HOOK_TEMPLATE="$PWD/stereo62/fixture-alsa.conf" MIKEOS_HOOK_ROUTE="$PWD/stereo62/fixture-asound.conf" MIKEOS_HOOK_WIDTH_ROUTE="$PWD/stereo62/fixture-width-route.conf" ./test-hook "$PWD/stereo62/libeq-test.so"
+          gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -I"$ui/src/eq" "$p/test-pcm.c" $(pkg-config --cflags --libs alsa) -o test-pcm
+          MIKEOS_REQUIRE_TAP=1 ./test-pcm "$PWD/stereo62/libeq-test.so" "$PWD/stereo62/libeq-original.so"
+          g++ -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$ui/src" "$p/test-settings-width.cpp" "$ui/src/speaker_eq.cpp" -o test-settings-width
+          ./test-settings-width
+          links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            pth=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$pth"
+            real=$(realpath "$pth")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          # Prevent a stale bundled executable from satisfying make.
+          rm "$ui/banana-ui"
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/banana-ui" | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          rm -f "$ui/libasound_module_pcm_banana_eq.so"
+          make -C "$ui" libasound_module_pcm_banana_eq.so CC=gcc CFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags"
+          readelf -h "$ui/libasound_module_pcm_banana_eq.so" | grep AArch64
+          diff -u <(readelf -d "$board/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so" | grep NEEDED | sort) <(readelf -d "$ui/libasound_module_pcm_banana_eq.so" | grep NEEDED | sort)
+          readelf --dyn-syms --wide "$ui/libasound_module_pcm_banana_eq.so" | grep 'snd_config_hook_mikeos_stereo_route'
+          sudo cp "$ui/banana-ui" "$board/usr/bin/banana-ui"
+          sudo cp "$ui/libasound_module_pcm_banana_eq.so" "$board/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so"
+          sudo cp root-overlay/usr/share/alsa/alsa.conf "$board/usr/share/alsa/alsa.conf"
+          sudo cp root-overlay/etc/banana/settings.conf "$board/etc/banana/settings.conf"
+          printf '%s
+          ' 3.0.28.63 | sudo tee "$board/etc/banana/version" >/dev/null
+          printf '%s
+          ' 3.0.28.63 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs "$board" "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          added=b.keys()-a.keys(); removed=a.keys()-b.keys()
+          assert not added and not removed,(added,removed)
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/banana-ui','usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so','usr/share/alsa/alsa.conf','etc/banana/settings.conf','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS isolated stereo playback overlay and exact prior system contents')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p ui-src/recipe/mikeos-32863-stereo-width
+          cp "$p"/*.patch "$p"/*.c "$p"/*.cpp "$p"/README.md ui-src/recipe/mikeos-32863-stereo-width/
+          cp .github/workflows/mikeos-32863-stereo-width.yml ui-src/recipe/mikeos-32863-stereo-width/
+          tar --exclude='*.o' --exclude='*.a' --exclude='.git' --exclude='__pycache__' -czf ota/mikeos-pairing-qr-corresponding-source.tar.gz -C ui-src source recipe
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; sha256sum * > ../evidence/32863-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32863-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32863-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32863-evidence
+          path: evidence/32863-SHA256SUMS.txt
+          if-no-files-found: error
