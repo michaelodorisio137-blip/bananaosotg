@@ -1,0 +1,37 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -312,6 +312,8 @@
+ /* Single-pass scanout compositor: no intermediate 640x480 framebuffer copy. */
+ static GLuint scanout_program,scanout_vao,control_fbo,control_tex;
+ static void control_draw(void);
++#include "reflection-cadence.h"
++static struct mikeos_reflection_cadence water_cadence;
+ static void water_publish(void);
+ static GLuint shader(GLenum kind,const char* src){
+     GLuint id=glCreateShader(kind);GLint ok=0;glShaderSource(id,1,&src,NULL);glCompileShader(id);glGetShaderiv(id,GL_COMPILE_STATUS,&ok);
+@@ -355,7 +357,7 @@
+     glUniform1i(glGetUniformLocation(scanout_program,"hasExt"),ext!=0);
+     glDrawArrays(GL_TRIANGLES,0,3);
+     glBindVertexArray(0);glActiveTexture(GL_TEXTURE0);
+-    if(!mirror)water_publish();
++    if(!mirror&&mikeos_reflection_due(&water_cadence))water_publish();
+     SDL_GL_SwapWindow(w);
+ }
+ 
+--- /dev/null
++++ b/reflection-cadence.h
+@@ -0,0 +1,14 @@
++/* Reflection snapshots are opportunities, not emulated frames.
++ * Set phase to zero on creation. One call per actual top presentation.
++ * No timers, waiting or catch-up: 59.7 -> 29.85, 50 -> 25, 60 -> 30.
++ */
++#ifndef MIKEOS_REFLECTION_CADENCE_H
++#define MIKEOS_REFLECTION_CADENCE_H
++#include <stdbool.h>
++struct mikeos_reflection_cadence { bool skip; };
++static inline bool mikeos_reflection_due(struct mikeos_reflection_cadence *c) {
++    bool due = !c->skip;
++    c->skip = !c->skip;
++    return due;
++}
++#endif
