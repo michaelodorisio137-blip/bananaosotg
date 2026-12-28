@@ -1,0 +1,280 @@
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -109,6 +109,13 @@
+     /* This frame's certified island renderer replaces the entire scene and
+      * preserves the exact native LCD, so no redundant scanline BG/OAM work.
+      * If proof is revoked midframe, unrendered exterior rows stay invalid. */
++    if(wl1_title.valid&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
++        if(y==0){slg_clear();if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;top_valid=false;}
++        backdrop[y]=wl1_title.sky;valid[y]=false;
++        if(y==NH-1)bottom_valid=true;
++        if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
++        return;
++    }
+     bool wl1_island=w13_kind==1&&w13_enabled&&wl1_map.valid&&((!gb->cgb_mode&&wl1_map.bgp==0xe1)||wl1_re)&&gb->mbc_ram[0x79c]==2&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND;
+     if(wl1_island){
+         if(y==0){slg_clear();if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;top_valid=false;}
+@@ -171,6 +178,9 @@
+     memset(valid,0,sizeof valid);top_valid=bottom_valid=clean_ok=false;
+ }
+ static void compose(GB_gameboy_t *gb) {
++    if(w13_kind==1&&w13_enabled&&bottom_valid&&wl1_title_compose(layers,scene,lcd)){
++        scene_layout_applied=true;return;
++    }
+     if(scene_current==SCENE_LAND2){
+         if(bottom_valid&&land2_frame_compose(layers,scene,&exterior[0][0],lcd,exterior_objs,valid)){scene_layout_applied=true;return;}
+         // Proof revoked: no stale unrendered exterior may reach fallback.
+@@ -185,7 +195,7 @@
+     if((w13_kind==3||(w13_kind==1&&!ad_enabled))&&bottom_valid&&w13_frame_compose_from(layers,scene,&exterior[0][0],lcd,exterior_objs,valid)){
+         scene_layout_applied=true;return;
+     }
+-    if(wl1_re&&w13_enabled&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
++    if((wl1_re||(wl1_retail&&wl1_title_mode(gb)))&&w13_enabled&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
+         /* Unknown RE rooms/paused split: preserve exact LCD without the
+          * unproven modulo plane. Never market a fallback as expanded. */
+         const uint32_t fill=azgb_backdrop(gb).rgb;
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -14,6 +14,7 @@
+ #include "wario13-runtime.h"
+ #include "wario-scene-frame.h"
+ #include "wl1-overworld.h"
++#include "wl1-title.h"
+ #include "wl1-re-scene.h"
+ #include "land2-frame.h"
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+@@ -76,6 +77,7 @@
+ }
+ static void scene_after_frame(GB_gameboy_t*g){if(scene_current==SCENE_SMBDX)dx_post_frame(g);}
+ static void scene_prepare_line(GB_gameboy_t*g,unsigned y){
++    wl1_title_observe(g,y,w13_kind==1&&w13_enabled);
+     wl1_overworld_observe(g,y,w13_kind==1&&w13_enabled);
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+     if(y==0){w13_used=false;w13_frame.valid=false;if(w13_enabled){if(wl1_re)wl1_re_frame_build(g);else{w13_begin(g,&w13_current,w13_kind);w13_frame_build(g,&w13_current);}}else if(w13_kind)w13_reset(&w13_current);ad_used_exterior=false;ad_snapshot_valid=false;land2_used=false;land1_used=false;m2_used=false;k1_used=false;}
+@@ -143,7 +145,7 @@
+ }
+ static void scene_auto_mode(GB_gameboy_t*g,int mode,struct gb_layers layers){
+     ad_snapshot_requested=mode!=144&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND;
+-    if(wl1_re&&w13_enabled){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
++    if((wl1_re||wl1_title.valid)&&w13_enabled){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     if(w13_kind==1&&w13_enabled&&wl1_overworld_mode(g)&&wl1_map.valid){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     if(scene_current==SCENE_WL2&&wl_enabled&&wl_current.valid){ad_mode(g,false);azgb_scene_bg=wl_bg;return;}
+     if(scene_current==SCENE_SMBDX&&(dx_enabled||dx_ro_verified)){ad_mode(g,false);return;}
+@@ -158,7 +160,7 @@
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=w13_enabled?w13_or_auto:scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:scene_current==SCENE_LAND1?land1_or_auto:scene_current==SCENE_M2?m2_or_auto:scene_current==SCENE_K1?k1_or_auto:ad_enabled?ad_live_sample:NULL;
+ }
+-static void scene_invalidate(void){land2_frame.valid=false;wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
++static void scene_invalidate(void){wl1_title.valid=wl1_title.complete=false;land2_frame.valid=false;wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
+ static void scene_shutdown(void){ad_finish();}
+ #endif
+ static bool scene_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
+--- a/native-gb/wl1-overworld.h
++++ b/native-gb/wl1-overworld.h
+@@ -14,13 +14,14 @@
+     uint8_t vram[0x4000];
+ };
+ static struct wl1_overworld wl1_map;
+-static bool wl1_re;
++static bool wl1_re,wl1_retail;
+ static void wl1_re_identify(const GB_gameboy_t *g){
+- wl1_re=false;
+- if(!g||!g->rom||g->rom_size!=4194304||memcmp(g->rom+0x134,"SUPERMARIOLAND3",15)||g->rom[0x143]!=0xc0)return;
++ wl1_re=wl1_retail=false;
++ if(!g||!g->rom||(g->rom_size!=4194304&&g->rom_size!=524288)||memcmp(g->rom+0x134,"SUPERMARIOLAND3",15))return;
+  uint64_t h=1469598103934665603ull;
+  for(unsigned i=0;i<g->rom_size;i++)h=(h^g->rom[i])*1099511628211ull;
+- wl1_re=h==0xfe19c580cd9bbfd2ull;
++ wl1_re=g->rom_size==4194304&&g->rom[0x143]==0xc0&&h==0xfe19c580cd9bbfd2ull;
++ wl1_retail=g->rom_size==524288&&g->rom[0x143]==0&&h==0xd56c5b441d8cc573ull;
+ }
+ static bool wl1_overworld_mode(const GB_gameboy_t *g) {
+     if(!g||!g->mbc_ram||g->mbc_ram_size<0x8c5)return false;
+@@ -39,7 +40,7 @@
+         /* Map's full native LCD must be inside the authored map.
+          * No ribbon/window, no alternate tilemap. */
+         if((ctrl&0xa9)!=0x81||sx>96||sy>112)return;
+-        if(!wl1_re&&(g->mbc_ram[0x7d1]!=sx||g->mbc_ram[0x7d2]!=sy))return;
++        if(!wl1_re&&!wl1_retail&&(g->mbc_ram[0x7d1]!=sx||g->mbc_ram[0x7d2]!=sy))return;
+         const unsigned map=0x1800;
+         /* In the retail main-island map, the animated water character
+          * (at game VRAM 8AA0 in signed-tile mode) is loaded in tile 0xAA.
+@@ -82,13 +83,13 @@
+  * Copy the whole exact native LCD at that same world position. */
+ static bool wl1_overworld_compose_from(struct gb_layers l,uint32_t *out,const uint32_t *lcd,uint8_t sx,uint8_t sy) {
+     const struct wl1_overworld *s=&wl1_map;
+-    if((wl1_re&&!lcd)||!s->valid||!s->complete||!l.layout||l.state[LAYER_BG]<LAYER_EXTEND||
++    if(((wl1_re||wl1_retail)&&!lcd)||!s->valid||!s->complete||!l.layout||l.state[LAYER_BG]<LAYER_EXTEND||
+        sx!=s->sx||sy!=s->sy)return false;
+     /* RE authored island occupies the full atlas vertically; keep as much
+      * of its 256 rows in the 240p viewport as possible, following the
+      * camera near either edge. */
+     int map_y=(int)sy-48;
+-    if(wl1_re){if(map_y<0)map_y=0;if(map_y>16)map_y=16;}
++    if(wl1_re||wl1_retail){if(map_y<0)map_y=0;if(map_y>16)map_y=16;}
+     const int native_y=(int)sy-map_y;
+     for(int y=0;y<240;y++){
+         uint32_t native[160],*row=out+y*320;
+--- /dev/null
++++ b/native-gb/wl1-title.h
+@@ -0,0 +1,86 @@
++#ifndef MIKEOS_WL1_TITLE_H
++#define MIKEOS_WL1_TITLE_H
++/* Live Wario Land title screen, exact retail or RE 1.2 only.
++ * No larger logo exists in VRAM. Keep the native logo, sprites and clouds
++ * exactly at pixel scale; the full-screen surround uses the game's
++ * flat sky and verified repeating animated ocean Window. */
++struct wl1_title_state {
++ bool valid,complete,cgb;
++ uint32_t sky,sky_light,water[16][8];
++};
++static struct wl1_title_state wl1_title;
++static bool wl1_title_mode(const GB_gameboy_t*g){
++ return (wl1_re||wl1_retail)&&g->mbc_ram&&g->mbc_ram_size>=0x8c6&&g->mbc_ram[0x8c3]==0&&g->mbc_ram[0x8c4]==0&&g->mbc_ram[0x8c5]==1;
++}
++static void wl1_title_observe(GB_gameboy_t*g,unsigned y,bool enabled){
++ struct wl1_title_state*s=&wl1_title;
++ if(y==0){
++  s->valid=s->complete=false;
++  if(!enabled||!wl1_title_mode(g)||!g->vram||g->vram_size<(g->cgb_mode?0x4000u:0x2000u))return;
++  if(g->cgb_mode!=wl1_re||g->io_registers[GB_IO_SCX]!=0||g->io_registers[GB_IO_SCY]!=3)return;
++  /* Native title logo and water tilemap signatures, not merely title ID.
++   * RE's beyond-native map area contains unrelated striped tile data. */
++  const uint8_t*v=g->vram;static const unsigned p[]={32,33,51,64,320,339};
++  static const uint8_t dmg[]={2,3,4,5,6,8},re[]={0x81,0x82,0x81,0x8a,0x22,0x2e};
++  const uint8_t*t=g->cgb_mode?re:dmg;
++  for(unsigned i=0;i<sizeof p/sizeof*p;i++)if(v[0x1800+p[i]]!=t[i])return;
++  unsigned addr=g->cgb_mode?0x2800:0x1000;
++  if(g->cgb_mode&&(v[0x1800]!=0x80||v[0x3800]!=0x0c))return;
++  if(!g->cgb_mode&&v[0x1800]!=0)return;
++  for(unsigned i=0;i<16;i++)if(v[addr+i])return;
++  s->sky=g->background_palettes_rgb[g->cgb_mode?16:g->io_registers[GB_IO_BGP]&3];
++  s->sky_light=g->cgb_mode?g->background_palettes_rgb[17]:s->sky;
++  s->cgb=g->cgb_mode;s->valid=true;
++ }
++ if(!s->valid||!enabled)return;
++ unsigned ctrl=g->io_registers[GB_IO_LCDC];
++ if(!wl1_title_mode(g)||g->cgb_mode!=s->cgb||(ctrl&0x99)!=0x81||g->io_registers[GB_IO_SCX]!=0||g->io_registers[GB_IO_SCY]!=3||
++    g->background_palettes_rgb[s->cgb?16:g->io_registers[GB_IO_BGP]&3]!=s->sky||(s->cgb&&g->background_palettes_rgb[17]!=s->sky_light)){s->valid=false;return;}
++ if(y>=128){
++  unsigned r=y-128,t=0x92+(r>>3),at=s->cgb?7:0,p=0x1c00+32*(r>>3);
++  if((ctrl&0x60)!=0x60||g->io_registers[GB_IO_WY]!=128||g->io_registers[GB_IO_WX]!=7){s->valid=false;return;}
++  for(unsigned x=0;x<20;x++)if(g->vram[p+x]!=t||(s->cgb&&g->vram[0x2000+p+x]!=at)){s->valid=false;return;}
++  unsigned a=0x1000+(int8_t)t*16+2*(r&7),lo=g->vram[a],hi=g->vram[a+1],bgp=g->io_registers[GB_IO_BGP];
++  for(unsigned i=0;i<8;i++){
++   unsigned bit=7-i,raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++   s->water[r][i]=g->background_palettes_rgb[s->cgb?4*at+raw:(bgp>>(2*raw))&3];
++  }
++  if(y==143)s->complete=true;
++ }
++}
++static bool wl1_title_compose(struct gb_layers l,uint32_t*out,const uint32_t*lcd){
++ const struct wl1_title_state*s=&wl1_title;
++ if(!s->valid||!s->complete||!l.layout||l.state[LAYER_BG]<LAYER_EXTEND||!lcd)return false;
++ /* Verify source repeat against actual raw native LCD. A boat sprite
++  * can cover part of the water, but must not invalidate the native
++  * overlay: require eight fully exact ocean scanlines. */
++ unsigned witness=0;
++ for(unsigned r=0;r<16;r++){
++  bool exact=true;
++  for(unsigned x=0;x<160;x++)if(lcd[(128+r)*160+x]!=s->water[r][x&7]){exact=false;break;}
++  witness+=exact;
++ }
++ if(witness<8)return false;
++ for(unsigned y=0;y<240;y++){
++  uint32_t*row=out+y*320;
++  if(y<176){
++   uint32_t fill=s->sky;
++   /* The authored CGB cloud foreground uses palette 4 raw 2/3;
++    * its genuine clear-sky gradient is raw 0/1. Match the existing
++    * sky band under the sign, never duplicate clipped cloud shapes. */
++   if(s->cgb&&y>=48+88&&y<176){
++    unsigned dark=0,light=0;const uint32_t*native=lcd+(y-48)*160;
++    for(unsigned x=0;x<160;x++){dark+=native[x]==s->sky;light+=native[x]==s->sky_light;}
++    if(light>dark&&light>=32)fill=s->sky_light;
++   }
++   for(unsigned x=0;x<320;x++)row[x]=fill;
++  }
++  else{
++   unsigned r=y<192?y-176:8+((y-192)&7);
++   for(unsigned x=0;x<320;x+=8)memcpy(row+x,s->water[r],8*sizeof(uint32_t));
++  }
++  if(y>=48&&y<192)memcpy(row+80,lcd+(y-48)*160,160*sizeof(uint32_t));
++ }
++ return true;
++}
++#endif
+--- /dev/null
++++ b/native-gb/test-wl1-title.c
+@@ -0,0 +1,71 @@
++#define GB_INTERNAL
++#include "Core/gb.h"
++#include "layers.h"
++#include "wl1-overworld.h"
++#include "wl1-title.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++/* Synthetic live memory only. No game ROM or art assets. */
++static GB_gameboy_t g;
++static uint8_t vram[0x4000],sram[0x2000];
++static uint32_t lcd[160*144],out[320*240];
++static void init(bool color){
++ memset(&g,0,sizeof g);memset(vram,0,sizeof vram);memset(sram,0,sizeof sram);
++ g.vram=vram;g.vram_size=color?0x4000:0x2000;g.mbc_ram=sram;g.mbc_ram_size=sizeof sram;g.cgb_mode=color;
++ wl1_re=color;wl1_retail=!color; /* exact production hash gate tested independently */
++ sram[0x8c5]=1;
++ g.io_registers[GB_IO_LCDC]=0xe3;g.io_registers[GB_IO_SCY]=3;g.io_registers[GB_IO_WY]=128;g.io_registers[GB_IO_WX]=7;
++ g.io_registers[GB_IO_BGP]=0xe4;
++ for(unsigned i=0;i<32;i++)g.background_palettes_rgb[i]=0xffab1200|i;
++ static const unsigned p[]={32,33,51,64,320,339};
++ static const uint8_t dmg[]={2,3,4,5,6,8},re[]={0x81,0x82,0x81,0x8a,0x22,0x2e};
++ for(unsigned i=0;i<sizeof p/sizeof*p;i++)vram[0x1800+p[i]]=color?re[i]:dmg[i];
++ if(color){vram[0x1800]=0x80;vram[0x3800]=0x0c;}
++ for(unsigned r=0;r<2;r++)for(unsigned x=0;x<20;x++){
++  vram[0x1c00+r*32+x]=0x92+r;
++  if(color)vram[0x3c00+r*32+x]=7;
++ }
++ for(unsigned y=0;y<16;y++){
++  unsigned a=0x1000+(int8_t)(0x92+y/8)*16+2*(y&7);
++  vram[a]=(uint8_t)(0xa5^y);vram[a+1]=(uint8_t)(0x39+y);
++  for(unsigned x=0;x<160;x++){
++   unsigned bit=7-(x&7),raw=((vram[a]>>bit)&1)|(((vram[a+1]>>bit)&1)<<1);
++   lcd[(128+y)*160+x]=g.background_palettes_rgb[(color?28:0)+raw];
++  }
++ }
++ for(unsigned y=0;y<128;y++)for(unsigned x=0;x<160;x++)lcd[y*160+x]=color&&y>=114?g.background_palettes_rgb[17]:0xffcd0000|(y*160+x);
++}
++static void frame(void){for(unsigned y=0;y<144;y++)wl1_title_observe(&g,y,true);}
++int main(void){
++ struct gb_layers l=layers_auto_default();l.layout=1;
++ unsigned native=0,water=0;
++ for(unsigned c=0;c<2;c++){
++  init(c);frame();assert(wl1_title.valid&&wl1_title.complete);
++  assert(wl1_title_compose(l,out,lcd));
++  for(unsigned y=0;y<144;y++)for(unsigned x=0;x<160;x++){assert(out[(y+48)*320+80+x]==lcd[y*160+x]);native++;}
++  for(unsigned y=176;y<240;y++)for(unsigned x=0;x<320;x++)if(y>=192||x<80||x>=240){
++   unsigned r=y<192?y-176:8+((y-192)&7);
++   assert(out[y*320+x]==lcd[(128+r)*160+(x&7)]);water++;
++  }
++  assert(out[0]==g.background_palettes_rgb[c?16:0]);
++  if(c)assert(out[(48+120)*320]==g.background_palettes_rgb[17]);
++  l.layout=0;assert(!wl1_title_compose(l,out,lcd));l.layout=1;
++  vram[0x1800+33]^=1;frame();assert(!wl1_title.valid);vram[0x1800+33]^=1;
++  frame();assert(wl1_title.valid);
++  /* Wrong scroll or invalid water raster must fail closed. */
++  wl1_title_observe(&g,0,true);g.io_registers[GB_IO_SCY]=4;wl1_title_observe(&g,1,true);assert(!wl1_title.valid);g.io_registers[GB_IO_SCY]=3;
++  vram[0x1c00+32+3]^=1;frame();assert(!wl1_title.valid);vram[0x1c00+32+3]^=1;
++  frame();assert(wl1_title.complete);
++  for(unsigned y=128;y<144;y++)lcd[y*160]^=1;assert(!wl1_title_compose(l,out,lcd));
++ }
++ /* Exact retail-only island uses vertical atlas clamp. */
++ init(false);sram[0x8c3]=1;sram[0x8c5]=0;sram[0x79c]=2;
++ g.io_registers[GB_IO_LCDC]=0xc3;g.io_registers[GB_IO_SCX]=96;g.io_registers[GB_IO_SCY]=112;
++ for(unsigned i=0;i<32;i++){vram[0x1800+i]=0xaa;vram[0x1800+32*i]=0xaa;vram[0x1800+32*i+31]=0xaa;}
++ for(unsigned y=0;y<144;y++)wl1_overworld_observe(&g,y,true);
++ assert(wl1_map.valid&&wl1_map.complete&&wl1_overworld_compose_from(l,out,lcd,96,112));
++ for(unsigned y=0;y<144;y++)assert(!memcmp(out+(y+96)*320+128,lcd+y*160,640));
++ assert(!wl1_overworld_compose(l,out,96,112));
++ printf("WL1 title: %u exact native pixels, %u exact source water pixels, authentic sky gradient and retail island clamp PASS\n",native,water);
++}
