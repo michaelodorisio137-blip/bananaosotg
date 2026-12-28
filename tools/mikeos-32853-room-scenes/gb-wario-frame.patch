@@ -1,0 +1,41 @@
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -12,6 +12,7 @@
+ #include "metroid2-runtime.h"
+ #include "kirby1-runtime.h"
+ #include "wario13-runtime.h"
++#include "wario-scene-frame.h"
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+ #include "auto-scene-runtime.h"
+ #include "scene-layout-generic.h"
+@@ -54,8 +55,9 @@
+ static void scene_after_frame(GB_gameboy_t*g){if(scene_current==SCENE_SMBDX)dx_post_frame(g);}
+ static void scene_prepare_line(GB_gameboy_t*g,unsigned y){
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+-    if(y==0){w13_used=false;if(w13_enabled)w13_begin(g,&w13_current,w13_kind);else if(w13_kind)w13_reset(&w13_current);ad_used_exterior=false;ad_snapshot_valid=false;land2_used=false;land1_used=false;m2_used=false;k1_used=false;}
++    if(y==0){w13_used=false;w13_frame.valid=false;if(w13_enabled){w13_begin(g,&w13_current,w13_kind);w13_frame_build(g,&w13_current);}else if(w13_kind)w13_reset(&w13_current);ad_used_exterior=false;ad_snapshot_valid=false;land2_used=false;land1_used=false;m2_used=false;k1_used=false;}
+ #endif
++    if(w13_enabled)w13_frame_observe(g,y);
+     if(scene_current==SCENE_WL2&&y==0){if(wl_enabled)wl_begin(g,&wl_current);else wl_reset();}
+     if(scene_current==SCENE_K1&&y==0){if(k1_enabled)k1_begin(g,&k1_current);else k1_reset(&k1_current);}
+     if(scene_current==SCENE_M2&&y==0){if(m2_enabled)m2_begin(g,&m2_current);else m2_reset(&m2_current);}
+@@ -112,7 +114,7 @@
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=w13_enabled?w13_or_auto:scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:scene_current==SCENE_LAND1?land1_or_auto:scene_current==SCENE_M2?m2_or_auto:scene_current==SCENE_K1?k1_or_auto:ad_enabled?ad_live_sample:NULL;
+ }
+-static void scene_invalidate(void){if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
++static void scene_invalidate(void){w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
+ static void scene_shutdown(void){ad_finish();}
+ #endif
+ static bool scene_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -178,7 +178,7 @@
+         ad_fill_rom_side(scene,exterior_objs,valid);
+     }
+     bool dkc_rendered=layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND&&dkc_draw(gb,scene,exterior_objs,valid);
+-    scene_layout_applied=(bottom_valid&&scene_compose(gb,layers,scene,last_scx,last_scy))||dkc_rendered;
++    scene_layout_applied=(bottom_valid&&(w13_frame_compose(layers,scene,lcd,exterior_objs,valid)||scene_compose(gb,layers,scene,last_scx,last_scy)))||dkc_rendered;
+     if(fixed_panel_enabled(scene_fixed_panel,layers)){
+         /* These minigames have a fixed vertical playfield. Adjacent
+          * map columns are usable; rows beyond the authored LCD are not.

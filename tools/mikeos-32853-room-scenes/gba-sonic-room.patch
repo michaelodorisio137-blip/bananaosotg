@@ -1,0 +1,296 @@
+--- a/dimps-world.h
++++ b/dimps-world.h
+@@ -20,6 +20,11 @@
+ static unsigned dmCount,dmDelay;
+ static bool dmOverflow,dmTableTried,dmTableFound;
+ static DMCamera dmCam[4];
++static unsigned dmStreamBase[2],dmStreamStage,dmStreamConfirm;
++static bool dmStreamActive,dmParallaxValid,dmHudCertified;
++static bool dmHudReady(void);
++static unsigned dmParallaxMask,dmParallaxBC[4],dmParallaxHeight[4];
++static unsigned dmStreamDelay;
+ /* Exterior character validation is at most once per referenced tile/frame. */
+ static uint8_t dmTileState[4][1024];
+ static unsigned dm16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+@@ -153,7 +158,79 @@
+ static bool dmFamily(struct GBA*g){
+  return g&&g->memory.romSize>=0xc0&&(dmGame()||!memcmp((const uint8_t*)g->memory.rom+0xa0,"SONIC",5));
+ }
+-static void dmReset(void){dmOwner=NULL;dmRom=NULL;dmSize=dmScan=dmCount=dmDelay=0;dmOverflow=dmTableTried=dmTableFound=false;memset(dmCam,0,sizeof dmCam);}
++static void dmReset(void){dmStreamBase[0]=dmStreamBase[1]=dmStreamStage=dmStreamConfirm=dmStreamDelay=dmParallaxMask=0;dmStreamActive=dmHudCertified=false;dmOwner=NULL;dmRom=NULL;dmSize=dmScan=dmCount=dmDelay=0;dmOverflow=dmTableTried=dmTableFound=false;memset(dmCam,0,sizeof dmCam);}
++/* Sonic Advance streams the viewport tilemap at a sub-tile 0..7 hardware
++ * offset. Its native screen base is NOT the absolute world coordinate.
++ * Both foreground records contain physical ROM pointers, metatile geometry,
++ * current latched camera and layout pointer. Require the two records and
++ * exact complete hardware map words before rendering the expanded scene. */
++static bool dmStreamRecord(const uint8_t*i,unsigned a,const DMStage*s,unsigned l){
++ return a+0x30<=0x8000&&dm32(i+a)==0x08000000u+s->mt&&
++        dm16(i+a+4)==s->tw&&dm16(i+a+6)==s->th&&
++        dm32(i+a+0x28)==0x08000000u+s->layout[l]&&
++        dm16(i+a+0x2c)==s->w&&dm16(i+a+0x2e)==s->h;
++}
++static bool dmStreamMatch(const uint8_t*v,const DMStage*s,unsigned l,unsigned bc,unsigned sw,unsigned sh,int cx,int cy,unsigned sx,unsigned sy,unsigned*div){
++ if(cx<0||cy<0||cx+239>=(int)(s->tw*s->w*8)||cy+159>=(int)(s->th*s->h*8)||
++    ((cx-(int)sx)&7)||((cy-(int)sy)&7))return false;
++ unsigned seen[32]={0};*div=0;
++ for(unsigned y=0;y<=(unsigned)((cy&7)+159)/8;y++)for(unsigned x=0;x<=(unsigned)((cx&7)+239)/8;x++){
++  unsigned raw=dmRaw(s,l,cx/8+x,cy/8+y),tile=raw&1023;
++  if(raw!=dmHw(v,bc,sw,sh,sx/8+x,sy/8+y)||tile>=s->nt)return false;
++  if(!(seen[tile/32]&(1u<<(tile%32)))){seen[tile/32]|=1u<<(tile%32);if(!dmTile(v,bc,s,raw))return false;(*div)++;}
++ }
++ return true;
++}
++static bool dmStreamPrepare(struct GBA*g){
++ dmStreamActive=dmParallaxValid=dmHudCertified=false;dmParallaxMask=0;
++ if(!dmGame()||!g->memory.iwram||!g->video.vram||!dmCount)return false;
++ const uint8_t*i=(const uint8_t*)g->memory.iwram,*v=(const uint8_t*)g->video.vram;
++ const uint16_t*io=g->memory.io;
++ if((io[0]&0x0087)!=0||(io[0]&0x600)!=0x600){dmStreamConfirm=0;return false;}
++ unsigned stage=dmStreamStage,a=dmStreamBase[0],b=dmStreamBase[1];
++ if(!a||!b||stage>=dmCount||!dmStreamRecord(i,a,&dmStages[stage],0)||!dmStreamRecord(i,b,&dmStages[stage],1)){
++  dmStreamConfirm=0;a=b=0;
++  if(dmStreamDelay){dmStreamDelay--;return false;}dmStreamDelay=14;
++  /* Actual scene structures were observed 0x40 bytes apart. A relocated
++   * record must prove both maps; never infer the stage by title alone. */
++  for(unsigned j=0;j+0x70<=0x8000;j+=4){
++   unsigned p=dm32(i+j);if(p<0x08000000||p>=0x08000000u+dmSize)continue;
++   for(unsigned k=0;k<dmCount;k++){
++    const DMStage*s=&dmStages[k];
++    if(!dmStreamRecord(i,j,s,0)||!dmStreamRecord(i,j+0x40,s,1))continue;
++    if(a)return false;a=j;b=j+0x40;stage=k;
++   }
++  }
++  if(!a)return false;
++  dmStreamBase[0]=a;dmStreamBase[1]=b;dmStreamStage=stage;dmStreamDelay=0;
++ }
++ const DMStage*s=&dmStages[stage];unsigned bases[2]={a,b};DMCamera pair[2];unsigned diversity=0;
++ for(unsigned l=0;l<2;l++){
++  unsigned bg=l+1,bc=io[4+bg],sw=32u<<((bc>>14)&1),sh=32u<<((bc>>15)&1);
++  unsigned sx=io[8+2*bg]&(sw*8-1),sy=io[9+2*bg]&(sh*8-1);
++  int cx=dm16(i+bases[l]+0x24),cy=dm16(i+bases[l]+0x26);
++  unsigned d;
++  if((bc&0xc0)||((bc>>8&31)+sw*sh/1024>32)||
++     !dmStreamMatch(v,s,l,bc,sw,sh,cx,cy,sx,sy,&d)){dmStreamConfirm=0;return false;}
++  diversity+=d;pair[l]=(DMCamera){stage,l,bc,sw,sh,cx,cy,3,true,true};
++ }
++ if(pair[0].x!=pair[1].x||pair[0].y!=pair[1].y||diversity<16){dmStreamConfirm=0;return false;}
++ if(dmStreamConfirm<3)dmStreamConfirm++;
++ if(dmStreamConfirm<3)return false;
++ dmCam[1]=pair[0];dmCam[2]=pair[1];dmStreamActive=true;dmHudCertified=dmHudReady();
++ /* The adjacent ordinary parallax record points to an actual complete
++  * tilemap, not a streamed ring. Verify the entire native map. For the
++  * top of a non-looping sky, don't wrap into its lower water rows. */
++ for(unsigned bg=0;bg<4;bg+=3){
++  unsigned q=bg==3?a+0x80:a>=0x40?a-0x40:0x8000,bc=io[4+bg],ptr;
++  if(q+8>0x8000||!(io[0]&(0x100u<<bg))||(bc&0xc0)||(bc&0xc000)||dm16(i+q+4)!=32)continue;
++  unsigned h=dm16(i+q+6);
++  if((h!=30&&h!=32)||!dmPtr(i+q,&ptr)||!dmBound(dmSize,ptr,64*h)||
++     memcmp(dmRom+ptr,v+((bc>>8)&31)*2048,64*h))continue;
++  dmParallaxMask|=1u<<bg;dmParallaxBC[bg]=bc;dmParallaxHeight[bg]=h;dmParallaxValid=true;dmCam[bg].active=true;
++ }
++ return true;
++}
+ static bool dmPrepare(struct GBA*g){
+  const uint8_t*r=g?(const uint8_t*)g->memory.rom:NULL;
+  if(dmOwner!=g||dmRom!=r||dmSize!=(g?g->memory.romSize:0)){dmReset();dmOwner=g;dmRom=r;dmSize=g?g->memory.romSize:0;}
+@@ -161,6 +238,7 @@
+  memset(dmTileState,0,sizeof dmTileState);
+  for(unsigned bg=0;bg<4;bg++)dmCam[bg].active=false;
+  if(!dmTableTried){dmTableTried=true;dmPointerTable();dmTableFound=dmCount!=0;}
++ if(dmStreamPrepare(g))return true;
+  /* Valid pointer table may activate immediately. Unknown revisions still use
+   * the incremental descriptor catalog, including nonadjacent pointer pairs. */
+  if(!dmTableFound&&dmScan+0x64<=dmSize&&!dmOverflow){
+@@ -207,18 +285,80 @@
+  if(dmDelay)dmDelay--;else dmDelay=29;
+  return any;
+ }
++/* Presentation HUD classification from actual ASOE/A2NE retail OAM.
++ * Whole-group proof (reserved tile ranges, shape, position and palette)
++ * prevents a world object from being moved. No guest OAM mutation. */
++static int dmHudKind(unsigned game,uint16_t a,uint16_t b,uint16_t c){
++ if((a&0x3f00)||((c>>10)&3))return 0; /* non-affine, normal, 4bpp, pri0 */
++ int x=b&511,y=a&255;if(x>=256)x-=512;if(y>=224)y-=256;
++ unsigned tile=c&1023,pal=c>>12,shape=a>>14,size=b>>14;
++ if(game==1){
++  if(shape==0&&size==2&&tile==68&&pal==6&&x==-2&&y==-1)return 1;
++  if(shape==0&&size==1&&tile==64&&pal==0&&x==2&&y==144)return 4;
++  if(shape==2&&size==0&&tile>=84&&tile<=104&&!(tile&1)&&pal==6){
++   if(y==5&&x>=0&&x<=24)return 1;
++   if(y==-2&&x>=0&&x<=73)return 2;
++   if(y==12&&x>=25&&x<=73)return 3;
++   if(y==143&&x==22)return 4;
++  }
++ }else if(game==2){
++  if(shape==1&&size==3&&tile==512&&pal==6&&x==-3&&y==0)return 1;
++  if(shape==0&&size==1&&tile==544&&pal==6&&x==7&&y==8)return 1;
++  if(shape==0&&size==1&&tile==508&&pal==0&&x==6&&y==142)return 4;
++  if(shape==2&&size==0&&tile>=484&&tile<=504&&!(tile&1)&&(pal==6||pal==7)){
++   if(y==0&&x>=28&&x<=44)return 1;
++   if(y==14&&x>=28&&x<=68&&pal==6)return 1;
++   if(y==0&&x>=92&&x<=140&&pal==6)return 3;
++   if(y==140&&x==30&&pal==6)return 4;
++  }
++ }
++ return 0;
++}
++static bool dmHudReady(void){
++ if(!dmStreamActive||!dmOwner)return false;
++ if(dmRom[0xbc]||dmRom[0xaf]!='E')return false; /* observed retail revisions */
++ unsigned game=dmGame(),groups=0,count=0;
++ const uint16_t*o=dmOwner->video.oam.raw;
++ for(unsigned j=0;j<24;j++){int k=dmHudKind(game,o[j*4],o[j*4+1],o[j*4+2]);if(k){groups|=1u<<k;count++;}}
++ return count>=10&&(groups&(game==1?30:26))==(game==1?30:26);
++}
++bool azDimpsHudReady(void){return dmStreamActive&&dmHudCertified;}
++bool azDimpsHudShift(unsigned idx,uint16_t a,uint16_t b,uint16_t c,int*dx,int*dy){
++ if(!dmStreamActive||!dmHudCertified||idx>=24||!dx||!dy)return false;
++ unsigned game=dmGame();int k=dmHudKind(game,a,b,c);if(!k)return false;
++ if(k==4){*dx=-30;*dy=game==1?32:36;}
++ else {*dx=-29;*dy=game==1?-33:-34;}
++ return true;
++}
+ bool azDimpsWorldCamera(unsigned bg,int*x,int*y){if(bg>=4||!dmCam[bg].active||!x||!y)return false;*x=dmCam[bg].x;*y=dmCam[bg].y;return true;}
+ bool azDimpsWorldActive(void){for(unsigned i=0;i<4;i++)if(dmCam[i].active)return true;return false;}
+ int azDimpsWorldIndex(unsigned bg,int x,int y,int sx,int sy){
+  if(bg>=4||!dmCam[bg].active)return -1;
++ if(dmStreamActive&&(dmParallaxMask&(1u<<bg))){
++  /* Extend the complete authored static map horizontally. The sky
++   * and foreground parallax have distinct full maps (SA2 32x30).
++   * Clamp only beyond their authored vertical edges, never wrap into
++   * the opposite bottom rows or the two unused VRAM rows. */
++  int my=sy+y,h=dmParallaxHeight[bg]*8;
++  if(y>=0&&y<160)return -1;
++  if(my>=0&&my<h)return -1;
++  unsigned mx=(sx+x)&255,py=my<0?0:h-1,bc=dmParallaxBC[bg];
++  const uint8_t*v=(const uint8_t*)dmOwner->video.vram;
++  unsigned w=dmHw(v,bc,32,32,mx/8,py/8),pos=((bc>>2)&3)*16384+(w&1023)*32;
++  if(!dmBound(65536,pos,32))return 0;
++  unsigned px=(mx&7)^((w&0x400)?7:0);py=(py&7)^((w&0x800)?7:0);
++  unsigned n=v[pos+py*4+px/2]>>(4*(px&1))&15;
++  return n?(w>>12)*16+n:0;
++ }
+  DMCamera*c=&dmCam[bg];const DMStage*s=&dmStages[c->stage];const uint8_t*v=(const uint8_t*)dmOwner->video.vram;
+- if(((sx-c->x)&(c->sw*8-1))||((sy-c->y)&(c->sh*8-1)))return -1;
++ if(dmStreamActive){if(((sx-c->x)&7)||((sy-c->y)&7))return -1;}
++ else if(((sx-c->x)&(c->sw*8-1))||((sy-c->y)&(c->sh*8-1)))return -1;
+  int wx=c->x+x,wy=c->y+y;
+  if(wx<0||wy<0||wx>=(int)(s->w*s->tw*8)||wy>=(int)(s->h*s->th*8))return 0;
+  unsigned raw=dmRaw(s,c->layer,wx/8,wy/8);
+  unsigned t=raw&1023;
+  if(!dmTileState[bg][t])dmTileState[bg][t]=dmTile(v,c->bc,s,raw)?1:2;
+- if(dmTileState[bg][t]!=1)return -1;
++ if(dmTileState[bg][t]!=1)return dmStreamActive?0:-1;
+  unsigned px=(wx&7)^((raw&0x400)?7:0),py=(wy&7)^((raw&0x800)?7:0);
+  unsigned n=v[((c->bc>>2)&3)*16384+(raw&1023)*32+py*4+px/2]>>(4*(px&1))&15;
+  return n?(raw>>12)*16+n:0;
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -563,6 +563,9 @@
+  * bit 11 semitransparent. Zero is transparent; equal priority keeps lower OAM.
+  * Only extend sprites whose bounding box intersects the real LCD. */
+ extern bool azDkcWorldSideObj(int,int,int,int,int,int);
++extern bool azDimpsHudShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
++extern bool azDimpsHudReady(void);
++extern unsigned azGbaExtendedLayers;
+ extern bool azAutoSceneObjPosition(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+ static void azObjRow(uint16_t *dst, const struct GBAVideoRenderer *r,
+                      GBARegisterDISPCNT dc, GBAMosaicControl mosaic, int y,
+@@ -573,6 +576,7 @@
+     const int one = GBARegisterDISPCNTIsObjCharacterMapping(dc);
+     const int bitmap = GBARegisterDISPCNTGetMode(dc) >= 3;
+     const uint8_t *v = (const uint8_t *)r->vram + 0x10000;
++    const bool spreadHud=(azGbaExtendedLayers&16)&&azDimpsHudReady();
+     for (int i=0;i<128;++i) {
+         struct GBAObj o;
+         LOAD_16(o.a,0,&r->oam->obj[i].a);
+@@ -591,6 +595,7 @@
+         if(sy+bh>256)sy-=256;
+         bool genuineSide=offsetX==0&&offsetY==0&&azAutoSceneObjPosition((unsigned)i,o.a,o.b,o.c,&sx,&sy);
+         genuineSide |= azDkcWorldSideObj(affine,GBAObjAttributesCGetPriority(o.c),sx,sy,bw,bh);
++        int dx,dy;if(spreadHud&&offsetX==0&&offsetY==0&&azDimpsHudShift(i,o.a,o.b,o.c,&dx,&dy)){sx+=dx;sy+=dy;genuineSide=true;}
+         if((!genuineSide&&(sx>=240||sx+bw<=0||sy>=160||sy+bh<=0))||y<sy||y>=sy+bh)continue;
+         int left=sx < -40 ? -40:sx, right=sx+bw > 280 ? 280:sx+bw;
+         if(y>=0 && y<160 && left>=0 && right<=240)continue;
+@@ -752,6 +757,8 @@
+     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
+     if(live==0){
+         azDkcWorldPrepare();
++        static bool oldHud;bool hud=(azGbaExtendedLayers&16)&&azDimpsHudReady();
++        if(hud!=oldHud){memset(((struct GBAVideoSoftwareRenderer*)r)->scanlineDirty,0xff,sizeof r->scanlineDirty);oldHud=hud;}
+         memset(azSwAffineValid,0,sizeof azSwAffineValid);
+         memset(azSwAffineRise,0,sizeof azSwAffineRise);
+     }
+@@ -1295,6 +1302,7 @@
+ int GBAVideoSoftwareRendererPreprocessSpriteLayer(struct GBAVideoSoftwareRenderer* renderer, int y) {
+ 	int w;
+ 	int spriteLayers = 0;
++	const bool spreadHud=azSwEnabled&&(azGbaExtendedLayers&16)&&azDimpsHudReady();
+ 	if (GBARegisterDISPCNTIsObjEnable(renderer->dispcnt) && !renderer->d.disableOBJ) {
+ 		if (renderer->oamDirty) {
+ 			renderer->oamMax = GBAVideoRendererCleanOAM(renderer->d.oam->obj, renderer->sprites, renderer->objOffsetY);
+@@ -1325,6 +1333,8 @@
+ 					localY = sprite->endY - 1;
+ 				}
+ 			}
++			int hudX,hudY;
++			if(spreadHud&&azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)){renderer->spriteCyclesRemaining -= sprite->cycles;continue;}
+ 			for (w = 0; w < renderer->nWindows; ++w) {
+ 				renderer->currentWindow = renderer->windows[w].control;
+ 				renderer->start = renderer->end;
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -767,6 +767,9 @@
+  * bit 11 semitransparent. Zero is transparent; equal priority keeps lower OAM.
+  * Only extend sprites whose bounding box intersects the real LCD. */
+ extern bool azDkcWorldSideObj(int,int,int,int,int,int);
++extern bool azDimpsHudShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
++extern bool azDimpsHudReady(void);
++extern unsigned azGbaExtendedLayers;
+ extern bool azAutoSceneObjPosition(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+ static void azObjRow(uint16_t *dst, const struct GBAVideoRenderer *r,
+                      GBARegisterDISPCNT dc, GBAMosaicControl mosaic, int y,
+@@ -777,6 +780,7 @@
+     const int one = GBARegisterDISPCNTIsObjCharacterMapping(dc);
+     const int bitmap = GBARegisterDISPCNTGetMode(dc) >= 3;
+     const uint8_t *v = (const uint8_t *)r->vram + 0x10000;
++    const bool spreadHud=(azGbaExtendedLayers&16)&&azDimpsHudReady();
+     for (int i=0;i<128;++i) {
+         struct GBAObj o;
+         LOAD_16(o.a,0,&r->oam->obj[i].a);
+@@ -795,6 +799,7 @@
+         if(sy+bh>256)sy-=256;
+         bool genuineSide=offsetX==0&&offsetY==0&&azAutoSceneObjPosition((unsigned)i,o.a,o.b,o.c,&sx,&sy);
+         genuineSide |= azDkcWorldSideObj(affine,GBAObjAttributesCGetPriority(o.c),sx,sy,bw,bh);
++        int dx,dy;if(spreadHud&&offsetX==0&&offsetY==0&&azDimpsHudShift(i,o.a,o.b,o.c,&dx,&dy)){sx+=dx;sy+=dy;genuineSide=true;}
+         if((!genuineSide&&(sx>=240||sx+bw<=0||sy>=160||sy+bh<=0))||y<sy||y>=sy+bh)continue;
+         int left=sx < -40 ? -40:sx, right=sx+bw > 280 ? 280:sx+bw;
+         if(y>=0 && y<160 && left>=0 && right<=240)continue;
+@@ -1231,7 +1236,7 @@
+     glUniform1i(azFilter,azGbaAffineFilter);
+     glUniform2i(azMosaic,GBAMosaicControlGetBgH(r->mosaic)+1,GBAMosaicControlGetBgV(r->mosaic)+1);
+     glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D,azExtObjTex);
+-    if(first==0)azDkcWorldPrepare();
++
+     int objFlags=-1;
+     if((azGbaExtendedLayers&16u) && !r->d.disableOBJ && GBARegisterDISPCNTIsObjEnable(r->dispcnt)){
+         static uint16_t objRows[240][320];
+@@ -2002,6 +2007,8 @@
+ 
+ void _drawScanlines(struct GBAVideoGLRenderer* glRenderer, int y) {
+ 	if (glRenderer->firstY < 0 || y < glRenderer->firstY) return;
++	if(glRenderer->firstY==0)azDkcWorldPrepare();
++	const bool spreadHud=(azGbaExtendedLayers&16)&&azDimpsHudReady();
+ 	++azGbaBatches;
+ 	glEnable(GL_SCISSOR_TEST);
+ 
+@@ -2035,7 +2042,8 @@
+ 				continue;
+ 			}
+ 
+-			GBAVideoGLRendererDrawSprite(glRenderer, &sprite->obj, y, sprite->y);
++			int hudX,hudY;
++			if(!spreadHud||!azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY))GBAVideoGLRendererDrawSprite(glRenderer, &sprite->obj, y, sprite->y);
+ 
+ 			int startY = sprite->y;
+ 			int endY = sprite->endY;
