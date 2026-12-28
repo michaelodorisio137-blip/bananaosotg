@@ -212,12 +212,12 @@ jobs:
           test "$(stat -c %s "ota/$new")" -le 268435456
           (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
           mkdir -p ui-src/recipe/mikeos-32857-color-collections gb/recipe/mikeos-32857-color-collections
-          cp "$p/"* ui-src/recipe/mikeos-32857-color-collections/
+          find "$p" -maxdepth 1 -type f -exec cp {} ui-src/recipe/mikeos-32857-color-collections/ \\;
           cp .github/workflows/mikeos-32857-color-collections.yml ui-src/recipe/mikeos-32857-color-collections/
           cp "$p/sml2-dx-stable.patch" gb/recipe/mikeos-32857-color-collections/
           cp .github/workflows/mikeos-32857-color-collections.yml gb/recipe/mikeos-32857-color-collections/
           tar --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb .
-          tar --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/mikeos-pairing-qr-corresponding-source.tar.gz -C ui-src source recipe
+          tar --exclude='*.o' --exclude='*.a' --exclude='.git' --exclude='__pycache__' -czf ota/mikeos-pairing-qr-corresponding-source.tar.gz -C ui-src source recipe
           test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
           (cd ota; sha256sum * > ../evidence/32857-SHA256SUMS.txt)
           mkdir firmware-out sources-out
