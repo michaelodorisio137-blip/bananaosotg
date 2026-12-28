@@ -1,0 +1,195 @@
+--- a/native-gb/wario13-runtime.h
++++ b/native-gb/wario13-runtime.h
+@@ -124,6 +124,10 @@
+    * ($07). Other states can reuse the SRAM and old window tables. */
+   if(r[0x9b]!=2||(r[0x9c]!=3&&r[0x9c]!=7)){w13_reset(s);return false;}
+   x=w13_be16(r+0xac6);y=w13_be16(r+0xac4);room=r[0xc9];level=r[0xc8];
++  nominalx=x;nominaly=y;
++  int dx=(int8_t)(sx-x),dy=(int8_t)(sy-y);
++  if(dx<-8||dx>8||dy<-8||dy>8){s->valid=false;return false;}
++  x+=dx;y+=dy;
+   top=r[0xb7]*256;bottom=r[0xb6]*256;left=r[0xb8]*256;right=r[0xb9]*256;
+   if(left>=right||top>=bottom){w13_reset(s);return false;}
+  }
+@@ -136,8 +140,11 @@
+    * 128x4 table against native tile IDs AND the bank-3 attribute table;
+    * no runtime scan once the current address still corroborates the frame. */
+   if(s->table>=0x400&&s->table<=0x9ff&&w13_proof(g,kind,s->table,x,y,ctrl,sx,sy))table=s->table;
+-  else for(int t=0x400;t<=0x9ff;t++){if(w13_proof(g,kind,t,x,y,ctrl,sx,sy)){if(table){w13_reset(s);s->retry=15;return false;}table=t;}}
+-  if(!table){w13_reset(s);s->retry=15;return false;}
++  else if(s->seen&&s->kind==3&&s->room==room&&s->level==level&&s->table>=0x400&&s->table<=0x9ff&&
++          !memcmp(s->signature,r+s->table,512)){
++   s->valid=false;return false;
++  }else for(int t=0x400;t<=0x9ff;t++){if(w13_proof(g,kind,t,x,y,ctrl,sx,sy)){if(table){w13_reset(s);s->retry=15;return false;}table=t;}}
++  if(!table){s->valid=false;s->retry=2;return false;}
+  }
+  const uint8_t*tiles=kind==1?a+0xd00:r+table;
+  int dx=x-s->lastx,dy=y-s->lasty;if(dx<0)dx=-dx;if(dy<0)dy=-dy;
+@@ -191,5 +198,21 @@
+  unsigned col=g->cgb_mode?raw:(g->io_registers[GB_IO_BGP]>>(raw*2))&3;
+  *p=(struct exterior_pixel){g->background_palettes_rgb[col+4*(at&7)],raw,!!(at&0x80)};return true;
+ }
++static unsigned w13_span(GB_gameboy_t*g,const struct w13_live*s,int x,int y,unsigned limit,struct exterior_pixel*out){
++ if(s->kind!=3||!limit||!s->valid)return 0;
++ struct exterior_pixel first;if(!w13_sample(g,s,x,y,&first))return 0;
++ int wx=x+s->x,wy=y+s->y;
++ unsigned n=8-(wx&7);if(n>limit)n=limit;
++ unsigned k;if(!w13_key(g,3,wx,wy,&k,NULL))return 0;
++ uint8_t t=w13_tile(g,3,s->table,k),at=g->ram[0x3300+k];
++ unsigned a=((s->ctrl&0x10)?(unsigned)t*16:0x1000+(int8_t)t*16)+((at&8)?0x2000:0)+2*((wy&7)^((at&0x40)?7:0));
++ if(a+1>=g->vram_size)return 0;
++ unsigned lo=g->vram[a],hi=g->vram[a+1];const uint32_t*pal=g->background_palettes_rgb+4*(at&7);
++ for(unsigned j=0;j<n;j++){
++  unsigned bit=((wx+j)&7)^((at&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++  out[j]=(struct exterior_pixel){pal[raw],raw,!!(at&0x80)};
++ }
++ return n;
++}
+ static bool w13_bg(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){return w13_sample(g,&w13_current,x,y,p);}
+ #endif
+--- a/native-gb/wario-scene-frame.h
++++ b/native-gb/wario-scene-frame.h
+@@ -69,7 +69,7 @@
+   if(!yes)w13_frame.valid=false;else if(y==143)w13_frame.hud_seen=true;
+  }
+ }
+-static bool w13_frame_compose(struct gb_layers l,uint32_t*out,const uint32_t*lcd,const uint8_t mask[144][320],const bool valid[144]){
++static bool w13_frame_compose_from(struct gb_layers l,uint32_t*out,const uint32_t*side,const uint32_t*lcd,const uint8_t mask[144][320],const bool valid[144]){
+  if(!w13_frame.valid||(w13_frame.hud&&!w13_frame.hud_seen)||!l.layout||l.state[LAYER_BG]<LAYER_EXTEND)return false;
+  for(int y=0;y<144;y++)if(!valid[y])return false;
+  const int nx=w13_frame.nx,ny=w13_frame.ny,rows=w13_frame.world_rows,hud=w13_frame.hud;
+@@ -79,7 +79,7 @@
+  if(l.state[LAYER_OBJ]==LAYER_EXTEND)for(int y=0;y<rows;y++)for(int x=0;x<320;x++){
+   int dx=x+nx-80,dy=y+ny;
+   if((x>=80&&x<240)||dx<0||dx>=320||!mask[y][x])continue;
+-  w13_frame.pixels[dy*320+dx]=out[(y+48)*320+x];
++  w13_frame.pixels[dy*320+dx]=side[(y+48)*320+x];
+  }
+  memcpy(out,w13_frame.pixels,sizeof w13_frame.pixels);
+  for(int y=0;y<rows;y++)memcpy(out+(ny+y)*320+nx,lcd+y*160,160*sizeof(uint32_t));
+@@ -89,4 +89,7 @@
+   memcpy(out+(240-hud+y)*320+80,lcd+(rows+y)*160,160*sizeof(uint32_t));
+  return true;
+ }
++static bool w13_frame_compose(struct gb_layers l,uint32_t*out,const uint32_t*lcd,const uint8_t mask[144][320],const bool valid[144]){
++ return w13_frame_compose_from(l,out,out,lcd,mask,valid);
++}
+ #endif
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -24,6 +24,9 @@
+ static bool k1_enabled,k1_used;
+ static int w13_kind;static bool w13_enabled,w13_used;
+ #ifdef AZGB_ROW_CACHE_LAND2
++static unsigned w13_span_used(GB_gameboy_t*g,int x,int y,unsigned limit,struct exterior_pixel*out){
++ unsigned n=w13_enabled?w13_span(g,&w13_current,x,y,limit,out):0;if(n)w13_used=true;return n;
++}
+ static unsigned land2_span_used(GB_gameboy_t*g,int x,int y,unsigned limit,struct exterior_pixel*out){
+  unsigned n=land2_span(g,x,y,limit,out);if(n)land2_used=true;return n;
+ }
+@@ -38,6 +41,9 @@
+     scene_current=dx_configure(g,key)?SCENE_SMBDX:wl_configure(g,key)?SCENE_WL2:w13_candidate?SCENE_NONE:land2_family(g)?SCENE_LAND2:land1_family(g)?SCENE_LAND1:m2_family(g)?SCENE_M2:k1_family(g)?SCENE_K1:SCENE_NONE;
+     k1_enabled=k1_used=false;k1_reset(&k1_current);
+     w13_kind=scene_current==SCENE_NONE?w13_candidate:0;w13_enabled=w13_used=false;w13_reset(&w13_current);
++#ifdef AZGB_ROW_CACHE_LAND2
++ if(w13_kind==3)azgb_scene_span=w13_span_used;
++#endif
+     m2_enabled=m2_used=false;m2_reset(&m2_current);
+     land1_enabled=land1_used=land2_enabled=land2_used=land2_complete=false;land1_reset();land2_reset(&land2_current);azgb_scene_bg=scene_current==SCENE_WL2?wl_bg:NULL;
+ }
+@@ -137,7 +143,7 @@
+     if(scene_current==SCENE_LAND2&&land2_enabled&&land2_current.valid&&!g->cgb_mode){ad_mode(g,false);azgb_scene_bg=land2_or_auto;return;}
+     if(scene_current==SCENE_M2&&m2_enabled&&m2_current.valid){ad_mode(g,false);azgb_scene_bg=m2_or_auto;return;}
+     if(scene_current==SCENE_K1&&k1_enabled&&k1_current.valid){ad_mode(g,false);azgb_scene_bg=k1_or_auto;return;}
+-    if(w13_enabled&&w13_current.valid&&(!g->cgb_mode||w13_kind==3)){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
++    if(w13_enabled&&(w13_kind==3||(w13_current.valid&&!g->cgb_mode))){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=w13_enabled?w13_or_auto:scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:scene_current==SCENE_LAND1?land1_or_auto:scene_current==SCENE_M2?m2_or_auto:scene_current==SCENE_K1?k1_or_auto:ad_enabled?ad_live_sample:NULL;
+ }
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -110,11 +110,12 @@
+         if(y==32&&(dkc_valid||ad_cache.ready))azgb_obj_capture(gb);
+         else if(y>32)azgb_obj_observe(gb,y);
+     }
+-    if(layers.layout)slg_observe(gb,y);
+-    if(layers_observed(layers)){
++    bool wl3_full=w13_kind==3&&w13_frame.valid&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND;
++    if(wl3_full){if(y==0)slg_clear();}else if(layers.layout)slg_observe(gb,y);
++    if(layers_observed(layers)&&!wl3_full){
+         if(y==0){clean_fill=azgb_clean_begin(gb,&clean_cache);clean_ok=true;}
+         if(clean_ok&&!(layers_auto(layers)?azgb_auto_capture(gb,&clean_cache,y):azgb_clean_capture(gb,&clean_cache,y)))clean_ok=false;
+-    }else if(clean_cache.active)wc_flush(&clean_cache);
++    }else {if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;}
+     backdrop[y]=azgb_backdrop(gb).rgb;
+     const uint8_t sx=gb->io_registers[GB_IO_SCX],sy=gb->io_registers[GB_IO_SCY],ctrl=gb->io_registers[GB_IO_LCDC];
+     azgb_track_obj_winners=layers.layout&&layers.state[LAYER_OBJ]==LAYER_EXTEND&&
+@@ -134,14 +135,17 @@
+     if(y==0) {
+         first_scx=gb->io_registers[GB_IO_SCX]; first_scy=gb->io_registers[GB_IO_SCY];
+         first_lcdc=gb->io_registers[GB_IO_LCDC];
+-        top_valid=true;
+-        if(!fixed_panel_enabled(scene_fixed_panel,layers))for(int yy=0;yy<IY;yy++) azgb_exterior_row_clean(gb,layers,yy-IY,0,exterior[yy],clean_ok?&clean_cache:NULL,clean_fill);
++        /* A certified WL3 scene already includes every vertical exterior
++         * row. If its proof is revoked later, top_valid=false prevents
++         * fallback from displaying stale unrendered rows. */
++        top_valid=!wl3_full;
++        if(top_valid&&!fixed_panel_enabled(scene_fixed_panel,layers))for(int yy=0;yy<IY;yy++) azgb_exterior_row_clean(gb,layers,yy-IY,0,exterior[yy],clean_ok?&clean_cache:NULL,clean_fill);
+     }
+     if(y==NH-1) {
+         last_scx=gb->io_registers[GB_IO_SCX]; last_scy=gb->io_registers[GB_IO_SCY];
+         last_lcdc=gb->io_registers[GB_IO_LCDC];
+         bottom_valid=true;
+-        if(!fixed_panel_enabled(scene_fixed_panel,layers))for(int yy=0;yy<IY;yy++) azgb_exterior_row_clean(gb,layers,NH+yy,NH-1,exterior[IY+NH+yy],clean_ok?&clean_cache:NULL,clean_fill);
++        if(!wl3_full&&!fixed_panel_enabled(scene_fixed_panel,layers))for(int yy=0;yy<IY;yy++) azgb_exterior_row_clean(gb,layers,NH+yy,NH-1,exterior[IY+NH+yy],clean_ok?&clean_cache:NULL,clean_fill);
+     }
+     if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
+ }
+@@ -151,6 +155,12 @@
+     memset(valid,0,sizeof valid);top_valid=bottom_valid=clean_ok=false;
+ }
+ static void compose(GB_gameboy_t *gb) {
++    /* A complete WL3 frame already contains the actual expanded background.
++     * Composite real clipped OAM and native pixels directly; do not first
++     * build a second generic scene which will immediately be overwritten. */
++    if(w13_kind==3&&bottom_valid&&w13_frame_compose_from(layers,scene,&exterior[0][0],lcd,exterior_objs,valid)){
++        scene_layout_applied=true;return;
++    }
+     if(layers_observed(layers)&&!top_valid&&clean_cache.active)wc_flush(&clean_cache);
+     bool vertical=top_valid&&bottom_valid&&first_scx==last_scx&&first_scy==last_scy&&first_lcdc==last_lcdc;
+     for(int y=0;y<CH;y++) {
+--- /dev/null
++++ b/native-gb/test-wario3-stability.c
+@@ -0,0 +1,32 @@
++#define main original_runtime_test
++#include "test-wario13-runtime.c"
++#undef main
++int main(void){
++ original_runtime_test();
++ GB_gameboy_t g;
++ const int table=0x641,x=540,y=64;
++ init(&g,3,true,table);
++ unsigned n=0;
++ for(int f=0;f<64;f++){
++   int phase=f%24;int px=x+(phase<=12?phase:24-phase);setpos(&g,3,px,y,table);
++   /* Camera logic may have advanced by up to six pixels since this
++    * raster was latched, precisely the retail trace's range. */
++   int lag=(f%13)-6;
++   be(ram+0xac6,px+lag);be(ram+0xac4,y);
++   bool ok=w13_begin(&g,&w13_current,3);if(ok!=(f>=3)){fprintf(stderr,"f=%d px=%d lag=%d ok=%d stable=%u table=%x retry=%u\n",f,px,lag,ok,w13_current.stable,w13_current.table,w13_current.retry);return 2;}
++   if(f<3)continue;
++   assert(w13_current.x==px&&w13_current.y==y);
++   for(int yy=-48;yy<192;yy+=3)for(int xx=-80;xx<240;){
++     struct exterior_pixel p[8],single;
++     unsigned k=w13_span(&g,&w13_current,xx,yy,240-xx,p);
++     if(!k){assert(!w13_bg(&g,xx,yy,&single));xx++;continue;}
++     for(unsigned j=0;j<k;j++){assert(w13_bg(&g,xx+j,yy,&single));assert(p[j].rgb==single.rgb&&p[j].raw==single.raw&&p[j].priority==single.priority);n++;}
++     xx+=k;
++   }
++ }
++ assert(n>1000000);
++ /* Camera no longer close enough: do not project an unrelated room. */
++ be(ram+0xac6,800);assert(!w13_begin(&g,&w13_current,3));
++ struct exterior_pixel p[8];assert(!w13_span(&g,&w13_current,0,0,8,p));
++ printf("WL3 phase correction plus native per-pixel/span equivalence: %u pixels\n",n);
++}
