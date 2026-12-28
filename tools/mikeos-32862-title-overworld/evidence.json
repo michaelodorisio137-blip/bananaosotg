@@ -1,0 +1,440 @@
+{
+  "parent_source_sha256": "622a58a3dd668d2ddc41a673f5d852a416636209c2a7c6c77a1fdccc076340c7",
+  "patches": {
+    "01-wl1-title-island.patch": "dc6764ccab89d99ebd4beee0b7586aa38e494e85bbc0b973085cc40a393bfdf1",
+    "02-land2-panel.patch": "f88883756089b950763032b541655c232e76f9a6bcfed38c38049f72c9291562",
+    "03-smbdx-panel.patch": "d1e101a96a9f5d2cbd40e147454b5bda4d2d4c997865d1653186aba512522c3b"
+  },
+  "wario": {
+    "frames_per_rom": 4500,
+    "original_title_frames": 185,
+    "re_title_frames": 185,
+    "native_title_pixels_each": 4262400,
+    "authored_water_exterior_pixels_each": 3315200,
+    "original_island_frames": 1423,
+    "original_island_native_pixels": 32785920,
+    "original_moving_island_frames": 407,
+    "re_island_frames": 731,
+    "re_gameplay_expanded_frames": 1713,
+    "original_native_digest": "a8a38789c45cfaf0",
+    "re_native_digest": "232a0d6bf3a60b6c",
+    "original_gameplay_frame_hashes_exact": 1722,
+    "re_gameplay_frame_hashes_exact": 1732,
+    "re_map_hashes_exact": 1367,
+    "host_original_map_ms_before": 1.44,
+    "host_original_map_ms_after": 1.23,
+    "host_original_gameplay_ms_before": 2.51,
+    "host_original_gameplay_ms_after": 2.19
+  },
+  "land2": {
+    "native_frames_exact": 3400,
+    "gameplay_frames_exact": 1874,
+    "dx_title": 284,
+    "dx_map": 285,
+    "dx_map_hud_exact": 285,
+    "dmg_title": 285,
+    "dmg_map": 299,
+    "dmg_map_hud_exact": 299,
+    "native_panel_pixels_exact": 26144121,
+    "fallback_frames": 18,
+    "oracle_pixels": 768000,
+    "host_dx_title_median_before": 2.887,
+    "host_dx_title_median_after": 1.864,
+    "host_dx_map_median_before": 3.085,
+    "host_dx_map_median_after": 2.053,
+    "host_dmg_title_median_before": 2.278,
+    "host_dmg_title_median_after": 1.641,
+    "host_dmg_map_median_before": 2.258,
+    "host_dmg_map_median_after": 1.614,
+    "retail_map_movement_verified": false
+  },
+  "device_fps_verified": false,
+  "land2_detail": {
+    "patch_sha256": "f88883756089b950763032b541655c232e76f9a6bcfed38c38049f72c9291562",
+    "fixture_sha256": "16ebe8a16df49816e832110f27410c85b906a3ff2e228ca38008f9b267900385",
+    "parent": "exact 28.61 + Wario title patch, dry-run applied clean",
+    "fixture": "GCC O2 + UBSan passed 768000 independent synthetic output pixel comparisons, four camera phases, exact Window/OAM HUD, guard failures",
+    "retail_scope": "title, main island initial tutorial state, stage transition; native game state untouched. Physical handheld FPS not verified. Main island complete 64x32 SRAM source may pan 320x240 within 512x256; later unlocked scenes not retail-verified. No ROM or art embedded.",
+    "dx": {
+      "rom_sha256": "1dd604a91b9ee99ef381cc795da3ae28c72d04ba9de78b355df829e56ce49c46",
+      "frames": 1700,
+      "candidate_frames": 1700,
+      "all_raw_native_hashes_equal": true,
+      "mode4_gameplay_frames": 947,
+      "all_mode4_expanded_hashes_equal": true,
+      "raw_native_baseline_hashlist_sha256": "6cbd7349de93052b3acdb3baf38e4096725263f2c87e447fe464cf10fcf4de98",
+      "raw_native_candidate_hashlist_sha256": "6cbd7349de93052b3acdb3baf38e4096725263f2c87e447fe464cf10fcf4de98",
+      "gameplay_expanded_baseline_hashlist_sha256": "1034af87baa5e4e81ee1d66809e82d8e5c6b9c0da9bb626ddecc22ecff58a9b3",
+      "gameplay_expanded_candidate_hashlist_sha256": "1034af87baa5e4e81ee1d66809e82d8e5c6b9c0da9bb626ddecc22ecff58a9b3",
+      "title_frames": 284,
+      "island_frames": 285,
+      "hud_exact_relocated_frames": 285,
+      "safe_native_fallback_frames": 14,
+      "exact_native_world_pixels": 12896865,
+      "native_world_mismatches": 0,
+      "host_cpu_median_ms": {
+        "title": {
+          "baseline": 2.887,
+          "candidate": 1.864
+        },
+        "island": {
+          "baseline": 3.085,
+          "candidate": 2.053
+        },
+        "gameplay": {
+          "baseline": 2.481,
+          "candidate": 2.339
+        }
+      }
+    },
+    "dmg": {
+      "rom_sha256": "5450dce1bd0c073964c374b5b5b5729dce8d00f2e807892c34af32b8bce1392e",
+      "frames": 1700,
+      "candidate_frames": 1700,
+      "all_raw_native_hashes_equal": true,
+      "mode4_gameplay_frames": 927,
+      "all_mode4_expanded_hashes_equal": true,
+      "raw_native_baseline_hashlist_sha256": "04ca170f6ea319644086485033fb47b6f6710b0ae2f61f12d711e1e95cd49900",
+      "raw_native_candidate_hashlist_sha256": "04ca170f6ea319644086485033fb47b6f6710b0ae2f61f12d711e1e95cd49900",
+      "gameplay_expanded_baseline_hashlist_sha256": "7ed464dae03181c59d1525c68a5e6e8980bbb2dbadcb9112592a5f5353accfc5",
+      "gameplay_expanded_candidate_hashlist_sha256": "7ed464dae03181c59d1525c68a5e6e8980bbb2dbadcb9112592a5f5353accfc5",
+      "title_frames": 285,
+      "island_frames": 299,
+      "hud_exact_relocated_frames": 299,
+      "safe_native_fallback_frames": 4,
+      "exact_native_world_pixels": 13247256,
+      "native_world_mismatches": 0,
+      "host_cpu_median_ms": {
+        "title": {
+          "baseline": 2.278,
+          "candidate": 1.641
+        },
+        "island": {
+          "baseline": 2.258,
+          "candidate": 1.614
+        },
+        "gameplay": {
+          "baseline": 1.801,
+          "candidate": 1.863
+        }
+      }
+    }
+  },
+  "land2_navigation": {
+    "patch_sha256": "f88883756089b950763032b541655c232e76f9a6bcfed38c38049f72c9291562",
+    "scope": "Additional 3600 frame/revision CPU-8 pinned actual input replay with directions attempted in initially tutorial-locked map, entry, defeat, real map return and re-entry. Camera was fixed on tutorial node, other camera phases verified by asset-free oracle; not a claim of all unlocked world states or physical handheld FPS.",
+    "dx": {
+      "frames": 3600,
+      "candidate_frames": 3600,
+      "native_mismatches": 0,
+      "mode4_expanded_mismatches": 0,
+      "gameplay_frames": 1915,
+      "native_hashlist_baseline": "8cee679b107a853073361ac81fcc8d0fc676ebf60773ed06c7b79ae761f071ad",
+      "native_hashlist_candidate": "8cee679b107a853073361ac81fcc8d0fc676ebf60773ed06c7b79ae761f071ad",
+      "gameplay_hashlist_baseline": "0e7f54d4395b9a66aaaf7d72a310486b782d31840c01a08336029f3121fca170",
+      "gameplay_hashlist_candidate": "0e7f54d4395b9a66aaaf7d72a310486b782d31840c01a08336029f3121fca170",
+      "title_frames": 284,
+      "island_frames": 982,
+      "hud_moved_frames": 982,
+      "native_panel_pixels_exact": 28435086,
+      "native_panel_mismatches": 0,
+      "safe_fallback_frames": 24,
+      "mode_changes": [
+        [
+          0,
+          230
+        ],
+        [
+          6,
+          0
+        ],
+        [
+          14,
+          1
+        ],
+        [
+          301,
+          25
+        ],
+        [
+          306,
+          26
+        ],
+        [
+          424,
+          21
+        ],
+        [
+          425,
+          20
+        ],
+        [
+          442,
+          12
+        ],
+        [
+          1337,
+          22
+        ],
+        [
+          1338,
+          11
+        ],
+        [
+          1339,
+          2
+        ],
+        [
+          1340,
+          3
+        ],
+        [
+          1353,
+          4
+        ],
+        [
+          1971,
+          9
+        ],
+        [
+          2163,
+          20
+        ],
+        [
+          2180,
+          12
+        ],
+        [
+          2287,
+          22
+        ],
+        [
+          2288,
+          11
+        ],
+        [
+          2289,
+          2
+        ],
+        [
+          2290,
+          3
+        ],
+        [
+          2303,
+          4
+        ]
+      ],
+      "host_cpu_median_ms": {
+        "title": {
+          "baseline": 3.0653,
+          "candidate": 2.0824
+        },
+        "island": {
+          "baseline": 3.2613,
+          "candidate": 2.3453
+        },
+        "gameplay": {
+          "baseline": 2.5419,
+          "candidate": 2.5095
+        }
+      }
+    },
+    "dmg": {
+      "frames": 3600,
+      "candidate_frames": 3600,
+      "native_mismatches": 0,
+      "mode4_expanded_mismatches": 0,
+      "gameplay_frames": 1524,
+      "native_hashlist_baseline": "a376b448ff6ab2ec7b73bcca76904028b471a5aa20499bb68584a9a310f84f86",
+      "native_hashlist_candidate": "a376b448ff6ab2ec7b73bcca76904028b471a5aa20499bb68584a9a310f84f86",
+      "gameplay_hashlist_baseline": "7f80965319936ee1b413a31e80bb25cfdcc90c4077f2861420b0d8127d992a50",
+      "gameplay_hashlist_candidate": "7f80965319936ee1b413a31e80bb25cfdcc90c4077f2861420b0d8127d992a50",
+      "title_frames": 285,
+      "island_frames": 1122,
+      "hud_moved_frames": 1122,
+      "native_panel_pixels_exact": 31636368,
+      "native_panel_mismatches": 0,
+      "safe_fallback_frames": 10,
+      "mode_changes": [
+        [
+          0,
+          255
+        ],
+        [
+          6,
+          0
+        ],
+        [
+          15,
+          1
+        ],
+        [
+          301,
+          25
+        ],
+        [
+          309,
+          26
+        ],
+        [
+          425,
+          21
+        ],
+        [
+          426,
+          20
+        ],
+        [
+          448,
+          12
+        ],
+        [
+          1350,
+          22
+        ],
+        [
+          1351,
+          11
+        ],
+        [
+          1352,
+          2
+        ],
+        [
+          1353,
+          3
+        ],
+        [
+          1373,
+          4
+        ],
+        [
+          1972,
+          9
+        ],
+        [
+          2164,
+          20
+        ],
+        [
+          2186,
+          12
+        ],
+        [
+          2300,
+          22
+        ],
+        [
+          2301,
+          11
+        ],
+        [
+          2302,
+          2
+        ],
+        [
+          2303,
+          3
+        ],
+        [
+          2323,
+          4
+        ],
+        [
+          2871,
+          9
+        ],
+        [
+          3063,
+          20
+        ],
+        [
+          3085,
+          12
+        ],
+        [
+          3200,
+          22
+        ],
+        [
+          3201,
+          11
+        ],
+        [
+          3202,
+          2
+        ],
+        [
+          3203,
+          3
+        ],
+        [
+          3223,
+          4
+        ]
+      ],
+      "host_cpu_median_ms": {
+        "title": {
+          "baseline": 2.3511,
+          "candidate": 1.6242
+        },
+        "island": {
+          "baseline": 2.3478,
+          "candidate": 1.5936
+        },
+        "gameplay": {
+          "baseline": 1.7842,
+          "candidate": 1.8086
+        }
+      }
+    }
+  },
+  "smbdx": {
+    "patch_sha256": "d1e101a96a9f5d2cbd40e147454b5bda4d2d4c997865d1653186aba512522c3b",
+    "private_rom_sha256": "af5a78f29f7e5e70bfe4d0122bdb99d5d0e38a3e8912ff49c2630c7d6be7db67",
+    "actual_replay_frames": 4200,
+    "actual_native_baseline_sha256": "95806af220aace6cb76a5c1643271cd9c869f72e635afbde0423b22221597be8",
+    "actual_native_candidate_sha256": "95806af220aace6cb76a5c1643271cd9c869f72e635afbde0423b22221597be8",
+    "gameplay_pause_frames": 1906,
+    "gameplay_expanded_baseline_sha256": "9928e53629dcae51072b65983f36a3071429694fe35ff6c65aa9128f551f4fd7",
+    "gameplay_expanded_candidate_sha256": "9928e53629dcae51072b65983f36a3071429694fe35ff6c65aa9128f551f4fd7",
+    "qualified_frames": 1727,
+    "qualified_native_pixels_exact": 39790080,
+    "title_frames": 463,
+    "menu_frames": 196,
+    "file_frames": 440,
+    "world_frames": 628,
+    "unqualified_transition_fallback_frames": 2,
+    "cpu_ms_title": {
+      "frames": 463,
+      "base_mean_ms": 3.30854,
+      "candidate_mean_ms": 2.30613,
+      "base_median_ms": 2.83237,
+      "candidate_median_ms": 2.21016
+    },
+    "cpu_ms_menu": {
+      "frames": 196,
+      "base_mean_ms": 3.1243,
+      "candidate_mean_ms": 2.49741,
+      "base_median_ms": 2.72117,
+      "candidate_median_ms": 2.19062
+    },
+    "cpu_ms_file": {
+      "frames": 440,
+      "base_mean_ms": 2.75229,
+      "candidate_mean_ms": 2.04441,
+      "base_median_ms": 2.47841,
+      "candidate_median_ms": 1.93494
+    },
+    "cpu_ms_world": {
+      "frames": 628,
+      "base_mean_ms": 2.80377,
+      "candidate_mean_ms": 2.12091,
+      "base_median_ms": 2.49185,
+      "candidate_median_ms": 1.97578
+    },
+    "fixture": "GCC GNU11 O2 UBSan passed; synthetic title rows and CGB attributes, independent raster scroll, full file panel and tile-phase floor, world-card source proof and unknown/failure/opt-out guards",
+    "limitations": "Actual user-provided original ROM, first World 1 card and moving 1-1 gameplay only. Other world cards source ranges guarded independently but no actual later-world replay. Retained bounded 160x64 map art, no invented adjacent terrain. Physical handheld FPS unverified."
+  }
+}
