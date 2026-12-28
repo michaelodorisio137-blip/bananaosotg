@@ -1,0 +1,425 @@
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -125,6 +125,16 @@
+         if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
+         return;
+     }
++    /* SML2 title/island has an independently certified whole frame.
++     * A failed or mid-frame revoked certificate stays native-centered
++     * rather than displaying stale tilemap rings or generic observations. */
++    if(scene_current==SCENE_LAND2&&land2_panel.route&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
++        if(y==0){slg_clear();if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;top_valid=false;}
++        backdrop[y]=azgb_backdrop(gb).rgb;valid[y]=false;
++        if(y==NH-1){bottom_valid=true;last_scx=gb->io_registers[GB_IO_SCX];last_scy=gb->io_registers[GB_IO_SCY];last_lcdc=gb->io_registers[GB_IO_LCDC];}
++        if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
++        return;
++    }
+     if(layers.layout&&layers.state[LAYER_OBJ]==LAYER_EXTEND){
+         if(y==32&&(dkc_valid||ad_cache.ready))azgb_obj_capture(gb);
+         else if(y>32)azgb_obj_observe(gb,y);
+@@ -181,6 +191,11 @@
+     if(w13_kind==1&&w13_enabled&&bottom_valid&&wl1_title_compose(layers,scene,lcd)){
+         scene_layout_applied=true;return;
+     }
++    if(scene_current==SCENE_LAND2&&land2_panel.route&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
++        scene_layout_applied=bottom_valid&&land2_panel_compose(layers,scene,lcd);
++        if(!scene_layout_applied)land2_panel_fallback(scene,lcd,land2_panel.fill);
++        return;
++    }
+     if(scene_current==SCENE_LAND2){
+         if(bottom_valid&&land2_frame_compose(layers,scene,&exterior[0][0],lcd,exterior_objs,valid)){scene_layout_applied=true;return;}
+         // Proof revoked: no stale unrendered exterior may reach fallback.
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -17,6 +17,7 @@
+ #include "wl1-title.h"
+ #include "wl1-re-scene.h"
+ #include "land2-frame.h"
++#include "land2-panel.h"
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+ #include "auto-scene-runtime.h"
+ #include "scene-layout-generic.h"
+@@ -95,11 +96,12 @@
+      * Certify before drawing the top 32 rows and top exterior. */
+     if(scene_current==SCENE_LAND2&&y==0){land2_complete=false;land2_frame.valid=false;if(land2_enabled){land2_begin(g,&land2_current);land2_frame_build(g,&land2_current);if(g->cgb_mode)land2_complete=land2_frame.valid||land2_full_exterior(g,&land2_current);}else land2_reset(&land2_current);}
+     if(scene_current==SCENE_LAND2&&land2_enabled)land2_frame_observe(g,y);
++    if(scene_current==SCENE_LAND2)land2_panel_observe(g,y,land2_enabled);
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+     if((scene_current==SCENE_NONE||scene_current==SCENE_M2||scene_current==SCENE_K1||scene_current==SCENE_LAND1||scene_current==SCENE_LAND2||(scene_current==SCENE_WL2&&!wl_current.valid)||(scene_current==SCENE_SMBDX&&!dx_enabled))&&ad_enabled){
+         if(dx_layout_requested&&y==0)ad_cache.ready=false;
+         if(y==(dx_layout_requested?32:0)){
+-            if(scene_current==SCENE_LAND2&&land2_complete){
++            if(scene_current==SCENE_LAND2&&(land2_complete||land2_panel.route)){
+                 // Existing full world proof makes speculative discovery
+                 // redundant. Retain live tracks for later gaps but stop
+                 // the asynchronous scan while they are unnecessary.
+@@ -149,6 +151,7 @@
+     if(w13_kind==1&&w13_enabled&&wl1_overworld_mode(g)&&wl1_map.valid){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     if(scene_current==SCENE_WL2&&wl_enabled&&wl_current.valid){ad_mode(g,false);azgb_scene_bg=wl_bg;return;}
+     if(scene_current==SCENE_SMBDX&&(dx_enabled||dx_ro_verified)){ad_mode(g,false);return;}
++    if(scene_current==SCENE_LAND2&&land2_enabled&&land2_panel_mode(g)){ad_mode(g,false);ad_poll();azgb_scene_bg=land2_or_auto;return;}
+     if(scene_current==SCENE_LAND2&&land2_enabled&&land2_current.valid&&land2_current.direct_attr&&land2_complete&&g->hram[0x1b]==4&&
+        g->mbc_ram[0x269]==land2_current.level&&g->mbc_ram[0x812]==land2_current.room&&!g->mbc_ram[0x20e]&&!g->mbc_ram[0x28b]){
+         ad_mode(g,false);ad_poll();azgb_scene_bg=land2_or_auto;return;
+@@ -160,7 +163,7 @@
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=w13_enabled?w13_or_auto:scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:scene_current==SCENE_LAND1?land1_or_auto:scene_current==SCENE_M2?m2_or_auto:scene_current==SCENE_K1?k1_or_auto:ad_enabled?ad_live_sample:NULL;
+ }
+-static void scene_invalidate(void){wl1_title.valid=wl1_title.complete=false;land2_frame.valid=false;wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
++static void scene_invalidate(void){land2_panel.route=land2_panel.valid=land2_panel.complete=false;wl1_title.valid=wl1_title.complete=false;land2_frame.valid=false;wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
+ static void scene_shutdown(void){ad_finish();}
+ #endif
+ static bool scene_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
+--- /dev/null
++++ b/native-gb/land2-panel.h
+@@ -0,0 +1,223 @@
++#ifndef MIKEOS_LAND2_PANEL_H
++#define MIKEOS_LAND2_PANEL_H
++/* SML2 title and main-island scenes, read-only. No ROM data embedded.
++ * The island loader copies two 32x32 (left/right) maps from ROM panels
++ * 0x37800 and 0x37c00 into a 64x32 row-major atlas at B800-BFFF; the PPU
++ * loads a moving 32x32 ring from that atlas. CGB DX v1.8.1 sources
++ * attributes from the same proven physical WRAM bank 2 table as gameplay.
++ * Confirm live atlas identity AND complete visible tile/attribute match.
++ * Title screen has an authored repeating brick wall and grass edging;
++ * extend those authentic textures only, retaining the actual full sign,
++ * character graphics and all native pixels at their original pixel size.
++ * All new output belongs to the separate presentation buffer. */
++struct land2_panel_state {
++ bool route,valid,complete,cgb,window,hud_moved,hud_cert;
++ uint8_t mode,sx,sy,ctrl,bgp,wx,wy;
++ int camx,camy,bx,by,nx,ny;
++ uint32_t colors[32],fill,hud[16][160];
++ uint8_t vram[0x4000],map[0x800],attr[256];
++};
++static struct land2_panel_state land2_panel;
++
++static bool land2_panel_mode(const GB_gameboy_t*g){
++ return land2_family(g)&&(g->hram[0x1b]==1||g->hram[0x1b]==12);
++}
++static bool land2_panel_title_proof(const GB_gameboy_t*g){
++ const uint8_t*m=g->vram+0x1800;
++ for(unsigned x=0;x<20;x++){
++  if(m[x]!=(x&1?0x86:0x85))return false;
++  if(x>0&&x<19&&(m[32+x]!=0x92||m[14*32+x]!=0x92))return false;
++ }
++ if(m[32]!=0x81||m[32+19]!=0x84||m[14*32]!=0x91||m[14*32+19]!=0x94)return false;
++ for(unsigned y=2;y<14;y++)if(m[y*32]!=0x82||m[y*32+19]!=0x82)return false;
++ if(m[15*32]!=0x86||m[15*32+1]!=0x85||m[16*32]!=0x85||m[16*32+1]!=0x86||
++    m[17*32]!=0x95||m[17*32+1]!=0x95||m[17*32+19]!=0x95)return false;
++ if(g->cgb_mode){
++  const uint8_t*a=g->vram+0x3800;
++  for(unsigned x=0;x<20;x++)if(a[x]||a[32+x]||a[14*32+x])return false;
++  if(a[17*32]!=3||a[17*32+1]!=3||a[17*32+19]!=3)return false;
++ }
++ return true;
++}
++/* Source atlas original check: changes caused by completed stages are
++ * allowed, but an unrelated map or a partially copied atlas is not.
++ * Exactly 2048 source cells are loaded on the canonical initial island. */
++static bool land2_panel_atlas_proof(const GB_gameboy_t*g){
++ if(!g->rom||g->rom_size<0x38000||!g->mbc_ram||g->mbc_ram_size<0x2000)return false;
++ unsigned differences=0;
++ for(unsigned y=0;y<32;y++)for(unsigned x=0;x<64;x++){
++  unsigned p=0x37800+(x>=32?0x400:0)+32*y+(x&31);
++  if(g->mbc_ram[0x1800+64*y+x]!=g->rom[p]&&++differences>128)return false;
++ }
++ return true;
++}
++static bool land2_panel_camera(const GB_gameboy_t*g,unsigned sx,unsigned sy,unsigned wx,unsigned wy,bool window,int *cx){
++ if(sy+144>256)return false;
++ unsigned winners=0;
++ for(unsigned base=sx;base+160<=512;base+=256){
++  bool good=true;unsigned n=0,distinct=0;uint8_t seen[256]={0};
++  for(unsigned y=(-sy)&7;y+8<=144&&good;y+=8)for(unsigned x=(-sx)&7;x+8<=160;x+=8){
++   if(window&&y+7>=wy&&x+7>=wx)continue;
++   unsigned q=0x1800+(((sy+y)&255)>>3)*32+(((sx+x)&255)>>3);
++   unsigned p=0x1800+((sy+y)>>3)*64+((base+x)>>3),tile=g->mbc_ram[p];
++   if(g->vram[q]!=tile||(g->cgb_mode&&g->vram[q+0x2000]!=g->ram[0x2000+tile])){good=false;break;}
++   n++;if(!seen[tile]){seen[tile]=1;distinct++;}
++  }
++  if(good&&n>=240&&distinct>=8){*cx=(int)base;winners++;}
++ }
++ return winners==1;
++}
++static bool land2_panel_begin(GB_gameboy_t*g){
++ struct land2_panel_state*s=&land2_panel;
++ s->valid=s->complete=s->hud_moved=false;s->route=land2_panel_mode(g);if(!s->route)return false;
++ s->fill=azgb_backdrop(g).rgb;
++ if(!land2_memory(g)||(g->cgb_mode&&!land2_authored_colors))return false;
++ s->mode=g->hram[0x1b];s->ctrl=g->io_registers[GB_IO_LCDC];s->sx=g->io_registers[GB_IO_SCX];s->sy=g->io_registers[GB_IO_SCY];
++ s->wy=g->io_registers[GB_IO_WY];s->wx=g->io_registers[GB_IO_WX];s->bgp=g->io_registers[GB_IO_BGP];s->cgb=g->cgb_mode;
++ /* Signed tile BG map 9800, visible screen; no alternate source. */
++ if((s->ctrl&0x99)!=0x81)return false;
++ s->window=(s->ctrl&GB_LCDC_WIN_ENABLE)&&s->wx<167&&s->wy<144;s->hud_cert=s->window;
++ if(s->mode==1){
++  if(s->sx||s->sy||s->window||!land2_panel_title_proof(g))return false;
++  s->nx=80;s->ny=56;s->camx=s->camy=s->bx=s->by=0;
++ }else {
++  if(s->cgb&&g->ram_size<0x2100)return false;
++  /* A small lower-right status Window belongs to the native HUD. Other
++   * split-raster/window arrangements are not the certified island. */
++  if(s->window&&(s->wx<7+64||s->wx>7+112||s->wy<128))return false;
++  if(!land2_panel_atlas_proof(g)||!land2_panel_camera(g,s->sx,s->sy,s->window?s->wx-7:160,s->wy,s->window,&s->camx))return false;
++  s->camy=s->sy;s->bx=s->camx-80;if(s->bx<0)s->bx=0;if(s->bx>192)s->bx=192;
++  /* The authored map is 256 rows. Preserve its northern terrain;
++   * only pan down if the exact native window would otherwise clip. */
++  s->by=s->camy-96;if(s->by<0)s->by=0;if(s->by>16)s->by=16;
++  s->nx=s->camx-s->bx;s->ny=s->camy-s->by;
++  memcpy(s->map,g->mbc_ram+0x1800,sizeof s->map);
++  if(s->cgb)memcpy(s->attr,g->ram+0x2000,sizeof s->attr);
++ }
++ memcpy(s->vram,g->vram,s->cgb?0x4000:0x2000);
++ memcpy(s->colors,g->background_palettes_rgb,sizeof s->colors);
++ return s->valid=true;
++}
++/* The island's little status bar uses a native Window backing plus
++ * real OAM glyphs: lives/coins icons ($7C/$7D), multiply and digit tiles
++ * ($6F-$79). These are not BG tiles. Verify their precise live PPU
++ * raster against the raw LCD before moving the whole existing HUD. */
++static bool land2_panel_hud_line(const GB_gameboy_t*g,struct land2_panel_state*s,unsigned y){
++ unsigned wx=s->wx-7,wy=y-s->wy,w=160-wx;
++ if(wy>=16||g->io_registers[GB_IO_WX]!=s->wx||g->io_registers[GB_IO_WY]!=s->wy)return false;
++ unsigned winmap=(s->ctrl&GB_LCDC_WIN_MAP)?0x1c00:0x1800;
++ uint8_t raw[160],pri[160],covered[160]={0};
++ for(unsigned x=0;x<w;x++){
++  unsigned p=winmap+(wy>>3)*32+(x>>3),t=s->vram[p],at=s->cgb?s->vram[p+0x2000]:0;
++  unsigned addr=0x1000+(int8_t)t*16+((at&8)?8192:0)+2*((wy&7)^((at&0x40)?7:0));
++  unsigned bit=(x&7)^((at&0x20)?0:7),r=((s->vram[addr]>>bit)&1)|(((s->vram[addr+1]>>bit)&1)<<1);
++  raw[x]=r;pri[x]=!!(at&0x80);
++  s->hud[wy][x]=s->colors[4*(at&7)+(s->cgb?r:(s->bgp>>(r*2))&3)];
++ }
++ unsigned ctrl=g->io_registers[GB_IO_LCDC];if(!(ctrl&GB_LCDC_OBJ_EN))return true;
++ unsigned height=(ctrl&GB_LCDC_OBJ_SIZE)?16:8,order[10],count=0;
++ for(unsigned i=0;i<40&&count<10;i++){int sy=(int)g->oam[4*i]-16;if((int)y>=sy&&(int)y<sy+(int)height)order[count++]=i;}
++ /* The core chooses exactly the first ten OAM candidates, then applies
++  * the active hardware priority mode. No invented UI glyphs. */
++ if(g->object_priority==GB_OBJECT_PRIORITY_X)for(unsigned j=1;j<count;j++){
++  unsigned o=order[j],k=j;while(k&&g->oam[4*order[k-1]+1]>g->oam[4*o+1]){order[k]=order[k-1];k--;}order[k]=o;
++ }
++ for(unsigned j=0;j<count;j++){
++  const uint8_t*o=g->oam+4*order[j];int sx=(int)o[1]-8,sy=(int)o[0]-16;
++  if(!o[0]||!o[1]||sx>=160||sx+8<=(int)wx)continue;
++  /* An actual moving world object or a split status sprite is not
++   * allowed to be relocated as a status glyph. */
++  unsigned t=o[2],at=o[3];
++  if(height!=8||sx<(int)wx||sx+8>160||sy<(int)s->wy||sy+8>144||
++     sy!=136||!(sx==80||sx==88||sx==96||sx==104||sx==120||sx==128||sx==136||sx==144||sx==152)||
++     !((t>=0x6f&&t<=0x79)||t==0x7c||t==0x7d))return false;
++  unsigned local=(unsigned)((int)y-sy);if(at&0x40)local=7-local;
++  unsigned addr=t*16+2*local+((s->cgb&&(at&8))?8192:0);
++  unsigned pal=s->cgb?at&7:(at>>4)&1;
++  unsigned obp=g->io_registers[pal?GB_IO_OBP1:GB_IO_OBP0];
++  for(unsigned k=0;k<8;k++){
++   unsigned x=(unsigned)(sx-(int)wx)+k,bit=k^((at&0x20)?0:7);
++   unsigned r=((s->vram[addr]>>bit)&1)|(((s->vram[addr+1]>>bit)&1)<<1);
++   if(!r||covered[x])continue;covered[x]=1;
++   if(raw[x]&&(ctrl&GB_LCDC_BG_EN)&&((at&0x80)||pri[x]))continue;
++   unsigned shade=s->cgb?r:(obp>>(2*r))&3;
++   s->hud[wy][x]=g->object_palettes_rgb[4*pal+shade];
++  }
++ }
++ return true;
++}
++static void land2_panel_observe(GB_gameboy_t*g,unsigned y,bool enabled){
++ struct land2_panel_state*s=&land2_panel;
++ if(!y){s->route=s->valid=s->complete=false;if(enabled)land2_panel_begin(g);}
++ if(!enabled||!s->valid)return;
++ if(g->hram[0x1b]!=s->mode||g->cgb_mode!=s->cgb||g->io_registers[GB_IO_SCX]!=s->sx||g->io_registers[GB_IO_SCY]!=s->sy||
++    ((g->io_registers[GB_IO_LCDC]^s->ctrl)&0xf9)||g->io_registers[GB_IO_WX]!=s->wx||g->io_registers[GB_IO_WY]!=s->wy||
++    (!s->cgb&&g->io_registers[GB_IO_BGP]!=s->bgp)||(s->cgb&&(y%8==0||y==143)&&memcmp(s->colors,g->background_palettes_rgb,sizeof s->colors))){
++  s->valid=s->complete=false;return;
++ }
++ if(s->mode==12&&s->hud_cert&&y>=s->wy&&!land2_panel_hud_line(g,s,y))s->hud_cert=false;
++ if(y==143){
++  if(memcmp(s->vram,g->vram,s->cgb?0x4000:0x2000)||(s->mode==12&&
++    (memcmp(s->map,g->mbc_ram+0x1800,sizeof s->map)||(s->cgb&&memcmp(s->attr,g->ram+0x2000,sizeof s->attr))))){
++   s->valid=false;return;
++  }
++  s->complete=true;
++ }
++}
++/* Decode a bounded run of pixels from the one actual tile row, honoring
++ * both CGB tile banks, flips and live palette (DMG BGP included). */
++static void land2_panel_span(const struct land2_panel_state*s,uint32_t*out,unsigned tile,unsigned at,unsigned wx,unsigned wy,unsigned n){
++ unsigned a=0x1000+(int8_t)tile*16+((at&8)?0x2000:0)+2*((wy&7)^((at&0x40)?7:0));
++ unsigned lo=s->vram[a],hi=s->vram[a+1];const uint32_t*pal=s->colors+4*(at&7);
++ for(unsigned q=0;q<n;q++){
++  unsigned bit=((wx+q)&7)^((at&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++  out[q]=pal[s->cgb?raw:(s->bgp>>(2*raw))&3];
++ }
++}
++static bool land2_panel_compose(struct gb_layers l,uint32_t*out,const uint32_t*lcd){
++ struct land2_panel_state*s=&land2_panel;
++ if(!l.layout||l.state[LAYER_BG]<LAYER_EXTEND||!s->route||!s->valid||!s->complete)return false;
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;){
++  unsigned tile,at=0,wx,wy,n;
++  if(s->mode==1){
++   /* Center the complete native title at 1:1. Wall phase comes
++    * from the two actual alternating brick motifs. The grass edge is
++    * the actual lower native row; below it, use only that grass tile's
++    * observed interior (never repeat the edge or synthesize objects). */
++   wx=x;wy=y;
++   unsigned p=y>=192?0x1800+17*32:0x1800+(((x>>3)^((y>>3)+1))&1);
++   if(y>=200)wy=4+(y&3);
++   tile=s->vram[p];if(s->cgb)at=s->vram[p+0x2000];
++  }else{
++   wx=x+s->bx;wy=y+s->by;
++   tile=s->map[(wy>>3)*64+(wx>>3)];if(s->cgb)at=s->attr[tile];
++  }
++  n=8-(wx&7);if(x+n>320)n=320-x;
++  land2_panel_span(s,out+y*320+x,tile,at,wx,wy,n);x+=n;
++ }
++ unsigned wx=s->mode==12&&s->window&&l.state[LAYER_WIN]!=LAYER_OFF?s->wx-7:160;
++ if(wx!=160){
++  bool exact=s->hud_cert;
++  for(unsigned y=0;y<144-s->wy&&exact;y++)if(memcmp(s->hud[y],lcd+(s->wy+y)*160+wx,(160-wx)*sizeof(uint32_t)))exact=false;
++  if(!exact)wx=160;
++ }
++ s->hud_moved=wx!=160;
++ for(unsigned y=0;y<144;y++){
++  unsigned n=y>=s->wy?wx:160;
++  memcpy(out+(s->ny+y)*320+s->nx,lcd+y*160,n*sizeof(uint32_t));
++ }
++ if(wx!=160){
++  /* Move the exact native status Window as one group to an edge which
++   * does not cover the native world. Keep its glyphs and backing intact. */
++  unsigned h=144-s->wy,w=160-wx,hy=s->ny>=(int)h+2?2:240-h-2;
++  for(unsigned y=0;y<h;y++)memcpy(out+(hy+y)*320+320-w-8,lcd+(s->wy+y)*160+wx,w*sizeof(uint32_t));
++ }
++ return true;
++}
++static void land2_panel_fallback(uint32_t*out,const uint32_t*lcd,uint32_t fill){
++ for(unsigned y=0;y<240;y++){
++  uint32_t*row=out+y*320;for(unsigned x=0;x<320;x++)row[x]=fill;
++  if(y>=48&&y<192)memcpy(row+80,lcd+(y-48)*160,160*sizeof(uint32_t));
++ }
++}
++#endif
+--- /dev/null
++++ b/native-gb/test-land2-panel.c
+@@ -0,0 +1,124 @@
++#define GB_INTERNAL
++#include "Core/gb.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include "layers.h"
++struct exterior_pixel{uint32_t rgb;uint8_t raw,priority;};
++static struct exterior_pixel azgb_backdrop(GB_gameboy_t*g){return (struct exterior_pixel){g->background_palettes_rgb[0],0,0};}
++#include "land2-runtime.h"
++#include "land2-panel.h"
++static GB_gameboy_t g;
++static uint8_t ram[0x8000],sram[0x2000],vram[0x4000],rom[0x80000];
++static uint32_t lcd[160*144],out[320*240];
++static void common(bool color){
++ memset(&g,0,sizeof g);memset(ram,0,sizeof ram);memset(sram,0,sizeof sram);memset(vram,0,sizeof vram);
++ memcpy(rom+0x134,"MARIOLAND2",10);g.rom=rom;g.rom_size=sizeof rom;
++ g.ram=ram;g.ram_size=color?sizeof ram:0x2000;g.mbc_ram=sram;g.mbc_ram_size=sizeof sram;
++ g.vram=vram;g.vram_size=color?sizeof vram:0x2000;g.cgb_mode=color;land2_authored_colors=color;
++ g.io_registers[GB_IO_LCDC]=0x81;g.io_registers[GB_IO_BGP]=0xe4;g.io_registers[GB_IO_WY]=144;g.io_registers[GB_IO_WX]=7;
++ for(unsigned i=0;i<32;i++)g.background_palettes_rgb[i]=0xff000000|(i*0x061102);
++ for(unsigned i=0;i<0x1800;i++){vram[i]=(i*71+i/16*11)&255;vram[0x2000+i]=(i*31+i/16*13)&255;}
++}
++static uint32_t oracle(unsigned tile,unsigned attr,unsigned x,unsigned y,bool color){
++ int t=(tile<128?(int)tile:(int)tile-256);
++ unsigned py=y%8,px=x%8;
++ if(attr&64)py=7-py;if(!(attr&32))px=7-px;
++ unsigned a=4096+16*t+2*py+((attr&8)?8192:0);
++ unsigned q=(((vram[a]&(1u<<px))?1u:0u)|((vram[a+1]&(1u<<px))?2u:0u));
++ return g.background_palettes_rgb[(color?4*(attr&7):0)+q];
++}
++static void main_map(bool color,unsigned cx,unsigned cy){
++ common(color);g.hram[0x1b]=12;g.io_registers[GB_IO_SCX]=cx&255;g.io_registers[GB_IO_SCY]=cy;
++ for(unsigned y=0;y<32;y++)for(unsigned x=0;x<64;x++){
++  unsigned tile=1+((x*19+y*31+(x*x+y*y))%251);
++  sram[0x1800+y*64+x]=rom[0x37800+(x>=32?1024:0)+32*y+(x&31)]=tile;
++ }
++ for(unsigned t=0;t<256;t++)ram[0x2000+t]=(t%8)|((t&1)?8:0)|((t&2)?32:0)|((t&4)?64:0);
++ unsigned base=(cx>>3);
++ for(unsigned y=0;y<32;y++)for(unsigned x=base;x<base+21&&x<64;x++){
++  unsigned q=0x1800+y*32+(x&31),t=sram[0x1800+y*64+x];vram[q]=t;
++  if(color)vram[q+8192]=ram[0x2000+t];
++ }
++ for(unsigned y=0;y<144;y++)for(unsigned x=0;x<160;x++){
++  unsigned tile=sram[0x1800+((cy+y)>>3)*64+((cx+x)>>3)];
++  lcd[y*160+x]=oracle(tile,color?ram[0x2000+tile]:0,cx+x,cy+y,color);
++ }
++ /* This is a native sprite, intentionally distinct from BG. */
++ lcd[77*160+80]=0xff12aabb;
++}
++static void observe(void){for(unsigned y=0;y<144;y++)land2_panel_observe(&g,y,true);}
++static void map_test(bool color,unsigned cx,unsigned cy){
++ main_map(color,cx,cy);observe();assert(land2_panel.route&&land2_panel.valid&&land2_panel.complete);
++ assert((unsigned)land2_panel.camx==cx);
++ struct gb_layers l=layers_auto_default();assert(land2_panel_compose(l,out,lcd));
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  unsigned wx=x+land2_panel.bx,wy=y+land2_panel.by;
++  uint32_t expected;
++  if((int)x>=land2_panel.nx&&(int)x<land2_panel.nx+160&&(int)y>=land2_panel.ny&&(int)y<land2_panel.ny+144)
++   expected=lcd[(y-land2_panel.ny)*160+x-land2_panel.nx];
++  else{
++   unsigned t=sram[0x1800+(wy>>3)*64+(wx>>3)];
++   expected=oracle(t,color?ram[0x2000+t]:0,wx,wy,color);
++  }
++  assert(out[y*320+x]==expected);
++ }
++ l.layout=0;assert(!land2_panel_compose(l,out,lcd));l.layout=1;
++ /* wrong ring, wrong attribute, wrong source identity: reject. */
++ main_map(color,cx,cy);vram[0x1800+((cy+((-(int)cy)&7))>>3)*32+(((cx+((-(int)cx)&7))&255)>>3)]^=1;
++ observe();assert(!land2_panel.valid);
++ main_map(color,cx,cy);if(color){vram[0x3800+((cy+((-(int)cy)&7))>>3)*32+(((cx+((-(int)cx)&7))&255)>>3)]^=1;observe();assert(!land2_panel.valid);}
++ main_map(color,cx,cy);memset(sram+0x1800,0,0x800);observe();assert(!land2_panel.valid);
++ main_map(color,cx,cy);land2_panel_observe(&g,0,true);g.io_registers[GB_IO_SCX]++;land2_panel_observe(&g,1,true);assert(!land2_panel.valid);
++}
++static void hud_test(bool color){
++ main_map(color,129,66);g.io_registers[GB_IO_LCDC]=0xe3;
++ unsigned wx=color?77:73,wy=color?135:136;
++ g.io_registers[GB_IO_WX]=wx+7;g.io_registers[GB_IO_WY]=wy;
++ memset(vram+0x1c00,0,0x400);memset(vram+0x3c00,0,0x400);memset(vram+0x1000,0,16);
++ for(unsigned y=wy;y<144;y++)for(unsigned x=wx;x<160;x++)lcd[y*160+x]=g.background_palettes_rgb[0];
++ memset(g.oam,0,sizeof g.oam);g.oam[0]=152;g.oam[1]=88;g.oam[2]=0x7c;g.oam[3]=0;
++ g.io_registers[GB_IO_OBP0]=0xe4;g.object_palettes_rgb[1]=0xff224466;
++ for(unsigned y=0;y<8;y++){vram[0x7c*16+y*2]=0xff;vram[0x7c*16+y*2+1]=0;}
++ for(unsigned y=136;y<144;y++)for(unsigned x=80;x<88;x++)lcd[y*160+x]=0xff224466;
++ observe();assert(land2_panel.valid&&land2_panel.hud_cert);
++ assert(land2_panel_compose(layers_auto_default(),out,lcd)&&land2_panel.hud_moved);
++ unsigned w=160-wx,h=144-wy;
++ for(unsigned y=0;y<h;y++)assert(!memcmp(out+(y+2)*320+320-w-8,lcd+(wy+y)*160+wx,w*sizeof(uint32_t)));
++ g.oam[2]=0x40;observe();assert(land2_panel.valid&&!land2_panel.hud_cert);
++ assert(land2_panel_compose(layers_auto_default(),out,lcd)&&!land2_panel.hud_moved);
++ assert(!memcmp(out+(land2_panel.ny+136)*320+land2_panel.nx,lcd+136*160,160*sizeof(uint32_t)));
++}
++static void title_fixture(bool color){
++ common(color);g.hram[0x1b]=1;g.io_registers[GB_IO_LCDC]=0xc3;g.io_registers[GB_IO_WY]=136;
++ uint8_t*m=vram+0x1800;
++ for(unsigned x=0;x<20;x++){m[x]=(x&1)?0x86:0x85;m[32+x]=m[14*32+x]=0x92;m[17*32+x]=0x95;if(color)vram[0x3800+17*32+x]=3;}
++ m[32]=0x81;m[51]=0x84;m[14*32]=0x91;m[14*32+19]=0x94;
++ for(unsigned y=2;y<14;y++)m[y*32]=m[y*32+19]=0x82;
++ m[15*32]=0x86;m[15*32+1]=0x85;m[16*32]=0x85;m[16*32+1]=0x86;
++ for(unsigned i=0;i<160*144;i++)lcd[i]=0xff000000|(i*17&0xffffff);
++}
++static void title_test(bool color){
++ title_fixture(color);observe();assert(land2_panel.valid&&land2_panel.complete);
++ assert(land2_panel_compose(layers_auto_default(),out,lcd));
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  uint32_t expect;
++  if(x>=80&&x<240&&y>=56&&y<200)expect=lcd[(y-56)*160+x-80];
++  else{
++   unsigned tile=y>=192?0x95:0x85+(((x>>3)^((y>>3)+1))&1);
++   unsigned attr=color&&y>=192?3:0;
++   expect=oracle(tile,attr,x,y>=200?4+(y&3):y,color);
++  }
++  assert(out[y*320+x]==expect);
++ }
++ title_fixture(color);vram[0x1800+4]^=1;observe();assert(!land2_panel.valid);
++ title_fixture(color);land2_panel_observe(&g,0,true);g.hram[0x1b]=26;land2_panel_observe(&g,20,true);assert(!land2_panel.valid);
++ land2_panel_fallback(out,lcd,0xff123456);
++ for(unsigned y=0;y<144;y++)assert(!memcmp(out+(y+48)*320+80,lcd+y*160,160*sizeof(uint32_t)));
++}
++int main(void){
++ for(unsigned c=0;c<2;c++){
++  title_test(c);hud_test(c);map_test(c,0,0);map_test(c,129,66);map_test(c,279,32);map_test(c,352,112);
++ }
++ puts("SML2 PANEL: 768000 exact oracle pixels, four camera phases, native art, exact Window/OAM HUD, source/attribute/transition and layout guards PASS");
++}
