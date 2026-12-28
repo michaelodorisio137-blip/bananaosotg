@@ -1,0 +1,77 @@
+--- a/native-gb/wario13-runtime.h
++++ b/native-gb/wario13-runtime.h
+@@ -10,7 +10,7 @@
+ #include <stdint.h>
+ #include <string.h>
+ struct w13_live {
+- int kind,x,y,left,right,top,bottom,table,lastx,lasty;
++ int kind,x,y,left,right,top,bottom,table,lastx,lasty,nominalx,nominaly;
+  unsigned stable,motion; uint8_t sx,sy,ctrl,room,level,signature[512];
+  bool valid,seen,cgb;
+  uint8_t votes[512],attr[512],retry; uint16_t first_cell[512]; bool other[512],conflict[512];
+@@ -97,11 +97,18 @@
+  if(!w13_memory(g,kind)){w13_reset(s);return false;}
+  const uint8_t*r=g->ram,*a=g->mbc_ram;
+  uint8_t ctrl=g->io_registers[GB_IO_LCDC],sx=g->io_registers[GB_IO_SCX],sy=g->io_registers[GB_IO_SCY];
+- int x,y,left,right,top,bottom,table=0;uint8_t room,level;
++ int x,y,left,right,top,bottom,table=0,nominalx=0,nominaly=0;uint8_t room,level;
+  if(!(ctrl&0x80)||(!g->cgb_mode&&!(ctrl&1))){w13_reset(s);return false;}
+  if(s->retry){s->retry--;s->valid=false;return false;}
+  if(kind==1){
+   if(!w13_wl1_camera(g,&x,&y)){w13_reset(s);return false;}
++  nominalx=x;nominaly=y;
++  /* The live camera may advance one or two pixels after the hardware
++   * SCX/SCY latch. Align to the unique nearby latched scroll, then demand
++   * exact proof against the original visible tiles before rendering. */
++  int dx=(int8_t)(sx-x),dy=(int8_t)(sy-y);
++  if(dx<-8||dx>8||dy<-8||dy>8){w13_reset(s);return false;}
++  x+=dx;y+=dy;if(x<0||y<0){w13_reset(s);return false;}
+   /* Both source formats live in physical bank-zero SRAM and WRAM0/1;
+    * temporary CGB bank selection does not relocate those buffers. Exact
+    * native proof, not the instantaneous WBK register, authenticates them. */
+@@ -153,7 +160,7 @@
+  }
+  if(kind==3)memcpy(s->attr,r+0x3300,512);
+  s->kind=kind;s->seen=true;s->cgb=g->cgb_mode;s->room=room;s->level=level;s->table=table;
+- s->lastx=s->x=x;s->lasty=s->y=y;s->left=left;s->right=right;s->top=top;s->bottom=bottom;s->sx=sx;s->sy=sy;s->ctrl=ctrl;
++ s->nominalx=nominalx;s->nominaly=nominaly;s->lastx=s->x=x;s->lasty=s->y=y;s->left=left;s->right=right;s->top=top;s->bottom=bottom;s->sx=sx;s->sy=sy;s->ctrl=ctrl;
+  /* Strong source-specific active-state + exact native tile/attribute
+   * proof is equally valid while stationary; a boss arena can never scroll. */
+  return s->valid=s->stable>=3;
+@@ -162,9 +169,17 @@
+  if(!s->valid||!w13_memory(g,s->kind)||g->cgb_mode!=s->cgb||
+  s->ctrl!=g->io_registers[GB_IO_LCDC]||s->sx!=g->io_registers[GB_IO_SCX]||s->sy!=g->io_registers[GB_IO_SCY])return false;
+  const uint8_t*a=g->mbc_ram,*r=g->ram;
+- if(s->kind==1){int cx,cy;if(!w13_wl1_camera(g,&cx,&cy)||cx!=s->x||cy!=s->y||a[0x804]!=s->level||a[0x938]!=s->room)return false;}
++ if(s->kind==1){int cx,cy;if(!w13_wl1_camera(g,&cx,&cy)||cx!=s->nominalx||cy!=s->nominaly||a[0x804]!=s->level||a[0x938]!=s->room)return false;}
+  else if(r[0x9b]!=2||(r[0x9c]!=3&&r[0x9c]!=7)||r[0xc9]!=s->room||r[0xc8]!=s->level||r[0xb7]*256!=s->top||r[0xb6]*256!=s->bottom||r[0xb8]*256!=s->left||r[0xb9]*256!=s->right)return false;
+- x+=s->x;y+=s->y;if(x<s->left||x>=s->right||y<s->top||y>=s->bottom)return false;
++ x+=s->x;y+=s->y;
++ /* Current room proof is valid, but outside its real bounds no map exists.
++  * Use the hardware background color-zero rather than the recycled tile ring. */
++ if(x<s->left||x>=s->right||y<s->top||y>=s->bottom){
++  if(s->kind!=1)return false;
++  unsigned col=g->cgb_mode?0:g->io_registers[GB_IO_BGP]&3;
++  *p=(struct exterior_pixel){g->background_palettes_rgb[col],0,false};
++  return true;
++ }
+  unsigned k;if(!w13_key(g,s->kind,x,y,&k,NULL))return false;
+  uint8_t tile=w13_tile(g,s->kind,s->table,k),at=0;
+  if(tile!=s->signature[k])return false;
+--- a/native-gb/test-wario13-runtime.c
++++ b/native-gb/test-wario13-runtime.c
+@@ -94,8 +94,13 @@
+    assert(w13_begin(&g,&w13_current,1)==(i==3));
+  }
+  assert(w13_current.left==512&&w13_current.right==768);
+- assert(!w13_bg(&g,-80,0,&p));
++ assert(w13_bg(&g,-80,0,&p)&&p.raw==0&&p.rgb==g.background_palettes_rgb[0]);
+  sram[0x8c4]=1;assert(!w13_bg(&g,0,0,&p));sram[0x8c4]=0;
++ /* A camera nominally ahead of display by two pixels still proves the exact latched tiles. */
++ init(&g,1,0,0);for(int i=0;i<4;i++){setpos(&g,1,540,64,0);be(sram+0x902,622);be(sram+0x900,137);assert(w13_begin(&g,&w13_current,1)==(i==3));}
++ assert(w13_current.x==540&&w13_current.y==64&&w13_current.nominalx==542&&w13_current.nominaly==65);
++ assert(w13_bg(&g,0,0,&p));be(sram+0x902,623);assert(!w13_bg(&g,0,0,&p));
++ setpos(&g,1,540,64,0);be(sram+0x902,630);assert(!w13_begin(&g,&w13_current,1));
+  /* Special parallax mode and WL3 door-loading states reject rather than
+   * expand with the wrong region's data. */
+  sram[0x99d]=0x30;assert(!w13_begin(&g,&w13_current,1));

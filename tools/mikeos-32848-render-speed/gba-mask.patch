@@ -1,0 +1,109 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -93,6 +93,24 @@
+ int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
+ /* Called only for exterior samples of enabled text BG layers. */
+ bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
++unsigned azTitleWorldMask(void){
++ if(!azTitleWorldActive())return 0;
++ if(czActive)return 15u;
++ if(azEngineScene==3)return maActive?maLayerMask:0;
++ if(azEngineScene==4)return dkActive?1u<<dkProof.bg:0;
++ if(azEngineScene==5||azEngineScene==8)return 4u;
++ if(azEngineScene==9)return rare2Active?1u|asDkc2LayerMask:0;
++ if(azEngineScene==10)return asDkc3Active?7u:0;
++ unsigned mask=0;
++ for(unsigned bg=0;bg<4;bg++){
++  bool active=azEngineScene==1?dmCam[bg].active:
++              azEngineScene==2?(azW4Owner&&azW4L[bg].valid):
++              azEngineScene==6?vvLayers[bg].active:
++              azEngineScene==7?bjCam[bg].active:false;
++  if(active)mask|=1u<<bg;
++ }
++ return mask;
++}
+ int azTitleWorldIndex(unsigned bg,int x,int y,int sx,int sy){
+  if(czActive)return azCrashWorldIndex(bg,x,y,sx,sy);
+  if(azEngineScene==1)return azDimpsWorldIndex(bg,x,y,sx,sy);
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -684,6 +684,7 @@
+ extern bool azTitleWorldActive(void);
+ extern int azTitleAffineIndex(unsigned,int,int,int,int);
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
++extern unsigned azTitleWorldMask(void);
+ extern unsigned azDirectExteriorMask(unsigned);
+ extern unsigned azSceneHudMask(void);
+ static int azSwAffineHistory[4][2][4],azSwAffineRise[4][4];
+@@ -753,10 +754,11 @@
+         memset(azSwAffineValid,0,sizeof azSwAffineValid);
+         memset(azSwAffineRise,0,sizeof azSwAffineRise);
+     }
++    const unsigned exteriorMask=azDirectExteriorMask(azGbaExtendedLayers);
+     const struct GBAVideoSoftwareBackground* order[4];int count=0;
+     for(int priority=0;priority<4;++priority)for(int i=0;i<4;++i){
+         const struct GBAVideoSoftwareBackground* b=&r->bg[i];
+-        if(b->enabled!=ENABLED_MAX||r->d.disableBG[i]||!(azDirectExteriorMask(azGbaExtendedLayers)&(1u<<i))||b->priority!=(unsigned)priority)continue;
++        if(b->enabled!=ENABLED_MAX||r->d.disableBG[i]||!(exteriorMask&(1u<<i))||b->priority!=(unsigned)priority)continue;
+         if(mode>5||(mode==1&&i==3)||(mode==2&&i<2)||(mode>=3&&i!=2))continue;
+         order[count++]=b;
+         if((mode==1||mode==2)&&i>=2 && (live==151||live==155||live==159)){
+@@ -778,7 +780,7 @@
+     const int a=azMin(r->blda,16),b=azMin(r->bldb,16),d=azMin(r->bldy,16);
+     const int providerLayer=azDkcWorldLayer();
+     const unsigned hudMask=azSceneHudMask();
+-    const bool titleWorld=azTitleWorldActive();
++    const unsigned titleMask=azTitleWorldMask();
+     int bgFlags[4];for(int k=0;k<count;k++)bgFlags[k]=(order[k]->target1?1:0)|(order[k]->target2?2:0);
+     const int objFlags=(r->target1Obj?1:0)|(r->target2Obj?2:0);
+     for(int row=first;row<last;++row){
+@@ -801,7 +803,7 @@
+                     obj=0;--k;
+                 }else{
+                     if(k==count)break;
+-                    if(!azSampleBg(r,order[k],mode,x-40,y,live,&c,&textCache[k],providerLayer,hudMask,titleWorld))continue;
++                    if(!azSampleBg(r,order[k],mode,x-40,y,live,&c,&textCache[k],providerLayer,hudMask,(titleMask&(1u<<order[k]->index))!=0))continue;
+                     f=bgFlags[k];
+                 }
+                 if(!found){top=c;flags=f;found=true;if((r->blendEffect!=1&&!(flags&4))||!(flags&1))break;}
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -847,6 +847,7 @@
+ extern const uint8_t* azDkcWorldImage(void);
+ extern bool azTitleWorldActive(void);
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
++extern unsigned azTitleWorldMask(void);
+ extern unsigned azDirectExteriorMask(unsigned);
+ static GLuint azTitleMapTex;
+ static GLint azTitleMapValidLoc,azTitleAffineLoc;
+@@ -977,7 +978,7 @@
+ "        pos=floor(pos/vec2(mosaicSize))*vec2(mosaicSize);\n"
+ "    }\n"
+ "    if(text && (azSceneHudMask&(1<<i))!=0 && (l.x&511)==0 && ((l.x>>12)&511)==0)return false;\n"
+-"    if(azTitleMapValid!=0 && (text || (azTitleAffine!=0 && i==2)) && (e.w==0 || all(equal(mosaicSize,ivec2(1))))) {\n"
++"    if((azTitleMapValid&(1<<i))!=0 && (text || (azTitleAffine!=0 && i==2)) && (e.w==0 || all(equal(mosaicSize,ivec2(1))))) {\n"
+ "        ivec2 xy=ivec2(floor(pos))+ivec2(40);\n"
+ "        if(all(greaterThanEqual(xy,ivec2(0))) && all(lessThan(xy,ivec2(320,240)))) {\n"
+ "            uint n=texelFetch(azTitleMap,xy,0)[i];\n"
+@@ -1255,9 +1256,10 @@
+      * 65535 asks the GPU to use its original VRAM sampler. Keep native
+      * center, hardware priority/blending/window and affine subpixels intact. */
+     const bool titleAffine=azTitleAffineActive()&&mode==1;
+-    const bool title=azTitleWorldActive()&&(mode==0||mode==1);
++    const unsigned titleMask=azTitleWorldMask();
++    const bool title=titleMask&&(mode==0||mode==1);
+     glUniform1i(azTitleAffineLoc,titleAffine);
+-    glUniform1i(azTitleMapValidLoc,title);
++    glUniform1i(azTitleMapValidLoc,title?(int)titleMask:0);
+     glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D,azTitleMapTex);
+     if(title){
+         static uint16_t titleRows[240][320][4];
+@@ -1266,7 +1268,7 @@
+             const int y=row-40,vy=y<0?0:y>159?159:y;
+             memset(titleRows[row],0xff,sizeof titleRows[row]);
+             for(int k=0;k<count;k++){
+-                const int bg=order[k];const bool affine=mode==1&&bg>=2;
++                const int bg=order[k];if(!(titleMask&(1u<<bg)))continue;const bool affine=mode==1&&bg>=2;
+                 if((affine&&(!titleAffine||bg!=2))||
+                    (extra[bg][3]&&(GBAMosaicControlGetBgH(r->mosaic)||GBAMosaicControlGetBgV(r->mosaic)))||vy<extra[bg][0])continue;
+                 if(affine && y>=160 && (rise[bg][0]||rise[bg][1]||rise[bg][2]||rise[bg][3]))continue;
