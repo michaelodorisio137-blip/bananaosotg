@@ -1,0 +1,428 @@
+{
+  "schema": 1,
+  "verified": [
+    {
+      "title": "Donkey Kong DX",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy/donkey-kong-dx/",
+      "url": "https://www.marcrobledo.com/game-boy/donkey-kong-dx/donkey_kong_dx_v1.zip",
+      "archive_sha256": "d93c784f57893ee43615b3039922f9ee6b8d2809d6e7f428823a0f3094a4b529",
+      "member": "donkey_kong_dx_jpn_usa_v1.bps",
+      "patch_sha256": "eef56cd48a0a06a7bd1912adbe4609e34309b10ee7998866da8add54f5e192a3",
+      "format": "bps",
+      "source_system": "gb",
+      "output_system": "gbc",
+      "source_size": 524288,
+      "source_sha1": "6ed661bd1d6d8cdd48e1c10f8ca4e8dcba49128e",
+      "source_crc32": "edab3378",
+      "source_name": "Donkey Kong (Japan, USA) (En) (SGB Enhanced).gb",
+      "target_crc32": "f6d88ee0"
+    },
+    {
+      "title": "Donkey Kong DX",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy/donkey-kong-dx/",
+      "url": "https://www.marcrobledo.com/game-boy/donkey-kong-dx/donkey_kong_dx_v1.zip",
+      "archive_sha256": "d93c784f57893ee43615b3039922f9ee6b8d2809d6e7f428823a0f3094a4b529",
+      "member": "donkey_kong_dx_world_rev1_v1.bps",
+      "patch_sha256": "bd63eec6f14cbba1c28543a86b3fcb726a89b46d83b21aae295ddb1b1658b437",
+      "format": "bps",
+      "source_system": "gb",
+      "output_system": "gbc",
+      "source_size": 524288,
+      "source_sha1": "397ad2ff25627b83e02c71b54c72bb4deb39e0c0",
+      "source_crc32": "f777a5d8",
+      "source_name": "Donkey Kong (World) (Rev 1) (SGB Enhanced).gb",
+      "target_crc32": "f6d88ee0"
+    },
+    {
+      "title": "Mega Man World 3 DX",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy/mega-man-world-3-dx/",
+      "url": "https://www.marcrobledo.com/game-boy/mega-man-world-3-dx/mmw3dx_v1_2b.zip",
+      "archive_sha256": "06ce0a6d60bdf29169438106e65f1f0da111a14d7452d177e08bf54b3e117515",
+      "member": "mmw3dx_v1_2b.bps",
+      "patch_sha256": "f850c08a50d80aff4ce4f538253896a3172c7390d9dd202410957e4bdd149e5a",
+      "format": "bps",
+      "source_system": "gb",
+      "output_system": "gbc",
+      "source_size": 262144,
+      "source_sha1": "57347305ab297daa4332564623c4a098e6dbb1a3",
+      "source_crc32": "5175d761",
+      "source_name": "Mega Man III (USA).gb",
+      "target_crc32": "a1bc2b29"
+    },
+    {
+      "title": "Mega Man World 4 DX",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy/mega-man-world-4-dx/",
+      "url": "https://www.marcrobledo.com/game-boy/mega-man-world-4-dx/mmw4dx_v1_1.zip",
+      "archive_sha256": "cb02ba159d83ca4a5a70d6e7776d731873fb2330672913f0667cff9fe79ddbe1",
+      "member": "mmw4dx_v1_1.bps",
+      "patch_sha256": "7e93963de33f576d612a03f69a83222bf4053585561c3c8b690edb3feb8e9132",
+      "format": "bps",
+      "source_system": "gb",
+      "output_system": "gbc",
+      "source_size": 524288,
+      "source_sha1": "6f0901db2b5dcaace0215c0abdc21a914fa21b65",
+      "source_crc32": "abcea00d",
+      "source_name": "Mega Man IV (USA).gb",
+      "target_crc32": "3746bc89"
+    },
+    {
+      "title": "Mega Man World 5 DX",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy/mega-man-world-5-dx/",
+      "url": "https://www.marcrobledo.com/game-boy/mega-man-world-5-dx/mmw5dx_v1_6_2.zip",
+      "archive_sha256": "0929ea574a016b1485ec2f75fa656008f098b4b6eb78e69438c2212fe61da8f8",
+      "member": "mmw5dx_v1_6_2.bps",
+      "patch_sha256": "c06c1fb718825693ab630f978e45b1deb7587c9b3f298db42b0efb88e2f7b56f",
+      "format": "bps",
+      "source_system": "gb",
+      "output_system": "gbc",
+      "source_size": 524288,
+      "source_sha1": "9a7da0e4d3f49e4a0b94e85cd64e28a687d81260",
+      "source_crc32": "72e6d21d",
+      "source_name": "Mega Man V (USA) (SGB Enhanced).gb",
+      "target_crc32": "d18b7a0c"
+    },
+    {
+      "title": "Mole Mania DX",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy/mole-mania-dx/",
+      "url": "https://www.marcrobledo.com/game-boy/mole-mania-dx/mole_mania_dx_v1_3.zip",
+      "archive_sha256": "3e0b05f88b9f65c4b43ac20fe3fe521c76777556d3dbc53357e8664795f1bec5",
+      "member": "mole_mania_dx_v1_3.bps",
+      "patch_sha256": "25737645a233e205eadb98ed08aaa684924cd3fe7900a0f9c7c4a8e3f0ebe066",
+      "format": "bps",
+      "source_system": "gb",
+      "output_system": "gbc",
+      "source_size": 524288,
+      "source_sha1": "37085973519d61e17797693b23016493da56a462",
+      "source_crc32": "2c36c74c",
+      "source_name": "Mole Mania (USA, Europe) (SGB Enhanced).gb",
+      "target_crc32": "636ce149"
+    },
+    {
+      "title": "Ninja Gaiden Shadow DX",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy/ninja-gaiden-shadow-dx/",
+      "url": "https://www.marcrobledo.com/game-boy/ninja-gaiden-shadow-dx/ninja_gaiden_shadow_dx_v1.zip",
+      "archive_sha256": "75d7ea8596dc7155942ee17a5ab01fb765cbf8e96ce57d3263deb518bde1663f",
+      "member": "ninja_gaiden_shadow_dx_v1.bps",
+      "patch_sha256": "a014728aa8eadbecaa5c70be069245ed73749b9cd1a957696cc017815d613cb5",
+      "format": "bps",
+      "source_system": "gb",
+      "output_system": "gbc",
+      "source_size": 131072,
+      "source_sha1": "8aadd7dfb4add75d5ac5351658762e5f56e78c66",
+      "source_crc32": "d3741a3a",
+      "source_name": "Ninja Gaiden Shadow (USA).gb",
+      "target_crc32": "920421f3"
+    },
+    {
+      "title": "Super Mario Land 2 DX v1.8.1",
+      "author": "toruzz",
+      "source_page": "https://toruzz.com/unofficial-work/sml2/",
+      "url": "https://github.com/visualboyadvance-m/visualboyadvance-m/files/12752523/SML2DXv181.zip",
+      "source_note": "Author release documented; exact released patch matched against original user-provided cartridge dump and independent expected target CRC and MD5. Technical compatibility issue attachment provides the patch archive.",
+      "archive_sha256": "a8494d3b661af28866aff79584f0a4fcb98ed6065a8422bc0e40c3ecdd85a9bb",
+      "member": "SML2DXv181.ips",
+      "patch_sha256": "f4188e49044517db6f006528d64cbca02c7711ec3b85b179b89541c2c52f259a",
+      "format": "ips",
+      "source_system": "gb",
+      "output_system": "gbc",
+      "source_size": 524288,
+      "source_sha1": "bba408539ecbf8d322324956d859bc86e2a9977b",
+      "source_crc32": "d5ec24e4",
+      "source_name": "Super Mario Land 2 - 6 Golden Coins (USA, Europe).gb",
+      "target_crc32": "f0799017",
+      "target_sha256": "1dd604a91b9ee99ef381cc795da3ae28c72d04ba9de78b355df829e56ce49c46",
+      "target_size": 1048576
+    },
+    {
+      "title": "Donkey Kong Country 2 Color Restoration",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-2-color-restoration/",
+      "url": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-2-color-restoration/donkey_kong_country_2_gba_color_restoration_v1.zip",
+      "archive_sha256": "e6467f017fc1c2506db18e04361b3b8e40c3c8654f6b4c86737d29abde0f2290",
+      "member": "donkey_kong_country_2_gba_color_restoration_eur_v1.bps",
+      "patch_sha256": "dc06e0569a8a609d3cf412d6b4e661d0328dd84d531794aebec2fad33ee1956e",
+      "format": "bps",
+      "source_system": "gba",
+      "output_system": "gba",
+      "source_size": 8388608,
+      "source_sha1": "2243e9b8c299744e351bdd9e28bc2212f0840782",
+      "source_crc32": "aef11223",
+      "source_name": "Donkey Kong Country 2 (Europe) (En,Fr,De,Es,It).gba",
+      "target_crc32": "bc773738"
+    },
+    {
+      "title": "Donkey Kong Country 2 Color Restoration",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-2-color-restoration/",
+      "url": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-2-color-restoration/donkey_kong_country_2_gba_color_restoration_v1.zip",
+      "archive_sha256": "e6467f017fc1c2506db18e04361b3b8e40c3c8654f6b4c86737d29abde0f2290",
+      "member": "donkey_kong_country_2_gba_color_restoration_usa_v1.bps",
+      "patch_sha256": "e02a3dbe0247dbcf81e6fc5f57f74aec9dbc0af7fa8fa1fa50b2ecdafe8a8157",
+      "format": "bps",
+      "source_system": "gba",
+      "output_system": "gba",
+      "source_size": 8388608,
+      "source_sha1": "b0a4d59447c8d7c321bea4dc7253b0f581129ede",
+      "source_crc32": "11417fc1",
+      "source_name": "Donkey Kong Country 2 (USA).gba",
+      "target_crc32": "221c766c"
+    },
+    {
+      "title": "Donkey Kong Country 2 Color Restoration",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-2-color-restoration/",
+      "url": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-2-color-restoration/donkey_kong_country_2_gba_color_restoration_v1.zip",
+      "archive_sha256": "e6467f017fc1c2506db18e04361b3b8e40c3c8654f6b4c86737d29abde0f2290",
+      "member": "donkey_kong_country_2_gba_color_restoration_jap_v1.bps",
+      "patch_sha256": "094525eab293b8f2d71b116908feaafea14f7116bc1b6f7064a1a478bf6e9fc5",
+      "format": "bps",
+      "source_system": "gba",
+      "output_system": "gba",
+      "source_size": 8388608,
+      "source_sha1": "cd2a45c2af945d5861684060f087db44024dfe59",
+      "source_crc32": "27a1cc75",
+      "source_name": "Super Donkey Kong 2 (Japan).gba",
+      "target_crc32": "9a4d0247"
+    },
+    {
+      "title": "Donkey Kong Country Color Restoration",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-color-restoration/",
+      "url": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-color-restoration/donkey_kong_country_gba_color_restoration_v2.zip",
+      "archive_sha256": "da0d783cc4a9274dd5d33014bdb0762461630eb6e98e1a411b202583dd7ac2ab",
+      "member": "donkey_kong_country_gba_color_restoration_eur_v2.bps",
+      "patch_sha256": "d4d6593092f2a3e9497323e6177b42ed9de26ed2c052e690797aa45e1d9926ae",
+      "format": "bps",
+      "source_system": "gba",
+      "output_system": "gba",
+      "source_size": 8388608,
+      "source_sha1": "8995f0be99a9cff66474a8975b8499bd69fb4c45",
+      "source_crc32": "41d277fe",
+      "source_name": "Donkey Kong Country (Europe) (En,Fr,De,Es,It).gba",
+      "target_crc32": "6b0b5b6d"
+    },
+    {
+      "title": "Donkey Kong Country Color Restoration",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-color-restoration/",
+      "url": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-color-restoration/donkey_kong_country_gba_color_restoration_v2.zip",
+      "archive_sha256": "da0d783cc4a9274dd5d33014bdb0762461630eb6e98e1a411b202583dd7ac2ab",
+      "member": "donkey_kong_country_gba_color_restoration_usa_v2.bps",
+      "patch_sha256": "e735aa0fb92e776f8b7a58af958df7c3dab1356349d34d7a43aa4eaafa6e3c7a",
+      "format": "bps",
+      "source_system": "gba",
+      "output_system": "gba",
+      "source_size": 8388608,
+      "source_sha1": "fcc62356a3b7157ca7dda1398c9bf1af1dd31265",
+      "source_crc32": "12f7a968",
+      "source_name": "Donkey Kong Country (USA).gba",
+      "target_crc32": "f406fd6b"
+    },
+    {
+      "title": "Donkey Kong Country Color Restoration",
+      "author": "Marc Max",
+      "source_page": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-color-restoration/",
+      "url": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-color-restoration/donkey_kong_country_gba_color_restoration_v2.zip",
+      "archive_sha256": "da0d783cc4a9274dd5d33014bdb0762461630eb6e98e1a411b202583dd7ac2ab",
+      "member": "donkey_kong_country_gba_color_restoration_jap_v2.bps",
+      "patch_sha256": "55346a97b96f71780bc4fe513ff8225a756ba5b4640d1cc50e5ad10156590d15",
+      "format": "bps",
+      "source_system": "gba",
+      "output_system": "gba",
+      "source_size": 8388608,
+      "source_sha1": "fca4288a99046dfd7dd193ee9f4f8114e3758fcd",
+      "source_crc32": "2206b04d",
+      "source_name": "Super Donkey Kong (Japan).gba",
+      "target_crc32": "94e5ba4a"
+    }
+  ],
+  "candidates": [
+    {
+      "title": "Donkey Kong Country 3 Color Restoration",
+      "source_page": "https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-3-color-restoration/",
+      "reason": "No validated downloadable BPS available"
+    },
+    {
+      "title": "Super Mario Land DX",
+      "source_page": "https://github.com/toruzz/SuperMarioLandDX",
+      "reason": "Author source available; direct released patch and target checksum not independently pinned"
+    },
+    {
+      "title": "Super Mario Land 2 DX (Japan)",
+      "source_page": "https://toruzz.com/unofficial-work/sml2/",
+      "reason": "Japan patch identified; target hash not independently pinned"
+    },
+    {
+      "title": "Metroid II EJRTQ Colorization",
+      "source_page": "https://romhackplaza.org/romhacks/metroid-ii-ejrtq-colorization-game-boy/",
+      "reason": "Official catalog entry; requires verified direct patch and output checksum"
+    },
+    {
+      "title": "Wario Land DX (Buyukcaglar)",
+      "source_page": "https://www.romhackplaza.org/romhacks/wario-land-dx-game-boy-romhack",
+      "reason": "Official catalog entry; requires checksum-pinned patch"
+    },
+    {
+      "title": "Wario Land Color Edition (korxo)",
+      "source_page": "https://romhackplaza.org/romhacks/wario-land-super-mario-land-3-color-edition-game-boy",
+      "reason": "Official catalog entry; requires checksum-pinned patch"
+    },
+    {
+      "title": "Kirby's Dream Land DX",
+      "source_page": "https://www.romhacking.net/hacks/5213/",
+      "reason": "Needs direct patch and verified output checksum"
+    },
+    {
+      "title": "Kirby's Dream Land DX Revised",
+      "source_page": "https://www.romhacking.net/hacks/5635/",
+      "reason": "Needs base/addendum identity verification"
+    },
+    {
+      "title": "Kirby's Dream Land 2 DX",
+      "source_page": "https://romhackplaza.org/romhacks/kirbys-dream-land-2-dx-game-boy/",
+      "reason": "Audio behavior toggle mentioned; no automatic download until graphic-only scope established"
+    },
+    {
+      "title": "Donkey Kong Land New Colors Mode",
+      "source_page": "https://romhackplaza.org/romhacks/donkey-kong-land-new-colors-mode-game-boy/",
+      "reason": "Includes music restoration; not auto-fetched"
+    },
+    {
+      "title": "Donkey Kong Land 2 GBC Edition",
+      "source_page": "https://www.romhacking.net/hacks/6866/",
+      "reason": "Needs direct patch, music scope and hash verification"
+    },
+    {
+      "title": "Link's Awakening DX Muted Color Palette",
+      "source_page": "https://romhackplaza.org/romhacks/links-awakening-dx-muted-color-pallet-gba-enhanced-gbc/",
+      "reason": "GBC palette candidate, requires pinned direct patch and target checksum"
+    },
+    {
+      "title": "Tiny Toon Adventures DX",
+      "source_page": "https://romhackplaza.org/romhacks/tiny-toon-adventures-dx-babs-big-break-colorization-patch-for-game-boy-color-game-boy",
+      "reason": "Official catalog entry; needs validated patch"
+    },
+    {
+      "title": "The Lost Vikings Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/3581/",
+      "reason": "Needs validated patch"
+    },
+    {
+      "title": "Blackthorne Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/3615/",
+      "reason": "Needs validated patch"
+    },
+    {
+      "title": "Breath of Fire Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/2900/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Breath of Fire II Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/902/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Castlevania: Aria of Sorrow Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/9121/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Castlevania: Harmony of Dissonance Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/9086/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Doom II Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/3666/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Dragon Ball: Advanced Adventure Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/7680/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Final Fantasy IV Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/7114/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Final Fantasy V Advance Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/6841/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Final Fantasy VI Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/765/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Final Fight One Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/3577/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Golden Sun: The Lost Age Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/8992/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Metroid: Zero Mission Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/7958/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Rock n Roll Racing Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/905/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Sega Smash Pack Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/4893/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Super Mario Advance Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/6439/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Super Mario Advance 2 Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/470/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Super Mario Advance 3 Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/2597/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Super Mario Advance 4 Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/6227/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Super Street Fighter II Turbo Revival Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/4005/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Wario Land 4 Color Restoration",
+      "source_page": "https://www.romhacking.net/hacks/8700/",
+      "reason": "Listed on Marc Max author directory; direct patch and music scope not pinned"
+    },
+    {
+      "title": "Mario & Luigi: Superstar Saga Color Improvement",
+      "source_page": "https://romhackplaza.org/romhacks/superstar-saga-color-improvement-game-boy-advance/",
+      "reason": "Listed on Marc Max author directory; direct patch not pinned"
+    }
+  ]
+}
