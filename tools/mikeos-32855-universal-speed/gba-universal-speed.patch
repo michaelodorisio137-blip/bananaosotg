@@ -1,0 +1,313 @@
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -573,18 +573,22 @@
+ extern void azMarioPresentationMask(unsigned);
+ extern unsigned azGbaExtendedLayers;
+ extern bool azAutoSceneObjPosition(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+-static void azObjRow(uint16_t *dst, const struct GBAVideoRenderer *r,
+-                     GBARegisterDISPCNT dc, GBAMosaicControl mosaic, int y,
+-                     int offsetX, int offsetY) {
+-    memset(dst, 0, 320 * sizeof(*dst));
+-    if (r->disableOBJ || !GBARegisterDISPCNTIsObjEnable(dc) ||
+-        GBARegisterDISPCNTIsForcedBlank(dc)) return;
+-    const int one = GBARegisterDISPCNTIsObjCharacterMapping(dc);
+-    const int bitmap = GBARegisterDISPCNTGetMode(dc) >= 3;
+-    const uint8_t *v = (const uint8_t *)r->vram + 0x10000;
+-    const bool spreadHud=(azGbaExtendedLayers&16)&&(azDimpsHudReady()||azMario1HudReady());
++/* Universal exterior OBJ preparation. Decode OAM geometry only when the
++ * exact 1 KiB OAM image, frame provider, or raster offset changes. Native
++ * OAM is still rendered by the stock engine. Graphics/palette reads remain
++ * live per scanline; no guest writes or frame-skipping. */
++struct azExteriorObj {struct GBAObj o; int w,h,bw,bh,sx,sy,affine,mode;};
++static struct { union GBAOAM snapshot; struct azExteriorObj items[128];
++    unsigned count; int offsetX,offsetY; bool spreadHud,valid; } azObjCache;
++static void azObjCacheInvalidate(void){azObjCache.valid=false;}
++static void azObjCachePrepare(const struct GBAVideoRenderer *r,int offsetX,int offsetY,bool spreadHud){
++    if(azObjCache.valid&&azObjCache.offsetX==offsetX&&azObjCache.offsetY==offsetY&&
++       azObjCache.spreadHud==spreadHud&&!memcmp(&azObjCache.snapshot,r->oam,sizeof azObjCache.snapshot))return;
++    memcpy(&azObjCache.snapshot,r->oam,sizeof azObjCache.snapshot);
++    azObjCache.valid=true;azObjCache.offsetX=offsetX;azObjCache.offsetY=offsetY;
++    azObjCache.spreadHud=spreadHud;azObjCache.count=0;
+     for (int i=0;i<128;++i) {
+-        struct GBAObj o;
++        struct GBAObj o={0};
+         LOAD_16(o.a,0,&r->oam->obj[i].a);
+         LOAD_16(o.b,0,&r->oam->obj[i].b);
+         LOAD_16(o.c,0,&r->oam->obj[i].c);
+@@ -602,7 +606,28 @@
+         bool genuineSide=offsetX==0&&offsetY==0&&azAutoSceneObjPosition((unsigned)i,o.a,o.b,o.c,&sx,&sy);
+         genuineSide |= azDkcWorldSideObj(affine,GBAObjAttributesCGetPriority(o.c),sx,sy,bw,bh);
+         int dx,dy;if(spreadHud&&offsetX==0&&offsetY==0&&(azDimpsHudShift(i,o.a,o.b,o.c,&dx,&dy)||azMario1HudShift(i,o.a,o.b,o.c,&dx,&dy))){sx+=dx;sy+=dy;genuineSide=true;}
+-        if((!genuineSide&&(sx>=240||sx+bw<=0||sy>=160||sy+bh<=0))||y<sy||y>=sy+bh)continue;
++        if(!genuineSide&&(sx>=240||sx+bw<=0||sy>=160||sy+bh<=0))continue;
++        if(sx>=0&&sx+bw<=240&&sy>=0&&sy+bh<=160)continue;
++        if(sx>=280||sx+bw<=-40||sy>=240||sy+bh<=-80)continue;
++        azObjCache.items[azObjCache.count++]=(struct azExteriorObj){o,w,h,bw,bh,sx,sy,affine,mode};
++    }
++}
++static void azObjRow(uint16_t *dst, const struct GBAVideoRenderer *r,
++                     GBARegisterDISPCNT dc, GBAMosaicControl mosaic, int y,
++                     int offsetX, int offsetY) {
++    memset(dst, 0, 320 * sizeof(*dst));
++    if (r->disableOBJ || !GBARegisterDISPCNTIsObjEnable(dc) ||
++        GBARegisterDISPCNTIsForcedBlank(dc)) return;
++    const int one = GBARegisterDISPCNTIsObjCharacterMapping(dc);
++    const int bitmap = GBARegisterDISPCNTGetMode(dc) >= 3;
++    const uint8_t *v = (const uint8_t *)r->vram + 0x10000;
++    const bool spreadHud=(azGbaExtendedLayers&16)&&(azDimpsHudReady()||azMario1HudReady());
++    azObjCachePrepare(r,offsetX,offsetY,spreadHud);
++    for(unsigned i=0;i<azObjCache.count;i++){
++        const struct azExteriorObj *e=&azObjCache.items[i];
++        struct GBAObj o=e->o;int w=e->w,h=e->h,bw=e->bw,bh=e->bh,sx=e->sx,sy=e->sy;
++        int affine=e->affine,mode=e->mode;
++        if(y<sy||y>=sy+bh)continue;
+         int left=sx < -40 ? -40:sx, right=sx+bw > 280 ? 280:sx+bw;
+         if(y>=0 && y<160 && left>=0 && right<=240)continue;
+         int tile=GBAObjAttributesCGetTile(o.c), priority=GBAObjAttributesCGetPriority(o.c);
+@@ -762,7 +787,7 @@
+     if(!azSwEnabled)return;
+     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
+     if(live==0){
+-        azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();
++        azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();
+         static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u);
+         if(hud!=oldHud){memset(((struct GBAVideoSoftwareRenderer*)r)->scanlineDirty,0xff,sizeof r->scanlineDirty);oldHud=hud;}
+         memset(azSwAffineValid,0,sizeof azSwAffineValid);
+@@ -810,8 +835,22 @@
+         for(int x=0;x<320;){
+             if(y>=0&&y<160&&x==40){x=280;continue;}
+             if(blank){azSwScene[row*320+x++]=M_COLOR_WHITE;continue;}
++            int obj=drawObj?objLine[x]:0;
++            /* Fast common opaque composition. In the absence of a visible
++             * blend effect or semitransparent OBJ, the highest-priority
++             * nontransparent pixel is sufficient. The legacy compositor
++             * below remains the authoritative alpha/brightness path. */
++            if((r->blendEffect==0||!exteriorEffects)&&!(obj&2048)){
++                mColor top=r->normalPalette[0];
++                for(int k=0;k<=count;k++){
++                    if(obj&&(k==count||(unsigned)((obj>>9)&3)<=order[k]->priority)){top=r->normalPalette[obj&511];break;}
++                    if(k==count)break;
++                    if(azSampleBg(r,order[k],mode,x-40,y,live,&top,&textCache[k],providerLayer,hudMask,(titleMask&(1u<<order[k]->index))!=0))break;
++                }
++                azSwScene[row*320+x++]=top;
++                continue;
++            }
+             mColor top=r->normalPalette[0],second=top;int flags=bdflags,flags2=bdflags;bool found=false;
+-            int obj=drawObj?objLine[x]:0;
+             for(int k=0;k<=count;++k){
+                 mColor c;int f;
+                 if(obj && (k==count || (unsigned)((obj>>9)&3)<=order[k]->priority)){
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -777,18 +777,22 @@
+ extern void azMarioPresentationMask(unsigned);
+ extern unsigned azGbaExtendedLayers;
+ extern bool azAutoSceneObjPosition(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+-static void azObjRow(uint16_t *dst, const struct GBAVideoRenderer *r,
+-                     GBARegisterDISPCNT dc, GBAMosaicControl mosaic, int y,
+-                     int offsetX, int offsetY) {
+-    memset(dst, 0, 320 * sizeof(*dst));
+-    if (r->disableOBJ || !GBARegisterDISPCNTIsObjEnable(dc) ||
+-        GBARegisterDISPCNTIsForcedBlank(dc)) return;
+-    const int one = GBARegisterDISPCNTIsObjCharacterMapping(dc);
+-    const int bitmap = GBARegisterDISPCNTGetMode(dc) >= 3;
+-    const uint8_t *v = (const uint8_t *)r->vram + 0x10000;
+-    const bool spreadHud=(azGbaExtendedLayers&16)&&(azDimpsHudReady()||azMario1HudReady());
++/* Universal exterior OBJ preparation. Decode OAM geometry only when the
++ * exact 1 KiB OAM image, frame provider, or raster offset changes. Native
++ * OAM is still rendered by the stock engine. Graphics/palette reads remain
++ * live per scanline; no guest writes or frame-skipping. */
++struct azExteriorObj {struct GBAObj o; int w,h,bw,bh,sx,sy,affine,mode;};
++static struct { union GBAOAM snapshot; struct azExteriorObj items[128];
++    unsigned count; int offsetX,offsetY; bool spreadHud,valid; } azObjCache;
++static void azObjCacheInvalidate(void){azObjCache.valid=false;}
++static void azObjCachePrepare(const struct GBAVideoRenderer *r,int offsetX,int offsetY,bool spreadHud){
++    if(azObjCache.valid&&azObjCache.offsetX==offsetX&&azObjCache.offsetY==offsetY&&
++       azObjCache.spreadHud==spreadHud&&!memcmp(&azObjCache.snapshot,r->oam,sizeof azObjCache.snapshot))return;
++    memcpy(&azObjCache.snapshot,r->oam,sizeof azObjCache.snapshot);
++    azObjCache.valid=true;azObjCache.offsetX=offsetX;azObjCache.offsetY=offsetY;
++    azObjCache.spreadHud=spreadHud;azObjCache.count=0;
+     for (int i=0;i<128;++i) {
+-        struct GBAObj o;
++        struct GBAObj o={0};
+         LOAD_16(o.a,0,&r->oam->obj[i].a);
+         LOAD_16(o.b,0,&r->oam->obj[i].b);
+         LOAD_16(o.c,0,&r->oam->obj[i].c);
+@@ -806,7 +810,28 @@
+         bool genuineSide=offsetX==0&&offsetY==0&&azAutoSceneObjPosition((unsigned)i,o.a,o.b,o.c,&sx,&sy);
+         genuineSide |= azDkcWorldSideObj(affine,GBAObjAttributesCGetPriority(o.c),sx,sy,bw,bh);
+         int dx,dy;if(spreadHud&&offsetX==0&&offsetY==0&&(azDimpsHudShift(i,o.a,o.b,o.c,&dx,&dy)||azMario1HudShift(i,o.a,o.b,o.c,&dx,&dy))){sx+=dx;sy+=dy;genuineSide=true;}
+-        if((!genuineSide&&(sx>=240||sx+bw<=0||sy>=160||sy+bh<=0))||y<sy||y>=sy+bh)continue;
++        if(!genuineSide&&(sx>=240||sx+bw<=0||sy>=160||sy+bh<=0))continue;
++        if(sx>=0&&sx+bw<=240&&sy>=0&&sy+bh<=160)continue;
++        if(sx>=280||sx+bw<=-40||sy>=240||sy+bh<=-80)continue;
++        azObjCache.items[azObjCache.count++]=(struct azExteriorObj){o,w,h,bw,bh,sx,sy,affine,mode};
++    }
++}
++static void azObjRow(uint16_t *dst, const struct GBAVideoRenderer *r,
++                     GBARegisterDISPCNT dc, GBAMosaicControl mosaic, int y,
++                     int offsetX, int offsetY) {
++    memset(dst, 0, 320 * sizeof(*dst));
++    if (r->disableOBJ || !GBARegisterDISPCNTIsObjEnable(dc) ||
++        GBARegisterDISPCNTIsForcedBlank(dc)) return;
++    const int one = GBARegisterDISPCNTIsObjCharacterMapping(dc);
++    const int bitmap = GBARegisterDISPCNTGetMode(dc) >= 3;
++    const uint8_t *v = (const uint8_t *)r->vram + 0x10000;
++    const bool spreadHud=(azGbaExtendedLayers&16)&&(azDimpsHudReady()||azMario1HudReady());
++    azObjCachePrepare(r,offsetX,offsetY,spreadHud);
++    for(unsigned i=0;i<azObjCache.count;i++){
++        const struct azExteriorObj *e=&azObjCache.items[i];
++        struct GBAObj o=e->o;int w=e->w,h=e->h,bw=e->bw,bh=e->bh,sx=e->sx,sy=e->sy;
++        int affine=e->affine,mode=e->mode;
++        if(y<sy||y>=sy+bh)continue;
+         int left=sx < -40 ? -40:sx, right=sx+bw > 280 ? 280:sx+bw;
+         if(y>=0 && y<160 && left>=0 && right<=240)continue;
+         int tile=GBAObjAttributesCGetTile(o.c), priority=GBAObjAttributesCGetPriority(o.c);
+@@ -2019,7 +2044,7 @@
+ 
+ void _drawScanlines(struct GBAVideoGLRenderer* glRenderer, int y) {
+ 	if (glRenderer->firstY < 0 || y < glRenderer->firstY) return;
+-	if(glRenderer->firstY==0){azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();}
++	if(glRenderer->firstY==0){azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();}
+ 	const bool spreadHud=(azGbaExtendedLayers&16)&&(azDimpsHudReady()||azMario1HudReady());
+ 	++azGbaBatches;
+ 	glEnable(GL_SCISSOR_TEST);
+--- a/wide-scene.h
++++ b/wide-scene.h
+@@ -11,7 +11,17 @@
+ static WSC wsCandidate;
+ static unsigned wsConfirm,wsWait,wsSearch,wsStaticFrames;
+ static bool wsMoved,wsActive;
+-static void wsReset(void){memset(&wsCandidate,0,sizeof wsCandidate);wsConfirm=wsWait=wsSearch=wsStaticFrames=0;wsMoved=wsActive=false;}
++/* Each additional regular scene layer receives its own map, camera, proof
++ * and lifetime. No title-ID or fixed offsets. The established primary
++ * provider remains exactly as before; a failed auxiliary proof cannot
++ * invalidate it. Search on a bounded rotating cadence, never every frame. */
++typedef struct {WSC c; unsigned confirm; bool moved,active;} WSExtra;
++static WSExtra wsExtra[4];
++static unsigned wsExtraSearch,wsExtraWait,wsExtraMask,wsExtraPrimary=4;
++static void wsExtraReset(void){memset(wsExtra,0,sizeof wsExtra);wsExtraSearch=wsExtraWait=wsExtraMask=0;wsExtraPrimary=4;}
++
++static void wsResetPrimary(void){memset(&wsCandidate,0,sizeof wsCandidate);wsConfirm=wsWait=wsSearch=wsStaticFrames=0;wsMoved=wsActive=false;}
++static void wsReset(void){wsExtraReset();wsResetPrimary();}
+ static unsigned wsSize(WSC c){return c.small?AS_I:AS_E;}
+ static const uint8_t* wsMemory(struct GBA*g,WSC c){return (const uint8_t*)(c.small?g->memory.iwram:g->memory.wram);}
+ static bool wsGeometry(struct GBA*g,unsigned bg,unsigned*sx,unsigned*sy,WSC*c){
+@@ -147,4 +157,74 @@
+  if(c.deep)return v[pos+8*py+px];
+  unsigned n=(v[pos+4*py+px/2]>>(4*(px&1)))&15;return n?((word>>12)*16+n):0;
+ }
++/* Avoid inventing art from an unloaded tile bank. Every additional exterior
++ * character slot must be witnessed in the current native map; the full
++ * native tile-word proof has already established the coordinate mapping. */
++static bool wsExtraArt(struct GBA*g,WSC c,unsigned sx,unsigned sy){
++ uint32_t seen[32]={0};const uint8_t*v=(const uint8_t*)g->video.vram,*e=wsMemory(g,c);
++ for(int y=0;y<160;y+=y?8:8-(sy&7))for(int x=0;x<240;x+=x?8:8-(sx&7)){
++  unsigned tile=wsVRAMWord(v,c,sx+x,sy+y)&1023;seen[tile>>5]|=1u<<(tile&31);
++ }
++ int l=c.x-40,t=c.y-40,r=c.x+279,b=c.y+199;
++ if(l<0)l=0;if(t<0)t=0;if(r>=(int)c.w*8)r=c.w*8-1;if(b>=(int)c.h*8)b=c.h*8-1;
++ for(int y=t/8*8;y<=b;y+=8)for(int x=l/8*8;x<=r;x+=8){
++  unsigned w;if(!wsWord(e,c,x,y,&w))return false;unsigned tile=w&1023;
++  if(!(seen[tile>>5]&(1u<<(tile&31))))return false;
++ }
++ return true;
++}
++static void wsExtraPrepare(struct GBA*g,unsigned primary,unsigned hudMask){
++ if(primary>=4){wsExtraReset();return;}
++ if(wsExtraPrimary!=primary){wsExtraReset();wsExtraPrimary=primary;}
++ wsExtraMask=0;
++ for(unsigned bg=0;bg<4;bg++){
++  WSExtra *p=&wsExtra[bg];p->active=false;
++  if(bg==primary||(hudMask&(1u<<bg))){memset(p,0,sizeof *p);continue;}
++  if(!p->confirm)continue;
++  WSC c=p->c,geom={0};unsigned sx,sy;
++  if(wsGeometry(g,bg,&sx,&sy,&geom)){
++   int dx=wsDelta(sx,c.x,c.sw),dy=wsDelta(sy,c.y,c.sh);
++   if(c.sw==geom.sw&&c.sh==geom.sh&&c.sc==geom.sc&&c.ch==geom.ch&&c.deep==geom.deep&&
++      abs(dx)<=32&&abs(dy)<=32){
++    c.x+=dx;c.y+=dy;unsigned budget=2000;
++    if(wsMatch(g,c,sx,sy,&budget)&&wsExterior(g,c)){
++     p->c=c;p->moved|=dx||dy;if(p->confirm<3)p->confirm++;
++     p->active=p->confirm>=3&&p->moved&&wsExtraArt(g,c,sx,sy);
++     if(p->active)wsExtraMask|=1u<<bg;
++     continue;
++    }
++   }
++  }
++  memset(p,0,sizeof *p);
++ }
++ if(wsExtraWait){--wsExtraWait;return;}
++ /* At most one additional pointer scan every 90 frames, only after
++  * a primary map is already certified. Never block a validated layer. */
++ wsExtraWait=89;
++ for(unsigned n=0;n<4;n++){
++  unsigned bg=(wsExtraSearch+n)&3;WSC geom={0};unsigned sx,sy;
++  if(bg==primary||(hudMask&(1u<<bg))||wsExtra[bg].confirm||!wsGeometry(g,bg,&sx,&sy,&geom))continue;
++  wsExtraSearch=(bg+1)&3; WSC c;
++  if(wsDiscover(g,sx,sy,geom,&c)){wsExtra[bg].c=c;wsExtra[bg].confirm=1;}
++  break;
++ }
++}
++/* Return -1 on scroll/window/raster mismatch so the hardware renderer
++ * remains authoritative. A known authored scene bound is transparent. */
++static int wsExtraIndex(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
++ if(bg>=4||!(wsExtraMask&(1u<<bg)))return -1;
++ WSC c=wsExtra[bg].c;
++ if(((sx-c.x)&(c.sw-1))||((sy-c.y)&(c.sh-1)))return -1;
++ if(x>=0&&x<240&&y>=0&&y<160)return -1;
++ unsigned word;int wx=c.x+x,wy=c.y+y;
++ const uint8_t*e=wsMemory(g,c),*v=(const uint8_t*)g->video.vram;
++ if(!wsWord(e,c,wx,wy,&word))return 0;
++ unsigned bytes=c.deep?64:32,pos=c.ch+(word&1023)*bytes;
++ if(pos+bytes>0x10000)return 0;
++ unsigned px=(wx&7)^((word&0x400)?7:0),py=(wy&7)^((word&0x800)?7:0);
++ if(c.deep)return v[pos+8*py+px];
++ unsigned n=(v[pos+4*py+px/2]>>(4*(px&1)))&15;
++ return n?((word>>12)*16+n):0;
++}
++
+ #endif
+--- a/auto-scene.h
++++ b/auto-scene.h
+@@ -152,7 +152,7 @@
+  if(!asEnabled||!asG){asReset();return false;}
+  /* A locked direct map is cheaper to validate than restarting discovery. */
+  if(wsConfirm){asActive=wsPrepare(asG);return asActive;}
+- if(azMetaScenePrepare()){wsReset();return true;}
++ if(azMetaScenePrepare()){wsResetPrimary();return true;}
+  if(asConfirm)return false;
+  asActive=wsPrepare(asG);return asActive;
+ }
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -122,9 +122,10 @@
+  else if(kgaPrepare(asG))azEngineScene=8;
+  if(azEngineScene){if(previous!=azEngineScene||asKnownObj||asActive||wsActive)asReset();return true;}
+  if(previous||asKnownObj)asReset();
+- if(!azAutoScenePrepare()){asHudReset();return false;}
++ if(!azAutoScenePrepare()){asHudReset();wsExtraReset();return false;}
+  if(wsActive)asHudUpdate(asG,wsCandidate.bg,wsCandidate.x,wsCandidate.y);
+  else asHudUpdate(asG,0,asCandidate.x,asCandidate.y);
++ wsExtraPrepare(asG,(unsigned)azAutoSceneLayer(),azSceneHudMask());
+  return true;
+ }
+ bool azDkcWorldActive(void){return azAutoSceneEnabled()&&(azEngineScene||czActive||azKnownDkcActive()||azAutoSceneActive());}
+@@ -136,7 +137,7 @@
+ bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
+ unsigned azTitleWorldMask(void){
+  if(azSma2FrameActive)return 8;
+- if(!azTitleWorldActive())return 0;
++ if(!azTitleWorldActive())return azAutoSceneEnabled()&&azAutoSceneActive()?wsExtraMask:0;
+  if(czActive)return 15u;
+  if(azEngineScene==3)return maActive?maLayerMask:0;
+  if(azEngineScene==4)return dkActive?1u<<dkProof.bg:0;
+@@ -194,7 +195,7 @@
+  if(azEngineScene==6)return azVVWorldIndex(bg,x,y,sx,sy);
+  if(azEngineScene==7)return azBanjoWorldIndex(bg,x,y,sx,sy);
+  if(azEngineScene==8)return bg==2&&kgaActive&&!((sx-kgaC.x)&(kgaC.geom.sw-1))&&!((sy-kgaC.y)&(kgaC.geom.sh-1))?kgaIndex(asG,x,y):-1;
+- return -1;
++ return azAutoSceneEnabled()&&azAutoSceneActive()?wsExtraIndex(asG,bg,x,y,sx,sy):-1;
+ }
+ bool azTitleAffineActive(void){return azAutoSceneEnabled()&&azEngineScene==5&&azKlonoaActive();}
+ int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
