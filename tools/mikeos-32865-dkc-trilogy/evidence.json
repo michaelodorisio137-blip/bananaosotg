@@ -1,0 +1,150 @@
+{
+  "parent_ota_sha256": "66a27b90fb9640da9d86de74432400224d60e54ac19f2439a8fafeaca388c5a1",
+  "patch_sha256": "55a564474b1ffe1526312a7ba8d99f7fd68b23f996e003cdc211a95265f04eef",
+  "frames_total": 34000,
+  "retail_replays": {
+    "DKC1-us": {
+      "frames": 8000,
+      "native_sha256": "a5774c11b50ecf881096938672dd8741dea28c1506a44caf6714a5ca2f60bf4e",
+      "native_mismatches": 0,
+      "dedicated_frames": 3857,
+      "dedicated_expanded_mismatches": 0,
+      "raw_agent_proof": {
+        "cartridge_crc32": "12f7a968",
+        "frames": 8000,
+        "native_mismatch": [],
+        "native_sha256_ascii_fvn64_sequence": "979cc725d2c8bcb7dbd6eb7634a678fc7d21d08ce566190a6155cfa1859e625f",
+        "baseline_expanded_sha256_ascii_fvn64_sequence": "0860c5322c01181d6042626adb85a0b1b4685439624733fa25cc4e0ca1380378",
+        "candidate_expanded_sha256_ascii_fvn64_sequence": "0b5cfd340d4c98f9e8bb4564f67fd4bd90b12f45cba363d5966d431605bb258e",
+        "expanded_difference_frames": 2750,
+        "gameplay_frames": 800,
+        "gameplay_exterior_differences": [],
+        "state_snapshots": 67,
+        "state_mismatches": [],
+        "authenticated_title_frames": 1440,
+        "authenticated_map_frames": 943,
+        "all_88_motion_frames_6650_to_6737_qualified": true,
+        "preview_files": [
+          "dkc1-us-00240.png",
+          "dkc1-us-00480.png",
+          "dkc1-us-00960.png",
+          "dkc1-us-01320.png",
+          "dkc1-us-01440.png",
+          "dkc1-us-01560.png",
+          "dkc1-us-01680.png",
+          "dkc1-us-01920.png",
+          "dkc1-us-05400.png",
+          "dkc1-us-05520.png",
+          "dkc1-us-06720.png",
+          "dkc1-us-07080.png",
+          "dkc1-us-comparison.png"
+        ]
+      }
+    },
+    "DKC1-eu": {
+      "frames": 8000,
+      "native_sha256": "367b79133fe6ea730b8bd0463078d5edf1b4c792f6cbbbc2539793b4d7b37a69",
+      "native_mismatches": 0,
+      "dedicated_frames": 3857,
+      "dedicated_expanded_mismatches": 0,
+      "raw_agent_proof": {
+        "cartridge_crc32": "c05c1406",
+        "frames": 8000,
+        "native_mismatch": [],
+        "native_sha256_ascii_fvn64_sequence": "b6918aa5b1f67050c66e0785904de7c9dbf2062ea7adcc2b4a5afe96250d86a9",
+        "baseline_expanded_sha256_ascii_fvn64_sequence": "c05cb8c19ec2f99744e33d01792a40b997ff2682a99aa5d26853bfa5424136f8",
+        "candidate_expanded_sha256_ascii_fvn64_sequence": "87fb94a6f94718986a74ceb174aa5195d4f30f4131c9351b9ea22e2cc48d926a",
+        "expanded_difference_frames": 2753,
+        "gameplay_frames": 800,
+        "gameplay_exterior_differences": [
+          7208,
+          7209,
+          7210,
+          7211
+        ],
+        "state_snapshots": 67,
+        "state_mismatches": [],
+        "authenticated_title_frames": 1440,
+        "authenticated_map_frames": 943,
+        "all_88_motion_frames_6650_to_6737_qualified": true,
+        "preview_files": [
+          "dkc1-eu-00240.png",
+          "dkc1-eu-00480.png",
+          "dkc1-eu-00960.png",
+          "dkc1-eu-01320.png",
+          "dkc1-eu-01680.png",
+          "dkc1-eu-01920.png",
+          "dkc1-eu-05400.png",
+          "dkc1-eu-05520.png",
+          "dkc1-eu-06720.png",
+          "dkc1-eu-07080.png",
+          "dkc1-eu-comparison.png"
+        ]
+      }
+    },
+    "DKC2-USA": {
+      "frames": 10500,
+      "native_sha256": "722b9dfe0f184cd28b6619952b291b63aaf193269e9f37380f237195f4038877",
+      "native_mismatches": 0,
+      "dedicated_frames": 8972,
+      "dedicated_expanded_mismatches": 0,
+      "interactive_map_frames": 1556,
+      "interactive_stable_frames": 1531,
+      "source_map_dimensions": [
+        576,
+        864
+      ],
+      "intro_beach_dimensions": [
+        696,
+        456
+      ],
+      "agent_cpu_median_map_ms": [
+        3.436,
+        2.862
+      ],
+      "original_renderer_map_median_ms": 1.777,
+      "synthetic_sampler_checks": 461952
+    },
+    "DKC3-USA-intro": {
+      "frames": 3300,
+      "native_sha256": "8f84f8c07ed06f0d876944d71db9a216a8efec6a7696dfcf4c454b47ce5149df",
+      "native_mismatches": 0,
+      "expanded_mismatches": 0,
+      "map_active_frames": 0
+    },
+    "DKC3-USA-menu-map": {
+      "frames": 4200,
+      "native_sha256": "277dae93da8a4ec71fea73b7268524ffb1d53d56ff37e218be50e27198fd8db8",
+      "native_mismatches": 0,
+      "expanded_mismatches": 0,
+      "map_active_frames": 1505,
+      "map_water_proof": {
+        "frames": [
+          2759,
+          2999
+        ],
+        "world_camera_x": 0,
+        "nearest_exterior_water_pixel_exact": 320,
+        "nearest_exterior_scanlines": 320,
+        "native_adjacent_water_exact": 12,
+        "native_adjacent_water_rows": 12,
+        "native_adjacent_terrain_rows": 308,
+        "live_bg3_scroll_x": [
+          0,
+          511
+        ],
+        "live_bg3_scroll_y": [
+          419,
+          439
+        ],
+        "conclusion": "left wilderness outside the authored world boundary; actual existing live BG3 phase/palette and authored terrain are correct; no map change"
+      }
+    }
+  },
+  "synthetic_fixtures": [
+    "DKC1 source proof finite bounds malformed pointer rejection",
+    "DKC2 461952 sampler wrap and exact cache invalidation",
+    "DKC3 bounded texture unknown ROM rejection"
+  ],
+  "scope": "DKC1 USA/EU, DKC2 USA, DKC3 USA. Native title and menu artwork finite, extend only real palette/water/sky; DKC3 exact authored map edge retained. Later worlds and physical device FPS unverified. No ROM or art asset in code."
+}
