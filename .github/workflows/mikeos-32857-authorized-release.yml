@@ -1,0 +1,119 @@
+name: Verify and publish authorized MikeOS 28.57
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32857-color-collections]
+    paths: [".github/workflows/mikeos-32857-authorized-release.yml"]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: mikeos-32857-publish
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: '52300154834'
+      BUILD_SHA: 'aeb5eb3b89eeb5d6b9b9ade74ec25f0aeadf7eeb'
+      TAG: v3.0.28.57
+      OTA: banana-rgds-3.0.28.57.update.tar
+    steps:
+      - name: Verify exact successful build and release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = michaelodorisio137-blip/bananaosotg
+          for attempt in $(seq 1 120); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > run.json
+            jq -e --arg sha "$BUILD_SHA" '.head_sha==$sha and .head_branch=="mikeos-32857-color-collections" and .event=="push"' run.json >/dev/null
+            if [ "$(jq -r .status run.json)" = completed ]; then
+              test "$(jq -r .conclusion run.json)" = success
+              break
+            fi
+            sleep 10
+          done
+          jq -e '.status=="completed" and .conclusion=="success"' run.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/artifacts?per_page=100" > artifacts.json
+          mkdir -p assets evidence
+          for kind in firmware sources evidence; do
+            name="mikeos-32857-$kind"
+            jq -e --arg name "$name" '[.artifacts[]|select(.name==$name and .expired==false)]|length==1' artifacts.json >/dev/null
+            id=$(jq -r --arg name "$name" '.artifacts[]|select(.name==$name)|.id' artifacts.json)
+            digest=$(jq -r --arg name "$name" '.artifacts[]|select(.name==$name)|.digest' artifacts.json)
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$kind.zip"
+            echo "${digest#sha256:}  $kind.zip" | sha256sum -c -
+            if [ "$kind" = evidence ]; then unzip -q "$kind.zip" -d evidence; else unzip -q "$kind.zip" -d assets; fi
+          done
+          test "$(find assets -maxdepth 1 -type f | wc -l)" = 48
+          (cd assets; sha256sum -c ../evidence/32857-SHA256SUMS.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          python3 - <<'PY'
+          import hashlib, pathlib, tarfile
+          root=pathlib.Path('assets')
+          lines=pathlib.Path('evidence/32857-SHA256SUMS.txt').read_text().splitlines()
+          names=[l.split(maxsplit=1)[1].strip().lstrip('*') for l in lines]
+          assert len(names)==len(set(names))==48
+          assert set(names)=={p.name for p in root.iterdir() if p.is_file() and not p.is_symlink()}
+          assert len(list(root.glob('*-corresponding-source.tar.gz')))==46
+          ota=root/'banana-rgds-3.0.28.57.update.tar'
+          assert ota.stat().st_size<=268435456
+          with tarfile.open(ota) as t:
+              members={p.name:p for p in t.getmembers() if p.isfile()}
+              def member(s):
+                  matches=[k for k in members if pathlib.PurePosixPath(k).name==s]
+                  assert len(matches)==1,(s,matches)
+                  return matches[0]
+              assert t.extractfile(member('VERSION')).read().strip()==b'3.0.28.57'
+              assert t.extractfile(member('board')).read().strip()==b'rgds'
+              sums=t.extractfile(member('sha256sums')).read().decode().splitlines()
+              assert len(sums)==3
+              for line in sums:
+                  h,name=line.split(maxsplit=1)
+                  assert hashlib.file_digest(t.extractfile(member(name.strip().lstrip('*'))),'sha256').hexdigest()==h
+              assert members[member('rootfs.squashfs')].size<=268435456
+          print('PASS exact 48 assets, 46 source archives, RG DS board/version and boot/rootfs hashes')
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          case "$(jq -r .tag_name latest.json)" in v3.0.28.55|v3.0.28.56) ;; *) echo "Unexpected latest tag; stopping to avoid superseding another update"; exit 1;; esac
+          # No overwrites: refuse an existing release/tag, even a draft.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Existing release or tag; stopping without modifying it"; exit 1
+          fi
+          cat > notes.md <<'EOF'
+          ## MikeOS 3.0.28.57 — RG DS
+          
+          - Color Hacks: combined GB/GBC/GBA collection. The idle-menu patch worker recognizes exact authorized local originals and fetches only checksum-pinned publicly distributed graphics patches, preserving original ROMs and distinct save identities. Initial catalogue includes 14 pinned patch variants across 9 titles; 36 additional catalogue candidates are not automatically installed. Existing named color hacks are included. Raw, ZIP and 7z handling tested.
+          - Viewport Fix WIP: separate collection retaining native launch routes and labeling visual reference scenes, speed/stability work, candidates and pending research.
+          - Super Mario Land 2 DX v1.8.1: read-only authored CGB color table, fail-closed contextual priority and reduced duplicate detection. All 3,000 raw native replay frames match the previous renderer. Direct proof qualified 2,063/2,063 camera-qualified frames, full exterior proof 1,954/2,063. Conservative host active-thread CPU time improved about 12%; actual RG DS frame rate is not yet verified. Original DMG replay preserves native frames and world pixels; compact HUD anchors sooner.
+          - Yoshi's Island DS: carried forward the 28.56 verified practice-stage scene expansion. Higher levels and handheld performance remain unverified.
+          
+          ARM64 frontend/core tests, isolated firmware overlay, boot checksums and 48 release assets verified. No ROMs or patch binaries are shipped.
+          EOF
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" --draft --title "MikeOS 3.0.28.57 — Color Hacks and Viewport Fix WIP" --notes-file notes.md assets/*
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[]|select(.tag_name==\"$TAG\")" > draft.json
+          jq -e --arg sha "$BUILD_SHA" '.draft==true and .target_commitish==$sha and .tag_name=="v3.0.28.57"' draft.json >/dev/null
+          rid=$(jq -r .id draft.json)
+          for attempt in $(seq 1 10); do
+            gh api "repos/$GITHUB_REPOSITORY/releases/$rid/assets?per_page=100" > uploaded.json
+            if jq -e 'length==48 and all(.[];.state=="uploaded" and (.digest|type=="string"))' uploaded.json >/dev/null; then break; fi
+            sleep 5
+          done
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          files={p.name:(p.stat().st_size,'sha256:'+hashlib.file_digest(p.open('rb'),'sha256').hexdigest()) for p in pathlib.Path('assets').iterdir()}
+          rows=json.load(open('uploaded.json'))
+          assert len(rows)==48
+          assert {r['name']:(r['size'],r.get('digest')) for r in rows}==files
+          print('PASS all 48 draft assets independently matched by size and SHA256')
+          PY
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > live.json
+          jq -e --arg tag "$TAG" '.tag_name==$tag and .draft==false and .prerelease==false and (.assets|length)==48' live.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > tag.json
+          jq -e --arg commit "$BUILD_SHA" '.object.sha==$commit and .object.type=="commit"' tag.json >/dev/null
+          curl -fLsS --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$OTA" -o public-ota.tar
+          test "$(sha256sum public-ota.tar|cut -d' ' -f1)" = "$(sha256sum "assets/$OTA"|cut -d' ' -f1)"
+          echo "Published $TAG; public OTA verified: $(sha256sum public-ota.tar)"
