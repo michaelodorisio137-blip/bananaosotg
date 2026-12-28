@@ -1,0 +1,412 @@
+--- a/Makefile
++++ b/Makefile
+@@ -78,7 +78,7 @@
+ 
+ # the speaker EQ (Settings > Display & sound > Speaker EQ): an ALSA filter plugin, in alsa-lib's plugin folder where
+ # bananad's `type banana_eq` finds it. -DPIC: alsa-lib's plugin macros only skip their static-build symbol with it
+-libasound_module_pcm_banana_eq.so: src/eq/pcm_banana_eq.c src/eq/eq.h
++libasound_module_pcm_banana_eq.so: src/eq/pcm_banana_eq.c src/eq/eq.h src/eq/audio-tap.h src/eq/stereo-width.h src/eq/stereo-route.h
+ 	$(CC) $(CFLAGS) $(LDFLAGS) -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -shared -fPIC -DPIC \
+ 		$(shell $(PKG_CONFIG) --cflags alsa) -o $@ $< $(shell $(PKG_CONFIG) --libs alsa) -lm
+ 
+--- a/src/eq/pcm_banana_eq.c
++++ b/src/eq/pcm_banana_eq.c
+@@ -25,12 +25,17 @@
+ #include <alsa/pcm_external.h>
+ #include "eq.h"
+ #include "audio-tap.h"
++#include "stereo-width.h"
++#include "stereo-route.h"
+ 
+ #define EQ_DEFAULT_FILE "/run/banana/speaker-eq"
+ 
+ typedef struct {
+ 	snd_pcm_extplug_t ext;
+ 	struct mikeos_airplay_tap tap;
++	struct mikeos_width width;
++	int tap_enabled;
++	const char *width_path;
+ 	char path[256];
+ 	struct stat seen;		/* the file as it was last read (st_ino 0: not there) */
+ 	unsigned since;			/* frames since the file was last looked at */
+@@ -44,6 +49,8 @@
+  * change mid-song is a change of tone, not a click */
+ static void eq_reload(banana_eq_t *eq, int force)
+ {
++	bool wide=mikeos_width_enabled(eq->width_path);
++	mikeos_width_set(&eq->width,wide,eq->ext.rate?eq->ext.rate:48000,force);
+ 	struct stat st;
+ 	if (stat(eq->path, &st) < 0) memset(&st, 0, sizeof st);
+ 	if (!force && st.st_ino == eq->seen.st_ino && st.st_size == eq->seen.st_size
+@@ -68,21 +75,36 @@
+ 				     const snd_pcm_channel_area_t *src, snd_pcm_uframes_t src_off, snd_pcm_uframes_t size)
+ {
+ 	banana_eq_t *eq = ext->private_data;
+-	mikeos_airplay_pcm(&eq->tap, src, src_off, size, ext->rate, ext->channels);
+ 	eq->since += size;
+ 	if (eq->since >= ext->rate / 100) {
+ 		eq->since = 0;
+ 		eq_reload(eq, 0);
+ 	}
++	bool widen=ext->channels==2&&mikeos_width_active(&eq->width);
++	if(widen){
++		for(unsigned c=0;c<2;c++)if((src[c].first|src[c].step|dst[c].first|dst[c].step)&7||src[c].step<16||dst[c].step<16)widen=false;
++	}
++	if(widen){
++		mikeos_width_run(&eq->width,
++		 (const unsigned char*)src[0].addr+(src[0].first+src_off*src[0].step)/8,
++		 (const unsigned char*)src[1].addr+(src[1].first+src_off*src[1].step)/8,
++		 src[0].step/8,src[1].step/8,
++		 (unsigned char*)dst[0].addr+(dst[0].first+dst_off*dst[0].step)/8,
++		 (unsigned char*)dst[1].addr+(dst[1].first+dst_off*dst[1].step)/8,
++		 dst[0].step/8,dst[1].step/8,size);
++	}
++	/* Same pre-speaker-EQ stream goes to the TV. Wired and Bluetooth
++	 * wrappers explicitly disable the speaker-only tap. */
++	if(eq->tap_enabled)mikeos_airplay_pcm(&eq->tap,widen?dst:src,widen?dst_off:src_off,size,ext->rate,ext->channels);
+ 	if (!eq_active(&eq->chain) || !eq->z) {
+-		snd_pcm_areas_copy(dst, dst_off, src, src_off, ext->channels, size, SND_PCM_FORMAT_S16);
++		if(!widen)snd_pcm_areas_copy(dst, dst_off, src, src_off, ext->channels, size, SND_PCM_FORMAT_S16);
+ 		return size;
+ 	}
+ 	for (unsigned c = 0; c < ext->channels; c++) {
+ 		/* areas in bits: first, then step per frame (32 for interleaved S16 stereo) */
+ 		const short *in = (const short *)((const char *)src[c].addr + (src[c].first + src_off * src[c].step) / 8);
+ 		short *out = (short *)((char *)dst[c].addr + (dst[c].first + dst_off * dst[c].step) / 8);
+-		eq_run(&eq->chain, eq->z + c * EQ_MAX_BANDS * 2, in, src[c].step / 16, out, dst[c].step / 16, size);
++		eq_run(&eq->chain, eq->z + c * EQ_MAX_BANDS * 2, widen?out:in, widen?dst[c].step/16:src[c].step / 16, out, dst[c].step / 16, size);
+ 	}
+ 	return size;
+ }
+@@ -123,6 +145,7 @@
+ 	snd_config_iterator_t i, next;
+ 	snd_config_t *slave = NULL;
+ 	const char *file = EQ_DEFAULT_FILE;
++	long tap=1;
+ 	snd_config_for_each(i, next, conf) {
+ 		snd_config_t *n = snd_config_iterator_entry(i);
+ 		const char *id;
+@@ -133,6 +156,10 @@
+ 			if (snd_config_get_string(n, &file) < 0) { SNDERR("banana_eq: file must be a string"); return -EINVAL; }
+ 			continue;
+ 		}
++		if(!strcmp(id,"tap")){
++			if(snd_config_get_integer(n,&tap)<0||(tap!=0&&tap!=1)){SNDERR("banana_eq: tap must be 0 or 1");return -EINVAL;}
++			continue;
++		}
+ 		SNDERR("banana_eq: unknown field %s", id);
+ 		return -EINVAL;
+ 	}
+@@ -141,6 +168,8 @@
+ 	banana_eq_t *eq = calloc(1, sizeof *eq);
+ 	if (!eq) return -ENOMEM;
+ 	mikeos_airplay_init(&eq->tap);
++	eq->tap_enabled=(int)tap;
++	eq->width_path=mikeos_width_path();
+ 	snprintf(eq->path, sizeof eq->path, "%s", file);
+ 	eq->ext.version = SND_PCM_EXTPLUG_VERSION;
+ 	eq->ext.name = "Banana speaker EQ";
+@@ -159,3 +188,16 @@
+ }
+ 
+ SND_PCM_PLUGIN_SYMBOL(banana_eq);
++
++/* Hook runs after standard ALSA configuration loads Bananad's route. */
++int snd_config_hook_mikeos_stereo_route(snd_config_t *root,snd_config_t *config,snd_config_t **dst,snd_config_t *private_data){
++ (void)private_data;*dst=NULL;
++ const char*lib=MIKEOS_EQ_LIB;const char*test_lib=NULL;
++ if(mikeos_route_string(config,"pcm_lib",&test_lib)&&test_lib&&*test_lib)lib=test_lib;
++ /* Normal/OFF keeps every non-speaker route completely untouched. A
++  * newly opened wired/A2DP stream gets the wrapper only for Wide. The
++  * existing speaker EQ always supports live width changes. */
++ if(mikeos_width_enabled(mikeos_width_path()))(void)mikeos_route_wrap(root,lib);
++ return 0;
++}
++SND_DLSYM_BUILD_VERSION(snd_config_hook_mikeos_stereo_route,SND_CONFIG_DLSYM_VERSION_HOOK);
+--- /dev/null
++++ b/src/eq/stereo-route.h
+@@ -0,0 +1,111 @@
++/* MikeOS system-wide ALSA route adaptor (GPL-3.0-or-later).
++ * Bananad remains untouched. A standard config hook after route loading
++ * wraps only its verified wired / A2DP default playback slave. Never
++ * alter capture, ctl, named devices, speaker EQ, or unknown routes. */
++#ifndef MIKEOS_STEREO_ROUTE_H
++#define MIKEOS_STEREO_ROUTE_H
++#include <alsa/asoundlib.h>
++#include <ctype.h>
++#include <stdbool.h>
++#include <stdlib.h>
++#include <string.h>
++#define MIKEOS_EQ_LIB "/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so"
++static inline bool mikeos_route_string(snd_config_t *node,const char*key,const char **s){
++ snd_config_t *c;return snd_config_search(node,key,&c)>=0&&snd_config_get_string(c,s)>=0&&*s;
++}
++static inline bool mikeos_route_eq(snd_config_t *node,const char*key,const char *value){
++ const char *s=NULL;return mikeos_route_string(node,key,&s)&&!strcmp(s,value);
++}
++static inline bool mikeos_route_int(snd_config_t*node,const char*key,long value){
++ snd_config_t*c;long n;return snd_config_search(node,key,&c)>=0&&snd_config_get_integer(c,&n)>=0&&n==value;
++}
++static inline int mikeos_route_add_string(snd_config_t *node,const char*id,const char*value){
++ snd_config_t*c=NULL;int e=snd_config_make_string(&c,id);
++ if(e>=0)e=snd_config_set_string(c,value);
++ if(e>=0)e=snd_config_add(node,c);
++ if(e<0&&c)snd_config_delete(c);
++ return e;
++}
++static inline int mikeos_route_add_int(snd_config_t *node,const char*id,long value){
++ snd_config_t*c=NULL;int e=snd_config_make_integer(&c,id);
++ if(e>=0)e=snd_config_set_integer(c,value);
++ if(e>=0)e=snd_config_add(node,c);
++ if(e<0&&c)snd_config_delete(c);
++ return e;
++}
++static inline bool mikeos_route_hw(const char*s){
++ if(!s||strncmp(s,"hw:",3)||!isdigit((unsigned char)s[3]))return false;
++ for(s+=3;*s;s++)if(!isdigit((unsigned char)*s))return false;
++ return true;
++}
++static inline bool mikeos_route_mac(const char*s){
++ if(!s||strlen(s)!=17)return false;
++ for(unsigned i=0;i<17;i++)if(i%3==2?s[i]!=':':!isxdigit((unsigned char)s[i]))return false;
++ return true;
++}
++static inline int mikeos_route_register(snd_config_t*root,const char*lib){
++ snd_config_t *types=NULL,*eq=NULL;int e;
++ if(snd_config_search(root,"pcm_type.banana_eq",&eq)>=0)
++  return mikeos_route_eq(eq,"lib",lib)?0:-EINVAL;
++ if(snd_config_search(root,"pcm_type",&types)<0){
++  if((e=snd_config_make_compound(&types,"pcm_type",0))<0)return e;
++  if((e=snd_config_add(root,types))<0){snd_config_delete(types);return e;}
++ }
++ if((e=snd_config_make_compound(&eq,"banana_eq",0))<0)return e;
++ if((e=mikeos_route_add_string(eq,"lib",lib))<0||(e=snd_config_add(types,eq))<0){snd_config_delete(eq);return e;}
++ return 0;
++}
++/* Return 1 when widened route installed, 0 on pristine/unknown route,
++ * negative on allocation failure; hook returns success either way so
++ * unsupported routes continue to work exactly as before. */
++static inline int mikeos_route_wrap(snd_config_t *root,const char*lib){
++ snd_config_t *def,*play,*slave,*pcm,*copy=NULL,*wrapper=NULL,*inner=NULL;
++ int e;const char *s=NULL;
++ if(snd_config_search(root,"pcm.default",&def)<0||!mikeos_route_eq(def,"type","asym")||
++    snd_config_search(def,"playback.pcm",&play)<0||!mikeos_route_eq(play,"type","plug")||
++    snd_config_search(play,"slave",&slave)<0||snd_config_search(slave,"pcm",&pcm)<0)return 0;
++ if(snd_config_get_type(pcm)==SND_CONFIG_TYPE_STRING){
++  if(snd_config_get_string(pcm,&s)<0||!mikeos_route_hw(s)||
++      !mikeos_route_eq(slave,"format","S16_LE")||!mikeos_route_int(slave,"channels",2)||!mikeos_route_int(slave,"rate",48000))return 0;
++ }else{
++  if(snd_config_get_type(pcm)!=SND_CONFIG_TYPE_COMPOUND||!mikeos_route_eq(pcm,"type","bluealsa")||
++     !mikeos_route_eq(pcm,"profile","a2dp")||!mikeos_route_string(pcm,"device",&s)||!mikeos_route_mac(s))return 0;
++ }
++ /* Prepare full replacement before modifying route. */
++ if((e=snd_config_copy(&copy,pcm))<0)return e;
++ if((e=snd_config_make_compound(&wrapper,"pcm",0))<0)goto fail;
++ if((e=mikeos_route_add_string(wrapper,"type","banana_eq"))<0||
++    (e=mikeos_route_add_string(wrapper,"file",""))<0||
++    (e=mikeos_route_add_int(wrapper,"tap",0))<0||
++    (e=snd_config_make_compound(&inner,"slave",0))<0)goto fail;
++ if(snd_config_get_type(pcm)==SND_CONFIG_TYPE_COMPOUND){
++  /* A2DP codec formats/rates vary. Keep the original BlueALSA PCM and
++   * its negotiation inside a plug, with no forced Bluetooth rate. */
++  snd_config_t *plug=NULL,*ps=NULL;
++  if((e=snd_config_make_compound(&plug,"pcm",0))<0)goto fail;
++  if((e=mikeos_route_add_string(plug,"type","plug"))<0||(e=snd_config_make_compound(&ps,"slave",0))<0){snd_config_delete(plug);goto fail;}
++  if((e=snd_config_add(ps,copy))<0){snd_config_delete(ps);snd_config_delete(plug);goto fail;}
++  copy=NULL;
++  if((e=snd_config_add(plug,ps))<0){snd_config_delete(ps);snd_config_delete(plug);goto fail;}
++  if((e=snd_config_add(inner,plug))<0){snd_config_delete(plug);goto fail;}
++ }else{
++  if((e=snd_config_add(inner,copy))<0)goto fail;
++  copy=NULL;
++ }
++ if((e=snd_config_add(wrapper,inner))<0)goto fail;
++ inner=NULL;
++ if((e=mikeos_route_register(root,lib))<0)goto fail;
++ /* ALSA substitute is unsafe when replacing a scalar node with a
++  * compound in some libasound versions; detach and re-add atomically
++  * within the config load lock, rolling back on any add error. */
++ if((e=snd_config_remove(pcm))<0)goto fail;
++ if((e=snd_config_add(slave,wrapper))<0){(void)snd_config_add(slave,pcm);goto fail;}
++ snd_config_delete(pcm);
++ return 1;
++ fail:
++ if(copy)snd_config_delete(copy);
++ if(inner)snd_config_delete(inner);
++ if(wrapper)snd_config_delete(wrapper);
++ return e;
++}
++#endif
+--- /dev/null
++++ b/src/eq/stereo-width.h
+@@ -0,0 +1,51 @@
++/* MikeOS playback stereo separation. GPL-3.0-or-later.
++ * No delay, decorrelation, phase shifter, synthesis or resampling.
++ * Increase existing side component by 30%, preserving integer mono sum.
++ * Clamp opposite adjustments together to available two-channel headroom. */
++#ifndef MIKEOS_STEREO_WIDTH_H
++#define MIKEOS_STEREO_WIDTH_H
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <string.h>
++#include <limits.h>
++#include <sys/stat.h>
++#include <stdlib.h>
++#define MIKEOS_WIDTH_Q 9830 /* 0.15 * 65536; side width 1.30 */
++#define MIKEOS_WIDTH_FILE "/run/banana/stereo-width"
++struct mikeos_width { int gain,target; unsigned ramp; };
++static inline const char *mikeos_width_path(void){
++ const char*p=getenv("MIKEOS_STEREO_WIDTH_FILE");return p&&*p?p:MIKEOS_WIDTH_FILE;
++}
++static inline bool mikeos_width_enabled(const char *path){
++ struct stat st;return stat(path,&st)==0&&S_ISREG(st.st_mode)&&st.st_size==2;
++}
++static inline void mikeos_width_set(struct mikeos_width *s,bool on,unsigned rate,bool force){
++ int target=on?MIKEOS_WIDTH_Q:0;
++ if(force){s->gain=s->target=target;s->ramp=0;return;}
++ if(s->target==target)return;
++ s->target=target;s->ramp=rate/200; /* 5 ms to avoid a switching click */
++ if(!s->ramp)s->ramp=1;
++}
++static inline bool mikeos_width_active(const struct mikeos_width *s){return s->gain||s->target||s->ramp;}
++static inline void mikeos_width_pair(int16_t left,int16_t right,int gain,int16_t*outl,int16_t*outr){
++ int l=left,r=right,delta=((l-r)*gain)/65536;
++ int upper=32767-l;if(r+32768<upper)upper=r+32768;
++ int lower=-32768-l;if(r-32767>lower)lower=r-32767;
++ if(delta>upper)delta=upper;
++ if(delta<lower)delta=lower;
++ *outl=(int16_t)(l+delta);*outr=(int16_t)(r-delta);
++}
++/* Supports interleaved, planar and in-place samples, including unaligned
++ * byte addresses. Each stereo input pair is read before either is written. */
++static inline void mikeos_width_run(struct mikeos_width *s,const unsigned char *l,const unsigned char *r,size_t ls,size_t rs,
++                                    unsigned char *ol,unsigned char *orr,size_t ols,size_t ors,size_t frames){
++ while(frames--){
++  int16_t a,b,x,y;memcpy(&a,l,2);memcpy(&b,r,2);
++  if(s->ramp){s->gain+=(s->target-s->gain)/(int)s->ramp;if(!--s->ramp)s->gain=s->target;}
++  mikeos_width_pair(a,b,s->gain,&x,&y);
++  memcpy(ol,&x,2);memcpy(orr,&y,2);
++  l+=ls;r+=rs;ol+=ols;orr+=ors;
++ }
++}
++#endif
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -2394,6 +2394,7 @@
+ 	// settings.conf, before any game starts (/run is empty after a boot)
+ 	if (!speakereq::applySaved(o.data, speakereq::shareDir(o.assets)))
+ 		logf("speaker EQ: %s can't be written", speakereq::livePath().c_str());
++    if(!speakereq::applySavedWidth(o.data))logf("stereo separation: %s can't be written",speakereq::widthPath().c_str());
+ 
+ 	Sound sound(o.assets + "/sounds");
+ 	FrameStats fstat;
+--- a/src/settings.cpp
++++ b/src/settings.cpp
+@@ -535,6 +535,8 @@
+ 		add(D, "music", "Menu sounds", "The menu's clicks, and the cartridge sound when a game starts.", menu, "sounds", { "On", "Off" }, { "on", "off" });
+ 		items.back().hints = { "The menu plays its sounds.", "The menu is silent. Games keep their sound." };
+ 		add(D, "music", "Speaker EQ", "", "", "speaker_eq_page", {}, {}, Item::PAGE);
++        add(D, "music", "Stereo separation", "Wide increases the existing left/right difference by up to 30%, without changing mono or adding delay. Speakers and TV update live; wired/Bluetooth on next audio open.",
++            menu, "stereo_width", { "Original", "Wide" }, { "off", "on" });
+ 		add(D, "picture", "Shown systems", "Which systems are on the home row. A opens the list.", "", "shelves", {}, {}, Item::PAGE);
+ 		add(D, "picture", "Hidden regions", "Choose which regional game groups to hide across the library.", "", "hidden_regions", {}, {}, Item::PAGE);
+         add("Hidden regions", "picture", "USA / North America",
+@@ -1192,7 +1194,7 @@
+ 			{ "", { "Nintendo DS", "Other systems", "Display & sound", "Network", "Sleep & power", "System" } },	// the tiles
+ 			{ "Nintendo DS", { "Emulator", "Buttons", "SuperDrastic", "MichaelDS", "Quick resume", "DS language", "DS name" } },
+ 			{ "Other systems", { "Buttons", "Picture & sound", "Quick resume", "Screen", "Second screen", "Emulators", "Frontend", "RetroAchievements", "Reset RetroArch" } },
+-			{ "Display & sound", { "Volume", "Speaker EQ", "Top brightness", "Bottom brightness", "Theme", "Accent colour", "Shown systems", "Hidden regions", "Menu sounds", "Display shader", "Screen colours", "Menu look", "Text on accent" } },
++			{ "Display & sound", { "Volume", "Speaker EQ", "Stereo separation", "Top brightness", "Bottom brightness", "Theme", "Accent colour", "Shown systems", "Hidden regions", "Menu sounds", "Display shader", "Screen colours", "Menu look", "Text on accent" } },
+ 			{ "Network", { "Wi-Fi", "Network", "Bluetooth", "Home server", "File sharing" } },
+ 			{ "Sleep & power", { "Sleep when idle", "Closing the lid", "Dim when idle", "Power off after sleeping", "LEDs", "Waking up" } },
+ 			{ "System", { "BIOS folder", "Updates", "Language", "Time zone", "Box art", "Hotkeys", "About", "Credits", "First-time setup", "Reset system settings", "Reset emulator settings" } },
+@@ -1500,7 +1502,8 @@
+ 			if (it.file.compare(0, 15, "/data/bananads/") == 0 && system("mkdir -p /data/bananads") != 0) {}	// before melonDS's first run
+ 			setConfValue(it.file, it.key, v);
+ 		}
+-		if (it.file == data + "/bananad.conf") poke("bananad");
++		if(it.key=="stereo_width"&&!speakereq::applyWidth(v=="on"))message="Stereo separation could not be applied now; kept for next launch.";
++        if (it.file == data + "/bananad.conf") poke("bananad");
+ 		if (it.key == "timezone") { setenv("TZ", v.c_str(), 1); tzset(); poke("bananad"); }	// bananad's logs too
+ 		if (it.key == "wifi") spawn("/usr/libexec/banana/wifi", v == "on" ? "up" : "down");
+ 		if (it.key == "bluetooth")
+@@ -1792,7 +1795,7 @@
+ 		std::string beforeAccent = getConfValue(menu, "accent", "yellow");
+ 
+ 		resetSettings(data, emulator ? ResetScope::Emulator : ResetScope::System);
+-		if (!emulator) speakereq::applySaved(data, eqShare());	// (its keys are back to theirs)
++		if (!emulator) { speakereq::applySaved(data, eqShare()); speakereq::applySavedWidth(data); }	// (its keys are back to theirs)
+ 
+ 		if (!emulator)
+ 		{
+--- a/src/settings_defaults.cpp
++++ b/src/settings_defaults.cpp
+@@ -86,6 +86,7 @@
+ 			{ "homesync_games", "all", ENUM, ALL_CHOSEN, 0, 0 },
+ 			{ "sounds", "on", ENUM, ON_OFF, 0, 0 },
+ 			{ "speaker_eq", "on", ENUM, ON_OFF, 0, 0 },
++            { "stereo_width", "off", ENUM, ON_OFF, 0, 0 },
+ 			{ "speaker_eq_profile", "tuned", TEXT, nullptr, 0, 0 },
+ 			{ "speaker_eq_bands", "0,0,0,0,0,0,0", TEXT, nullptr, 0, 0 },
+ 			{ "battery", "percent", TEXT, nullptr, 0, 0 },
+--- a/src/speaker_eq.cpp
++++ b/src/speaker_eq.cpp
+@@ -2,6 +2,7 @@
+ #include "speaker_eq.h"
+ 
+ #include "eq/eq.h"
++#include "eq/stereo-width.h"
+ #include "settings.h"
+ #include "settings_defaults.h"
+ 
+@@ -192,6 +193,37 @@
+ 			return true;
+ 		}
+ 
++        std::string widthPath() { return mikeos_width_path(); }
++        static bool widthUnlink(const std::string& path)
++        {
++            return unlink(path.c_str())==0||access(path.c_str(),F_OK)!=0;
++        }
++        static bool widthWrite(const std::string& path,const std::string& text)
++        {
++            const std::string tmp=path+".new";
++            FILE*f=fopen(tmp.c_str(),"w");
++            if(!f)return false;
++            bool ok=fwrite(text.data(),1,text.size(),f)==text.size();ok=fclose(f)==0&&ok;
++            if(!ok||rename(tmp.c_str(),path.c_str())!=0){unlink(tmp.c_str());return false;}
++            return true;
++        }
++        bool applyWidth(bool wide)
++        {
++            const std::string path=widthPath(),route=path+"-route.conf";
++            if(!wide){bool ok=widthUnlink(path);return widthUnlink(route)&&ok;}
++            /* Only Wide creates the optional route hook file. When off,
++             * ALSA's standard load ignores the absent file: no hook
++             * library is loaded at all, and plain routes are untouched. */
++            const std::string config=
++                "hook_func.mikeos_stereo_route { lib \"/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so\" func \"snd_config_hook_mikeos_stereo_route\" }\n"
++                "@hooks [ { func mikeos_stereo_route } ]\n";
++            if(!widthWrite(route,config)||!widthWrite(path,"1\n")){widthUnlink(path);widthUnlink(route);return false;}
++            return true;
++        }
++        bool applySavedWidth(const std::string& dataDir)
++        {
++            return applyWidth(getConfValue(dataDir+"/settings.conf","stereo_width",settingDefault("stereo_width"))=="on");
++        }
+ 		void curve(const std::string& text, const std::vector<double>& freqs, std::vector<double>& db)
+ 		{
+ 			struct eq_profile p;
+--- a/src/speaker_eq.h
++++ b/src/speaker_eq.h
+@@ -59,6 +59,9 @@
+ 		// never reads half of it; "" removes it. False when it couldn't be written.
+ 		std::string livePath();
+ 		bool apply(const std::string& text);
++        std::string widthPath();
++        bool applyWidth(bool wide);
++        bool applySavedWidth(const std::string& dataDir);
+ 
+ 		// the curve the text makes, in dB, at each of freqs (the filters' shape: the preamp and headroom left out)
+ 		void curve(const std::string& text, const std::vector<double>& freqs, std::vector<double>& db);
