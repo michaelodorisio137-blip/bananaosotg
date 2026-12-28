@@ -1,0 +1,145 @@
+--- a/native-gb/auto-scene-runtime.h
++++ b/native-gb/auto-scene-runtime.h
+@@ -8,7 +8,7 @@
+  * immutable snapshot. A worker never modifies or observes live emulation. */
+ extern void (*azgb_committed_write)(GB_gameboy_t*,bool,unsigned);
+ struct adjob{
+- SDL_Thread *th;SDL_atomic_t done,cancel;uint64_t deadline;
++ SDL_Thread *th;SDL_atomic_t done,cancel;uint64_t deadline,slice,freq;
+  uint32_t epoch;int ax,ay;uint8_t sx,sy,lcdc;bool cgb,ok,prefer32;
+  size_t rn,sn,vn,romn;uint8_t*rom;
+  uint8_t ram[32768],sram[32768],vram[16384];
+@@ -17,19 +17,35 @@
+  struct dk32track tracks32[DK32_MAX_TRACK];unsigned n32;
+ };
+ static struct adjob *ad_pending,*ad_working;
++static SDL_atomic_t ad_pressure={.value=1};
++static unsigned ad_good_frames;
++static void ad_slack(double milliseconds){
++ if(milliseconds<3.0){ad_good_frames=0;SDL_AtomicSet(&ad_pressure,1);}
++ else if(ad_good_frames<30&&++ad_good_frames==30)SDL_AtomicSet(&ad_pressure,0);
++}
+ static struct adtrack ad_live[AD_MAX];static unsigned ad_nlive;
+ static struct dk32track ad_live32[DK32_MAX_TRACK];static unsigned ad_nlive32;
+ static struct adcache ad_cache;
+-static uint32_t ad_tags_mem[2][32768],ad_times_mem[2][32768],ad_epoch=1,ad_frame=1,ad_retry;
++static uint32_t ad_tags_mem[2][32768],ad_times_mem[2][32768],ad_epoch=1,ad_frame=1,ad_retry,ad_misses;
+ static int ad_ax,ad_ay,ad_src_x,ad_src_y;static uint8_t ad_lastx,ad_lasty;
+ static bool ad_enabled,ad_have_scroll,ad_used_exterior,ad_snapshot_requested,ad_snapshot_valid;
+ static bool ad_authoritative_scene; /* Separate proven title adapter already supplies this frame. */
+ static uint8_t ad_snapshot_vram[16384],ad_snapshot_bgp;
+ static uint32_t ad_snapshot_palette[32];
+ static size_t ad_snapshot_vram_size;
+-static bool ad_should_cancel(void){return ad_working&&(SDL_AtomicGet(&ad_working->cancel)||SDL_GetTicks64()>ad_working->deadline);}
++/* Discovery is optional. Give it a small cooperative CPU allowance, not
++ * priority over audio or video. This also bounds bursts on systems where
++ * SDL's low thread priority cannot be honored. Only worker calls this. */
++static bool ad_should_cancel(void){
++ struct adjob*j=ad_working;if(!j)return false;
++ if(SDL_AtomicGet(&j->cancel)||SDL_GetTicks64()>j->deadline)return true;
++ uint64_t now=SDL_GetPerformanceCounter();
++ bool pressured=SDL_AtomicGet(&ad_pressure)!=0;
++ if(now-j->slice>=j->freq/(pressured?1000:500)){SDL_Delay(pressured?7:1);j->slice=SDL_GetPerformanceCounter();}
++ return SDL_AtomicGet(&j->cancel)||SDL_GetTicks64()>j->deadline;
++}
+ static int ad_worker(void*arg){
+- struct adjob*j=arg;SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);ad_working=j;ad_cancelled=ad_should_cancel;j->deadline=SDL_GetTicks64()+10000;
++ struct adjob*j=arg;SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);ad_working=j;ad_cancelled=ad_should_cancel;j->deadline=SDL_GetTicks64()+80000;j->freq=SDL_GetPerformanceFrequency();j->slice=SDL_GetPerformanceCounter();
+  struct admem m[3]={{j->ram,j->rn},{j->sram,j->sn},{j->rom,j->romn}};
+  struct adtags t[2]={{j->tags[0],j->times[0],j->rn},{j->tags[1],j->times[1],j->sn}};
+  /* DKL-like headers only prioritize the known 32x32 format. They are
+@@ -46,7 +62,7 @@
+ }
+ static void ad_job_free(struct adjob*j){if(!j)return;free(j->rom);free(j);}
+ static void ad_reset(bool erase){
+- ++ad_epoch;ad_cache.ready=false;ad_snapshot_valid=false;ad_used_exterior=false;ad_nlive=ad_nlive32=0;ad_have_scroll=false;ad_ax=ad_ay=0;
++ ++ad_epoch;ad_cache.ready=false;ad_snapshot_valid=false;ad_used_exterior=false;ad_nlive=ad_nlive32=ad_misses=0;ad_have_scroll=false;ad_ax=ad_ay=0;
+  if(ad_pending)SDL_AtomicSet(&ad_pending->cancel,1);
+  if(erase){memset(ad_tags_mem,0,sizeof ad_tags_mem);memset(ad_times_mem,0,sizeof ad_times_mem);}
+  ad_retry=ad_frame+30;
+@@ -55,7 +71,9 @@
+  if(!ad_enabled||off>=32768)return;unsigned r=sram?1:0;
+  unsigned bank=g->pc<0x4000?g->mbc_rom0_bank:g->mbc_rom_bank;
+  ad_tags_mem[r][off]=((bank&0x1ff)<<16|g->pc)+1u;ad_times_mem[r][off]=ad_frame;
+- if(ad_cache.ready&&(ad_write_hits(ad_live,ad_nlive,r,off)||dk32_write_hits(ad_live32,ad_nlive32,r,off)))ad_cache.ready=false;
++ if((ad_cache.ready||ad_misses)&&(ad_write_hits(ad_live,ad_nlive,r,off)||dk32_write_hits(ad_live32,ad_nlive32,r,off))){
++   ad_cache.ready=false;if(ad_misses)ad_reset(false);
++ }
+ }
+ static bool ad_sizes(GB_gameboy_t*g){
+  return g->ram&&g->vram&&g->rom&&g->ram_size<=32768&&g->mbc_ram_size<=32768&&g->vram_size<=16384&&g->rom_size<=8*1024*1024&&(!g->mbc_ram_size||g->mbc_ram);
+@@ -79,7 +97,7 @@
+  struct adjob*j=ad_pending;if(!j||!SDL_AtomicGet(&j->done))return;
+  SDL_WaitThread(j->th,NULL);ad_pending=NULL;
+  if(ad_enabled&&j->ok&&j->epoch==ad_epoch&&j->n<=8&&j->n32<=DK32_MAX_TRACK){
+-  memcpy(ad_live,j->tracks,j->n*sizeof *ad_live);ad_nlive=j->n;memcpy(ad_live32,j->tracks32,j->n32*sizeof *ad_live32);ad_nlive32=j->n32;ad_src_x=j->ax;ad_src_y=j->ay;
++  memcpy(ad_live,j->tracks,j->n*sizeof *ad_live);ad_nlive=j->n;memcpy(ad_live32,j->tracks32,j->n32*sizeof *ad_live32);ad_nlive32=j->n32;ad_src_x=j->ax;ad_src_y=j->ay;ad_misses=0;
+  }
+  /* Donkey Kong Land maps can become ready directly after the level loader.
+   * During that transition retry earlier, still asynchronous and one worker
+@@ -123,8 +141,14 @@
+    unsigned keep=0;bool high=false;int ax=ad_ax-ad_src_x,ay=ad_ay-ad_src_y;
+    for(unsigned k=0;k<ad_nlive;k++){struct adtrack*h=&ad_live[k];struct adgrid grid;ad_grid(&grid,g->vram,ctrl,sx,sy,g->cgb_mode?8:4,h->h.px,h->h.py);
+      if(ad_track_frame(h,&grid,m,g->cgb_mode,ax,ay)){if((uint64_t)h->h.hit*100>=(uint64_t)h->h.total*98)high=true;if(keep!=k)ad_live[keep]=*h;keep++;}}
+-   ad_nlive=keep;
+-   if(!keep){ad_reset(false);return;}
++   if(!keep){
++     // A menu, loader, or temporary raster mismatch can last a few frames.
++     // Hold metadata only; cache was invalidated at entry, and all live
++     // cells must pass the full original proof before any image is drawn.
++     if(!ad_misses)for(unsigned k=0;k<ad_nlive;k++)memset(ad_live[k].seen,0,sizeof ad_live[k].seen);
++     if(++ad_misses>=8)ad_reset(false);return;
++   }
++   ad_misses=0;ad_nlive=keep;
+    if(high&&abs(ax)+abs(ay)>=16)ad_cached(&ad_cache,ad_live,ad_nlive,m,t,g->cgb_mode,ax,ay,sx,sy,ctrl,ad_epoch);
+  }else if(ad_nlive32){
+    unsigned keep=0;int ax=ad_ax-ad_src_x,ay=ad_ay-ad_src_y;
+--- a/native-gb/auto-scene-discovery.h
++++ b/native-gb/auto-scene-discovery.h
+@@ -20,14 +20,23 @@
+ static int ad_index(struct adhyp h,int i,int j){int a=h.col+i;return h.origin+j*ad_stride(h)+(h.page?ad_floor16(a)*256+ad_mod16(a)-h.col:i);}
+ static void ad_grid(struct adgrid*g,const uint8_t*v,unsigned ctrl,int sx,int sy,int fmt,int px,int py){memset(g,0,sizeof *g);g->fmt=fmt;g->px=px;g->py=py;g->sx=sx;g->sy=sy;int x=(sx+7)/8,y=(sy+7)/8;x+=((x&1)!=px);y+=((y&1)!=py);g->x0=x*8-sx;g->y0=y*8-sy;unsigned map=(ctrl&8)?0x1c00:0x1800;for(int j=y;j<(sy+144)/8-1;j+=2){unsigned row=0;for(int i=x;i<(sx+160)/8-1;i+=2){uint8_t *q=g->q[(unsigned)g->h*10+row++];unsigned k=0;for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++){unsigned p=map+((j+dy)&31)*32+((i+dx)&31);if(fmt==8)q[k++]=v[8192+p];q[k++]=v[p];}}g->w=row;g->h++;}}
+ static unsigned ad_grade(struct adhyp h,const struct adgrid*g,const struct admem m[3],int ox,int oy){unsigned n=0;for(unsigned j=0;j<g->h;j++)for(unsigned i=0;i<g->w;i++){int p=ad_index(h,(int)i+ox,(int)j+oy);if(p<0||(size_t)p>=m[h.mr].n)continue;size_t a=h.base+(size_t)m[h.mr].p[p]*h.fmt;if(a+h.fmt<=m[h.tr].n&&!memcmp(m[h.tr].p+a,g->q[j*10+i],h.fmt))n++;}return n;}
+-static unsigned ad_find(struct admem m,const uint8_t*q,unsigned len,int*out,unsigned cap){unsigned n=0;size_t pos=0;while(pos+len<=m.n){if(ad_cancel_now())return 0;const uint8_t*p=memmem(m.p+pos,m.n-pos,q,len);if(!p)break;if(n==cap)return 0;out[n++]=p-m.p;pos=(size_t)(p-m.p)+1;}return n;}
++static unsigned ad_find(struct admem m,const uint8_t*q,unsigned len,int*out,unsigned cap){
++ unsigned n=0;size_t pos=0;if(!len||len>m.n)return 0;
++ while(pos<=m.n-len){
++  if(ad_cancel_now())return 0;
++  size_t starts=m.n-len+1-pos;if(starts>65536)starts=65536;
++  const uint8_t*p=memmem(m.p+pos,starts+len-1,q,len);
++  if(!p){pos+=starts;continue;}
++  if(n==cap)return 0;out[n++]=p-m.p;pos=(size_t)(p-m.p)+1;
++ }return n;
++}
+ struct adocc {uint8_t q[8];unsigned n[3];int pos[3][64];};
+ struct adanchor {unsigned score;uint8_t r,y,x,a,b,c;};
+ static bool ad_eq(struct adhyp a,struct adhyp b){return a.base==b.base&&a.origin==b.origin&&a.fmt==b.fmt&&a.px==b.px&&a.py==b.py&&a.tr==b.tr&&a.mr==b.mr&&ad_stride(a)==ad_stride(b)&&a.page==b.page&&a.col==b.col&&a.attr_base==b.attr_base&&a.attr_reg==b.attr_reg;}
+ static void ad_add(struct adresult*o,struct adhyp h){for(unsigned i=0;i<o->n;i++)if(ad_eq(o->h[i],h))return;if(o->n==AD_MAX){o->overflow=true;return;}o->h[o->n++]=h;}
+ static void ad_try(struct adresult*out,const struct adgrid*g,const struct admem m[3],int tr,int base,int mr,int pos,int ax,int ay,int stride,int page,int col){struct adhyp h={.base=base,.attr_base=-1,.x0=g->x0,.y0=g->y0,.fmt=g->fmt,.px=g->px,.py=g->py,.tr=tr,.mr=mr,.stride_hi=stride>>8,.stride_lo=stride&255,.page=page,.col=page?ad_mod16(col-ax):0};int a=col-ax;h.origin=pos-ay*stride+(page?ad_floor16(a)*256+ad_mod16(a)-col:-ax);unsigned total=g->w*g->h,n=ad_grade(h,g,m,0,0);if(n*100>=total*93){h.hit=n;h.total=total;ad_add(out,h);}}
+ static bool ad_discover_grid(struct adresult*out,const struct adgrid*g,const struct admem m[3],unsigned *budget){struct adocc oc[AD_GRID];uint8_t ids[AD_GRID]={0};unsigned no=0;for(unsigned y=0;y<g->h;y++)for(unsigned x=0;x<g->w;x++){unsigned slot=y*10+x,i=0;for(;i<no;i++)if(!memcmp(oc[i].q,g->q[slot],g->fmt))break;if(i==no){memset(&oc[i],0,sizeof oc[i]);memcpy(oc[i].q,g->q[slot],g->fmt);for(unsigned r=0;r<3;r++)oc[i].n[r]=ad_find(m[r],oc[i].q,g->fmt,oc[i].pos[r],64);no++;}ids[slot]=i;}if(no<6)return true;struct adanchor a[18];unsigned na=0;for(unsigned y=0;y<g->h;y++)for(unsigned x=0;x+2<g->w;x++){unsigned p=y*10+x,u=ids[p],v=ids[p+1],w=ids[p+2];if(u==v||u==w||v==w)continue;for(unsigned r=0;r<3;r++){if(!oc[u].n[r]||!oc[v].n[r]||!oc[w].n[r])continue;unsigned score=oc[u].n[r]+oc[v].n[r]+oc[w].n[r];unsigned j=0;while(j<na&&a[j].score<=score)j++;if(j>=18)continue;unsigned end=na<18?na++:17;for(;end>j;end--)a[end]=a[end-1];a[j]=(struct adanchor){score,r,y,x,u,v,w};}}
+-static const unsigned strides[]={8,12,16,20,24,32,40,48,64,80,96,128,160,256};for(unsigned ai=0;ai<na;ai++){struct adanchor z=a[ai];unsigned r=z.r;struct adocc *u=&oc[z.a],*v=&oc[z.b],*w=&oc[z.c];for(unsigned i=0;i<u->n[r];i++)for(unsigned j=0;j<v->n[r];j++)for(unsigned k=0;k<w->n[r];k++){if(!*budget||ad_cancel_now())return false;--*budget;int first=u->pos[r][i],d1=v->pos[r][j]-first,d2=w->pos[r][k]-first;if(d1%g->fmt||d2%g->fmt)continue;d1/=g->fmt;d2/=g->fmt;if(d1<=-256||d1>=256||d2<=-256||d2>=256)continue;for(int id=0;id<256;id++){int base=first-id*g->fmt;if(base<0||(size_t)base+256*g->fmt>m[r].n||id+d1<0||id+d1>255||id+d2<0||id+d2>255)continue;if(!*budget||ad_cancel_now())return false;--*budget;uint8_t seq[3]={id,id+d1,id+d2};for(int mr=0;mr<2;mr++){int mp[24];unsigned nm=ad_find(m[mr],seq,3,mp,24);for(unsigned t=0;t<nm;t++){if(*budget<28)return false;*budget-=28;for(unsigned s=0;s<sizeof strides/sizeof *strides;s++)ad_try(out,g,m,r,base,mr,mp[t],z.x,z.y,strides[s],0,0);for(int c=0;c<14;c++)ad_try(out,g,m,r,base,mr,mp[t],z.x,z.y,16,1,c);if(out->overflow)return false;}}}}}return true;}
++static const unsigned strides[]={8,12,16,20,24,32,40,48,64,80,96,128,160,256};for(unsigned ai=0;ai<na;ai++){struct adanchor z=a[ai];unsigned r=z.r;struct adocc *u=&oc[z.a],*v=&oc[z.b],*w=&oc[z.c];for(unsigned i=0;i<u->n[r];i++)for(unsigned j=0;j<v->n[r];j++)for(unsigned k=0;k<w->n[r];k++){if(!*budget||ad_cancel_now())return false;--*budget;int first=u->pos[r][i],d1=v->pos[r][j]-first,d2=w->pos[r][k]-first;if(d1%g->fmt||d2%g->fmt)continue;d1/=g->fmt;d2/=g->fmt;if(d1<=-256||d1>=256||d2<=-256||d2>=256)continue;for(int id=0;id<256;id++){int base=first-id*g->fmt;if(base<0||(size_t)base+256*g->fmt>m[r].n||id+d1<0||id+d1>255||id+d2<0||id+d2>255)continue;if(!*budget||ad_cancel_now())return false;--*budget;uint8_t seq[3]={id,id+d1,id+d2};for(int mr=0;mr<2;mr++){int mp[24];unsigned nm=ad_find(m[mr],seq,3,mp,24);for(unsigned t=0;t<nm;t++){if(ad_cancel_now()||*budget<28)return false;*budget-=28;for(unsigned s=0;s<sizeof strides/sizeof *strides;s++)ad_try(out,g,m,r,base,mr,mp[t],z.x,z.y,strides[s],0,0);for(int c=0;c<14;c++)ad_try(out,g,m,r,base,mr,mp[t],z.x,z.y,16,1,c);if(out->overflow)return false;}}}}}return true;}
+ static bool ad_q(struct adhyp h,const struct admem m[3],int x,int y,bool cgb,uint8_t*q,uint8_t*id){int p=ad_index(h,x,y);if(p<0||(size_t)p>=m[h.mr].n)return false;*id=m[h.mr].p[p];size_t a=h.base+(size_t)*id*h.fmt;if(a+h.fmt>m[h.tr].n)return false;const uint8_t*t=m[h.tr].p+a;if(h.fmt==8){memcpy(q,t,8);return true;}if(!cgb){memcpy(q,t,4);return true;}if(h.attr_base<0)return false;size_t b=h.attr_base+4u*(*id);if(b+4>m[h.attr_reg].n)return false;for(int i=0;i<4;i++){q[i*2]=m[h.attr_reg].p[b+i];q[i*2+1]=t[i];}return true;}
+ /* CGB color patches may compute attrs from code instead of a table.
+  * Tile geometry and the live attribute evidence then travel separately.
+--- a/native-gb/dkl32-discovery.h
++++ b/native-gb/dkl32-discovery.h
+@@ -27,7 +27,7 @@
+ static unsigned dk32_find(struct admem m,const uint8_t q[16],int out[DK32_MAX_OCC],unsigned *budget){
+  unsigned n=0;size_t i=0;if(m.n<3841)return 0;
+  while(i+3840<m.n){if(!*budget||ad_cancel_now())return 0;--*budget;
+-  const uint8_t *p=memchr(m.p+i,q[0],m.n-i-3840);if(!p)break;int a=p-m.p;i=(size_t)a+1;
++  size_t span=m.n-i-3840;if(span>65536)span=65536;const uint8_t *p=memchr(m.p+i,q[0],span);if(!p){i+=span;continue;}int a=p-m.p;i=(size_t)a+1;
+   if(dk32_match(m,a,q)){if(n==DK32_MAX_OCC)return 0;out[n++]=a;}}
+  return n;
+ }
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -496,6 +496,7 @@
+         double sp3=sp_stamp(&speed);
+         next+=step;
+         double now=SDL_GetPerformanceCounter();
++        if(ad_enabled)ad_slack((next-now)*1000/freq);
+         if(next>now)SDL_Delay((Uint32)((next-now)*1000/freq));
+         else if(now-next>step*4)next=now;
+         if(speed.enabled){double end=sp_stamp(&speed);sp_finish(&speed,"speed-gameman.json",mode,1,GB_get_usual_frame_rate(&gb),sp1-sp0,speed.exterior,compose_cost,sp3-sp2-compose_cost,sp2-sp1,end-sp3,end-sp0,end);}
