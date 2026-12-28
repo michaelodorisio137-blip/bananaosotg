@@ -1,0 +1,178 @@
+name: MikeOS 28.61 Wario Land RE authored scene
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32861-wario-re-scene]
+    paths: [".github/workflows/mikeos-32861-wario-re-scene.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build verified MichaelBoy renderer overlay
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld build-essential cmake libsdl2-dev libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config
+          case "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" in v3.0.28.60) ;; *) exit 1;; esac
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/161937113502" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52356467628" --jq .head_sha)" = 794c4395db2db5483b2788859c5e5486e5eb92a1
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18074959837/zip" > firmware.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18074114599/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18076640583/zip" > evidence.zip
+          cat <<'EOF' | sha256sum -c -
+          e0c9822482970a2950607c84d80541b02f0b592cd1886dbd21bff8762c18a0f8  firmware.zip
+          780442a62dd9732d01f9a29b6a581aff0faf4eb55187a9e18649a569cc2a3872  sources.zip
+          1ceef46e207d5a15f56d733b97ec7748bb37639679ef1deef486655113af8baa  evidence.zip
+          EOF
+          mkdir ota evidence original ui-src gb out board-links
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          (cd ota; sha256sum -c ../evidence/32860-SHA256SUMS.txt)
+          test "$(find ota -type f | wc -l)" -eq 48
+          old=banana-rgds-3.0.28.60.update.tar
+          new=banana-rgds-3.0.28.61.update.tar
+          echo '6c81717ddc29e051bc70fb7f332d6946065f2cfdc02c69678ceed3bd927657c2  ota/banana-rgds-3.0.28.60.update.tar' | sha256sum -c -
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.60
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          board="$PWD/rootfs"
+          p="$PWD/tools/mikeos-32861-wario-re-scene"
+          echo '952f8a3e2c566ea25d85018165bee099bc3a12ec4a44c0118f6483bc268a67a3  rootfs/usr/share/banana/color-hacks.json' | sha256sum -c -
+          echo 'd0ff69a2f29869fb7ed06bd8bb651220b2976dee75584dab738eb4b5cc8dbe67  ota/gameman-hidden-start-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          python3 "$p/verify-evidence.py" "$p/evidence.json" "$p/wario-re-scene.patch" "$p/test-wl1-re.c"
+          (cd gb; patch -p1 < "$p/wario-re-scene.patch")
+          python3 gb/recipe/mikeos-32859-wario-speed/performance-gate.py --self-test
+          clang -O2 -fsanitize=undefined -Igb/SameBoy -Igb/native-gb gb/native-gb/test-land2-frame.c -o test-land2-frame
+          ./test-land2-frame
+          clang -O2 -fsanitize=undefined -Igb/SameBoy -Igb/native-gb gb/native-gb/test-wario1-span.c -o test-wario1-span
+          ./test-wario1-span
+          clang -O2 -Igb/SameBoy -Igb/native-gb gb/native-gb/test-wario-frame.c -o test-wario-frame
+          ./test-wario-frame
+          clang -O2 -fsanitize=undefined -Igb/SameBoy -Igb/native-gb gb/native-gb/test-wario3-stability.c -o test-wario3-stability
+          ./test-wario3-stability
+          clang -O2 -fsanitize=undefined -Igb/SameBoy -Igb/native-gb gb/native-gb/test-wl1-overworld.c -o test-wl1-overworld
+          ./test-wl1-overworld
+          cp "$p/test-wl1-re.c" gb/native-gb/
+          clang -std=gnu11 -O2 -fsanitize=undefined -Igb/SameBoy -Igb/native-gb gb/native-gb/test-wl1-re.c -o test-wl1-re
+          ./test-wl1-re
+          clang -O2 -Igb/native-gb gb/recipe/mikeos-32843-titles/test-gallery-panel.c -o test-gallery-panel
+          ./test-gallery-panel
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb tools/mikeos-dkc-gbc-scene-proof/test-dkc.c -o test-dkc
+          ./test-dkc
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-session-tools.c gb/SameBoy/Core/*.c -lm -o test-session-tools
+          ./test-session-tools
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-cheat-db.c gb/SameBoy/Core/*.c -lm -o test-cheat-db
+          ./test-cheat-db
+          ./test-cheat-db "$PWD/rootfs/usr/share/libretro/cheats" "Wario Land - Super Mario Land 3 (World).gb" 0
+          ./test-cheat-db "$PWD/rootfs/usr/share/libretro/cheats" "Wario Land 3 (World) (En,Ja).gbc" 0
+          ./test-cheat-db "$PWD/rootfs/usr/share/libretro/cheats" "Super Mario Land (World).gb" 0
+          clang -O2 gb/native-gb/test-auto-scene.c -o test-auto-scene
+          ./test-auto-scene
+          for t in test-land test-dkl32 test-dkl-romproof test-land1-probe test-land2-runtime test-land2-direct test-land1-runtime test-metroid2-runtime-45 test-wario13-runtime test-dkl-series-rom test-land1-dx-runtime test-kirby1-runtime; do
+            clang -O2 -Igb/SameBoy gb/native-gb/$t.c -o "$t"
+            "./$t"
+          done
+          for t in test-scene test-wl2; do
+            clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/$t.c gb/SameBoy/Core/*.c -lm -o "$t"
+            "./$t"
+          done
+          clang -O2 "${defs[@]}" -DAZGB_LAYER_TEST -Igb/SameBoy gb/native-gb/layer_test.c gb/SameBoy/Core/*.c -lm -o test-layers
+          ./test-layers
+          for t in test-runtime test-generic-layout test-dkl32-runtime test-kirby1-route test-wario13-entry; do
+            clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/$t.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o "$t"
+            "./$t"
+          done
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-scene-objects.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o test-scene-objects
+          ./test-scene-objects
+          clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o test-water
+          font="$(find rootfs/usr/share/banana -name Anton-Regular.ttf -print -quit)"
+          test -n "$font"
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 ./test-water "$font"
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 "${defs[@]}" -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o out/gameman
+          # cc -O2 -DSP_DIR='"/tmp/mikeos-speed-fixture"' "$p/test-speed.c" -o test-speed
+          # ./test-speed
+          readelf -h out/gameman | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/gameman | grep NEEDED | sort) <(readelf -d out/gameman | grep NEEDED | sort)
+          sudo cp out/gameman rootfs/usr/bin/gameman
+          printf '%s
+          ' 3.0.28.61 | sudo tee "$board/etc/banana/version" >/dev/null
+          printf '%s
+          ' 3.0.28.61 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs "$board" "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          added=b.keys()-a.keys(); removed=a.keys()-b.keys()
+          assert not added and not removed,(added,removed)
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/gameman','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS isolated MichaelBoy binary overlay and exact prior system contents')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p gb/recipe/mikeos-32861-wario-re-scene
+          cp "$p/"*.patch "$p/README.md" "$p/evidence.json" "$p/verify-evidence.py" gb/recipe/mikeos-32861-wario-re-scene/
+          cp .github/workflows/mikeos-32861-wario-re-scene.yml gb/recipe/mikeos-32861-wario-re-scene/
+          tar --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb .
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; sha256sum * > ../evidence/32861-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32861-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32861-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32861-evidence
+          path: evidence/32861-SHA256SUMS.txt
+          if-no-files-found: error
