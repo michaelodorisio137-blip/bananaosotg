@@ -1,0 +1,413 @@
+{
+  "parent_ota_sha256": "202df59c64fba84529e5fa606d57680d0717cf8507834fb6592347ec7ef3c2bc",
+  "patch_sha256": "88ab35330fc300a0a2a6b8bcf68d7e8a2b8535e0e7000deb9158f5edb9fb4841",
+  "frames_total": 44780,
+  "retail_replays": {
+    "DKC1-USA": {
+      "frames": 13000,
+      "native_mismatches": 0,
+      "integrated_vs_isolated_mismatches": {
+        "native": 0,
+        "expanded": 0,
+        "provider_or_active": 0,
+        "mask_or_provider": 0
+      },
+      "native_sha256": "77acf8b398b6d4923f297f3e52fc68450fdc364b58a1436696a0e264b03bf16f",
+      "expanded_sha256": "645494d105d00105804dda4faf3e2aee1e741e2355afdeb880a4f83b5c0db709",
+      "baseline_native_sha256": "77acf8b398b6d4923f297f3e52fc68450fdc364b58a1436696a0e264b03bf16f",
+      "baseline_expanded_difference_frames": 5488,
+      "dedicated_frames": 5321,
+      "four_layer_frames": 2545,
+      "three_layer_frames": 2776
+    },
+    "DKC1-Europe": {
+      "frames": 13000,
+      "native_mismatches": 0,
+      "integrated_vs_isolated_mismatches": {
+        "native": 0,
+        "expanded": 0,
+        "provider_or_active": 0,
+        "mask_or_provider": 0
+      },
+      "native_sha256": "6dbdc8b7c5529e9499cefcc6bc9236c67466ce183200ae3f574afc14a509620b",
+      "expanded_sha256": "b2bb2a70ef57c9dc009b0c18ba38521e5f8525e5d459a558039181055b8b2d76",
+      "baseline_native_sha256": "6dbdc8b7c5529e9499cefcc6bc9236c67466ce183200ae3f574afc14a509620b",
+      "baseline_expanded_difference_frames": 5493,
+      "dedicated_frames": 5321,
+      "four_layer_frames": 2545,
+      "three_layer_frames": 2776
+    },
+    "DKC2-USA": {
+      "frames": 16000,
+      "native_mismatches": 0,
+      "integrated_vs_isolated_mismatches": {
+        "native": 0,
+        "expanded": 0,
+        "provider_or_active": 0,
+        "mask_or_provider": 0
+      },
+      "native_sha256": "1668681d84f88c7cb8b5c405938aa34f2b311690964397737f7d652e9939f228",
+      "expanded_sha256": "fd79d6242f32d9109848cb2a58ecc87b4baa90526376e8ae7f612e79b51f9ce1",
+      "baseline_native_sha256": "1668681d84f88c7cb8b5c405938aa34f2b311690964397737f7d652e9939f228",
+      "baseline_expanded_difference_frames": 5622
+    },
+    "DKC3-USA": {
+      "frames": 2780,
+      "native_mismatches": 0,
+      "integrated_vs_isolated_mismatches": {
+        "native": 0,
+        "expanded": 0,
+        "provider_or_active": 0,
+        "mask_or_provider": 0
+      },
+      "native_sha256": "3a57b8941c1b508bedd93c9f22cb046e9b5290f76ac99f413408057ce7529a16",
+      "expanded_sha256": "492ac5becb8494f908cc4577ba251559448fd1ef1f28ceb01efc89ccc0d640f1",
+      "baseline_native_sha256": "3a57b8941c1b508bedd93c9f22cb046e9b5290f76ac99f413408057ce7529a16",
+      "baseline_expanded_difference_frames": 2780,
+      "dedicated_frames": 2780
+    }
+  },
+  "dkc1_authored_region_proof": {
+    "source_parent": "28.65 combined dkc65/merged; production SW renderer replay and real controllers",
+    "patch_sha256": "b168a827808dbcdf79e0f3584d91f37b82894d9af4ff2ed49558fc0312646267",
+    "fixture_sha256": "301467f557a67e62ae48e3a372675240a5a2bd6d9f90de332ad87b5330b6592c",
+    "fixture": "passed 307200 pixels and ASan/UBSan",
+    "reference": "Authorized SNES DKC1 USA Rev2 SFC, parent actual moving SNES9x frame moving-02280.ppm; compare uses source pixels at original dimensions, no SNES pixels in GBA renderer.",
+    "regions": {
+      "us": {
+        "crc32": "12f7a968",
+        "frames": 13000,
+        "native_mismatches": [],
+        "native_fnv64_ascii_sequence_sha256": "fef93896c0dbf613f09381e85bac2602464695f2d5e2b58e7c4e1f92d1ad8089",
+        "baseline_expanded_fnv64_ascii_sequence_sha256": "d2ac9da267e5ae63720a475f483734fb62245895197f14a920cffac973441975",
+        "candidate_expanded_fnv64_ascii_sequence_sha256": "44053bd6c32ba3b4405a1a095e126f9e45db33b863fbc3030966eecb5c4ef45c",
+        "pregame_expanded_mismatches": [],
+        "Jungle_4_layer_frames": 2545,
+        "animal_bonus_3_layer_frames": 2776,
+        "max_authored_camera_x": 2663,
+        "same_controls_previous_candidate_state_compares": 50,
+        "state_mismatches": [],
+        "exact_native_placement_compares": 45,
+        "placement_mismatches": [],
+        "stable_Jungle_y": 49,
+        "stable_bonus_y": 80,
+        "preview_files": [
+          "dkc1-us-07200.png",
+          "dkc1-us-07440.png",
+          "dkc1-us-08160.png",
+          "dkc1-us-08400.png",
+          "dkc1-us-09240.png",
+          "dkc1-us-09960.png",
+          "dkc1-us-10320.png",
+          "dkc1-us-10440.png",
+          "dkc1-us-10560.png",
+          "dkc1-us-12240.png",
+          "dkc1-us-stable-comparison.png"
+        ]
+      },
+      "eu": {
+        "crc32": "c05c1406",
+        "frames": 13000,
+        "native_mismatches": [],
+        "native_fnv64_ascii_sequence_sha256": "dc72954bac6cc2d1a57c40c53b1e7bacf4518121c9b46001fc7141fba85abb95",
+        "baseline_expanded_fnv64_ascii_sequence_sha256": "ef65d6c43be9fc957c868f3a1cdd5b9be92e93eb5518af6a5ae9109717c2ab97",
+        "candidate_expanded_fnv64_ascii_sequence_sha256": "dc80043c51a36381920b0a22dcd7ac736929c265d0323f7adb27cd15fbb94790",
+        "pregame_expanded_mismatches": [],
+        "Jungle_4_layer_frames": 2545,
+        "animal_bonus_3_layer_frames": 2776,
+        "max_authored_camera_x": 2663,
+        "same_controls_previous_candidate_state_compares": 50,
+        "state_mismatches": [],
+        "exact_native_placement_compares": 45,
+        "placement_mismatches": [],
+        "stable_Jungle_y": 49,
+        "stable_bonus_y": 80,
+        "preview_files": [
+          "dkc1-eu-07200.png",
+          "dkc1-eu-07440.png",
+          "dkc1-eu-08160.png",
+          "dkc1-eu-08400.png",
+          "dkc1-eu-09240.png",
+          "dkc1-eu-09960.png",
+          "dkc1-eu-10320.png",
+          "dkc1-eu-10440.png",
+          "dkc1-eu-10560.png",
+          "dkc1-eu-12240.png",
+          "dkc1-eu-stable-comparison.png"
+        ]
+      }
+    },
+    "pinned_abba": {
+      "a1": {
+        "Jungle": {
+          "frames": 2545,
+          "median_ms": 2.204267,
+          "mean_ms": 2.3662026310412574
+        },
+        "bonus": {
+          "frames": 2776,
+          "median_ms": 1.9765165,
+          "mean_ms": 2.383716558717579
+        },
+        "gameplay": {
+          "frames": 5860,
+          "median_ms": 2.0820665,
+          "mean_ms": 2.324337036348123
+        }
+      },
+      "b1": {
+        "Jungle": {
+          "frames": 2545,
+          "median_ms": 2.592869,
+          "mean_ms": 2.7080009115913555
+        },
+        "bonus": {
+          "frames": 2776,
+          "median_ms": 2.0357725,
+          "mean_ms": 2.1365264628962537
+        },
+        "gameplay": {
+          "frames": 5860,
+          "median_ms": 2.2979950000000002,
+          "mean_ms": 2.328406466040956
+        }
+      },
+      "b2": {
+        "Jungle": {
+          "frames": 2545,
+          "median_ms": 2.340689,
+          "mean_ms": 2.5134582514734776
+        },
+        "bonus": {
+          "frames": 2776,
+          "median_ms": 1.8388330000000002,
+          "mean_ms": 2.088070367074928
+        },
+        "gameplay": {
+          "frames": 5860,
+          "median_ms": 2.0946885,
+          "mean_ms": 2.1941566443686007
+        }
+      },
+      "a2": {
+        "Jungle": {
+          "frames": 2545,
+          "median_ms": 2.228148,
+          "mean_ms": 2.390941737524558
+        },
+        "bonus": {
+          "frames": 2776,
+          "median_ms": 1.9430545000000001,
+          "mean_ms": 2.0757916548991355
+        },
+        "gameplay": {
+          "frames": 5860,
+          "median_ms": 2.0623645,
+          "mean_ms": 2.173303896928328
+        }
+      }
+    },
+    "limitations": [
+      "Verified Jungle Hijinxs and timed animal-token bonus; other rooms use live source proof or unchanged existing fallback but were not replayed.",
+      "No guest timing, audio, ROM, controller or collision changes. Offscreen sprites only actual eligible live OAM records; never instantiate inactive game objects.",
+      "Exact host scene rendering; no physical RG DS FPS claim. Jungle host median slightly higher for four source-derived layers; overall gameplay mean near matched control and bonus mean lower."
+    ]
+  },
+  "dkc1_shared_row_proof": {
+    "source_patch_sha256": "739b9bfb57f5563d3d201d1f5fdea07f8c71b146e13aee765d824b94693db379",
+    "row_semantics": "BG palette indices 0 transparent, dst 320 entries; native interior x40..279 undefined during y0..159, only exterior written. Common compositor owned by DKC3 agent.",
+    "same_binary_interleave": {
+      "Jungle": {
+        "frames": 2545,
+        "scalar_median_ms": 3.978415,
+        "row_median_ms": 3.26887,
+        "paired_median_delta_ms": -0.7073739999999997,
+        "scalar_mean_ms": 4.04469641453831,
+        "row_mean_ms": 3.3650570330058938
+      },
+      "bonus": {
+        "frames": 2776,
+        "scalar_median_ms": 2.8722535000000002,
+        "row_median_ms": 2.7122945,
+        "paired_median_delta_ms": -0.2662944999999999,
+        "scalar_mean_ms": 3.0620916087896255,
+        "row_mean_ms": 2.844959679755043
+      },
+      "output_diffs": 0
+    },
+    "source_sampler_actual_snapshots_ms": {
+      "7440": {
+        "scalar": [
+          0.739353,
+          0.731205
+        ],
+        "row": [
+          0.423834,
+          0.437304
+        ],
+        "fnv64": "b60067f00a618293"
+      },
+      "8400": {
+        "scalar": [
+          0.729635,
+          0.768541
+        ],
+        "row": [
+          0.424602,
+          0.471417
+        ],
+        "fnv64": "2e92ae01f28fc1a3"
+      },
+      "10440": {
+        "scalar": [
+          0.725379,
+          0.739088
+        ],
+        "row": [
+          0.469131,
+          0.424838
+        ],
+        "fnv64": "a2e1113fa569e703"
+      }
+    },
+    "row_replay": {
+      "us": {
+        "frames": 13000,
+        "native_expanded_provider_diffs": 0
+      },
+      "eu": {
+        "frames": 13000,
+        "native_expanded_provider_diffs": 0
+      }
+    },
+    "generic_regression": {
+      "Sonic": {
+        "frames": 3000,
+        "native_expanded_diffs": 0
+      },
+      "Super": {
+        "frames": 3000,
+        "native_expanded_diffs": 0
+      }
+    },
+    "whole_core_pinned_abba_note": "Separate stock-vs-row full runs on CPU8 showed 3.64ms row vs 2.21\u20132.26ms stock Jungle under heavy shared build activity, conflicting with separate CPU6/7 2.10\u20132.15ms rows and same-binary paired improvement. No whole-device speed claim. Old shared sampler signature change was rejected; common architecture retains generic signature and explicit inlining.",
+    "final_source_replay": {
+      "us": {
+        "frames": 13000,
+        "native_expanded_provider_diffs": 0
+      },
+      "eu": {
+        "frames": 13000,
+        "native_expanded_provider_diffs": 0
+      }
+    },
+    "row_sanitizer": "passed final-source fixture"
+  },
+  "dkc2_level_proof": {
+    "dedicated_pirate_panic_frames": 5631,
+    "synthetic_wrap_dirty_bounds_sky_checks": 23040,
+    "paired_host_bench": {
+      "base-0": {
+        "frames": 1238,
+        "median_ms": 4.8072935,
+        "mean_ms": 4.641127149434572
+      },
+      "base-1": {
+        "frames": 1238,
+        "median_ms": 3.2287205,
+        "mean_ms": 3.5487427600969306
+      },
+      "opt-0": {
+        "frames": 1238,
+        "median_ms": 2.6755685,
+        "mean_ms": 2.9477608489499194
+      },
+      "opt-1": {
+        "frames": 1238,
+        "median_ms": 2.8179675,
+        "mean_ms": 3.4607035210016157
+      }
+    },
+    "qualification": "paired host stage CPU; not RG DS FPS"
+  },
+  "dkc3_proof": {
+    "title": "Donkey Kong Country 3 GBA USA, Lakeside Limbo",
+    "scope": "actual normal-input initial level; other levels/revisions and handheld FPS unverified",
+    "rom_sha256": "eef5120a58feaf194d3b47c67ba30e249217953e898cdcf5c3297f1c531ba24f",
+    "source_patch": "f9d79674af41fce8288882395aaa56614b83b03ed570e647099e915757e16126",
+    "entry": "azGbaSoftwareScene through actual mGBA production SW renderer, same shared row dispatcher with DKC1",
+    "engine": 32,
+    "provider": 17,
+    "proof": {
+      "native_fg": "2 complete live per-frame metatile proofs, real 195x16 metatiles (4680x384 pixels)",
+      "bg2_3": "264x240 and 264x264 packed source maps, hardware word proof BG2 960/960 BG3 1024/1024; horizontal hardware 256px period only, no vertical repeat",
+      "phase": "mismatched live foreground raster scroll returns transparent, never raw stale ring; native phase behavior preserved"
+    },
+    "synthetic": {
+      "ubsan": "pass",
+      "indexed_samples": 307200,
+      "invalid_and_no_stale": "pass"
+    },
+    "actual_replays": {
+      "actual_level": {
+        "frames": 2780,
+        "native_exact": 2780,
+        "expanded_exact": 2780,
+        "provider_exact": 2780,
+        "log_sha256": "846ae4376e484a95d387963dd9d56937ef664f6b04d322b2c3779f0709b709dd"
+      },
+      "title_overworld": {
+        "frames": 4200,
+        "native_exact": 4200,
+        "expanded_exact": 4200,
+        "provider_exact": 4200,
+        "log_sha256": "121d1c0e87a3d4953623945d8f33003710643d6c96d1475ab6962a9e53efc36e"
+      },
+      "opening": {
+        "frames": 3300,
+        "native_exact": 3300,
+        "expanded_exact": 3300,
+        "provider_exact": 3300,
+        "log_sha256": "318ad160bd5394cb1ab58df68fa45b78049e94e22d4dca4589806bc29895e80a"
+      }
+    },
+    "benchmarks": {
+      "base-M.log": {
+        "host_thread_cpu_mean_ms": 3.72107196618705,
+        "median_ms": 3.3042610000000003,
+        "n": 2780
+      },
+      "common-N.log": {
+        "host_thread_cpu_mean_ms": 3.05437534676259,
+        "median_ms": 2.8005975,
+        "n": 2780
+      },
+      "common-O.log": {
+        "host_thread_cpu_mean_ms": 3.141987107913669,
+        "median_ms": 2.8318260000000004,
+        "n": 2780
+      },
+      "base-P.log": {
+        "host_thread_cpu_mean_ms": 4.882062070863309,
+        "median_ms": 3.8420055,
+        "n": 2780
+      },
+      "qualification": "pinned ABBA, variable host load; 14-15% median improvement versus first paired baseline, not measured RG DS FPS"
+    },
+    "previews": {
+      "6359": "ca06734472f76d8ee4edfa190c0a6fff738926c89422d6c19ff84b41d9f073b4",
+      "6599": "4926e617da45a27eace5310fe98eb07a45df806a1ce07ad1619873812f567274",
+      "6959": "053bd685af4d5931c9644efa69a3ea921bdfa1ce686da2387a9297e9b0a852b5",
+      "7199": "6491d33f42b6e824da75181cb62925decc8192bde4a7fc1b9f9d188ea4c8aeae",
+      "7679": "93a42c7db171701174a2903ca129a44003959fbf0ac447a3a4a0de080f054947",
+      "comparison_png_sha256": "862a6a202af60672e7000e0fe7b7ecacc5492f21ae638d1b0974decd54186eb0"
+    },
+    "validation_limit": "GLES falls back to provider grid sampler; shared row path is software only and GLES not replayed."
+  },
+  "extra_synthetic_hardening": "reject INT_MIN/INT_MAX camera coordinates before signed subtraction; UBSan fixture passed and all 2780 final integrated output hashes unchanged",
+  "limitations": [
+    "Actual GBA level data, no SNES assets or game data shipped.",
+    "Later levels and physical board FPS not verified. DKC1 and DKC3 software row path tested; GLES uses validated scalar path.",
+    "Only listed regions tested. Unknown geometry falls through."
+  ]
+}
