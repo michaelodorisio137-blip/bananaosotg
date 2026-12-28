@@ -1,0 +1,51 @@
+{
+  "parent_source_sha256": "6ea6c0ce8fdd2d946c4bbaa602f6c470504e4d54378f1b008eeb74f0403af486",
+  "patch_sha256": "2e57fc9a3244f0b57322d0644a91ecde0a56aa330dd30d7a42168575bad6164d",
+  "catalog_sha256": "952f8a3e2c566ea25d85018165bee099bc3a12ec4a44c0118f6483bc268a67a3",
+  "replays": {
+    "sml2_dx": {
+      "frames": 3000,
+      "native_changed": 0,
+      "completed": 2137,
+      "qualified": 2137
+    },
+    "sml2_dmg": {
+      "frames": 3000,
+      "native_changed": 0,
+      "completed": 1571
+    },
+    "wl1": {
+      "frames": 6500,
+      "native_changed": 0,
+      "map_changed": 0,
+      "moving_map_frames": 407,
+      "non_hud_changed_sample_frames": 0
+    },
+    "wl3": {
+      "frames": 4799,
+      "native_changed": 0,
+      "expanded_changed": 0
+    }
+  },
+  "host_cpu_ms": {
+    "sml2_dx": {
+      "baseline_median": 2.801746,
+      "candidate_median": 2.183177,
+      "baseline_p95": 8.220927,
+      "candidate_p95": 3.352226
+    },
+    "wl1_map": {
+      "baseline_median": 1.785291,
+      "candidate_median": 1.146544,
+      "baseline_p95": 2.805381,
+      "candidate_p95": 2.562774
+    },
+    "wl1_gameplay": {
+      "baseline_median": 2.5984274999999997,
+      "candidate_median": 2.235098,
+      "baseline_p95": 4.980402,
+      "candidate_p95": 3.797775
+    }
+  },
+  "physical_device_speed": "unverified"
+}
