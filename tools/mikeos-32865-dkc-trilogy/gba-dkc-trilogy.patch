@@ -1,0 +1,752 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -14,10 +14,13 @@
+ #include "mario-world.h"
+ #include "dkc-catalog-world.h"
+ #include "rare-direct-world.h"
++#include "dkc3-panels.h"
+ #include "klonoa-world.h"
+ #include "vv-world.h"
+ #include "banjo-world.h"
+ #include "kirby-gba-world.h"
++#include "dkc1-panels.h"
++#include "dkc2-panel.h"
+ /* Select one proven engine family per frame; never sample a stale provider. */
+ static unsigned azEngineScene;
+ static bool azEngineWasEnabled;
+@@ -72,7 +75,7 @@
+  while(n<expected){if(pos>=size)goto fail;unsigned flags=r[pos++];for(unsigned i=0;i<8&&n<expected;i++){
+  if(flags&(128u>>i)){if(pos+2>size)goto fail;unsigned a=r[pos++],b=r[pos++],dist=((a&15)<<8|b)+1,count=(a>>4)+3;if(dist>n)goto fail;while(count--&&n<expected){d[n]=d[n-dist];n++;}}
+  else {if(pos>=size)goto fail;d[n++]=r[pos++];}}}return d;fail:free(d);return NULL;}
+-void azDkcWorldClose(void){rareReset();czReset();dmReset();azWario4Reset();maReset();azKlonoaReset();vvReset();bjReset();kgaReset();dkCatalogClose();azEngineScene=0;azSma2FrameActive=false;azEngineWasEnabled=false;free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
++void azDkcWorldClose(void){dkpReset();d2proofReset();d2reset();d3Panel=0;rareReset();czReset();dmReset();azWario4Reset();maReset();azKlonoaReset();vvReset();bjReset();kgaReset();dkCatalogClose();azEngineScene=0;azSma2FrameActive=false;azEngineWasEnabled=false;free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
+ void azDkcWorldInit(struct GBA*g){azDkcWorldClose();dkCatalogInit(g);if(!g||g->romCrc32!=0x12f7a968u||g->memory.romSize!=0x800000)return;const uint8_t*r=(const uint8_t*)g->memory.rom;size_t z=g->memory.romSize;
+  azDkcTiles=azDkcLz(r,z,0x2d7cdc,0xe9e0);azDkcRaw=azDkcLz(r,z,0x4a57fc,0x5e4c);azDkcLayout=azDkcLz(r,z,0x4eaf90,0x1508);
+  if(!azDkcTiles||!azDkcRaw||!azDkcLayout)goto fail;azDkcN=azDkc16(azDkcRaw)&0x3fff;azDkcW=azDkc16(azDkcLayout);azDkcH=azDkc16(azDkcLayout+2);azDkcTileCount=0xe9e0/32;
+@@ -98,13 +101,16 @@
+  * compatible live data without a ROM ID; both use the same existing
+  * exterior source, palette, masks, priority and compositor. */
+ bool azDkcWorldPrepare(void){
+- unsigned previous=azEngineScene;azEngineScene=0;azSma2FrameActive=false;rareReset();
++ d3Panel=azAutoSceneEnabled()?d3PanelPrepare(asG):0;
++ unsigned previous=azEngineScene;azEngineScene=0;azSma2FrameActive=false;dkpReset();d2reset();rareReset();
+  if(!azAutoSceneEnabled()){azDkcActive=false;czActive=false;asReset();
+   if(azEngineWasEnabled){dmReset();azWario4Reset();maReset();azKlonoaReset();vvReset();bjReset();kgaReset();dkActive=dkMotion=false;dkConfirm=0;azEngineWasEnabled=false;}
+   return false;
+  }
+  azEngineWasEnabled=true;
+  azSma2FrameActive=azSma2FramePrepare();
++ if(dkpPrepare(asG)){azDkcActive=false;czActive=false;if(previous!=11||asActive||wsActive||asKnownObj)asReset();azEngineScene=11;return true;}
++ if(d2prepare(asG)){azEngineScene=21;azDkcActive=false;czActive=false;if(previous!=azEngineScene||asKnownObj||asActive||wsActive)asReset();return true;}
+  if(czPrepare(asG)){if(!asKnownObj)ssInvalidate();azDkcActive=false;asActive=false;asKnownObj=true;asObjUpdate(czLayer[0].x,czLayer[0].y);asHudReset();return true;}
+  if(azKnownDkcPrepare()){
+   if(!asKnownObj)asReset();
+@@ -136,12 +142,15 @@
+ bool azSma4TopHudAnchor(void){return azSma4ViewportOrigin()>40&&maTopHudAnchor();}
+ bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
+ unsigned azTitleWorldMask(void){
++ if(dkpMode)return dkpMask;
++ if(d3Panel)return d3PanelMask();
+  if(azSma2FrameActive)return 8;
+  if(!azTitleWorldActive())return azAutoSceneEnabled()&&azAutoSceneActive()?wsExtraMask:0;
+  if(czActive)return 15u;
+  if(azEngineScene==3)return maActive?maLayerMask:0;
+  if(azEngineScene==4)return dkActive?1u<<dkProof.bg:0;
+  if(azEngineScene==5||azEngineScene==8)return 4u;
++ if(azEngineScene==21)return d2mask;
+  if(azEngineScene==9)return rare2Active?1u|asDkc2LayerMask:0;
+  if(azEngineScene==10)return asDkc3Active?7u:0;
+  unsigned mask=0;
+@@ -160,6 +169,9 @@
+  * cached window or an unconditional color-effect enable. */
+ int azTitleExteriorWindowMask(void){
+  if(!azAutoSceneEnabled()||!asG||!asG->memory.rom||asG->memory.romSize<0xc0)return -1;
++ if(dkpMode)return dkpWindow;
++ if(d3Panel)return d3PanelMask()|32u;
++ if(azEngineScene==21)return d2win;
+  const uint8_t *rom=(const uint8_t*)asG->memory.rom;
+  if(!memcmp(rom+0xac,"A3AE",4)&&rom[0xbc]==0){
+   unsigned state=((const uint8_t*)asG->memory.iwram)[0x6b05];
+@@ -184,12 +196,15 @@
+  return io[0x4a/2]&63;
+ }
+ int azTitleWorldIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(dkpMode)return dkpIndex(bg,x,y,sx,sy);
++ if(d3Panel)return d3PanelIndex(asG,bg,x,y,sx,sy);
+  if(azSma2FrameActive)return bg==3&&!sx&&!sy?azSma2FramePixel(x,y):0;
+  if(czActive)return azCrashWorldIndex(bg,x,y,sx,sy);
+  if(azEngineScene==1)return azDimpsWorldIndex(bg,x,y,sx,sy);
+  if(azEngineScene==2)return azWario4Index(bg,x,y,sx,sy);
+  if(azEngineScene==3)return maIndex(bg,x,y,sx,sy);
+  if(azEngineScene==4)return dkCatalogIndex(bg,x,y,sx,sy);
++ if(azEngineScene==21)return d2index(bg,x,y,sx,sy);
+  if(azEngineScene==9)return rare2Index(bg,x,y,sx,sy);
+  if(azEngineScene==10)return rare3Index(bg,x,y,sx,sy);
+  if(azEngineScene==6)return azVVWorldIndex(bg,x,y,sx,sy);
+@@ -207,15 +222,16 @@
+  if(azEngineScene==6)return 10;
+  if(azEngineScene==7)return 11;
+  if(azEngineScene==8)return 12;
+- if(azEngineScene==9)return 13;
++ if(azEngineScene==21||azEngineScene==9)return 13;
+  if(azEngineScene==10)return 14;
++ if(azEngineScene==11)return 15;
+  if(azEngineScene)return azEngineScene+1;
+  if(azKnownDkcActive())return 5;
+  if(azAutoSceneActive())return wsActive?6:7;
+  return 0;
+ }
+ static const char*azSceneProviderName(void){
+- static const char*const names[]={"Detect world","Chunk stream","Dimps stage","Wario4 room","Mario Advance","DKC map","Tilemap","Metatile","DKC room","Klonoa room","VV stage","Banjo room","Kirby room","DKC2 layers","DKC3 layers"};
++ static const char*const names[]={"Detect world","Chunk stream","Dimps stage","Wario4 room","Mario Advance","DKC map","Tilemap","Metatile","DKC room","Klonoa room","VV stage","Banjo room","Kirby room","DKC2 layers","DKC3 layers","DKC1 panels"};
+  return names[azSceneProviderId()];
+ }
+ const uint8_t* azDkcWorldImage(void){if(!azAutoSceneEnabled())return NULL;return azKnownDkcActive()?azKnownDkcImage():azAutoSceneImage();}
+--- /dev/null
++++ b/dkc1-panels.h
+@@ -0,0 +1,199 @@
++#ifndef MIKEOS_DKC1_PANELS_H
++#define MIKEOS_DKC1_PANELS_H
++/* DKC1 US/EU v0: title picture and moving sky, leaf menu and safe map
++ * exterior. These profiles never change guest state; map ring cells outside
++ * the currently uploaded 31x21 window are not world data. */
++static unsigned dkpMode,dkpMask;
++static int dkpWindow=-1;
++static struct GBA* dkpG;
++static unsigned dkp16(const uint8_t*p){return p[0]|p[1]<<8;}
++static unsigned dkpWord(const uint8_t*v,unsigned bg,int x,int y){
++ return dkp16(v+0xf800-bg*0x800+2*((((unsigned)y&255)>>3)*32+(((unsigned)x&255)>>3)));
++}
++static int dkpSample(const uint8_t*v,unsigned bg,unsigned bc,int x,int y){
++ unsigned w=dkpWord(v,bg,x,y),px=(unsigned)x&7,py=(unsigned)y&7;
++ if(w&1024)px^=7;if(w&2048)py^=7;
++ unsigned a=((bc>>2)&3)*0x4000+(w&1023)*32+py*4+px/2;
++ if(a>=0x10000)return 0;
++ unsigned n=(v[a]>>(4*(px&1)))&15;
++ return n?(w>>12)*16+n:0;
++}
++static bool dkpROM(struct GBA*g){
++ return g&&g->memory.romSize==0x800000&&(g->romCrc32==0x12f7a968u||g->romCrc32==0xc05c1406u);
++}
++static void dkpReset(void){dkpMode=dkpMask=0;dkpWindow=-1;dkpG=NULL;}
++static bool dkpTitleProof(const uint8_t*v){
++ /* Picture is one fixed 30x20 tile region (including transparent art),
++  * starting at x=y=24. Independent sky occupies a whole 32x32 map. */
++ for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++){
++  unsigned a=dkpWord(v,0,x*8,y*8),b=dkpWord(v,1,x*8,y*8);
++  if((b>>12)!=15||(b&1023)>192)return false;
++  if((y<3||y>=24)&&a&&a!=0xe180)return false;
++  if(x==2&&a&&a!=0xe180)return false;
++  if(x==1&&y>=3&&y<24&&(a&1023)!=384)return false;
++ }
++ return true;
++}
++static bool dkpWallpaper(const uint8_t*v){
++ /* The live menu wallpaper is an authored 128x128 repeated panel.
++  * Require equality across the entire 256x256 tilemap including attrs. */
++ unsigned first=dkpWord(v,0,0,0);
++ if((first>>12)<12||(first>>12)>13)return false;
++ for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++){
++  unsigned w=dkpWord(v,0,x*8,y*8);
++  if((w>>12)<12||(w>>12)>13||(w&1023)>243||
++     w!=dkpWord(v,0,(x&15)*8,(y&15)*8))return false;
++ }
++ return true;
++}
++/* DKC1 overworld layer descriptors (ROM revisions explicitly verified).
++ * Foreground and overlay share split 24x24 metatile art in EWRAM; BG2
++ * uses the engine's packed metatile table and pinned live VRAM tile bank.
++ * Every source read and map index is bounded and the native scroll is
++ * compared with actual live pixels before any source can be exposed. */
++typedef struct {unsigned map,meta,tiles,w,h,n;int x,y;bool packed;} DKPMap;
++static DKPMap dkpMap[3];
++typedef struct {int tx,ty;const uint8_t*tile;unsigned attr;} DKPRow;
++static DKPRow dkpRow[3];
++static unsigned dkp32(const uint8_t*p){return dkp16(p)|(uint32_t)dkp16(p+2)<<16;}
++static unsigned dkpPtr(const uint8_t*i,unsigned q){
++ unsigned p=dkp32(i+q);return p>=0x02000000&&p<0x02040000?p-0x02000000:0x40000;
++}
++static bool dkpBound(unsigned p,unsigned n){return p<=0x40000&&n<=0x40000-p;}
++static bool dkpMeta(const uint8_t*e,const DKPMap*m,int x,int y,unsigned*t,unsigned*a){
++ if(x<0||y<0||x>=(int)m->w*24||y>=(int)m->h*24)return false;
++ unsigned q=(unsigned)y/24*m->w+(unsigned)x/24;
++ unsigned id=dkp16(e+m->map+4+q*2);
++ if(id>=m->n)return false;
++ unsigned k=id*9+((unsigned)y/8%3)*3+((unsigned)x/8%3);
++ unsigned word=dkp16(e+m->meta+2+2*k);
++ if(m->packed){*t=(word&1023)+320;*a=word>>8&0xfc;return *t<1024;}
++ *t=word;*a=e[m->meta+2+18*m->n+k];return dkpBound(m->tiles,(*t+1)*32)&&!(*a&3);
++}
++static bool dkpReadMap(struct GBA*g,unsigned bg,DKPMap*m){
++ const uint16_t*io=g->memory.io;const uint8_t*i=(const uint8_t*)g->memory.iwram;
++ const uint8_t*e=(const uint8_t*)g->memory.wram,*v=(const uint8_t*)g->video.vram;
++ unsigned b=0x40cc+bg*0x54;memset(m,0,sizeof *m);
++ m->map=dkpPtr(i,b);m->meta=dkpPtr(i,b+4);m->tiles=dkpPtr(i,0x40bc);m->packed=bg==2;
++ if(!dkpBound(m->map,4)||!dkpBound(m->meta,2))return false;
++ m->w=dkp16(e+m->map);m->h=dkp16(e+m->map+2);m->n=dkp16(e+m->meta)&0x3fff;
++ if(!m->w||!m->h||m->w>128||m->h>128||!m->n||m->n>1024||
++    !dkpBound(m->map,4+2*m->w*m->h)||!dkpBound(m->meta,2+(m->packed?18:27)*m->n))return false;
++ if(!m->packed){
++  if(!(dkp16(e+m->meta)&0x8000)||m->tiles>=0x40000)return false;
++  m->x=(int32_t)dkp32(i+b+8);m->y=(int32_t)dkp32(i+b+12);
++ }else{
++  m->x=io[8+bg*2]&255;m->y=io[9+bg*2]&255;
++ }
++ int sx=io[8+bg*2]&255,sy=io[9+bg*2]&255;
++ /* The streaming camera descriptor advances at a different point in
++  * the scanline than HOFS/VOFS during smooth map panning. Only the
++  * exact live tile proof can authorize its bounded phase correction. */
++ int dx=(int8_t)(sx-m->x),dy=(int8_t)(sy-m->y);
++ if(dx<-8||dx>8||dy<-8||dy>8)return false;
++ m->x+=dx;m->y+=dy;
++ if(m->x<0||m->y<0||m->x+239>=(int)m->w*24||m->y+159>=(int)m->h*24)return false;
++ /* Source extents must be valid even when their cells are not cached by
++  * the guest PPU. No out-of-bounds IDs or tile pointers can be sampled. */
++ for(unsigned k=0;k<m->w*m->h;k++)if(dkp16(e+m->map+4+2*k)>=m->n)return false;
++ for(unsigned k=0;k<m->n*9;k++){
++  unsigned t=dkp16(e+m->meta+2+k*2);
++  if(m->packed){if((t&1023)+320>=1024)return false;}
++  else if(!dkpBound(m->tiles,(t+1)*32)||(e[m->meta+2+18*m->n+k]&3))return false;
++ }
++ /* Spread proof over the whole live image. For BG2 some hidden cells are
++  * not refreshed by the original game. The authored source still owns
++  * those cells, and the packed tile/palette format is independently
++  * checked on every accessed tile. */
++ unsigned seen=0,hit=0;unsigned bc=io[4+bg],ch=((bc>>2)&3)*0x4000;
++ for(int y=0;y<160;y+=16)for(int x=0;x<240;x+=16){
++  unsigned t,a;if(!dkpMeta(e,m,m->x+x,m->y+y,&t,&a))return false;
++  unsigned h=dkpWord(v,bg,sx+x,sy+y),offset=ch+(h&1023)*32;
++  if(offset+32>65536)return false;
++  if(m->packed){seen++;hit+=h==((a<<8)|t);continue;}
++  const uint8_t*p=e+m->tiles+t*32;
++  bool zero=true;for(unsigned k=0;k<32;k++)zero&=!p[k];
++  if(zero)continue;
++  seen++;if(!memcmp(p,v+offset,32)&&((h>>8)&0xfc)==a)hit++;
++ }
++ return m->packed?seen>=100&&hit*10>=seen*4:
++        hit==seen&&(bg==0?seen>=65:true);
++}
++static int dkpMapIndex(unsigned bg,int x,int y,int sx,int sy){
++ const DKPMap*m=&dkpMap[bg];const uint8_t*e=(const uint8_t*)dkpG->memory.wram,*v=(const uint8_t*)dkpG->video.vram;
++ int dx=(int8_t)(sx-m->x),dy=(int8_t)(sy-m->y);
++ if(!m->packed&&(dx<-8||dx>8||dy<-8||dy>8))return 0;
++ int wx=m->x+x+dx,wy=m->y+y+dy;
++ if(m->packed){
++  /* Ocean/sky layer uses an authored parallax map; keep the bottom
++   * actual water region in view when the viewport reaches its edge. */
++  if(wx<0)wx+=m->w*24;
++  if(wx>=(int)m->w*24)wx-=m->w*24;
++  if(m->n==4){
++   if(wy<0)wy+=m->h*24;
++   if(wy>=(int)m->h*24)wy-=m->h*24;
++  }else if(m->w==20&&m->h==19&&m->n==69){
++   /* Full island sky/ocean source has a flat sky immediately above
++    * the horizon at y=192 and periodic authored ocean below it. */
++   if(wy<0)wy=191;
++   if(wy>=(int)m->h*24)wy=m->h*24-48+(wy-m->h*24)%48;
++  }
++ }
++ if(wx<0||wy<0||wx>=(int)m->w*24||wy>=(int)m->h*24)return 0;
++ DKPRow*r=&dkpRow[bg];
++ if(r->tx!=(wx>>3)||r->ty!=(wy>>3)){
++  unsigned t,a;r->tx=wx>>3;r->ty=wy>>3;r->tile=NULL;
++  if(dkpMeta(e,m,wx,wy,&t,&a)){r->attr=a;r->tile=m->packed?v+0x8000+t*32:e+m->tiles+t*32;}
++ }
++ if(!r->tile)return 0;unsigned a=r->attr;
++ unsigned px=((unsigned)wx&7)^((a&4)?7:0),py=((unsigned)wy&7)^((a&8)?7:0);
++ const uint8_t*p=r->tile;
++ unsigned n=(p[py*4+px/2]>>(4*(px&1)))&15;
++ return n?(a>>4)*16+n:0;
++}
++static bool dkpPrepare(struct GBA*g){
++ dkpReset();if(!dkpROM(g))return false;
++ for(unsigned b=0;b<3;b++){dkpRow[b].tx=dkpRow[b].ty=-1;dkpRow[b].tile=NULL;}
++ const uint16_t*io=g->memory.io;const uint8_t*v=(const uint8_t*)g->video.vram;
++ unsigned dc=io[0];
++ if((dc&0x87)!=0)return false;
++ if((dc&0xe000)==0x4000&&io[0x4a/2]==0&&io[0x48/2]==0x3f00){
++  /* Authored DK-shaped wipe: actual backdrop outside original window. */
++  dkpMode=3;dkpWindow=32;dkpG=g;return true;
++ }
++ if(dc==0x1340&&io[4]==0x1f02&&io[5]==0x1e0b&&
++    io[8]>=23&&io[8]<=25&&io[9]>=23&&io[9]<=25&&dkpTitleProof(v)){
++  dkpMode=1;dkpMask=3;dkpWindow=3|16|32;dkpG=g;return true;
++ }
++ if((dc==0x1940||dc==0x1140)&&io[4]==0x1f01&&dkpWallpaper(v)){
++  dkpMode=2;dkpWindow=1|16|32;dkpG=g;return true;
++ }
++ /* Authored map (and its menu overlay) uses original camera and
++  * complete source metatiles, not the rolling hardware ring. */
++ if((dc==0x5740||dc==0x5f40||dc==0x1740||dc==0x0700)&&
++    io[4]==0x1f02&&io[5]==0x1e05&&io[6]==0x1d0b){
++  /* Save modal and screen fades have a black BG palette. The original
++   * text stays centered; no stale map or OBJ leaks into its exterior. */
++  bool black=true;for(unsigned p=0;p<256;p++)black&=!g->video.palette[p];
++  if(black){dkpMode=3;dkpWindow=32;dkpG=g;return true;}
++  if(dkpReadMap(g,0,&dkpMap[0])&&dkpReadMap(g,1,&dkpMap[1])&&dkpReadMap(g,2,&dkpMap[2])){
++   dkpMode=4;dkpMask=7;dkpWindow=7|16;dkpG=g;return true;
++  }
++  /* A descriptor handoff is not permission to wrap the native ring. */
++  dkpMode=3;dkpWindow=32;dkpG=g;return true;
++ }
++ return false;
++}
++static int dkpIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(!dkpG)return -1;
++ if(dkpMode==4&&bg<3)return dkpMapIndex(bg,x,y,sx,sy);
++ const uint8_t*v=(const uint8_t*)dkpG->video.vram;unsigned bc=dkpG->memory.io[4+bg];
++ sx&=511;sy&=511;if(sx>=256)sx-=512;if(sy>=256)sy-=512;
++ int wx=x+sx,wy=y+sy;
++ if(dkpMode==1){
++  if(bg==0)return wx>=24&&wx<264&&wy>=24&&wy<184?dkpSample(v,bg,bc,wx,wy):0;
++  if(bg==1)return dkpSample(v,bg,bc,wx,wy<0?255:wy>255?255:wy);
++ }
++ return 0;
++}
++#endif
+--- /dev/null
++++ b/dkc2-panel.h
+@@ -0,0 +1,136 @@
++#ifndef MIKEOS_DKC2_PANEL_H
++#define MIKEOS_DKC2_PANEL_H
++/* DKC2 US, source-proven opening and menu panels. No ROM data retained. */
++#include <stdint.h>
++#include <stdbool.h>
++#include <string.h>
++static struct GBA*d2g;
++static unsigned d2kind,d2mask,d2win;
++static uint8_t d2sky[128];
++typedef struct {const uint8_t *map,*tab;unsigned w,h,n,base,cb,sb;int x,y;bool wrap;} D2Map;
++static D2Map d2map[4];
++static DKC3Layer d2over[4];
++typedef struct {int x,y;unsigned a;const uint8_t*p;bool valid;} D2Cache;
++static D2Cache d2cache[4];
++/* Reuse a proof only when every input byte seen by it is identical.
++ * Separate cache for each BG, so animated ropes cannot affect proof
++ * of the static foreground. This is presentation-only memory. */
++typedef struct {bool valid;DKC3Layer m;struct GBA *g;uint8_t map[1732],tab[12100],chars[32768],screen[2048];} D2Proof;
++static D2Proof d2proof[4];
++static uint8_t d2gfxProof[0x40000];static unsigned d2gfxPos;
++static struct GBA*d2gfxOwner;
++static void d2proofReset(void){for(unsigned b=0;b<4;b++)d2proof[b].valid=false;d2gfxOwner=NULL;}
++static bool d2proofSame(D2Proof*p,struct GBA*g,const DKC3Layer*m,const uint8_t*e,const uint8_t*v,bool gfxSame){
++ unsigned ml=4+(m->byteMap?1:2)*m->w*m->h,tl=2+(m->packed?18:27)*m->n,cl=0x10000-m->ch;if(cl>32768)cl=32768;
++ return p->valid&&p->g==g&&(m->packed||gfxSame)&&!memcmp(&p->m,m,sizeof *m)&&!memcmp(p->map,e+m->map,ml)&&!memcmp(p->tab,e+m->tab,tl)&&!memcmp(p->chars,v+m->ch,cl)&&!memcmp(p->screen,v+m->sc,2048);
++}
++static void d2proofSave(D2Proof*p,struct GBA*g,const DKC3Layer*m,const uint8_t*e,const uint8_t*v){
++ unsigned ml=4+(m->byteMap?1:2)*m->w*m->h,tl=2+(m->packed?18:27)*m->n,cl=0x10000-m->ch;if(cl>32768)cl=32768;
++ p->m=*m;p->g=g;memcpy(p->map,e+m->map,ml);memcpy(p->tab,e+m->tab,tl);memcpy(p->chars,v+m->ch,cl);memcpy(p->screen,v+m->sc,2048);p->valid=true;
++}
++static unsigned d2u16(const uint8_t*p){return p[0]|p[1]<<8;}
++static unsigned d2u32(const uint8_t*p){return d2u16(p)|(uint32_t)d2u16(p+2)<<16;}
++static unsigned d2hash(const uint8_t*p,unsigned n){uint32_t h=2166136261u;while(n--)h=(h^*p++)*16777619u;return h;}
++static void d2reset(void){d2g=NULL;d2kind=d2mask=d2win=0;memset(d2cache,0,sizeof d2cache);}
++static int d2mod(int x,int n){x%=n;return x<0?x+n:x;}
++static int d2signed(unsigned x){x&=511;return x>=256?(int)x-512:(int)x;}
++static unsigned d2word(const D2Map*m,int x,int y){if(m->wrap){x=d2mod(x,m->w*24);y=d2mod(y,m->h*24);}if(x<0||y<0||x>=(int)m->w*24||y>=(int)m->h*24)return 0x10000;unsigned i=m->map[4+(y/24)*m->w+x/24],word=d2u16(m->tab+2+18*i+2*((y/8%3)*3+x/8%3));return (word&0xfc00)|((word&1023)+m->base);}
++static bool d2mapPrepare(struct GBA*g,unsigned bg,unsigned rec,bool wrap,unsigned mh,unsigned th){
++ const uint8_t*i=(const uint8_t*)g->memory.iwram,*e=(const uint8_t*)g->memory.wram,*v=(const uint8_t*)g->video.vram;const uint16_t*io=g->memory.io;
++ unsigned mp=d2u32(i+rec),tp=d2u32(i+rec+4);if(mp<0x02000000||mp>0x0203fffc||tp<0x02000000||tp>0x0203fffe)return false;mp-=0x02000000;tp-=0x02000000;
++ const uint8_t*m=e+mp,*t=e+tp;unsigned w=d2u16(m),h=d2u16(m+2),n=d2u16(t)&0x3fff,base=d2u16(i+rec-4),cb=((io[4+bg]>>2)&3)*0x4000,sb=((io[4+bg]>>8)&31)*0x800;
++ if(!w||!h||w>256||h>256||!n||n>256||base>=1024||(d2u16(t)&0xc000)!=0x4000||4+w*h>0x40000-mp||2+n*18>0x40000-tp)return false;
++ if(d2hash(m,4+w*h)!=mh||d2hash(t,2+n*18)!=th)return false;
++ for(unsigned k=0;k<w*h;k++)if(m[4+k]>=n)return false;
++ for(unsigned k=0;k<n*9;k++){unsigned z=(d2u16(t+2+2*k)&1023)+base;if(z>=1024||cb+z*32+32>0x10000)return false;}
++ int x=(int32_t)d2u32(i+rec+0x40),y=(int32_t)d2u32(i+rec+0x44);if(x<0||y<0||x>65535||y>65535)return false;
++ int sx=io[8+bg*2]&255,sy=io[9+bg*2]&255,dx=(int8_t)(sx-x),dy=(int8_t)(sy-y);if(dx<-8||dx>8||dy<-8||dy>8)return false;x+=dx;y+=dy;
++ D2Map z={m,t,w,h,n,base,cb,sb,x,y,wrap};
++ for(int yy=0;yy<160;yy+=8-((yy+sy)&7))for(int xx=0;xx<240;xx+=8-((xx+sx)&7)){
++ unsigned hw=d2u16(v+sb+2*((((yy+sy)&255)>>3)*32+(((xx+sx)&255)>>3)));if(d2word(&z,x+xx,y+yy)!=hw)return false;
++ }d2map[bg]=z;return true;
++}
++static int d2pixel(unsigned cb,unsigned w,int x,int y){
++ if(w>65535||cb+(w&1023)*32+32>0x10000)return 0;
++ const uint8_t*v=(const uint8_t*)d2g->video.vram;unsigned px=(x&7)^((w&0x400)?7:0),py=(y&7)^((w&0x800)?7:0);
++ unsigned n=(v[cb+(w&1023)*32+py*4+px/2]>>(4*(px&1)))&15;return n?16*(w>>12)+n:0;
++}
++static unsigned d2ringword(const uint8_t*v,unsigned sb,int x,int y){return d2u16(v+sb+2*(((y&255)>>3)*32+((x&255)>>3)));}
++/* Interactive world-select engine uses a different live record array.
++ * Layer 0/1 RAM-resident full authored 24px metatiles; BG2 own animated
++ * rope plane and BG3 actual water tilemap, with hardware raster scroll. */
++static bool d2overPrepare(struct GBA*g){
++ const uint16_t*io=g->memory.io;const uint8_t*i=(const uint8_t*)g->memory.iwram,*e=(const uint8_t*)g->memory.wram,*v=(const uint8_t*)g->video.vram;
++ const unsigned mh[]={0x88bef290u,0x06a73bc8u,0xeeb4266cu,0xe1be36ceu},th[]={0x49194512u,0x49194512u,0xec90677cu,0x84b7bbebu};
++ unsigned gp=d2u32(i+0x4fb8);if(gp<0x02000000||gp>0x0203ffe0)return false;gp-=0x02000000;
++ bool gfxSame=d2gfxOwner==g&&d2gfxPos==gp&&!memcmp(d2gfxProof,e+gp,0x40000-gp);
++ if(!gfxSame){for(unsigned b=0;b<2;b++)d2proof[b].valid=false;memcpy(d2gfxProof,e+gp,0x40000-gp);d2gfxOwner=g;d2gfxPos=gp;}
++ for(unsigned bg=0;bg<4;bg++){
++  unsigned rec=0x4fd0+bg*0x54,mp=d2u32(i+rec),tp=d2u32(i+rec+4);if(mp<0x02000000||mp>0x0203fffc||tp<0x02000000||tp>0x0203fffe)return false;mp-=0x02000000;tp-=0x02000000;
++  DKC3Layer m={0};m.map=mp;m.tab=tp;m.w=d2u16(e+mp);m.h=d2u16(e+mp+2);m.n=d2u16(e+tp)&0x3fff;m.packed=m.byteMap=bg>=2;m.ramGraphics=bg<2;m.base=m.packed?d2u32(i+rec-4):0;m.gfx=gp;
++  m.ch=(io[4+bg]>>2&3)*0x4000;m.sc=(io[4+bg]>>8&31)*0x800;
++  if(m.w!=(bg<2?24:11)||m.h!=(bg==3?41:36)||m.n!=(bg<2?448:bg==2?89:62)||m.base!=(bg<2?0:bg==2?320:537)||
++     4+(m.byteMap?1:2)*m.w*m.h>0x40000-mp||2+(m.packed?18:27)*m.n>0x40000-tp||
++     d2hash(e+mp,4+(m.byteMap?1:2)*m.w*m.h)!=mh[bg]||d2hash(e+tp,2+(m.packed?18:27)*m.n)!=th[bg])return false;
++  int sx=io[8+bg*2]&255,sy=io[9+bg*2]&255,cx=(int32_t)d2u32(i+rec+0x40),cy=(int32_t)d2u32(i+rec+0x44);
++  if(cx<0||cx>65535||cy<0||cy>65535)return false;
++  m.x=cx;m.y=cy;
++  if(bg!=3){int dx=(int8_t)(sx-cx),dy=(int8_t)(sy-cy);if(dx<-8||dx>8||dy<-8||dy>8)return false;m.x+=dx;m.y+=dy;}
++  if(d2proofSame(&d2proof[bg],g,&m,e,v,gfxSame)){d2over[bg]=m;continue;}
++  d2proof[bg].valid=false;
++  if(bg==3){
++   /* Game loads this map at fixed x=0; HBlank's water scroll is
++    * intentionally independent of the world camera. Prove all 32
++    * real columns of its resident, camera-visible 21 tile rows. */
++   int y0=cy&~7;if(y0<0||y0+160>=(int)m.h*24)return false;
++   for(int y=y0;y<=y0+160;y+=8)for(int x=0;x<256;x+=8){
++    unsigned hw=d2ringword(v,m.sc,x,y),attr;const uint8_t*p;
++    if(!asDkc3Tile(g,&m,x,y,&p,&attr)||p!=v+m.ch+(hw&1023)*32||attr!=(hw>>8&0xfc))return false;
++   }
++  }else{
++   for(int y=0;y<160;y+=8-((sy+y)&7))for(int x=0;x<240;x+=8-((sx+x)&7)){
++    int wx=m.x+x,wy=m.y+y;if(bg==2)wx=d2mod(wx,m.w*24);
++    unsigned hw=d2ringword(v,m.sc,x+sx,y+sy),attr;const uint8_t*p;
++    if(m.ch+(hw&1023)*32+32>0x10000||!asDkc3Tile(g,&m,wx,wy,&p,&attr)||memcmp(v+m.ch+(hw&1023)*32,p,32))return false;
++    if((hw>>8&0xfc)!=attr){bool nz=false;for(unsigned k=0;k<32;k++)nz|=p[k]!=0;if(nz)return false;}
++   }
++  }
++  d2proofSave(&d2proof[bg],g,&m,e,v);d2over[bg]=m;
++ }
++ return true;
++}
++static int d2overIndex(unsigned bg,int x,int y,int sx,int sy){
++ DKC3Layer*m=&d2over[bg];int wx=m->x+x,wy=m->y+y;
++ if(bg==2)wx=d2mod(wx,m->w*24);
++ if(bg==3){wx=(sx+x)&255;wy=m->y+(int8_t)(sy-m->y)+y;}
++ D2Cache*c=&d2cache[bg];int tx=wx&~7,ty=wy&~7;if(!c->valid||c->x!=tx||c->y!=ty){c->valid=true;c->x=tx;c->y=ty;if(!asDkc3Tile(d2g,m,wx,wy,&c->p,&c->a))c->p=NULL;}
++ if(!c->p)return 0;unsigned a=c->a,px=(wx&7)^((a&4)?7:0),py=(wy&7)^((a&8)?7:0),n=(c->p[py*4+px/2]>>(4*(px&1)))&15;return n?((a>>4)*16+n):0;
++}
++static bool d2prepare(struct GBA*g){
++ d2reset();if(!g||g->romCrc32!=0x11417fc1u||g->memory.romSize!=0x800000)return false;
++ const uint16_t*io=g->memory.io;const uint8_t*v=(const uint8_t*)g->video.vram,*i=(const uint8_t*)g->memory.iwram;unsigned dc=io[0],a=io[4],b=io[5],c=io[6],d=io[7];if(dc&128)return false;
++ if((dc&7)==4&&(dc&0x1f00)==0x1400){d2kind=3;d2win=0;d2g=g;return true;}
++ if((dc&7)||a==0)return false;
++ if(a==0x1f01&&b==0x1e0b&&c==0&&d==0x1d08&&d2hash(v+0xf800,21*64)==0x9fddefebu&&d2hash(v+0xf000,24*64)==0x1ea63b01u&&d2hash(v+0xe800,21*64)==0x465f22b5u){d2kind=1;d2mask=11;}
++ else if(a==0x1f03&&b==0x1e0b&&c==0x1d0a&&d==0x1c09&&d2hash(v+0xf800,21*64)==0x9eef1672u&&d2hash(v+0xf000,24*64)==0x1ea63b01u&&d2hash(v+0xe800,21*64)==0x847f4c17u&&d2hash(v+0xe000,21*64)==0x2790623au){d2kind=2;d2mask=15;}
++ else if(a==0x1f02&&b==0x1e0b&&c==0x1d0a&&(d==0x1e08||d==0x1d0a)&&d2hash(v+0xf800,21*64)==0x4aa7ae08u&&g->video.palette[1]==0){d2g=g;for(int y=0;y<=159;y+=159)for(int x=0;x<=239;x+=239){int xx=x+(io[8]&255),yy=y+(io[9]&255);if(d2pixel(0,d2ringword(v,0xf800,xx,yy),xx,yy)!=1){d2reset();return false;}}d2kind=4;d2mask=1;}
++ else if(a==0x1f01&&b==0x1e08&&(c==0x1d0a||c==0x1d0b)&&d==0x1d0a&&d2u32(i+0x3720)==0&&d2hash(v,997*32)==0x45a50877u&&d2mapPrepare(g,0,0x3738,false,0x6ae9e80au,0x13f02cbau)&&d2mapPrepare(g,3,0x3834,true,0xc4cb1b02u,0x84b7bbebu)){d2kind=5;d2mask=9;}
++ else if(a==0x1f02&&b==0x1e05&&c==0x1d08&&d==0x1c0b&&d2overPrepare(g)){d2kind=6;d2mask=15;}
++ else return false;
++ d2g=g;d2win=d2mask|(d2kind>=5?48:0);
++ if(dc&0xe000)d2win&=io[0x4a/2]&63;
++ if(d2kind<=2){for(unsigned j=0;j<32;j++)if(v[0x8000+9*32+j]!=0xff){d2reset();return false;}memset(d2sky,0,sizeof d2sky);for(unsigned j=0;j<7*32;j++){unsigned z=d2u16(v+0xf000+j*2);if((z>>12)==15)d2sky[(z&1023)>>3]|=1u<<(z&7);}}
++ return true;
++}
++static int d2index(unsigned bg,int x,int y,int sx,int sy){
++ if(!d2g||!(d2mask&(1u<<bg)))return 0;
++ if(d2kind==4)return 1;
++ if(d2kind==6)return d2overIndex(bg,x,y,sx,sy);
++ const uint8_t*v=(const uint8_t*)d2g->video.vram;
++ if(d2kind==5){D2Map*m=&d2map[bg];int wx=m->x+x,wy=m->y+y;unsigned w=d2word(m,wx,wy);return d2pixel(m->cb,w,wx,wy);}
++ if(bg==1){int wy=(y+sy)&255,wx=(x+sx)&255;unsigned w=d2ringword(v,0xf000,wx,wy);if(y<0)return 255;if(wy>=192&&((w>>12)!=15||!(d2sky[(w&1023)>>3]&(1u<<(w&7)))))return 255;return d2pixel(0x8000,w,wx,wy);}
++ int wx=x+d2signed(sx),wy=y+d2signed(sy);if(wy<0||wy>=168||((wx<0||wx>=256)&&!(d2kind==2&&bg==3)))return 0;
++ unsigned sb=bg==0?0xf800:bg==2?0xe800:d2kind==2?0xe000:0xe800;
++ return d2pixel(bg?0x8000:0,d2ringword(v,sb,wx,wy),wx,wy);
++}
++#endif
+--- /dev/null
++++ b/dkc3-panels.h
+@@ -0,0 +1,149 @@
++#ifndef MIKEOS_DKC3_PANELS_H
++#define MIKEOS_DKC3_PANELS_H
++/* DKC3 USA presentation only: the title backdrop occupies 256x240
++ * with 96 rows sky and 144 water (the 264px canvas has an empty final
++ * tile column). Terrain foreground is only 240x192; silhouette is
++ * 240x216. The live metatile writers confirm these bounds.
++ * Do not extrapolate the intro goggles, fixed menu art or stale map
++ * ring outside their actual bounds. No guest writes or asset injection. */
++static unsigned d3Panel;
++static uint16_t d3TitleWords[3][32*32];
++static unsigned d3TitleWidth[3],d3TitleHeight[3];
++static unsigned d3MenuTop,d3MenuBottom,d3MenuLeft[160],d3MenuRight[160];
++static bool d3MenuPrepare(struct GBA*g);
++static unsigned d3U16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
++/* Live CPU writer 08010524 reads these three authored byte-map layouts
++ * and packed 3x3 tables. Prove every tile against the hardware map;
++ * the intentional empty BG0 column 32 is not an authored continuation.
++ * No ROM bytes or copied tile data are included in the source. */
++static bool d3TitlePrepare(struct GBA*g){
++ const uint8_t*e=(const uint8_t*)g->memory.wram,*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
++ if(!e||!r||!v)return false;
++ const unsigned widths[3]={11,10,10},heights[3]={10,8,9},counts[3]={106,46,14},bases[3]={0,0,314};
++ const unsigned mapPos[3]={0x64ee9c,0x25f4,0x27e4},tabPos[3]={0x1aa4,0x2228,0x26d8};
++ for(unsigned bg=0;bg<3;bg++){
++  const uint8_t*m=(bg?e:r)+mapPos[bg],*t=e+tabPos[bg];
++  unsigned w=d3U16(m),h=d3U16(m+2),n=d3U16(t)&0x3fff;
++  if(w!=widths[bg]||h!=heights[bg]||n!=counts[bg])return false;
++  unsigned tw=w*3,th=h*3,sc=((g->memory.io[4+bg]>>8)&31)*0x800,ch=((g->memory.io[4+bg]>>2)&3)*0x4000;
++  for(unsigned y=0;y<th;y++)for(unsigned x=0;x<tw;x++){
++   unsigned id=m[4+(y/3)*w+x/3];if(id>=n)return false;
++   unsigned word=d3U16(t+2+2*(id*9+(y%3)*3+x%3)),ti=(word&1023)+bases[bg];
++   if(ti>=1024||ch+ti*32+32>0x10000)return false;
++   word=(word&0xfc00)|ti;
++   if(x>=32){if(ti||bg)return false;continue;}
++   if(d3U16(v+sc+(y*32+x)*2)!=word)return false;
++   d3TitleWords[bg][y*32+x]=(uint16_t)word;
++  }
++  d3TitleWidth[bg]=tw>32?32:tw;d3TitleHeight[bg]=th;
++ }
++ return true;
++}
++
++static uint32_t d3PanelHash(const struct GBA*g,unsigned bg,unsigned rows){
++ const unsigned sc=((g->memory.io[4+bg]>>8)&31)*0x800;
++ const uint8_t*v=(const uint8_t*)g->video.vram;
++ uint32_t h=2166136261u;
++ for(unsigned i=0;i<rows*64;i++)h=(h^v[sc+i])*16777619u;
++ return h;
++}
++static unsigned d3PanelPrepare(struct GBA*g){
++ if(!g||g->romCrc32!=0xfe03e5afu||g->memory.romSize!=0x1000000)return 0;
++ const uint16_t*i=g->memory.io;
++ if(i[0]==0x1940&&i[4]==0x1f02&&i[7]==0x1e08)return d3PanelHash(g,3,20)==0x46520796u?1:4;
++ if(i[0]==0x1740&&i[4]==0x1f02&&i[5]==0x1e08&&i[6]==0x1d09&&i[10]==0&&i[11]==0&&i[13]==40)return d3TitlePrepare(g)?2:4;
++ if(i[0]==0x1140&&i[4]==0x1f01&&i[5]==0x1e08&&i[6]==0x1d09&&i[8]==0&&i[9]==0)return d3MenuPrepare(g)?3:4;
++ return 0;
++}
++static unsigned d3PanelMask(void){return d3Panel==1?8u:d3Panel==2?7u:d3Panel==3?1u:0u;}
++static int d3PanelTile(struct GBA*g,unsigned bg,int x,int y){
++ if(x<0||x>=256||y<0||y>=256)return 0;
++ const uint16_t bc=g->memory.io[4+bg];
++ unsigned sc=((bc>>8)&31)*0x800,ch=((bc>>2)&3)*0x4000;
++ const uint8_t*v=(const uint8_t*)g->video.vram;
++ const unsigned p=sc+((unsigned)y/8*32+(unsigned)x/8)*2;
++ if(p+1>=0x10000)return 0;
++ unsigned w=d3U16(v+p);
++ if(d3Panel==2||d3Panel==3){if((unsigned)x/8>=d3TitleWidth[bg]||(unsigned)y/8>=d3TitleHeight[bg])return 0;w=d3TitleWords[bg][(unsigned)y/8*32+(unsigned)x/8];}
++ unsigned px=(x&7)^((w&0x400)?7:0),py=(y&7)^((w&0x800)?7:0);
++ unsigned a=ch+(w&1023)*32+py*4+px/2;
++ if(a>=0x10000)return 0;
++ unsigned n=(v[a]>>(4*(px&1)))&15;
++ return n?(int)((w>>12)*16+n):0;
++}
++/* Menu writer at 080108be..08010baa reads 10x7 metatiles and
++ * 70 packed entries. All 630 tile words are checked. The last row
++ * is authored blank. Exterior uses actual edge palette colours for
++ * the presentation mat, NOT recycled tiles or synthesized scenery. */
++static unsigned d3MenuEdge(struct GBA*g,int x,int y,unsigned horizontal,unsigned count){
++ unsigned hist[256]={0},best=0,hit=0;
++ for(unsigned i=0;i<count;i++){
++  unsigned n=d3PanelTile(g,0,x+(horizontal?(int)i:0),y+(horizontal?0:(int)i));
++  if(n&&++hist[n]>hit){hit=hist[n];best=n;}
++ }
++ return best;
++}
++static bool d3MenuPrepare(struct GBA*g){
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
++ if(!r||!v)return false;
++ const uint8_t*m=r+0x65a8e0,*t=r+0x5f8c8c;
++ if(d3U16(m)!=10||d3U16(m+2)!=7||(d3U16(t)&0x3fff)!=70)return false;
++ unsigned sc=((g->memory.io[4]>>8)&31)*0x800,ch=((g->memory.io[4]>>2)&3)*0x4000;
++ for(unsigned y=0;y<21;y++)for(unsigned x=0;x<30;x++){
++  unsigned id=m[4+y/3*10+x/3];if(id>=70)return false;
++  unsigned w=d3U16(t+2+2*(id*9+y%3*3+x%3));
++  if(ch+(w&1023)*32+32>0x10000||d3U16(v+sc+(y*32+x)*2)!=w)return false;
++  d3TitleWords[0][y*32+x]=(uint16_t)w;
++ }
++ d3TitleWidth[0]=30;d3TitleHeight[0]=21;
++ /* Native title art does not fill 320x240. A simple colour-matched
++  * mat retains authored pixels and avoids pretending there are extra
++  * coral graphics. Sample only actual background indices. */
++ const unsigned old=d3Panel;d3Panel=3;
++ d3MenuTop=d3MenuEdge(g,0,0,1,240);d3MenuBottom=d3MenuEdge(g,0,159,1,240);
++ /* A quiet, symmetric presentation mat matches the two actual
++  * edge colours, choosing exclusively entries of the current BG
++  * palette. It is deliberately not a fabricated extension of coral. */
++ unsigned top=g->video.palette[d3MenuTop],bottom=g->video.palette[d3MenuBottom];
++ for(unsigned by=0;by<160;by+=4){
++  unsigned y=by+2,best=0,score=~0u;
++  int rr=((top&31)*(159-y)+(bottom&31)*y+79)/159;
++  int gg=(((top>>5)&31)*(159-y)+((bottom>>5)&31)*y+79)/159;
++  int bb=(((top>>10)&31)*(159-y)+((bottom>>10)&31)*y+79)/159;
++  for(unsigned j=1;j<256;j++){
++   unsigned c=g->video.palette[j];int dr=(int)(c&31)-rr,dg=(int)((c>>5)&31)-gg,db=(int)((c>>10)&31)-bb;
++   unsigned err=(unsigned)(dr*dr+dg*dg+db*db);
++   if(err<score){score=err;best=j;}
++  }
++  for(unsigned j=by;j<by+4;j++)d3MenuLeft[j]=d3MenuRight[j]=best;
++ }
++ d3Panel=old;return true;
++}
++static int d3PanelIndex(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
++ if(d3Panel==1){
++  /* Black surround comes from the actual goggles palette, never the
++   * repeated goggles tilemap. Black remains correct during animation. */
++  if(bg!=3)return 0;
++  if((g->video.palette[14]&0x7fff)==0)return 14;
++  if((g->video.palette[15]&0x7fff)==0)return 15;
++  return 0;
++ }
++ if(d3Panel==2){
++  /* Known whole 240-row sky/water texture: no row >=240. The renderer
++   * supplies the live horizontal scroll for the animation. */
++  if(bg==0)return y>=-40&&y<200?d3PanelTile(g,0,(x+sx)&255,y+40):0;
++  if(bg==1)return d3PanelTile(g,1,x,y);
++  if(bg==2)return y>=0?d3PanelTile(g,2,x,y+sy):0;
++  return 0;
++ }
++ if(d3Panel==3){
++  if(bg!=0)return 0;
++  if(y<0)return d3MenuTop;
++  if(y>=160)return d3MenuBottom;
++  if(x<0)return d3MenuLeft[y];
++  if(x>=240)return d3MenuRight[y];
++  return d3PanelTile(g,0,x,y);
++ }
++ return 0;
++}
++#endif
+--- /dev/null
++++ b/test-dkc1-panels.c
+@@ -0,0 +1,60 @@
++/* Synthetic source-only regression fixture, no game data required. */
++#include <assert.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <mgba/internal/gba/gba.h>
++#include "dkc1-panels.h"
++static struct GBA g;
++static uint32_t ew[0x40000/4],iw[0x8000/4];static uint16_t vr[0x18000/2];
++static void u16(uint8_t*p,unsigned q,unsigned a){p[q]=a;p[q+1]=a>>8;}
++static void u32(uint8_t*p,unsigned q,unsigned a){u16(p,q,a);u16(p,q+2,a>>16);}
++static void reset(void){
++ memset(&g,0,sizeof g);memset(ew,0,sizeof ew);memset(iw,0,sizeof iw);memset(vr,0,sizeof vr);
++ g.memory.wram=ew;g.memory.iwram=iw;g.video.vram=vr;g.memory.romSize=0x800000;g.romCrc32=0x12f7a968;
++}
++int main(void){
++ reset();uint8_t*e=(uint8_t*)ew,*i=(uint8_t*)iw,*v=(uint8_t*)vr;uint16_t*io=g.memory.io;
++ io[0]=0x5740;io[4]=0x1f02;io[5]=0x1e05;io[6]=0x1d0b;
++ g.video.palette[1]=1;
++ u32(i,0x40bc,0x02010000);
++ for(unsigned b=0;b<3;b++){
++  unsigned q=0x40cc+b*0x54,m=0x100+b*0x500,h=b<2?0x3000:0x4000;
++  u32(i,q,0x02000000+m);u32(i,q+4,0x02000000+h);
++  u16(e,m,b<2?12:24);u16(e,m+2,b<2?10:24);
++  if(b<2){
++   u16(e,h,0x8001);
++   for(unsigned k=0;k<9;k++){u16(e,h+2+2*k,k+1);e[h+20+k]=0x10;memset(e+0x10000+(k+1)*32,0x11+k,32);}
++  }else{
++   u16(e,h,4);
++   for(unsigned k=0;k<36;k++)u16(e,h+2+2*k,0x7000+k%9);
++  }
++  for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++){
++   unsigned k=(y%3)*3+x%3,t=b<2?0x1000+k+1:0x7000+320+k;
++   u16(v,0xf800-b*2048+2*(y*32+x),t);
++  }
++  for(unsigned k=0;k<9;k++){
++   if(b<2)memcpy(v+b*0x4000+(k+1)*32,e+0x10000+(k+1)*32,32);
++   else memset(v+0x8000+(320+k)*32,0x11+k,32);
++  }
++ }
++ assert(dkpPrepare(&g)&&dkpMode==4&&dkpMask==7);
++ assert(dkpIndex(0,280,185,0,0)>0);assert(dkpIndex(0,-1,0,0,0)==0);
++ assert(dkpIndex(0,288,185,0,0)==0);assert(dkpIndex(2,-40,-40,0,0)>0);
++ /* Corruption of unseen source cells must force a safe fallback. */
++ u16(e,0x100+4+2*119,5);assert(dkpPrepare(&g)&&dkpMode==3&&dkpWindow==32);
++ u16(e,0x100+4+2*119,0);assert(dkpPrepare(&g)&&dkpMode==4);
++ u32(i,0x40cc,0x0203ffff);assert(dkpPrepare(&g)&&dkpMode==3);u32(i,0x40cc,0x02000100);
++ memset(g.video.palette,0,sizeof g.video.palette);assert(dkpPrepare(&g)&&dkpMode==3);
++ g.romCrc32=1;assert(!dkpPrepare(&g));
++ reset();io[0]=0x1940;io[4]=0x1f01;for(unsigned k=0;k<1024;k++)u16(v,0xf800+2*k,0xc001);assert(dkpPrepare(&g)&&dkpMode==2);
++ u16(v,0xf800+2*555,0xc002);assert(!dkpPrepare(&g));
++ reset();io[0]=0x1340;io[4]=0x1f02;io[5]=0x1e0b;io[8]=io[9]=24;
++ for(unsigned k=0;k<1024;k++)u16(v,0xf000+2*k,0xf048);
++ for(unsigned y=3;y<24;y++)u16(v,0xf800+2*(y*32+1),0xe180);
++ assert(dkpPrepare(&g)&&dkpMode==1&&dkpMask==3);
++ assert(dkpIndex(0,-40,80,24,24)==0);assert(dkpIndex(0,280,80,24,24)==0);
++ puts("DKC1 source proof, finite title bounds, map exterior, safe fallback, malformed pointers, modal and leaf wallpaper passed");
++ return 0;
++}
+--- /dev/null
++++ b/test-dkc2-panel.c
+@@ -0,0 +1,28 @@
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include "auto-scene.h"
++#include "mario-world.h"
++#include "rare-direct-world.h"
++#include "dkc2-panel.h"
++int main(void){
++ uint8_t map[]={2,0,1,0,0,1},tab[38]={2,0x40};for(unsigned k=0;k<18;k++){tab[2+k*2]=k;tab[3+k*2]=0xa0;}
++ D2Map m={map,tab,2,1,2,0,0,0,0,0,false};
++ unsigned n=0;
++ for(int y=0;y<24;y++)for(int x=0;x<48;x++){assert(d2word(&m,x,y)==0xa000u+(x/24)*9+y/8*3+x/8%3);n++;}
++ assert(d2word(&m,-1,0)==0x10000&&d2word(&m,48,0)==0x10000&&d2word(&m,0,24)==0x10000);
++ m.wrap=true;
++ for(int y=-240;y<240;y++)for(int x=-480;x<480;x++){assert(d2word(&m,x,y)==d2word(&m,d2mod(x,48),d2mod(y,24)));n++;}
++ struct GBA *g=calloc(1,sizeof *g);assert(g);g->video.vram=calloc(1,0x18000);assert(g->video.vram);d2g=g;
++ uint8_t*v=(uint8_t*)g->video.vram;v[0]=0x21;assert(d2pixel(0,0xa000,0,0)==161&&d2pixel(0,0xa000,1,0)==162);
++ v[3]=0x30;assert(d2pixel(0,0xa400,0,0)==163);assert(d2pixel(0,0xa400,1,0)==0);
++ assert(d2pixel(0xc000,0xa3ff,0,0)==0);assert(d2pixel(0,0x10000,0,0)==0);
++ assert(!d2prepare(g));assert(!d2kind&&!d2g);
++ static uint8_t e[0x40000];static D2Proof proof;DKC3Layer l={0};l.w=2;l.h=1;l.n=2;l.map=16;l.tab=64;l.sc=0xf800;l.packed=l.byteMap=true;
++ d2proofSave(&proof,g,&l,e,v);assert(d2proofSame(&proof,g,&l,e,v,true));
++ const unsigned eaddr[]={16,64};for(unsigned k=0;k<2;k++){e[eaddr[k]]^=1;assert(!d2proofSame(&proof,g,&l,e,v,true));e[eaddr[k]]^=1;}
++ const unsigned vaddr[]={0,0xf800};for(unsigned k=0;k<2;k++){v[vaddr[k]]^=1;assert(!d2proofSame(&proof,g,&l,e,v,true));v[vaddr[k]]^=1;}
++ l.x++;assert(!d2proofSame(&proof,g,&l,e,v,true));l.x--;l.packed=false;d2proofSave(&proof,g,&l,e,v);assert(!d2proofSame(&proof,g,&l,e,v,false));assert(d2proofSame(&proof,g,&l,e,v,true));
++ free(g->video.vram);free(g);
++ printf("DKC2 panel fixture: %u authored-cell / wrap checks, palette/flip, bounds and fail-closed OK\n",n);return 0;
++}
+--- /dev/null
++++ b/test-dkc3-panels.c
+@@ -0,0 +1,58 @@
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include <mgba/internal/gba/gba.h>
++#include "dkc3-panels.h"
++static struct GBA g;
++static uint16_t vr[0xc000];
++static uint32_t rom[0x1000000/4],ram[0x40000/4];
++static void wr(unsigned char*p,unsigned n){p[0]=n;p[1]=n>>8;}
++static void positiveProof(void){
++ unsigned char*r=(unsigned char*)rom,*e=(unsigned char*)ram,*v=(unsigned char*)vr;
++ g.memory.rom=rom;g.memory.wram=ram;memset(v,0,sizeof vr);
++ g.memory.io[0]=0x1740;g.memory.io[4]=0x1f02;g.memory.io[5]=0x1e08;g.memory.io[6]=0x1d09;g.memory.io[10]=g.memory.io[11]=0;g.memory.io[13]=40;
++ wr(r+0x64ee9c,11);wr(r+0x64ee9e,10);wr(e+0x1aa4,106);
++ wr(e+0x25f4,10);wr(e+0x25f6,8);wr(e+0x2228,46);
++ wr(e+0x27e4,10);wr(e+0x27e6,9);wr(e+0x26d8,14);
++ for(unsigned y=0;y<27;y++)for(unsigned x=0;x<30;x++)wr(v+0xe800+2*(y*32+x),314);
++ assert(d3PanelPrepare(&g)==2);
++ v[0xe800]^=1;assert(d3PanelPrepare(&g)==4);v[0xe800]^=1;
++ r[0x64ee9c]^=1;assert(d3PanelPrepare(&g)==4);r[0x64ee9c]^=1;
++ g.memory.io[0]=0x1140;g.memory.io[4]=0x1f01;g.memory.io[8]=g.memory.io[9]=0;
++ wr(r+0x65a8e0,10);wr(r+0x65a8e2,7);wr(r+0x5f8c8c,70);
++ assert(d3PanelPrepare(&g)==3);
++ v[0xf800]^=1;assert(d3PanelPrepare(&g)==4);v[0xf800]^=1;
++}
++int main(void){
++ g.video.vram=vr;
++ g.romCrc32=0xfe03e5afu;g.memory.romSize=0x1000000;
++ g.memory.io[0]=0x1940;g.memory.io[4]=0x1f02;g.memory.io[7]=0x1e08;
++ assert(d3PanelPrepare(&g)==4); /* unknown tilemap fails closed */
++ g.romCrc32++;assert(!d3PanelPrepare(&g));g.romCrc32--;
++ g.memory.io[0]=0x1f40;assert(!d3PanelPrepare(&g)); /* map unchanged */
++ d3Panel=1;assert(d3PanelMask()==8);g.video.palette[14]=1;g.video.palette[15]=0;assert(d3PanelIndex(&g,3,-40,-40,0,0)==15);
++ g.video.palette[14]=0;assert(d3PanelIndex(&g,3,279,199,0,0)==14);
++ assert(d3PanelIndex(&g,0,0,0,0,0)==0);
++ g.memory.io[4]=0x1f02;g.memory.io[5]=0x1e08;g.memory.io[6]=0x1d09;
++ unsigned char *v=(unsigned char*)vr;
++ for(unsigned i=0;i<0x8000;i++)v[i]=0x11;
++ for(unsigned i=0x8000;i<0xe800;i++)v[i]=0x22;
++ for(unsigned i=0xe800;i<0x10000;i+=2){v[i]=0;v[i+1]=0x10;}
++ d3Panel=2;assert(d3PanelMask()==7);
++ d3TitleWidth[0]=32;d3TitleHeight[0]=30;d3TitleWidth[1]=d3TitleWidth[2]=30;d3TitleHeight[1]=24;d3TitleHeight[2]=27;
++ for(unsigned b=0;b<3;b++)for(unsigned j=0;j<1024;j++)d3TitleWords[b][j]=0x1000;
++ for(int y=-40;y<200;y++)for(int x=-40;x<280;x++){
++  assert(d3PanelIndex(&g,0,x,y,0,0)==17);
++  assert(d3PanelIndex(&g,1,x,y,0,0)==((x>=0&&x<240&&y>=0&&y<192)?18:0));
++  assert(d3PanelIndex(&g,2,x,y,0,40)==((x>=0&&x<240&&y>=0&&y<176)?18:0));
++ }
++ assert(!d3PanelIndex(&g,0,0,200,0,0)); /* row 240 is outside authored texture */
++ d3Panel=3;assert(d3PanelMask()==1);
++ d3TitleWidth[0]=30;d3TitleHeight[0]=21;d3MenuTop=42;d3MenuBottom=43;
++ for(unsigned i=0;i<160;i++){d3MenuLeft[i]=44;d3MenuRight[i]=45;}
++ for(int y=-40;y<200;y++)for(int x=-40;x<280;x++)
++  assert(d3PanelIndex(&g,0,x,y,0,0)==(y<0?42:y>=160?43:x<0?44:x>=240?45:17));
++ d3Panel=4;assert(d3PanelMask()==0);assert(!d3PanelIndex(&g,0,0,0,0,0));
++ positiveProof();
++ puts("DKC3 panel bounded texture, masked surround, unknown/other revision rejection, no ring wrapping PASS");
++}
