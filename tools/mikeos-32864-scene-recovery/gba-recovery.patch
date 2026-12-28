@@ -1,0 +1,330 @@
+--- a/auto-scene.h
++++ b/auto-scene.h
+@@ -11,7 +11,7 @@
+ #define AS_MAXC 32
+ static struct GBA *asG;
+ static bool asEnabled=false,asActive;
+-static unsigned asWait,asConfirm,asMoved;
++static unsigned asWait,asConfirm,asMoved,asMisses;
+ static uint8_t asImage[320*240];
+ typedef struct {unsigned at,p;} ASP;
+ typedef struct {unsigned at,p,w,h,m;} ASM;
+@@ -28,11 +28,12 @@
+ static bool asMatch(struct GBA*g,ASC c,unsigned sx,unsigned sy,unsigned sc,unsigned ch,unsigned *budget){const uint8_t*e=(const uint8_t*)g->memory.wram,*v=(const uint8_t*)g->video.vram;if(c.x<0||c.y<0||c.x+239>=(int)(c.w*asSpan(c)*8)||c.y+159>=(int)(c.h*asSpan(c)*8))return false;if(as16(e+c.map)!=c.w||as16(e+c.map+2)!=c.h||(as16(e+c.tab)&0x3fff)!=c.n)return false;unsigned count=0;
+  for(int y=0;y<160;y+=(y==0?8-(sy&7):8))for(int x=0;x<240;x+=(x==0?8-(sx&7):8)){if(!*budget)return false;--*budget;unsigned z=as16(v+sc+2*((((sy+y)&255)>>3)*32+(((sx+x)&255)>>3)));unsigned addr=ch+(z&1023)*32;if(addr+32>0x10000)return false;const uint8_t*p=v+addr;unsigned t,a;if(!asTile(e,c,c.x+x,c.y+y,&t,&a)||memcmp(p,e+c.gfx+32*t,32))return false;bool nz=false;for(unsigned k=0;k<32;k++)nz|=p[k]!=0;if(nz){if((z>>8&0xfc)!=a)return false;++count;}}
+  return count>=100;}
++static bool ssStop(void);
+ static bool asDiscover(struct GBA*g,unsigned sx,unsigned sy,unsigned sc,unsigned ch,ASC*out){const uint8_t*e=(const uint8_t*)g->memory.wram,*i=(const uint8_t*)g->memory.iwram;ASP p[AS_MAXP];ASM m[AS_MAXC];AST t[AS_MAXC];unsigned np=0,nm=0,nt=0,budget=100000,tries=0;bool found=false;
+- for(unsigned j=0;j<AS_I;j+=4){unsigned a=as32(i+j);if(a>=0x02000000u&&a<0x02040000u&&!(a&1)){if(np==AS_MAXP)return false;p[np++]=(ASP){j,a-0x02000000u};}}
+- for(unsigned j=0;j<np;j++){unsigned a=p[j].p;if(a+4>AS_E)continue;unsigned w=as16(e+a),h=as16(e+a+2);if(w>=10&&w<=256&&h>=7&&h<=256&&w*h>=100&&w*h<=16384&&a+4+2*w*h<=AS_E){unsigned mx=0,nz=0,k=0;for(;k<w*h;k++){if(!budget--)return false;unsigned v=as16(e+a+4+2*k);if(v>=4096)break;if(v>mx)mx=v;nz+=v!=0;}if(k==w*h&&mx>=30&&nz>=30){if(nm==AS_MAXC)return false;m[nm++]=(ASM){p[j].at,a,w,h,mx};}}
++ for(unsigned j=0;j<AS_I;j+=4){if(!(j&1023)&&ssStop())return false;unsigned a=as32(i+j);if(a>=0x02000000u&&a<0x02040000u&&!(a&1)){if(np==AS_MAXP)return false;p[np++]=(ASP){j,a-0x02000000u};}}
++ for(unsigned j=0;j<np;j++){if(ssStop())return false;unsigned a=p[j].p;if(a+4>AS_E)continue;unsigned w=as16(e+a),h=as16(e+a+2);if(w>=10&&w<=256&&h>=7&&h<=256&&w*h>=100&&w*h<=16384&&a+4+2*w*h<=AS_E){unsigned mx=0,nz=0,k=0;for(;k<w*h;k++){if(!budget--)return false;unsigned v=as16(e+a+4+2*k);if(v>=4096)break;if(v>mx)mx=v;nz+=v!=0;}if(k==w*h&&mx>=30&&nz>=30){if(nm==AS_MAXC)return false;m[nm++]=(ASM){p[j].at,a,w,h,mx};}}
+  unsigned n=w&0x3fff;for(unsigned span=2;span<=4;span++){unsigned area=span*span;if(n>=30&&n<=4096&&a+2+3*area*n<=AS_E){unsigned mx=0,k=0;for(;k<area*n;k++){if(!budget--)return false;unsigned q=as16(e+a+2+2*k);if(q>=4096||(e[a+2+2*area*n+k]&3))break;if(q>mx)mx=q;}if(k==area*n&&mx>=40){if(nt==AS_MAXC)return false;t[nt++]=(AST){p[j].at,a,n,mx,span};}}}}
+- for(unsigned j=0;j<nm;j++)for(unsigned k=0;k<nt;k++){if(!asNear(m[j].at,t[k].at)||m[j].m>=t[k].n)continue;for(unsigned l=0;l<np;l++){if(!asNear(p[l].at,t[k].at)||p[l].p+32*(t[k].m+1)>AS_E)continue;ASC c={m[j].p,t[k].p,p[l].p,m[j].w,m[j].h,t[k].n,t[k].m,0,0,t[k].span};for(int y=(int)sy;y+159<(int)(c.h*asSpan(c)*8);y+=256)for(int x=(int)sx;x+239<(int)(c.w*asSpan(c)*8);x+=256){if(++tries>512||!budget)return false;c.x=x;c.y=y;if(!asMatch(g,c,sx,sy,sc,ch,&budget))continue;if(found&&(!asSame(*out,c)||out->x!=x||out->y!=y))return false;*out=c;found=true;}}}
++ for(unsigned j=0;j<nm;j++)for(unsigned k=0;k<nt;k++){if(!asNear(m[j].at,t[k].at)||m[j].m>=t[k].n)continue;for(unsigned l=0;l<np;l++){if(!asNear(p[l].at,t[k].at)||p[l].p+32*(t[k].m+1)>AS_E)continue;ASC c={m[j].p,t[k].p,p[l].p,m[j].w,m[j].h,t[k].n,t[k].m,0,0,t[k].span};for(int y=(int)sy;y+159<(int)(c.h*asSpan(c)*8);y+=256)for(int x=(int)sx;x+239<(int)(c.w*asSpan(c)*8);x+=256){if(++tries>512||!budget||ssStop())return false;c.x=x;c.y=y;if(!asMatch(g,c,sx,sy,sc,ch,&budget))continue;if(found&&(!asSame(*out,c)||out->x!=x||out->y!=y))return false;*out=c;found=true;}}}
+  return found;}
+ /* Require every metatile touched by the expanded canvas to be valid
+  * before using the discovered provider. Out-of-world remains transparent;
+@@ -49,6 +50,14 @@
+ static bool asObjCanvas(const ASO*r,int x,int y){return x<280&&x+r->w>-40&&y<200&&y+r->h>-40;}
+ static bool asObjNative(const ASO*r,int x,int y){return x<240&&x+r->w>0&&y<160&&y+r->h>0;}
+ static bool asObjSame(const ASO*q,const ASO*r){return (q->a&0xff00)==(r->a&0xff00)&&(q->b&0xfe00)==(r->b&0xfe00)&&q->c==r->c&&!memcmp(q->mat,r->mat,sizeof q->mat);}
++/* Index exact object signatures rather than comparing all 128 OAM slots
++ * for each off-screen alias. Collisions still use the original equality
++ * and position tests; order cannot change uniqueness counts. */
++static unsigned asObjBucket(const ASO*r){
++ unsigned h=(r->a&0xff00)*0x9e3779b1u^(r->b&0xfe00)*0x85ebca6bu^r->c;
++ for(unsigned j=0;j<4;j++)h=(h^r->mat[j])*0x01000193u;
++ return (h^(h>>16)^(h>>8))&255;
++}
+ static void asObjUpdate(int cx,int cy){
+  /* A disabled/blanked OBJ plane cannot prove that any record was native-visible. */
+  if(!asG||!(asG->memory.io[0]&0x1000)||(asG->memory.io[0]&0x80)){asObjReset();return;}
+@@ -70,8 +79,15 @@
+   for(int yy=ry;yy>=ry-256;yy-=256)for(int xx=rx;xx>=rx-512;xx-=512)
+    if(asObjCanvas(r,xx,yy)&&!asObjNative(r,xx,yy))r->valid=true;
+  }
++ uint8_t oldHead[256],newHead[256],oldNext[128],newNext[128];
++ memset(oldHead,255,sizeof oldHead);memset(newHead,255,sizeof newHead);
++ for(unsigned j=0;j<128;j++){
++  if(asObj[j].valid){unsigned key=asObjBucket(&asObj[j]);oldNext[j]=oldHead[key];oldHead[key]=j;}
++  if(now[j].valid){unsigned key=asObjBucket(&now[j]);newNext[j]=newHead[key];newHead[key]=j;}
++ }
+  for(unsigned j=0;j<128;j++){
+   ASO*r=&now[j];if(!r->valid||r->native||!asObjHave)continue;
++  unsigned key=asObjBucket(r);
+   int rx=r->b&511,ry=r->a&255,provedX=0,provedY=0;unsigned total=0;
+   /* Both coordinate wraps are considered, but only a unique stationary-in-world
+    * match against previously native/proven OAM can choose an exterior alias.
+@@ -79,11 +95,13 @@
+   for(int yy=ry;yy>=ry-256;yy-=256)for(int xx=rx;xx>=rx-512;xx-=512){
+    if(!asObjCanvas(r,xx,yy)||asObjNative(r,xx,yy))continue;
+    int wx=cx+xx,wy=cy+yy;unsigned n=0,duplicates=0;
+-   for(unsigned k=0;k<128;k++){
++   for(unsigned k=oldHead[key];k!=255;k=oldNext[k]){
+     const ASO*q=&asObj[k];
+-    if(q->valid&&asObjSame(q,r)&&abs(q->wx-wx)<=4&&abs(q->wy-wy)<=4&&
++    if(asObjSame(q,r)&&abs(q->wx-wx)<=4&&abs(q->wy-wy)<=4&&
+        (q->side||(q->native&&(cx!=asObjCamX||cy!=asObjCamY))))++n;
+-    const ASO*z=&now[k];if(!z->valid||!asObjSame(z,r))continue;
++   }
++   for(unsigned k=newHead[key];k!=255;k=newNext[k]){
++    const ASO*z=&now[k];if(!asObjSame(z,r))continue;
+     int zx=z->b&511,zy=z->a&255;bool near=false;
+     if(z->native)near=abs(z->wx-wx)<=8&&abs(z->wy-wy)<=8;
+     else for(int zz=zy;zz>=zy-256;zz-=256)for(int xx2=zx;xx2>=zx-512;xx2-=512)
+@@ -142,12 +160,12 @@
+ }
+ unsigned azSceneHudMask(void){return asEnabled?asHudMask:0;}
+ 
+-static void asMetaReset(void){asActive=false;asObjReset();asConfirm=asMoved=asWait=0;memset(&asCandidate,0,sizeof(asCandidate));}
+-static void asReset(void){asMetaReset();wsReset();asHudReset();}
+-void azAutoSceneInit(struct GBA*g){asG=g;asReset();}
++static void asMetaReset(void){asActive=false;asObjReset();asConfirm=asMoved=asWait=asMisses=0;memset(&asCandidate,0,sizeof(asCandidate));}
++static void asReset(void){ssInvalidate();asMetaReset();wsReset();asHudReset();}
++void azAutoSceneInit(struct GBA*g){ssFinish();asG=g;asReset();}
+ void azAutoSceneEnable(bool enabled){asEnabled=enabled;asReset();}
+ bool azAutoSceneEnabled(void){return asEnabled;}
+-static bool azMetaScenePrepare(void){asActive=false;if(!asEnabled||!asG)return false;unsigned sx,sy,sc,ch;if(!asGeometry(asG,&sx,&sy,&sc,&ch)){asMetaReset();return false;}ASC c=asCandidate;if(asConfirm){int dx=(int8_t)(sx-c.x),dy=(int8_t)(sy-c.y);unsigned budget=2000;if(abs(dx)<=32&&abs(dy)<=32){c.x+=dx;c.y+=dy;if(asMatch(asG,c,sx,sy,sc,ch,&budget)&&asExteriorValid(asG,c)){asMoved|=dx||dy;if(asConfirm<3)++asConfirm;asCandidate=c;asObjUpdate(c.x,c.y);asActive=asConfirm>=3&&asMoved;return asActive;}}asMetaReset();asWait=29;return false;}if(asWait){--asWait;return false;}if(!asDiscover(asG,sx,sy,sc,ch,&c)||!asExteriorValid(asG,c)){asWait=29;return false;}asCandidate=c;asObjUpdate(c.x,c.y);asConfirm=1;return false;}
++static bool azMetaScenePrepare(void){asActive=false;if(!asEnabled||!asG)return false;unsigned sx,sy,sc,ch;if(!asGeometry(asG,&sx,&sy,&sc,&ch)){if(ssOwned(SEARCH_META,0))ssInvalidate();asMetaReset();return false;}ASC c=asCandidate;if(asConfirm){int dx=(int8_t)(sx-c.x),dy=(int8_t)(sy-c.y);unsigned budget=2000;if(abs(dx)<=32&&abs(dy)<=32){c.x+=dx;c.y+=dy;if(asMatch(asG,c,sx,sy,sc,ch,&budget)&&asExteriorValid(asG,c)){asMisses=0;asMoved|=dx||dy;if(asConfirm<3)++asConfirm;asCandidate=c;asObjUpdate(c.x,c.y);asActive=asConfirm>=3&&asMoved;return asActive;}}asObjReset();if(++asMisses<6)return false;asMetaReset();asWait=29;return false;}if(asWait){--asWait;return false;}int result=ssRequest(asG,SEARCH_META,0,sx,sy,sc,ch,(WSC){0},&c,NULL);if(result<0)return false;if(!result||!asExteriorValid(asG,c)){asWait=29;return false;}asCandidate=c;asObjUpdate(c.x,c.y);asConfirm=1;return false;}
+ bool azAutoScenePrepare(void){
+  if(!asEnabled||!asG){asReset();return false;}
+  /* A locked direct map is cheaper to validate than restarting discovery. */
+--- a/wide-scene.h
++++ b/wide-scene.h
+@@ -9,7 +9,7 @@
+  */
+ typedef struct {unsigned offset,w,h,sc,ch,sw,sh; int x,y; unsigned bg,deep,small,wideHeader;} WSC;
+ static WSC wsCandidate;
+-static unsigned wsConfirm,wsWait,wsSearch,wsStaticFrames;
++static unsigned wsConfirm,wsWait,wsSearch,wsStaticFrames,wsMisses,wsPending=4;
+ static bool wsMoved,wsActive;
+ /* Each additional regular scene layer receives its own map, camera, proof
+  * and lifetime. No title-ID or fixed offsets. The established primary
+@@ -17,10 +17,12 @@
+  * invalidate it. Search on a bounded rotating cadence, never every frame. */
+ typedef struct {WSC c; unsigned confirm; bool moved,active;} WSExtra;
+ static WSExtra wsExtra[4];
+-static unsigned wsExtraSearch,wsExtraWait,wsExtraMask,wsExtraPrimary=4;
+-static void wsExtraReset(void){memset(wsExtra,0,sizeof wsExtra);wsExtraSearch=wsExtraWait=wsExtraMask=0;wsExtraPrimary=4;}
++static unsigned wsExtraSearch,wsExtraWait,wsExtraMask,wsExtraPrimary=4,wsExtraPending=4;
++static bool ssOwned(unsigned kind,unsigned bg);
++static void ssInvalidate(void);
++static void wsExtraReset(void){if(wsExtraPending<4&&ssOwned(3,wsExtraPending))ssInvalidate();memset(wsExtra,0,sizeof wsExtra);wsExtraSearch=wsExtraWait=wsExtraMask=0;wsExtraPrimary=4;wsExtraPending=4;}
+ 
+-static void wsResetPrimary(void){memset(&wsCandidate,0,sizeof wsCandidate);wsConfirm=wsWait=wsSearch=wsStaticFrames=0;wsMoved=wsActive=false;}
++static void wsResetPrimary(void){memset(&wsCandidate,0,sizeof wsCandidate);wsConfirm=wsWait=wsSearch=wsStaticFrames=wsMisses=0;wsMoved=wsActive=false;wsPending=4;}
+ static void wsReset(void){wsExtraReset();wsResetPrimary();}
+ static unsigned wsSize(WSC c){return c.small?AS_I:AS_E;}
+ static const uint8_t* wsMemory(struct GBA*g,WSC c){return (const uint8_t*)(c.small?g->memory.iwram:g->memory.wram);}
+@@ -87,7 +89,7 @@
+  const uint8_t* banks[2]={(const uint8_t*)g->memory.iwram,(const uint8_t*)g->memory.wram};
+  const unsigned sizes[2]={AS_I,AS_E};
+  unsigned budget=32000,seen[512],count=0;bool found=false;
+- for(unsigned bank=0;bank<2;bank++)for(unsigned j=0;j<sizes[bank];j+=4){
++ for(unsigned bank=0;bank<2;bank++)for(unsigned j=0;j<sizes[bank];j+=4){if(!(j&1023)&&ssStop())return false;
+   unsigned ptr=as32(banks[bank]+j),offset,small;
+   if(ptr&1)continue;
+   if(ptr>=0x02000000u&&ptr<=0x0203fffcu){offset=ptr-0x02000000u;small=0;}
+@@ -108,7 +110,7 @@
+   if(duplicate)continue;if(count==512)return false;seen[count++]=id;
+   for(c.y=(int)sy;c.y+159<(int)c.h*8;c.y+=(int)c.sh)
+    for(c.x=(int)sx;c.x+239<(int)c.w*8;c.x+=(int)c.sw){
+-    if(!budget)return false;if(!wsMatch(g,c,sx,sy,&budget)||!wsExterior(g,c))continue;
++    if(!budget||ssStop())return false;if(!wsMatch(g,c,sx,sy,&budget)||!wsExterior(g,c))continue;
+     if(found)return false;*out=c;found=true;
+    }
+   }
+@@ -116,6 +118,7 @@
+  return found&&budget>0;
+ }
+ static int wsDelta(unsigned a,int old,unsigned size){return (int)(((unsigned)(a-old)+size/2)&(size-1))-(int)(size/2);}
++#include "scene-search-worker.h"
+ static bool wsPrepare(struct GBA*g){
+  wsActive=false;WSC geom={0};unsigned sx,sy;
+  if(wsConfirm){
+@@ -125,27 +128,32 @@
+    if(c.sw==geom.sw&&c.sh==geom.sh&&c.sc==geom.sc&&c.ch==geom.ch&&c.deep==geom.deep&&abs(dx)<=32&&abs(dy)<=32){
+     c.x+=dx;c.y+=dy;unsigned budget=2000;
+     if(wsMatch(g,c,sx,sy,&budget)&&wsExterior(g,c)){
+-     wsCandidate=c;if(wsConfirm<3)wsConfirm++;wsMoved|=dx||dy;wsActive=wsConfirm>=3&&wsMoved;
++     wsCandidate=c;wsMisses=0;if(wsConfirm<3)wsConfirm++;wsMoved|=dx||dy;wsActive=wsConfirm>=3&&wsMoved;
+      if(!wsMoved&&wsStaticFrames<90)wsStaticFrames++;
+      unsigned other=g->memory.io[0]&((g->memory.io[0]&7)==1?0x300:0xf00)&~(0x100u<<c.bg);
+      /* A static candidate cannot permanently starve another regular layer. */
+-     if(wsMoved||wsStaticFrames<90||!other){asObjUpdate(c.x,c.y);return wsActive;}
++     if(wsMoved||wsStaticFrames<90||!other){asObjUpdate(c.x,c.y);return wsActive;}wsMisses=6;
+     }
+    }
+   }
+-  unsigned next=(c.bg+1)&3;wsReset();wsSearch=next;wsWait=29;asObjReset();return false;
++  asObjReset();if(++wsMisses<6)return false;unsigned next=(c.bg+1)&3;wsReset();wsSearch=next;wsWait=29;asObjReset();return false;
+  }
+  if(wsWait){wsWait--;return false;}
+  /* One full pointer scan per discovery window, rotate rather than scan each
+   * BG in the same frame. Absent/affine layers incur no scan. */
+- unsigned selected=4;
+- for(unsigned k=0;k<4;k++){
++ unsigned selected=wsPending;
++ if(selected<4&&!wsGeometry(g,selected,&sx,&sy,&geom)){
++  if(ssOwned(SEARCH_DIRECT,selected))ssInvalidate();wsPending=selected=4;
++ }
++ if(selected==4)for(unsigned k=0;k<4;k++){
+   unsigned bg=(wsSearch+k)&3;
+   if(wsGeometry(g,bg,&sx,&sy,&geom)){selected=bg;break;}
+  }
+  if(selected==4){wsWait=29;return false;}
+- wsSearch=(selected+1)&3;
+- if(!wsDiscover(g,sx,sy,geom,&wsCandidate)){wsWait=29;return false;}
++ wsPending=selected;
++ int result=ssRequest(g,SEARCH_DIRECT,selected,sx,sy,0,0,geom,NULL,&wsCandidate);
++ if(result<0)return false;wsPending=4;wsSearch=(selected+1)&3;
++ if(!result){wsWait=29;return false;}
+  wsConfirm=1;asObjUpdate(wsCandidate.x,wsCandidate.y);return false;
+ }
+ static int wsIndex(struct GBA*g,int x,int y){
+@@ -198,16 +206,21 @@
+   memset(p,0,sizeof *p);
+  }
+  if(wsExtraWait){--wsExtraWait;return;}
+- /* At most one additional pointer scan every 90 frames, only after
+-  * a primary map is already certified. Never block a validated layer. */
+- wsExtraWait=89;
+- for(unsigned n=0;n<4;n++){
+-  unsigned bg=(wsExtraSearch+n)&3;WSC geom={0};unsigned sx,sy;
++ unsigned selected=wsExtraPending;WSC geom={0},c;unsigned sx,sy;
++ if(selected<4&&(selected==primary||(hudMask&(1u<<selected))||wsExtra[selected].confirm||!wsGeometry(g,selected,&sx,&sy,&geom))){
++  if(ssOwned(SEARCH_EXTRA,selected))ssInvalidate();wsExtraPending=selected=4;
++ }
++ if(selected==4)for(unsigned n=0;n<4;n++){
++  unsigned bg=(wsExtraSearch+n)&3;
+   if(bg==primary||(hudMask&(1u<<bg))||wsExtra[bg].confirm||!wsGeometry(g,bg,&sx,&sy,&geom))continue;
+-  wsExtraSearch=(bg+1)&3; WSC c;
+-  if(wsDiscover(g,sx,sy,geom,&c)){wsExtra[bg].c=c;wsExtra[bg].confirm=1;}
+-  break;
+- }
++  selected=bg;break;
++ }
++ if(selected==4){wsExtraWait=89;return;}
++ wsExtraPending=selected;
++ int result=ssRequest(g,SEARCH_EXTRA,selected,sx,sy,0,0,geom,NULL,&c);
++ if(result<0)return;
++ wsExtraPending=4;wsExtraWait=89;wsExtraSearch=(selected+1)&3;
++ if(result){wsExtra[selected].c=c;wsExtra[selected].confirm=1;}
+ }
+ /* Return -1 on scroll/window/raster mismatch so the hardware renderer
+  * remains authoritative. A known authored scene bound is transparent. */
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -105,7 +105,7 @@
+  }
+  azEngineWasEnabled=true;
+  azSma2FrameActive=azSma2FramePrepare();
+- if(czPrepare(asG)){azDkcActive=false;asActive=false;asKnownObj=true;asObjUpdate(czLayer[0].x,czLayer[0].y);asHudReset();return true;}
++ if(czPrepare(asG)){if(!asKnownObj)ssInvalidate();azDkcActive=false;asActive=false;asKnownObj=true;asObjUpdate(czLayer[0].x,czLayer[0].y);asHudReset();return true;}
+  if(azKnownDkcPrepare()){
+   if(!asKnownObj)asReset();
+   asObjUpdate(azDkcX,azDkcY);asKnownObj=true;asHudUpdate(azDkcG,0,azDkcX,azDkcY);return true;
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -23,6 +23,7 @@
+ #include "speed-probe.h"
+ #include "gba-render-probe.h"
+ #include "az-polygon-raster.h"
++#define MIKEOS_ASYNC_SCENE 1
+ #include "auto-scene.h"
+ #include "dkc-world.h"
+ #include <mgba-util/vfs.h>
+@@ -1419,7 +1420,7 @@
+                 (double)azGbaBatches/frames,(double)azGbaPaletteRows/frames,(double)azGbaVramUploads/frames);
+             frames=azGbaBatches=azGbaPaletteRows=azGbaVramUploads=0;run=draw=sound=0;start=now();
+         }
+-        deadline+=period/(fast_forward?2.0:1.0);double t=now();if(deadline-t>0.001)SDL_Delay((Uint32)((deadline-t)*1000));if(t-deadline>period*3)deadline=t;
++        deadline+=period/(fast_forward?2.0:1.0);double t=now();if(azAutoSceneEnabled())ssSlack((deadline-t)*1000);if(deadline-t>0.001)SDL_Delay((Uint32)((deadline-t)*1000));if(t-deadline>period*3)deadline=t;
+         if(speed.enabled){double end=sp_stamp(&speed);sp_finish(&speed,"speed-gba.json",raster_scale==1?240:480,advance?1:0,(fast_forward?2.:1.)/period,sp1-sp0,advance?sp1-spRun:0,spCompose-sp1,sp2-spCompose,sp3-sp2,end-sp3,end-sp0,end);}
+     }
+ done:
+--- /dev/null
++++ b/scene-search-worker.h
+@@ -0,0 +1,81 @@
++#ifndef MIKEOS_GBA_SCENE_SEARCH_WORKER_H
++#define MIKEOS_GBA_SCENE_SEARCH_WORKER_H
++/* Read-only discovery snapshots. Only the emulator thread reads guest RAM
++ * and publishes a result; the worker reads its own private bounded copy.
++ * Requests are serialized and cancelled on reset/toggle/provider changes. */
++#ifdef MIKEOS_ASYNC_SCENE
++#include <SDL.h>
++enum { SEARCH_META=1, SEARCH_DIRECT, SEARCH_EXTRA };
++typedef struct {
++ struct GBA snap;
++ uint32_t ew[AS_E/4],iw[AS_I/4];
++ uint16_t vr[0x10000/2];
++ SDL_Thread *thread;
++ SDL_atomic_t done,cancel;
++ unsigned kind,bg,sx,sy,sc,ch,epoch;
++ WSC geom,direct; ASC meta;
++ bool found;uint64_t slice,freq;
++} SceneSearch;
++static SceneSearch ss;
++static unsigned ssEpoch=1,ssGood;
++static SDL_atomic_t ssPressure={.value=1};
++static void ssSlack(double milliseconds){
++ if(milliseconds<3.0){ssGood=0;SDL_AtomicSet(&ssPressure,1);}
++ else if(ssGood<30&&++ssGood==30)SDL_AtomicSet(&ssPressure,0);
++}
++static bool ssOwned(unsigned kind,unsigned bg){return ss.thread&&ss.epoch==ssEpoch&&ss.kind==kind&&ss.bg==bg;}
++static bool ssStop(void){
++ if(SDL_AtomicGet(&ss.cancel))return true;
++ uint64_t now=SDL_GetPerformanceCounter();
++ bool pressured=SDL_AtomicGet(&ssPressure)!=0;
++ if(now-ss.slice>=ss.freq/(pressured?1000:500)){SDL_Delay(pressured?7:1);ss.slice=SDL_GetPerformanceCounter();}
++ return SDL_AtomicGet(&ss.cancel)!=0;
++}
++static int ssWorker(void*arg){
++ SceneSearch*j=arg;SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);j->freq=SDL_GetPerformanceFrequency();j->slice=SDL_GetPerformanceCounter();
++ j->found=j->kind==SEARCH_META?asDiscover(&j->snap,j->sx,j->sy,j->sc,j->ch,&j->meta):
++      wsDiscover(&j->snap,j->sx,j->sy,j->geom,&j->direct);
++ SDL_AtomicSet(&j->done,1);return 0;
++}
++static void ssInvalidate(void){++ssEpoch;if(ss.thread)SDL_AtomicSet(&ss.cancel,1);}
++static void ssFinish(void){ssInvalidate();if(ss.thread){SDL_WaitThread(ss.thread,NULL);ss.thread=NULL;}}
++/* Returns -1 pending/busy, 0 rejected, 1 valid. Never joins a running
++ * worker in the renderer. A caller retains its target while pending. */
++static int ssRequest(struct GBA*g,unsigned kind,unsigned bg,unsigned sx,unsigned sy,unsigned sc,unsigned ch,WSC geom,ASC*meta,WSC*direct){
++ if(ss.thread){
++  if(!SDL_AtomicGet(&ss.done))return -1;
++  if(ss.epoch==ssEpoch&&(ss.kind!=kind||ss.bg!=bg))return -1;
++  SDL_WaitThread(ss.thread,NULL);ss.thread=NULL;
++  if(ss.epoch==ssEpoch){
++   if(!ss.found)return 0;
++   if(kind==SEARCH_META){
++    ASC c=ss.meta;int dx=(int8_t)(sx-c.x),dy=(int8_t)(sy-c.y);unsigned budget=2000;
++    if(sc!=ss.sc||ch!=ss.ch||abs(dx)>32||abs(dy)>32)return 0;
++    c.x+=dx;c.y+=dy;if(!asMatch(g,c,sx,sy,sc,ch,&budget)||!asExteriorValid(g,c))return 0;
++    *meta=c;return 1;
++   }
++   WSC c=ss.direct;int dx=wsDelta(sx,c.x,c.sw),dy=wsDelta(sy,c.y,c.sh);unsigned budget=2000;
++   if(c.sw!=geom.sw||c.sh!=geom.sh||c.sc!=geom.sc||c.ch!=geom.ch||c.deep!=geom.deep||abs(dx)>32||abs(dy)>32)return 0;
++   c.x+=dx;c.y+=dy;if(!wsMatch(g,c,sx,sy,&budget)||!wsExterior(g,c))return 0;
++   *direct=c;return 1;
++  }
++ }
++ if(!g->memory.wram||!g->memory.iwram||!g->video.vram)return 0;
++ ss.kind=kind;ss.bg=bg;ss.sx=sx;ss.sy=sy;ss.sc=sc;ss.ch=ch;ss.geom=geom;ss.epoch=ssEpoch;
++ ss.snap.memory.wram=ss.ew;ss.snap.memory.iwram=ss.iw;ss.snap.video.vram=ss.vr;
++ memcpy(ss.ew,g->memory.wram,sizeof ss.ew);memcpy(ss.iw,g->memory.iwram,sizeof ss.iw);
++ memcpy(ss.vr,g->video.vram,sizeof ss.vr);memcpy(ss.snap.memory.io,g->memory.io,sizeof ss.snap.memory.io);
++ SDL_AtomicSet(&ss.cancel,0);SDL_AtomicSet(&ss.done,0);
++ ss.thread=SDL_CreateThread(ssWorker,"MikeOS scene search",&ss);return ss.thread?-1:0;
++}
++#else
++enum { SEARCH_META=1, SEARCH_DIRECT, SEARCH_EXTRA };
++static bool ssOwned(unsigned kind,unsigned bg){(void)kind;(void)bg;return false;}
++static bool ssStop(void){return false;}
++static void ssInvalidate(void){}
++static inline void ssFinish(void){}
++static int ssRequest(struct GBA*g,unsigned kind,unsigned bg,unsigned sx,unsigned sy,unsigned sc,unsigned ch,WSC geom,ASC*meta,WSC*direct){
++ (void)bg;return kind==SEARCH_META?asDiscover(g,sx,sy,sc,ch,meta):wsDiscover(g,sx,sy,geom,direct);
++}
++#endif
++#endif
