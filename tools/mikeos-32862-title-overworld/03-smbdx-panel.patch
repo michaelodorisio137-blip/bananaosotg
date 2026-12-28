@@ -1,0 +1,439 @@
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -106,6 +106,16 @@
+     if(y==32&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){dkc_observe(gb);ad_authoritative_scene=dkc_valid;}
+     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) { if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;return; }
+     scene_prepare_line(gb,y);
++    if(y==0)dx_panel_fast=scene_current==SCENE_SMBDX&&dx_enabled&&dx_layout_requested&&dx_panel_preflight(gb,layers);
++    if(dx_panel_fast&&scene_current==SCENE_SMBDX){
++        /* Only certified static UI planes, never the gameplay renderer.
++         * A complete panel composition owns every display pixel. */
++        if(y==0){slg_clear();if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;top_valid=false;}
++        backdrop[y]=azgb_backdrop(gb).rgb;valid[y]=false;
++        if(y==NH-1){last_scx=gb->io_registers[GB_IO_SCX];last_scy=gb->io_registers[GB_IO_SCY];last_lcdc=gb->io_registers[GB_IO_LCDC];bottom_valid=true;}
++        if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
++        return;
++    }
+     /* This frame's certified island renderer replaces the entire scene and
+      * preserves the exact native LCD, so no redundant scanline BG/OAM work.
+      * If proof is revoked midframe, unrendered exterior rows stay invalid. */
+@@ -183,11 +193,28 @@
+     if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
+ }
+ void azgb_invalidate_observation(void) {
++    dx_panel_fast=false;
+     scene_invalidate();azgb_world_objs.valid=false;memset(azgb_obj_capture_valid,0,sizeof azgb_obj_capture_valid);
+     if(clean_cache.active)wc_flush(&clean_cache);
+     memset(valid,0,sizeof valid);top_valid=bottom_valid=clean_ok=false;
+ }
+ static void compose(GB_gameboy_t *gb) {
++    dx_panel_applied=false;
++    if(dx_panel_fast&&scene_current==SCENE_SMBDX){
++        dx_panel_fast=false;dx_panel_applied=dx_layout_valid=false;
++        /* Compose from real LCD; if live proof is lost mid-frame, leave
++         * background as the actual palette backdrop, not stale exterior. */
++        uint32_t fill=azgb_backdrop(gb).rgb;
++        for(int y=0;y<CH;y++){
++            uint32_t *row=scene+y*CW;
++            for(int x=0;x<CW;x++)row[x]=fill;
++            if(y>=IY&&y<IY+NH)memcpy(row+IX,lcd+(y-IY)*NW,NW*sizeof(uint32_t));
++        }
++        if(bottom_valid&&dx_panel_compose(gb,layers,scene,last_scx,last_scy,dx_native_lcd)){
++            dx_panel_applied=dx_layout_valid=scene_layout_applied=true;return;
++        }
++        scene_layout_applied=false;return;
++    }
+     if(w13_kind==1&&w13_enabled&&bottom_valid&&wl1_title_compose(layers,scene,lcd)){
+         scene_layout_applied=true;return;
+     }
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -78,6 +78,7 @@
+ }
+ static void scene_after_frame(GB_gameboy_t*g){if(scene_current==SCENE_SMBDX)dx_post_frame(g);}
+ static void scene_prepare_line(GB_gameboy_t*g,unsigned y){
++    if(scene_current==SCENE_SMBDX)dx_panel_observe(g,y,dx_enabled&&dx_layout_requested);
+     wl1_title_observe(g,y,w13_kind==1&&w13_enabled);
+     wl1_overworld_observe(g,y,w13_kind==1&&w13_enabled);
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+--- a/native-gb/smbdx-open.h
++++ b/native-gb/smbdx-open.h
+@@ -7,6 +7,8 @@
+ static uint8_t dx_camera_current=64;
+ static uint32_t dx_native_lcd[160*144];
+ static bool dx_enabled,dx_ro_candidate,dx_ro_enabled;
++static bool dx_panel_applied;
++#include "smbdx-panel.h"
+ static unsigned dx_table_base=0x48000,dx_ro_retry,dx_ro_frames;
+ static bool dx_ro_verified;
+ static inline bool dx_key(const char *key){return !strcmp(key,"MARIO_DELUXAHYE-00-af5a78f29f7e5e70bfe4d0122bdb99d5d0e38a3e8912ff49c2630c7d6be7db67.layers")||!strcmp(key,"MARIO_DELUXAHYE-00-208861a211666695ca12e5a25d73892b913d42de351365c389d567f2c10997e0.layers");}
+@@ -117,7 +119,8 @@
+     for(int i=0;i<3;i++)dx_hud_glyph(g,out,240+8*i,24,t[17+i],a[17+i]);
+ }
+ static bool dx_overlay_bg(GB_gameboy_t*g,struct gb_layers l,uint32_t *out,uint8_t scx,uint8_t scy){
+-    dx_layout_valid=false;
++    dx_layout_valid=dx_panel_applied=false;
++    if(dx_layout_requested&&dx_enabled&&dx_panel_compose(g,l,out,scx,scy,dx_native_lcd)){dx_panel_applied=dx_layout_valid=true;return true;}
+     if(!dx_layout_requested)return dx_overlay_bg_legacy(g,l,out,scx,scy);
+     /* Explicit Scene Layout wins over legacy Window Extend in the
+      * certified engine. The native HUD and world still require proof. */
+@@ -161,6 +164,7 @@
+ static void dx_draw_obj(GB_gameboy_t*g,uint32_t*out,struct dx_obj o,int cx,int cy,bool shadow){unsigned h=(g->io_registers[GB_IO_LCDC]&GB_LCDC_OBJ_SIZE)?16:8;unsigned t=h==16?(o.tile&0xfe):o.tile;for(unsigned j=0;j<h;j++){int y=o.y+j;if(y<-48||y>=192)continue;unsigned row=(o.attr&0x40)?h-1-j:j;unsigned addr=t*16+2*row+((o.attr&8)?0x2000:0);unsigned lo=g->vram[addr],hi=g->vram[addr+1];for(int i=0;i<8;i++){int x=o.x+i;if(x<-80||x>=240||(dx_layout_valid?sl_native_world(&dx_layout,x+80,y+48):(x>=0&&x<160&&y>=0&&y<144)))continue;unsigned bit=(o.attr&0x20)?i:7-i,p=((lo>>bit)&1)|(((hi>>bit)&1)<<1);unsigned k=(y+48)*320+x+80;if(!p||dx_occupied[k])continue;dx_occupied[k]=1;struct exterior_pixel bg=dx_bg(g,cx+x,cy+y);if(bg.raw&&(g->io_registers[GB_IO_LCDC]&GB_LCDC_BG_EN)&&((o.attr&0x80)||bg.priority))continue;out[k]=g->object_palettes_rgb[4*(o.attr&7)+p];if(shadow){dx_pixels++;if(x<-8)dx_left++;if(x>=208)dx_right++;}}}}
+ static unsigned dx_overlay_objects_legacy(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){if(l.state[LAYER_OBJ]!=LAYER_EXTEND||!(g->io_registers[GB_IO_LCDC]&GB_LCDC_OBJ_EN))return 0;int cx=dx_scanx(g,sx),cy=dx_scany(g,sy);memset(dx_occupied,0,sizeof dx_occupied);unsigned drawn=0;for(unsigned i=0;i<40;i++){const uint8_t*p=g->oam+4*i;if(!p[0]||!p[1])continue;dx_draw_obj(g,out,(struct dx_obj){(int)p[1]-8,(int)p[0]-16,p[2],p[3]},cx,cy,false);}for(unsigned i=0;i<dx_rn;i++){struct dx_obj o=dx_render[i];bool duplicate=false;for(unsigned j=0;j<40;j++){const uint8_t*p=g->oam+4*j;if(p[0]&&p[1]&&o.x==(int)p[1]-8&&o.y==(int)p[0]-16&&o.tile==p[2]&&o.attr==p[3]){duplicate=true;break;}}if(!duplicate){dx_draw_obj(g,out,o,cx,cy,true);drawn++;dx_emitted++;}}return drawn;}
+ static unsigned dx_overlay_objects(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
++    if(dx_panel_applied)return 0;
+     if(!dx_layout_requested)return dx_overlay_objects_legacy(g,l,out,sx,sy);
+     if(!dx_layout_valid)return 0;
+     int cx=dx_scanx(g,sx),sourcecy=dx_scany(g,sy),cy=DX_LAYOUT_CAMERA,delta=sourcecy-cy;
+--- /dev/null
++++ b/native-gb/smbdx-panel.h
+@@ -0,0 +1,239 @@
++#ifndef MIKEOS_SMBDX_PANEL_H
++#define MIKEOS_SMBDX_PANEL_H
++/* SMB Deluxe: fixed authored title, selection panels and world cards.
++ * Title source map is 32x18, not the 20x18 physical LCD. World cards
++ * and selection panels really are 20x18. Read live tile/attribute
++ * data only; outside each authored source plate use its proved solid
++ * backdrop (never wrap the unowned portion of the 32x32 hardware map).
++ * Every native pixel, including animated selection cursor and markers,
++ * is copied verbatim; no guest state or timing is changed.
++ */
++#include <stdint.h>
++#include <stdbool.h>
++#include <string.h>
++enum dx_panel_kind { DX_PANEL_NONE, DX_PANEL_TITLE, DX_PANEL_MENU, DX_PANEL_FILE, DX_PANEL_WORLD };
++static enum dx_panel_kind dx_panel_kind(GB_gameboy_t *g, uint8_t sx, uint8_t sy) {
++    if (!g->boot_rom_finished || !g->cgb_mode || !g->rom || g->rom_size!=0x100000 ||
++        !g->vram || g->vram_size<0x4000 || sx!=0 ||
++        (g->io_registers[GB_IO_LCDC]&0xf9)!=0x81 ||
++        g->io_registers[GB_IO_SCX]!=sx || g->io_registers[GB_IO_SCY]!=sy) return DX_PANEL_NONE;
++    switch(g->hram[0x35]) {
++    case 2: case 3: return sy==112?DX_PANEL_TITLE:DX_PANEL_NONE;
++    case 0x18: case 0x19: return sy==112?DX_PANEL_MENU:DX_PANEL_NONE;
++    case 4: case 0x16: case 0x17: return sy>=112&&sy<=144?DX_PANEL_FILE:DX_PANEL_NONE;
++    case 5: case 6: return sy==112?DX_PANEL_WORLD:DX_PANEL_NONE;
++    default: return DX_PANEL_NONE;
++    }
++}
++/* Tile IDs and CGB attributes must agree with the actual authored data.
++ * Asset addresses identify data in the supplied compatible game, not
++ * copied game content. Rows affected by menu selection are omitted. */
++static bool dx_panel_rows(GB_gameboy_t *g,unsigned ids,unsigned attrs,
++                          unsigned width,unsigned first,unsigned end) {
++    if(width>32 || end>18 || first>=end ||
++       ids+width*end>g->rom_size || attrs+width*end>g->rom_size) return false;
++    for(unsigned y=first;y<end;y++) {
++        unsigned p=0x1800+(14+y)*32;
++        if(memcmp(g->vram+p,g->rom+ids+y*width,width) ||
++           memcmp(g->vram+p+0x2000,g->rom+attrs+y*width,width)) return false;
++    }
++    return true;
++}
++/* The title cloud layer scrolls per raster line, independently of its
++ * logo. Capture that actual source position; never infer a static camera
++ * from the end of the frame. The title proof below rejects incomplete or
++ * non-title observations. */
++static struct {uint8_t sx[144],sy[144];bool valid[144];} dx_panel_scan;
++static void dx_panel_observe(GB_gameboy_t *g,unsigned y,bool enabled) {
++    if(y==0)memset(dx_panel_scan.valid,0,sizeof dx_panel_scan.valid);
++    if(y>=144||!enabled||!g->boot_rom_finished||!g->cgb_mode||
++       (g->hram[0x35]!=2&&g->hram[0x35]!=3)||
++       (g->io_registers[GB_IO_LCDC]&0xf9)!=0x81)return;
++    dx_panel_scan.sx[y]=g->io_registers[GB_IO_SCX];
++    dx_panel_scan.sy[y]=g->io_registers[GB_IO_SCY];
++    dx_panel_scan.valid[y]=true;
++}
++static uint32_t dx_panel_pixel(GB_gameboy_t *g,unsigned x,unsigned y) {
++    /* x 0..255; map begins on hardware row 14. File selection
++     * alone owns a four-row continuation at hardware rows 0..3. */
++    unsigned p=0x1800+((14+(y>>3))&31)*32+(x>>3);
++    unsigned tile=g->vram[p],at=g->vram[p+0x2000];
++    unsigned a=0x1000+(int8_t)tile*16+((at&8)?0x2000:0)+2*((y&7)^((at&64)?7:0));
++    unsigned bit=(x&7)^((at&32)?0:7);
++    unsigned raw=((g->vram[a]>>bit)&1)|(((g->vram[a+1]>>bit)&1)<<1);
++    return g->background_palettes_rgb[4*(at&7)+raw];
++}
++static bool dx_panel_backdrop(GB_gameboy_t *g,unsigned rows,uint32_t *fill) {
++    /* Unowned cells beside the actual 20-column plate must all have the
++     * same tile and attribute. Its live 8x8 pixels must be solid before
++     * extending that one palette color as a backdrop. */
++    unsigned p=0x1800+14*32+20;
++    uint8_t t=g->vram[p],a=g->vram[p+0x2000];
++    for(unsigned y=0;y<rows;y++) for(unsigned x=20;x<32;x++) {
++        p=0x1800+((14+y)&31)*32+x;
++        if(g->vram[p]!=t || g->vram[p+0x2000]!=a) return false;
++    }
++    uint32_t c=dx_panel_pixel(g,160,0);
++    for(unsigned y=0;y<8;y++)for(unsigned x=160;x<168;x++)
++        if(dx_panel_pixel(g,x,y)!=c)return false;
++    *fill=c;return true;
++}
++static bool dx_panel_world_proof(GB_gameboy_t *g) {
++    /* Eight distinct world cards. The 20x8 terrain band is stored in each
++     * 20x18 tile+attribute plate. Marker/status rows may change, terrain
++     * may not. There is no adjacent map data beyond each card's width. */
++    for(unsigned world=0;world<8;world++) {
++        unsigned b=0x39b50+world*720;
++        if(dx_panel_rows(g,b,b+360,20,4,12))return true;
++    }
++    return false;
++}
++static void dx_panel_copy_native(uint32_t *out,uint32_t *native) {
++    for(unsigned y=0;y<144;y++)memcpy(native+y*160,out+(48+y)*320+80,160*sizeof *native);
++}
++static uint32_t dx_panel_title_pixel(GB_gameboy_t *g,unsigned x,unsigned y) {
++    return dx_panel_pixel(g,(x+dx_panel_scan.sx[y])&255,
++                           ((y+dx_panel_scan.sy[y])&255)-112);
++}
++static bool dx_panel_title_draw(GB_gameboy_t *g,uint32_t *out,uint32_t *native) {
++    /* Exact 32-column title map and attributes at the live scroll.
++     * Both the right extra columns and their CGB attributes have a
++     * contiguous authored ROM origin. Native left edge must also match
++     * the actual scanout (reject partial fades or mismatched palettes).
++     */
++    if(!dx_panel_rows(g,0x63000,0x63240,32,0,18))return false;
++    for(unsigned y=0;y<144;y++)
++        if(!dx_panel_scan.valid[y]||((y+dx_panel_scan.sy[y])&255)<112)return false;
++    uint32_t sky=dx_panel_title_pixel(g,0,0),cloud=dx_panel_title_pixel(g,0,143);
++    for(unsigned x=0;x<256;x++)if(dx_panel_title_pixel(g,x,0)!=sky)return false;
++    if(dx_panel_title_pixel(g,255,143)!=cloud)return false;
++    for(unsigned y=0;y<144;y++)if(out[(48+y)*320+80]!=dx_panel_title_pixel(g,0,y))return false;
++    dx_panel_copy_native(out,native);
++    /* Keep the title at native pixel size, with its entire authored
++     * 256-pixel plane visible. Fill only the known sky and cloud body
++     * colors above and below it. To the left, continue the solid
++     * backdrop's exact edge color; no cloud shapes or tiles invented.
++     */
++    for(unsigned y=0;y<240;y++){
++        uint32_t *row=out+y*320;
++        if(y<64||y>=208){
++            uint32_t c=y<64?sky:cloud;
++            for(unsigned x=0;x<320;x++)row[x]=c;
++        }else{
++            unsigned ty=y-64;
++            uint32_t edge=dx_panel_title_pixel(g,0,ty);
++            for(unsigned x=0;x<64;x++)row[x]=edge;
++            memcpy(row+64,native+ty*160,160*sizeof *row);
++            for(unsigned x=160;x<256;x++)row[64+x]=dx_panel_title_pixel(g,x,ty);
++        }
++    }
++    return true;
++}
++/* Select File has a real 32-pixel vertical scroll. The two live
++ * COPY/CLEAR rows follow the main panel at hardware rows 1 and 2.
++ * Validate their fixed blank border and actual populated glyph cells;
++ * the whole 20x22 panel then fits at native pixel size. */
++static bool dx_panel_file_tail(GB_gameboy_t *g) {
++    const unsigned base=0x1800;
++    uint8_t t=g->vram[base],a=g->vram[base+0x2000];
++    for(unsigned y=0;y<4;y++){
++        unsigned nonblank=0;
++        for(unsigned x=0;x<20;x++){
++            unsigned p=base+y*32+x;
++            bool blank=g->vram[p]==t&&g->vram[p+0x2000]==a;
++            if(!blank){
++                if(y==0||y==3||x<6||x>11)return false;
++                nonblank++;
++            }
++        }
++        if((y==1||y==2)&&nonblank<4)return false;
++    }
++    return true;
++}
++/* File menu has an authored repeating two-tile brick floor in both
++ * bottom rows of its ROM plate. Only extend that exact repeating
++ * background, never the pipe sprites, file labels or other tiles. */
++static bool dx_panel_file_floor(GB_gameboy_t *g) {
++    for(unsigned y=30;y<=31;y++){
++        unsigned p=0x1800+y*32;
++        if(g->vram[p]==g->vram[p+1]&&g->vram[p+0x2000]==g->vram[p+0x2001])return false;
++        for(unsigned x=2;x<20;x++)
++            if(g->vram[p+x]!=g->vram[p+(x&1)]||
++               g->vram[p+0x2000+x]!=g->vram[p+0x2000+(x&1)])return false;
++    }
++    return true;
++}
++static bool dx_panel_file_draw(GB_gameboy_t *g,uint32_t *out,uint32_t *native,
++                               unsigned sy,uint32_t fill) {
++    if(!dx_panel_file_tail(g))return false;
++    dx_panel_copy_native(out,native);
++    bool floor=dx_panel_file_floor(g);
++    for(unsigned y=0;y<240;y++){
++        uint32_t *row=out+y*320;
++        for(unsigned x=0;x<320;x++)row[x]=fill;
++        if(y>=32&&y<208){
++            unsigned wy=y-32,origin=sy-112;
++            if(wy>=origin&&wy<origin+144)
++                memcpy(row+80,native+(wy-origin)*160,160*sizeof *row);
++            else for(unsigned x=0;x<160;x++)row[80+x]=dx_panel_pixel(g,x,wy);
++            if(floor&&wy>=128&&wy<144){
++                uint32_t tile[16];for(unsigned x=0;x<16;x++)tile[x]=dx_panel_pixel(g,x,wy);
++                for(unsigned x=0;x<80;x++)row[x]=tile[x&15];
++                for(unsigned x=240;x<320;x++)row[x]=tile[x&15];
++            }
++        }
++    }
++    return true;
++}
++/* A proved fixed panel needs no generic scanline exterior pass.
++ * Set at line zero, revoke for unproven transitions at composition. */
++static bool dx_panel_fast;
++static bool dx_panel_preflight(GB_gameboy_t *g,struct gb_layers l) {
++    if(!l.layout || l.state[LAYER_BG]<LAYER_EXTEND ||
++       l.state[LAYER_OBJ]==LAYER_OFF || l.state[LAYER_WIN]==LAYER_OFF)return false;
++    enum dx_panel_kind k=dx_panel_kind(g,g->io_registers[GB_IO_SCX],g->io_registers[GB_IO_SCY]);
++    if(k==DX_PANEL_TITLE)return dx_panel_rows(g,0x63000,0x63240,32,0,18);
++    bool proof=k==DX_PANEL_MENU?
++        (dx_panel_rows(g,0x67000,0x67168,20,0,2)&&dx_panel_rows(g,0x67000,0x67168,20,4,18)):
++        k==DX_PANEL_FILE?
++        (dx_panel_rows(g,0x672d0,0x67438,20,0,5)&&dx_panel_rows(g,0x672d0,0x67438,20,8,18)&&dx_panel_file_tail(g)):
++        k==DX_PANEL_WORLD&&dx_panel_world_proof(g);
++    uint32_t fill;
++    return proof&&dx_panel_backdrop(g,k==DX_PANEL_FILE?22:18,&fill);
++}
++static bool dx_panel_compose(GB_gameboy_t *g,struct gb_layers l,uint32_t *out,
++                             uint8_t sx,uint8_t sy,uint32_t *native) {
++    /* Explicit layer overrides retain the existing native/legacy path. */
++    if(!l.layout || l.state[LAYER_BG]<LAYER_EXTEND ||
++       l.state[LAYER_OBJ]==LAYER_OFF || l.state[LAYER_WIN]==LAYER_OFF)return false;
++    enum dx_panel_kind kind=dx_panel_kind(g,sx,sy);
++    if(kind==DX_PANEL_NONE)return false;
++    if(kind==DX_PANEL_TITLE)return dx_panel_title_draw(g,out,native);
++    bool proof=kind==DX_PANEL_MENU?
++        (dx_panel_rows(g,0x67000,0x67168,20,0,2)&&dx_panel_rows(g,0x67000,0x67168,20,4,18)):
++        kind==DX_PANEL_FILE?
++        (dx_panel_rows(g,0x672d0,0x67438,20,0,5)&&dx_panel_rows(g,0x672d0,0x67438,20,8,18)):
++        dx_panel_world_proof(g);
++    uint32_t fill;
++    if(!proof||!dx_panel_backdrop(g,kind==DX_PANEL_FILE?22:18,&fill))return false;
++    if(kind==DX_PANEL_FILE)return dx_panel_file_draw(g,out,native,sy,fill);
++    if(kind==DX_PANEL_WORLD){
++        /* Center the authored 64-pixel map band at y=120 while keeping
++         * its WORLD caption, markers and clear list in their original
++         * relative positions. All four labels remain inside 240p. */
++        dx_panel_copy_native(out,native);
++        for(unsigned y=0;y<240;y++){
++            uint32_t *row=out+y*320;
++            for(unsigned x=0;x<320;x++)row[x]=fill;
++            if(y>=56&&y<200)memcpy(row+80,native+(y-56)*160,160*sizeof *row);
++        }
++        return true;
++    }
++    /* No honest offscreen terrain or buttons exist beyond these 160px
++     * panels: preserve the entire native plate (including every sprite)
++     * and clean the unowned register ring to its authored backdrop. */
++    for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++)
++        if(y<48||y>=192||x<80||x>=240)out[y*320+x]=fill;
++    return true;
++}
++#endif
+--- /dev/null
++++ b/native-gb/test-smbdx-panel.c
+@@ -0,0 +1,107 @@
++#define GB_INTERNAL
++#include <assert.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++#include "Core/gb.h"
++#include "layers.h"
++#include "smbdx-panel.h"
++static uint32_t out[320*240],native[160*144],original[160*144];
++static GB_gameboy_t g;
++static void init(void) {
++    memset(&g,0,sizeof g);
++    g.rom_size=0x100000;g.vram_size=0x4000;
++    g.rom=calloc(g.rom_size,1);g.vram=calloc(g.vram_size,1);
++    assert(g.rom&&g.vram);
++    g.boot_rom_finished=g.cgb_mode=true;
++    g.io_registers[GB_IO_LCDC]=0x87;
++    g.io_registers[GB_IO_SCX]=0;g.io_registers[GB_IO_SCY]=112;
++    for(unsigned i=0;i<32;i++)g.background_palettes_rgb[i]=0xff100000u+i*0x010101u;
++    /* Synthetic signed-bank tiles: uniform sky/ground colors and
++     * two intentionally nonuniform graphics. No retail data in fixture. */
++    memset(g.vram+0x1010,0xff,16);
++    for(unsigned y=0;y<8;y++){g.vram[0x1020+y*2]=0xaa;g.vram[0x1021+y*2]=0x55;}
++    for(unsigned y=0;y<8;y++){g.vram[0x1030+y*2]=0x69;g.vram[0x1031+y*2]=0xf0;}
++}
++static void source_rows(unsigned ids,unsigned attrs,unsigned width,unsigned base_y,unsigned h) {
++    for(unsigned y=0;y<h;y++)for(unsigned x=0;x<width;x++){
++        unsigned p=0x1800+((base_y+y)&31)*32+x;
++        if(width==32){
++            g.vram[p]=y==0?0:y==17?1:(x+y)&1?2:3;
++            g.vram[p+0x2000]=y==0||y==17?0:(x&7)|((x&1)?0x20:0);
++        }else {
++            g.vram[p]=(x+y)&1?2:3;
++            g.vram[p+0x2000]=(x&7);
++            if(ids==0x672d0&&y>=16)g.vram[p+0x2000]=x&1;
++        }
++        g.rom[ids+y*width+x]=g.vram[p];
++        g.rom[attrs+y*width+x]=g.vram[p+0x2000];
++    }
++}
++static void populate(unsigned sy,bool title) {
++    for(unsigned i=0;i<320*240;i++)out[i]=0xdeadbeefu;
++    for(unsigned y=0;y<144;y++)for(unsigned x=0;x<160;x++){
++        uint32_t pixel=title?dx_panel_title_pixel(&g,x,y):0xffc10000u+y*160+x;
++        /* Native sprite occupies an interior pixel; must survive. */
++        if(title&&x==97&&y==65)pixel=0xffabcdefu;
++        original[y*160+x]=out[(48+y)*320+80+x]=pixel;
++    }
++}
++static void check_native(unsigned x,unsigned y) {
++    for(unsigned i=0;i<144;i++)
++        assert(!memcmp(out+(y+i)*320+x,original+i*160,160*sizeof(uint32_t)));
++}
++int main(void) {
++    struct gb_layers l=layers_auto_default();
++    init();
++    g.hram[0x35]=3;
++    source_rows(0x63000,0x63240,32,14,18);
++    for(unsigned y=0;y<144;y++){
++        g.io_registers[GB_IO_SCX]=y>80&&y<136?31:0;
++        dx_panel_observe(&g,y,true);
++    }
++    g.io_registers[GB_IO_SCX]=0;
++    populate(112,true);
++    assert(dx_panel_compose(&g,l,out,0,112,native));
++    check_native(64,64);
++    for(unsigned y=64;y<208;y++)for(unsigned x=224;x<320;x++)
++        assert(out[y*320+x]==dx_panel_title_pixel(&g,x-64,y-64));
++    for(unsigned y=0;y<64;y++)for(unsigned x=0;x<320;x++)assert(out[y*320+x]==g.background_palettes_rgb[0]);
++    for(unsigned y=208;y<240;y++)for(unsigned x=0;x<320;x++)assert(out[y*320+x]==g.background_palettes_rgb[3]);
++    populate(112,true);g.vram[0x3800+20*32+29]^=1;
++    assert(!dx_panel_compose(&g,l,out,0,112,native));check_native(80,48);
++    g.vram[0x3800+20*32+29]^=1;dx_panel_scan.valid[80]=false;
++    assert(!dx_panel_compose(&g,l,out,0,112,native));
++    memset(g.vram+0x1800,0,0x800);memset(g.vram+0x3800,0,0x800);
++    /* File plate with real four-row bottom continuation. */
++    g.hram[0x35]=0x17;
++    source_rows(0x672d0,0x67438,20,14,18);
++    for(unsigned y=1;y<=2;y++)for(unsigned x=6;x<12;x++)g.vram[0x1800+y*32+x]=2;
++    for(unsigned sy=112;sy<=144;sy+=8){
++        g.io_registers[GB_IO_SCY]=sy;populate(sy,false);
++        assert(dx_panel_compose(&g,l,out,0,sy,native));
++        check_native(80,32+sy-112);
++        for(unsigned y=128;y<144;y++)for(unsigned x=0;x<320;x++)if(x<80||x>=240)
++            assert(out[(32+y)*320+x]==dx_panel_pixel(&g,x&15,y));
++        unsigned origin=sy-112;
++        for(unsigned y=0;y<176;y++)if(y<origin||y>=origin+144)
++            for(unsigned x=0;x<160;x++)assert(out[(32+y)*320+80+x]==dx_panel_pixel(&g,x,y));
++    }
++    g.io_registers[GB_IO_SCY]=112;populate(112,false);g.vram[0x1800+4]=2;
++    assert(!dx_panel_compose(&g,l,out,0,112,native));g.vram[0x1800+4]=0;
++    memset(g.vram+0x1800,0,0x800);memset(g.vram+0x3800,0,0x800);
++    /* Synthetic world card in the last of eight slots verifies revision
++     * selection without using retail map visual bytes. */
++    g.hram[0x35]=6;
++    source_rows(0x39b50+7*720,0x39b50+7*720+360,20,14,18);
++    populate(112,false);assert(dx_panel_compose(&g,l,out,0,112,native));check_native(80,56);
++    for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++)
++        if(y<56||y>=200||x<80||x>=240)assert(out[y*320+x]==g.background_palettes_rgb[0]);
++    populate(112,false);g.vram[0x3800+18*32+8]^=1;
++    assert(!dx_panel_compose(&g,l,out,0,112,native));
++    g.vram[0x3800+18*32+8]^=1;
++    g.hram[0x35]=0x0b;assert(!dx_panel_compose(&g,l,out,0,112,native));
++    g.hram[0x35]=6;l.layout=0;assert(!dx_panel_compose(&g,l,out,0,112,native));
++    free(g.rom);free(g.vram);
++    puts("SMBDX panel oracle: actual-source title rows, raster scroll, native sprite, complete file panel, world card, mismatched source and gameplay/opt-out guards PASS");
++}
