@@ -1,0 +1,248 @@
+name: MikeOS 28.65 DKC trilogy panels
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32865-dkc-trilogy]
+    paths: [".github/workflows/mikeos-32865-dkc-trilogy.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and validate DKC trilogy overlay
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld build-essential cmake libsdl2-dev libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config
+          case "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" in v3.0.28.62|v3.0.28.63|v3.0.28.64) ;; *) exit 1;; esac
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/161996915213" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52373906557" --jq .head_sha)" = 16aeb6c8f4c4e4bc7f4332b5c2006c7a0bcefc8d
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18083980607/zip" > firmware.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18082423176/zip" > sources.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18082802620/zip" > evidence.zip
+          cat <<'EOF' | sha256sum -c -
+          be4fe9eec8c4a8978a9040b7a5b6a26574f1b8862ce2bc77aed0aed9bd48c401  firmware.zip
+          ce2c1b8b5d719e59e281549773f84bd12a5a5157b1a485b4220a0e125b0032da  sources.zip
+          1e18e300a951f60ff99d3a50546801296c8b3bd770067a040d9adcb0ee92efa8  evidence.zip
+          EOF
+          mkdir ota evidence original ui-src gb gba out board-links
+          unzip -q firmware.zip -d ota
+          unzip -q sources.zip -d ota
+          unzip -q evidence.zip -d evidence
+          (cd ota; sha256sum -c ../evidence/32864-SHA256SUMS.txt)
+          test "$(find ota -type f | wc -l)" -eq 48
+          old=banana-rgds-3.0.28.64.update.tar
+          new=banana-rgds-3.0.28.65.update.tar
+          echo '66a27b90fb9640da9d86de74432400224d60e54ac19f2439a8fafeaca388c5a1  ota/banana-rgds-3.0.28.64.update.tar' | sha256sum -c -
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.64
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          board="$PWD/rootfs"
+          p="$PWD/tools/mikeos-32865-dkc-trilogy"
+          echo '890cc8ffb7d63f67ef66452def1581c3821d05b9e658e5196f6cb350b83c55fe  ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz' | sha256sum -c -
+          echo 'a6ccb6d2323803dfb2eb185b30fd3e6af44234f1372a86321c5a56543206302f  ota/gameman-hidden-start-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba
+          mkdir gba/mgba
+          tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          python3 gba/recipe/mgba-gles-preview.py gba/mgba
+          python3 gba/recipe/mgba-polygon-trace.py gba/mgba
+          python3 gba/recipe/layers.py render gba/mgba
+          python3 gba/recipe/gba-fix.py core gba/mgba
+          python3 gba/recipe/t2mgba-integrate.py build gba/mgba
+          for t in patch-gba-render-probe.py patch-gba-overlay-recovery.py patch-dkc-world.py patch-auto-scene.py patch-gba-speed.py; do
+            python3 "gba/recipe/$t" gba/mgba
+          done
+          python3 gba/recipe/patch-wide-scene.py gba/mgba
+          prior="$PWD/gba/recipe/mikeos-32842-scene"
+          (cd gba/mgba; patch -p1 < "$prior/gba-default.patch")
+          (cd gba/mgba; patch -p1 < "$prior/gba-coverage.patch")
+          (cd gba/mgba; patch -p1 < "$prior/gba-perf.patch")
+          (cd gba/mgba; patch -p1 < "$PWD/../recipe/mikeos-32843-titles/gba-crash.patch")
+          (cd gba/mgba; patch -p1 < "$PWD/../recipe/mikeos-32844-engines/gba-wide-ram.patch")
+          (cd gba/mgba; patch -p1 < "$PWD/../recipe/mikeos-32844-engines/gba-engines.patch")
+          prior45="$PWD/gba/recipe/mikeos-32845-game-fixes"
+          (cd gba/mgba; patch -p1 < "$prior45/gba-title-fixes.patch")
+          (cd gba/mgba; patch -p1 < "$prior45/gba-title-gpu.patch")
+          for h in dimps-world.h mario-world.h wario4-world.h dkc-catalog.h dkc-catalog-world.h klonoa-world.h vv-world.h banjo-world.h kirby-gba-world.h; do
+            cp "$prior45/$h" gba/mgba/
+          done
+          prior47="$PWD/gba/recipe/mikeos-32847-rare-scenes"
+          (cd gba/mgba; patch -p1 < "$prior47/rare-integration.patch")
+          for h in rare-direct-world.h dkc-catalog-world.h dk_internal.h dkcomp.h gbahuff50.c gbahuff60.c; do cp "$prior47/$h" gba/mgba/; done
+          prior48="$PWD/gba/recipe/mikeos-32848-render-speed"
+          (cd gba/mgba; patch -p1 < "$prior48/gba-mask.patch")
+          prior50="$PWD/gba/recipe/mikeos-32850-mario-scenes"
+          (cd gba/mgba; patch -p1 < "$prior50/gba-mario.patch")
+          prior51="$PWD/gba/recipe/mikeos-32851-mario-window"
+          (cd gba/mgba; patch -p1 < "$prior51/gba-window.patch")
+          prior53="$PWD/gba/recipe/mikeos-32853-room-scenes"
+          (cd gba/mgba; patch -p1 < "$prior53/gba-sonic-room.patch")
+          cp "$prior53/wario4-world.h" gba/mgba/
+          prior54="$PWD/gba/recipe/mikeos-32854-mario-scenes"
+          (cd gba/mgba; patch -p1 < "$prior54/gba-mario-scenes.patch")
+          cp gba/mgba/src/gba/renderers/video-software.c previous-software.c
+          cp gba/mgba/src/gba/renderers/gl.c previous-gl.c
+          prior55="$PWD/gba/recipe/mikeos-32855-universal-speed"
+          (cd gba/mgba; patch -p1 < "$prior55/gba-universal-speed.patch")
+          prior64="$PWD/gba/recipe/mikeos-32864-scene-recovery"
+          (cd gba/mgba; patch -p1 < "$prior64/gba-recovery.patch")
+          (cd gba/mgba; patch -p1 < "$p/gba-dkc-trilogy.patch")
+          python3 "$p/verify-evidence.py" "$p/evidence.json" "$p/gba-dkc-trilogy.patch"
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build gba/build --target t2mgba --parallel 4
+          defs=$(sed -n 's/^C_DEFINES = //p' gba/build/CMakeFiles/mgba.dir/flags.make)
+          # Correct legacy fixtures that inspect OAM while the hardware OBJ plane was disabled.
+          sed -i 's/g->memory.io\[0\]=0x100;/g->memory.io[0]=0x1100;/' gba/recipe/test-meta-dimensions.c
+          sed -i 's/g->memory.io\[0\]=0x100;/g->memory.io[0]=0x1100;/' gba/recipe/test-auto-scene.c
+          for t in test-wide-scene test-meta-dimensions; do
+            cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "gba/recipe/$t.c" -o "$t"
+            "./$t"
+          done
+          sed 's/#include "auto-scene.h"/#include <auto-scene.h>/' gba/recipe/test-auto-scene.c > old-test.c
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include old-test.c -o test-old
+          ./test-old
+          cc -O2 $defs -Igba/mgba/include -Igba/build/include -Igba/recipe gba/recipe/test-dkc-world.c -o test-dkc-world
+          ./test-dkc-world
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest
+          python3 gba/recipe/smbjr_overlay_probe.py --selftest
+          python3 gba/recipe/test-gba-overlay-recovery.py "$PWD/gba/build/t2mgba"
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          env -u T2MGBA_PREFS_FILE gba/build/t2mgba --scene-default-selftest on
+          printf 'auto_scene = 0\n' > scene-off.conf
+          T2MGBA_PREFS_FILE="$PWD/scene-off.conf" gba/build/t2mgba --scene-default-selftest off
+          printf 'slot = 2\n' > scene-legacy.conf
+          T2MGBA_PREFS_FILE="$PWD/scene-legacy.conf" gba/build/t2mgba --scene-default-selftest on
+          printf 'auto_scene = 1\n' > scene-on.conf
+          T2MGBA_PREFS_FILE="$PWD/scene-on.conf" gba/build/t2mgba --scene-default-selftest on
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior/test-gba-coverage.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c -o test-gba-coverage
+          ./test-gba-coverage
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include gba/recipe/mikeos-32843-titles/test-crash-chunk.c -o test-crash-chunk
+          ./test-crash-chunk
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include gba/recipe/mikeos-32844-engines/test-wide-external.c -o test-wide-external
+          ./test-wide-external
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 python3 "$prior54/test_title_gpu.py" gba/mgba/src/gba/renderers/gl.c
+          for t in test-dimps test-mario test-mario3 test-mario4 test-wario4-v2 test-klonoa test-banjo test-kirby-gba-world; do
+            sed 's/#include "mario-world.h"/#include <mario-world.h>/' "$prior45/$t.c" > "$t-current.c"
+            cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$t-current.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c -o "$t"
+            "./$t"
+          done
+
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior45/test-dkc-catalog.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c -o test-dkc-catalog
+          ./test-dkc-catalog
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior54/test-mario1.c" -o test-mario1
+          ./test-mario1
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior47/test-rare-direct.c" -o test-rare-direct
+          ./test-rare-direct
+          for t in test-dimps-room test-wario4-room; do
+            cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior53/$t.c" -o "$t"
+            "./$t"
+          done
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior54/test-sonic3-room.c" -o test-sonic3-room
+          ./test-sonic3-room
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior54/test-sma2-frame.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c -o test-sma2-frame
+          ./test-sma2-frame
+          cc -O2 $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior55/test-universal-layers.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c -o test-universal-layers
+          ./test-universal-layers
+          python3 "$prior55/test-obj-cache.py" previous-software.c gba/mgba/src/gba/renderers/video-software.c gba/mgba/include
+          python3 "$prior55/test-obj-cache.py" previous-gl.c gba/mgba/src/gba/renderers/gl.c gba/mgba/include
+          cc -O2 -fsanitize=undefined $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior64/test-gba-async.c" $(pkg-config --cflags --libs sdl2) -o test-gba-async
+          ./test-gba-async
+          cc -O2 -fsanitize=undefined $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior64/test-gba-obj-index.c" -o test-gba-obj-index
+          ./test-gba-obj-index
+          cc -O2 -fsanitize=undefined $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$prior64/test-async-layers.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c $(pkg-config --cflags --libs sdl2) -o test-async-layers
+          ./test-async-layers
+          for t in test-dkc1-panels test-dkc2-panel test-dkc3-panels; do
+            cc -O2 -fsanitize=undefined -ffunction-sections -fdata-sections -Wl,--gc-sections $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "gba/mgba/$t.c" -o "$t"
+            "./$t"
+          done
+          ! readelf -Ws gba/build/t2mgba | grep -E ' retro_(run|init|load_game)$'
+          bin="$PWD/gba/build/t2mgba"
+          board="$PWD/rootfs"
+          readelf -h "$bin" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/t2mgba"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort) <(readelf -d "$bin"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort)
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --version
+          python3 gba/recipe/test-gba-overlay-recovery.py "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin"
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --layers-selftest
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$bin" --polygon-selftest
+          install -Dm755 "$bin" out/t2mgba
+          strip --strip-unneeded out/t2mgba
+          sudo cp out/t2mgba rootfs/usr/bin/t2mgba
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.64
+          printf '%s\n' 3.0.28.65 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.65 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          assert a.keys()==b.keys()
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/t2mgba','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS exact overlay: only GBA and version changed')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p gba/recipe/mikeos-32865-dkc-trilogy
+          cp "$p/gba-dkc-trilogy.patch" "$p/README.md" "$p/evidence.json" "$p/verify-evidence.py" gba/recipe/mikeos-32865-dkc-trilogy/
+          cp .github/workflows/mikeos-32865-dkc-trilogy.yml gba/recipe/mikeos-32865-dkc-trilogy/
+          tar --exclude='__pycache__' --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba recipe
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; sha256sum * > ../evidence/32865-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32865-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32865-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32865-evidence
+          path: evidence/32865-SHA256SUMS.txt
+          if-no-files-found: error
+
