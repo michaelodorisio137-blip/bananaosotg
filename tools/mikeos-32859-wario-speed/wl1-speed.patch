@@ -1,0 +1,155 @@
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -106,6 +106,18 @@
+     if(y==32&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){dkc_observe(gb);ad_authoritative_scene=dkc_valid;}
+     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) { if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;return; }
+     scene_prepare_line(gb,y);
++    /* This frame's certified island renderer replaces the entire scene and
++     * preserves the exact native LCD, so no redundant scanline BG/OAM work.
++     * If proof is revoked midframe, unrendered exterior rows stay invalid. */
++    bool wl1_island=w13_kind==1&&w13_enabled&&wl1_map.valid&&!gb->cgb_mode&&wl1_map.bgp==0xe1&&gb->mbc_ram[0x79c]==2&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND;
++    if(wl1_island){
++        if(y==0){slg_clear();if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;top_valid=false;}
++        backdrop[y]=azgb_backdrop(gb).rgb;
++        valid[y]=false;
++        if(y==NH-1){last_scx=wl1_map.sx;last_scy=wl1_map.sy;last_lcdc=wl1_map.ctrl;bottom_valid=true;}
++        if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
++        return;
++    }
+     if(layers.layout&&layers.state[LAYER_OBJ]==LAYER_EXTEND){
+         if(y==32&&(dkc_valid||ad_cache.ready))azgb_obj_capture(gb);
+         else if(y>32)azgb_obj_observe(gb,y);
+@@ -158,7 +170,10 @@
+     /* A complete WL3 frame already contains the actual expanded background.
+      * Composite real clipped OAM and native pixels directly; do not first
+      * build a second generic scene which will immediately be overwritten. */
+-    if(w13_kind==3&&bottom_valid&&w13_frame_compose_from(layers,scene,&exterior[0][0],lcd,exterior_objs,valid)){
++    if(w13_kind==1&&w13_enabled&&bottom_valid&&wl1_overworld_compose_from(layers,scene,lcd,last_scx,last_scy)){
++        scene_layout_applied=true;return;
++    }
++    if((w13_kind==3||(w13_kind==1&&!ad_enabled))&&bottom_valid&&w13_frame_compose_from(layers,scene,&exterior[0][0],lcd,exterior_objs,valid)){
+         scene_layout_applied=true;return;
+     }
+     if(layers_observed(layers)&&!top_valid&&clean_cache.active)wc_flush(&clean_cache);
+--- a/native-gb/wario13-runtime.h
++++ b/native-gb/wario13-runtime.h
+@@ -214,5 +214,24 @@
+  }
+  return n;
+ }
++static unsigned wl1_span(GB_gameboy_t*g,const struct w13_live*s,int x,int y,unsigned limit,struct exterior_pixel*out){
++ if(s->kind!=1||!limit||!s->valid)return 0;
++ struct exterior_pixel first;if(!w13_sample(g,s,x,y,&first))return 0;
++ int wx=x+s->x,wy=y+s->y;
++ unsigned n=8-(wx&7);if(n>limit)n=limit;
++ if(wx<s->left||wx>=s->right||wy<s->top||wy>=s->bottom){
++  for(unsigned j=0;j<n;j++)out[j]=first;return n;
++ }
++ unsigned k;if(!w13_key(g,1,wx,wy,&k,NULL))return 0;
++ uint8_t t=w13_tile(g,1,s->table,k),at=g->cgb_mode?s->attr[k]:0;
++ unsigned a=((s->ctrl&0x10)?(unsigned)t*16:0x1000+(int8_t)t*16)+((at&8)?0x2000:0)+2*((wy&7)^((at&0x40)?7:0));
++ if(a+1>=g->vram_size)return 0;
++ unsigned lo=g->vram[a],hi=g->vram[a+1];const uint32_t*pal=g->background_palettes_rgb+4*(at&7);
++ for(unsigned j=0;j<n;j++){
++  unsigned bit=((wx+j)&7)^((at&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++  out[j]=(struct exterior_pixel){pal[g->cgb_mode?raw:(g->io_registers[GB_IO_BGP]>>(raw*2))&3],raw,!!(at&0x80)};
++ }
++ return n;
++}
+ static bool w13_bg(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){return w13_sample(g,&w13_current,x,y,p);}
+ #endif
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -28,6 +28,9 @@
+ static unsigned w13_span_used(GB_gameboy_t*g,int x,int y,unsigned limit,struct exterior_pixel*out){
+  unsigned n=w13_enabled?w13_span(g,&w13_current,x,y,limit,out):0;if(n)w13_used=true;return n;
+ }
++static unsigned wl1_span_used(GB_gameboy_t*g,int x,int y,unsigned limit,struct exterior_pixel*out){
++ unsigned n=w13_enabled?wl1_span(g,&w13_current,x,y,limit,out):0;if(n)w13_used=true;return n;
++}
+ static unsigned land2_span_used(GB_gameboy_t*g,int x,int y,unsigned limit,struct exterior_pixel*out){
+  unsigned n=land2_span(g,x,y,limit,out);if(n)land2_used=true;return n;
+ }
+@@ -44,6 +47,7 @@
+     w13_kind=scene_current==SCENE_NONE?w13_candidate:0;w13_enabled=w13_used=false;w13_reset(&w13_current);
+ #ifdef AZGB_ROW_CACHE_LAND2
+  if(w13_kind==3)azgb_scene_span=w13_span_used;
++ else if(w13_kind==1)azgb_scene_span=wl1_span_used;
+ #endif
+     m2_enabled=m2_used=false;m2_reset(&m2_current);
+     land1_enabled=land1_used=land2_enabled=land2_used=land2_complete=false;land1_reset();land2_reset(&land2_current);azgb_scene_bg=scene_current==SCENE_WL2?wl_bg:NULL;
+--- a/native-gb/wl1-overworld.h
++++ b/native-gb/wl1-overworld.h
+@@ -61,16 +61,17 @@
+  * rather than modulo-256 tilemap repetition. A complete 256px wide map
+  * is centered in a 320px canvas; scroll vertically with the real camera.
+  * Copy the whole exact native LCD at that same world position. */
+-static bool wl1_overworld_compose(struct gb_layers l,uint32_t *out,uint8_t sx,uint8_t sy) {
++static bool wl1_overworld_compose_from(struct gb_layers l,uint32_t *out,const uint32_t *lcd,uint8_t sx,uint8_t sy) {
+     const struct wl1_overworld *s=&wl1_map;
+     if(!s->valid||!s->complete||!l.layout||l.state[LAYER_BG]<LAYER_EXTEND||
+        sx!=s->sx||sy!=s->sy)return false;
+     for(int y=0;y<240;y++){
+         uint32_t native[160],*row=out+y*320;
+         bool has_native=y>=48&&y<192;
+-        if(has_native)memcpy(native,row+80,sizeof native);
++        if(has_native)memcpy(native,lcd?lcd+(y-48)*160:row+80,sizeof native);
+         int wy=(int)sy+y-48;
+         for(int x=0;x<320;x+=8) {
++            if(has_native&&x>=32+(int)sx&&x+8<=32+(int)sx+160)continue;
+             int wx=x-32;
+             unsigned tile=s->water,at=s->water_attr;
+             if(wx>=0&&wx<256&&wy>=0&&wy<256){
+@@ -91,4 +92,5 @@
+     }
+     return true;
+ }
++static bool wl1_overworld_compose(struct gb_layers l,uint32_t *out,uint8_t sx,uint8_t sy){return wl1_overworld_compose_from(l,out,NULL,sx,sy);}
+ #endif
+--- a/native-gb/test-wl1-overworld.c
++++ b/native-gb/test-wl1-overworld.c
+@@ -52,6 +52,9 @@
+         frame(sx,sy);
+         assert(wl1_map.valid&&wl1_map.complete);
+         load_native();assert(wl1_overworld_compose(l,out,sx,sy));
++        static uint32_t direct[320*240];memset(direct,0x66,sizeof direct);
++        assert(wl1_overworld_compose_from(l,direct,original,sx,sy));
++        assert(!memcmp(direct,out,sizeof direct));
+         for(int y=0;y<240;y++)for(int x=0;x<320;x++){
+             int wx=x-32,wy=(int)sy+y-48;
+             if(y>=48&&y<192&&x>=32+(int)sx&&x<192+(int)sx){
+--- /dev/null
++++ b/native-gb/test-wario1-span.c
+@@ -0,0 +1,32 @@
++#define main original_runtime_test
++#include "test-wario13-runtime.c"
++#undef main
++int main(void){
++ original_runtime_test();
++ GB_gameboy_t g; unsigned n=0,miss=0;
++ for(int cgb=0;cgb<=1;cgb++)for(int edge=0;edge<2;edge++){
++  init(&g,1,cgb,0);
++  if(edge)memset(sram+0xce0,3,32);
++  for(int f=0;f<16;f++){
++   int x=540+(f%8), y=32+(f%4);
++   setpos(&g,1,x,y,0);
++   g.io_registers[GB_IO_BGP]=(uint8_t)(f*17);
++   if(!w13_begin(&g,&w13_current,1))continue;
++   if(cgb){
++    for(unsigned k=0;k<512;k++)if(k%7==0)w13_current.conflict[k]=true;
++   }
++   for(int yy=-48;yy<192;yy+=3)for(int xx=-80;xx<240;){
++    struct exterior_pixel p[8],q;
++    unsigned span=wl1_span(&g,&w13_current,xx,yy,240-xx,p);
++    if(!span){assert(!w13_sample(&g,&w13_current,xx,yy,&q));xx++;miss++;continue;}
++    assert(span<=8);
++    for(unsigned j=0;j<span;j++){
++      assert(w13_sample(&g,&w13_current,xx+j,yy,&q));
++      assert(p[j].rgb==q.rgb&&p[j].raw==q.raw&&p[j].priority==q.priority);n++;
++    }
++    xx+=span;
++   }
++  }
++ }
++ assert(n>100000&&miss>1000);printf("WL1 exact per-pixel/span equivalence: %u valid, %u rejected across DMG and CGB, palette changes, bounds and conflicting attributes\n",n,miss);
++}
