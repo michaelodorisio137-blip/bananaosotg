@@ -1,0 +1,184 @@
+--- a/mario-world.h
++++ b/mario-world.h
+@@ -38,10 +38,19 @@
+  x&=b.sw/8-1;y&=b.sh/8-1;
+  return ma16((const uint8_t*)g->video.vram+b.sc+((y/32)*(b.sw/256)+x/32)*0x800+2*((y&31)*32+(x&31)));
+ }
++/* Camera work variables may have advanced by a few pixels since the
++ * displayed scroll was latched. Align to the unique nearest hardware
++ * scroll; still prove every visible tile word against the guest map. */
++static bool maLatch(struct GBA*g,unsigned bg,MA_BG b,int*cx,int*cy){
++ int dx=(g->memory.io[8+bg*2]-*cx)&(b.sw-1),dy=(g->memory.io[9+bg*2]-*cy)&(b.sh-1);
++ if(dx>=b.sw/2)dx-=b.sw;if(dy>=b.sh/2)dy-=b.sh;
++ if(dx<-8||dx>8||dy<-8||dy>8)return false;
++ *cx+=dx;*cy+=dy;return true;
++}
+ static bool maWord(struct GBA*g,const uint8_t*s,unsigned mode,unsigned count,int x,int y,uint16_t*out,unsigned*pri){
+  /* Mode 00/01/02 are documented 16×27-block horizontally paged L1.
+   * Other modes intentionally fall back until their page geometry is verified. */
+- if(mode>2||count>16||x<0||y<0||x>=(int)count*32||y>=54)return false;
++ if(mode>2||count>32||x<0||y<0||x>=(int)count*32||y>=54)return false;
+  unsigned cell=(unsigned)(y/2)*16+((unsigned)x/2&15),screen=(unsigned)x/32;
+  unsigned index=screen*432+cell;
+  const uint8_t*e=(const uint8_t*)g->memory.wram;
+@@ -58,17 +67,19 @@
+  const uint8_t*r=g?(const uint8_t*)g->memory.rom:NULL;
+  if(maOwner!=g||maRom!=r){maReset();maOwner=g;maRom=r;}maActive=false;
+  if(!g||!r||g->memory.romSize<0xc0||memcmp(r+0xac,"AA2E",4)||r[0xbc]!=0)goto reject;
+- /* No special scanline/window mode, forced blank, affine or mosaic. */
+- if((g->memory.io[0]&0xe087)!=0)goto reject;
++ /* WIN0 appears in normal levels. The guest-native raster remains intact;
++  * only exact world tile proof is used for exterior sampling. */
++ if((g->memory.io[0]&0xc087)!=0)goto reject;
+  const uint8_t*i=(const uint8_t*)g->memory.iwram;
+  if(i[0x2bc6]!=0x24)goto reject;
+  unsigned addr=ma32(i+0x3f98);const uint8_t*s=maPtr(g,addr,0x1190);
+  if(!s||addr<0x03000000||addr>=0x03008000)goto reject;
+  unsigned mode=ma16(s+4),count=s[0x1175],level=ma16(s+0x8ee);
+- if(mode>2||count<2||count>16||s[0x1176]!=1||(ma16(s+0x1e)&1))goto reject;
++ if(mode>2||!count||count>32||s[0x1176]!=1||(ma16(s+0x1e)&1))goto reject;
+  int cx=(int16_t)ma16(i+0x2c04),cy=(int16_t)ma16(i+0x2c08);
+  if(cx<0||cy<0||cx+239>=(int)count*256||cy+159>=432)goto reject;
+  MA_BG b[2];if(!maGeometry(g,0,&b[0])||!maGeometry(g,1,&b[1]))goto reject;
++ if(!maLatch(g,0,b[0],&cx,&cy)||cx<0||cy<0||cx+239>=(int)count*256||cy+159>=432)goto reject;
+  for(unsigned bg=0;bg<2;bg++)if(((g->memory.io[8+bg*2]-cx)&(b[bg].sw-1))||((g->memory.io[9+bg*2]-cy)&(b[bg].sh-1)))goto reject;
+  int left=cx/8,top=cy/8,right=(cx+239)/8,bottom=(cy+159)/8;
+  unsigned matches=0,roles=3,unique=0;uint16_t prev=0xffff;
+@@ -94,7 +105,7 @@
+  if(maConfirm)maMoved|=maCamX!=cx||maCamY!=cy;
+  maState=addr;maMode=mode;maLevel=level;maScreenCount=count;maCamX=cx;maCamY=cy;maBg[0]=b[0];maBg[1]=b[1];
+  if(maConfirm<3)maConfirm++;
+- if(maConfirm<3||!maMoved)return false;
++ if(maConfirm<3)return false;
+  maLeft=(cx-40>=0?(cx-40)/8:0);maTop=(cy-40>=0?(cy-40)/8:0);
+  maCols=((cx+279)/8-maLeft)+1;maRows=((cy+199)/8-maTop)+1;
+  if(maCols>42||maRows>32)goto reject;
+@@ -108,7 +119,9 @@
+    maWords[bg][yy*42+xx]=v;
+   }
+  }
+- maMaxX=maScreenCount*256;maMaxY=432;maLayerMask=3;maActive=true;return true;
++ maMaxX=maScreenCount*256;maMaxY=432;maLayerMask=3;
++ /* Real SMA2 HUD is screen-fixed BG3; no repeated HUD outside the LCD. */
++ if(g->memory.io[7]==0xdc44&&!g->memory.io[14]&&!g->memory.io[15])maLayerMask|=8;maActive=true;return true;
+ reject:maConfirm=0;maMoved=false;maActive=false;return false;
+ }
+ /* SMA3 Yoshi Island: 16x8 logical screens, dynamically allocated 16x16
+@@ -139,6 +152,7 @@
+  int cx=(int16_t)ma16(i+0x69e4),cy=(int16_t)ma16(i+0x69ec)+(int16_t)ma16(i+0x6fd6);
+  if(cx<0||cy<0||cx+239>=4096||cy+159>=2048)goto reject;
+  MA_BG b[2];if(!maGeometry(g,0,&b[0])||!maGeometry(g,1,&b[1])||b[0].sc!=0xf000||b[1].sc!=0xa000)goto reject;
++ if(!maLatch(g,0,b[0],&cx,&cy)||cx<0||cy<0||cx+239>=4096||cy+159>=2048)goto reject;
+  for(unsigned bg=0;bg<2;bg++)if(((g->memory.io[8+2*bg]-cx)&(b[bg].sw-1))||((g->memory.io[9+2*bg]-cy)&(b[bg].sh-1)))goto reject;
+  unsigned unique=0,prior=0xffff;
+  for(int y=cy/8;y<=(cy+159)/8;y++)for(int x=cx/8;x<=(cx+239)/8;x++){
+@@ -150,7 +164,7 @@
+  unsigned level=ma16(i+0x6288);if(maLevel!=level){maConfirm=0;maMoved=false;}
+  if(maConfirm)maMoved|=maCamX!=cx||maCamY!=cy;
+  maLevel=level;maCamX=cx;maCamY=cy;maBg[0]=b[0];maBg[1]=b[1];
+- if(maConfirm<3)maConfirm++;if(maConfirm<3||!maMoved)return false;
++ if(maConfirm<3)maConfirm++;if(maConfirm<3)return false;
+  maLeft=cx>=40?(cx-40)/8:0;maTop=cy>=40?(cy-40)/8:0;
+  maCols=(cx+279)/8-maLeft+1;maRows=(cy+199)/8-maTop+1;if(maCols>42||maRows>32)goto reject;
+  for(unsigned yy=0;yy<maRows;yy++)for(unsigned xx=0;xx<maCols;xx++){
+@@ -183,6 +197,7 @@
+  int cx=(int16_t)ma16(s+0x1510),cy=(int16_t)ma16(s+0x1514)+(int16_t)ma16(s+0x1528);
+  if(cx<0||cy<0||cx+239>=(int)count*256||cy+159>=1024)goto reject;
+  MA_BG b;if(!maGeometry(g,1,&b)||b.sc!=((ma16(s+0xb66)>>8)&31)*0x800)goto reject;
++ if(!maLatch(g,1,b,&cx,&cy)||cx<0||cy<0||cx+239>=(int)count*256||cy+159>=1024)goto reject;
+  if(((g->memory.io[10]-cx)&(b.sw-1))||((g->memory.io[11]-cy)&(b.sh-1)))goto reject;
+  unsigned unique=0,prior=0xffff;
+  for(int y=cy/8;y<=(cy+159)/8;y++)for(int x=cx/8;x<=(cx+239)/8;x++){
+@@ -193,28 +208,79 @@
+  unsigned level=ma16(s+0x18ca);if(maLevel!=level||maMode!=s[0x1609]||maScreenCount!=count){maConfirm=0;maMoved=false;}
+  if(maConfirm)maMoved|=maCamX!=cx||maCamY!=cy;
+  maLevel=level;maMode=s[0x1609];maScreenCount=count;maCamX=cx;maCamY=cy;maBg[1]=b;
+- if(maConfirm<3)maConfirm++;if(maConfirm<3||!maMoved)return false;
++ if(maConfirm<3)maConfirm++;if(maConfirm<3)return false;
+  maLeft=cx>=40?(cx-40)/8:0;maTop=cy>=40?(cy-40)/8:0;
+  maCols=(cx+279)/8-maLeft+1;maRows=(cy+199)/8-maTop+1;if(maCols>42||maRows>32)goto reject;
+  for(unsigned yy=0;yy<maRows;yy++)for(unsigned xx=0;xx<maCols;xx++){
+   unsigned k=yy*42+xx;uint16_t w;maValid[k]=maWord4(g,s,count,maLeft+xx,maTop+yy,&w)&&maTileValid(b,w);if(maValid[k])maWords[1][k]=w;
+  }
+- maMaxX=count*256;maMaxY=1024;maLayerMask=2;maActive=true;return true;
++ maMaxX=count*256;maMaxY=1024;maLayerMask=2;
++ /* Observed Rev1 SMB3 status plane, not scenery. */
++ if(g->memory.io[4]==0x9400&&!g->memory.io[8]&&!g->memory.io[9])maLayerMask|=1;maActive=true;return true;
++reject:maConfirm=0;maMoved=false;maActive=false;return false;
++}
++/* SMA1 (AMAE rev0), observed 16-column room-metatile plane at
++ * EWRAM 02000400 and ROM pointer table 083400E0. Actual vertical
++ * room frames prove the full original text map, not just sampled pixels.
++ * Other room layouts and revisions fail closed until independently decoded. */
++static bool maWord1(struct GBA*g,int x,int y,uint16_t*out){
++ if(x<0||y<0||x>=32||y>=64)return false;
++ const uint8_t*e=(const uint8_t*)g->memory.wram;
++ unsigned id=ma16(e+0x400+2*((y/2)*16+x/2)),bank=id>>8,low=id&255;
++ if(bank>1||(bank==0?low>=159:low>=47))return false;
++ const uint8_t*ptr=maPtr(g,0x083400e0+4*bank,4);if(!ptr)return false;
++ unsigned base=ma32(ptr);if(base!=(bank?0x083bc28c:0x083bbd94))return false;
++ const uint8_t*w=maPtr(g,base+8*low+2*((y&1)*2+(x&1)),2);if(!w)return false;
++ *out=ma16(w);return true;
++}
++static bool maPrepare1(struct GBA*g){
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*i=(const uint8_t*)g->memory.iwram;maActive=false;
++ if(r[0xbc]!=0||(g->memory.io[0]&0xe087)||ma16(i+0x1160)!=1280)goto reject;
++ MA_BG b;if(!maGeometry(g,0,&b)||b.sc!=0xf000||b.sw!=512||b.sh!=256||b.deep)goto reject;
++ int nomx=(int16_t)ma16(i+0x1168),nomy=(int16_t)ma16(i+0x116a);
++ /* The observed vertical room uses a 512-pixel world origin. */
++ int cx=nomx,cy=nomy-512;
++ if(!maLatch(g,0,b,&cx,&cy)||cx<0||cy<0||cx+239>=256||cy+159>=512)goto reject;
++ unsigned diversity[32],distinct=0;
++ for(int y=cy/8;y<=(cy+159)/8;y++)for(int x=cx/8;x<=(cx+239)/8;x++){
++  uint16_t w;if(!maWord1(g,x,y,&w)||maHW(g,b,x,y)!=w||!maTileValid(b,w))goto reject;
++  if(distinct<32){bool seen=false;for(unsigned j=0;j<distinct;j++)seen|=diversity[j]==w;if(!seen)diversity[distinct++]=w;}
++ }
++ if(distinct<12)goto reject;
++ maCamX=cx;maCamY=cy;maBg[0]=b;if(maConfirm<3)maConfirm++;if(maConfirm<3)return false;
++ maLeft=cx>=40?(cx-40)/8:0;maTop=cy>=40?(cy-40)/8:0;
++ maCols=(cx+279)/8-maLeft+1;maRows=(cy+199)/8-maTop+1;if(maCols>42||maRows>32)goto reject;
++ for(unsigned yy=0;yy<maRows;yy++)for(unsigned xx=0;xx<maCols;xx++){
++  unsigned k=yy*42+xx;uint16_t w;maValid[k]=maWord1(g,maLeft+xx,maTop+yy,&w)&&maTileValid(b,w);if(maValid[k])maWords[0][k]=w;
++ }
++ maMaxX=256;maMaxY=512;maLayerMask=15;maActive=true;return true;
+ reject:maConfirm=0;maMoved=false;maActive=false;return false;
+ }
+ static bool maPrepare(struct GBA*g){
+  const uint8_t*r=g?(const uint8_t*)g->memory.rom:NULL;
+  if(maOwner!=g||maRom!=r){maReset();maOwner=g;maRom=r;}maActive=false;
+  if(!g||!r||g->memory.romSize<0xc0)return false;
+- unsigned family=!memcmp(r+0xac,"AA2E",4)?2:!memcmp(r+0xac,"A3AE",4)?3:!memcmp(r+0xac,"AX4E",4)?4:0;
++ unsigned family=!memcmp(r+0xac,"AMAE",4)?1:!memcmp(r+0xac,"AA2E",4)?2:!memcmp(r+0xac,"A3AE",4)?3:!memcmp(r+0xac,"AX4E",4)?4:0;
+  if(family!=maFamily){maConfirm=0;maMoved=false;maFamily=family;}
++ if(family==1)return maPrepare1(g);
+  if(family==2)return maPrepare2(g);
+  if(family==3)return maPrepare3(g);
+  if(family==4)return maPrepare4(g);
+  return false;
+ }
+ static int maIndex(unsigned bg,int x,int y,int sx,int sy){
+- if(!maActive||bg>=2||!(maLayerMask&(1u<<bg)))return -1;
++ if(!maActive||bg>=4||!(maLayerMask&(1u<<bg)))return -1;
++ /* SMA1 BG3 is the fixed score HUD, not world scenery. Its far-side
++  * cached tile rows are garbage. The two parallax planes have no authored
++  * horizontal canvas outside the proven 256px room. Keep their authentic
++  * in-room sampling, and show hardware backdrop beyond the real bounds. */
++ if((maFamily==2&&bg==3)||(maFamily==4&&bg==0))return x>=0&&x<240&&y>=0&&y<160?-1:0;
++ if(maFamily==1&&bg>0){
++  if(x>=0&&x<240&&y>=0&&y<160)return -1;
++  if(bg==3||maCamX+x<0||maCamX+x>=maMaxX)return 0;
++  return -1;
++ }
++ if(bg>=2)return -1;
+  MA_BG b=maBg[bg];if(((sx-maCamX)&(b.sw-1))||((sy-maCamY)&(b.sh-1)))return -1;
+  /* Native center remains owned by existing renderer. */
+  if(x>=0&&x<240&&y>=0&&y<160)return -1;
+@@ -222,7 +288,7 @@
+  if(wx<0||wy<0||wx>=maMaxX||wy>=maMaxY)return 0;
+  int tx=wx/8-maLeft,ty=wy/8-maTop;
+  if(tx<0||ty<0||tx>=(int)maCols||ty>=(int)maRows)return -1;
+- if(!maValid[ty*42+tx])return -1;
++ if(!maValid[ty*42+tx])return maFamily==1?0:-1;
+  unsigned w=maWords[bg][ty*42+tx],px=(wx&7)^((w&0x400)?7:0),py=(wy&7)^((w&0x800)?7:0);
+  const uint8_t*v=(const uint8_t*)maOwner->video.vram+b.ch+(w&1023)*(b.deep?64:32);
+  unsigned n=b.deep?v[py*8+px]:(v[py*4+px/2]>>(4*(px&1)))&15;
