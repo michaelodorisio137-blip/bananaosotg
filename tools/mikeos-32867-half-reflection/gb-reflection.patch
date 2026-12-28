@@ -1,0 +1,57 @@
+--- a/native-gb/water.h
++++ b/native-gb/water.h
+@@ -3,6 +3,7 @@
+ #define GAMEMAN_WATER_H
+ #include <GLES3/gl3.h>
+ #include "layers.h"
++#include "reflection-cadence.h"
+ #include "hud-font.h"
+ #include <unistd.h>
+ #include <math.h>
+@@ -74,7 +75,7 @@
+ struct water_slot{SDL_atomic_t state;GLuint frame,hud;GLsync fence;unsigned serial;uint64_t hudmode;int overlay;float ripple[3];};
+ enum water_tool_action { WT_NONE, WT_SAVE, WT_LOAD, WT_SLOT_PREV, WT_SLOT_NEXT, WT_GLOBAL, WT_TOGGLE, WT_REMOVE, WT_ADD, WT_DB_OPEN, WT_DB_ADD };
+ struct water_tools { unsigned page,slot,count,selected,scroll,revision,db_count,db_scroll,db_selected; bool occupied,enabled; char status[40],input[10],rows[4][28],db_rows[4][36]; enum water_tool_action action; };
+-struct water_ctx{struct water_tools tools;SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height;uint64_t mode;bool shown,layout_applied;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
++struct water_ctx{struct mikeos_reflection_cadence cadence;struct water_tools tools;SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height;uint64_t mode;bool shown,layout_applied;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
+ static GLuint water_compile(GLenum type,const char* src){GLuint s=glCreateShader(type);glShaderSource(s,1,&src,NULL);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){char buf[2048];glGetShaderInfoLog(s,sizeof(buf),NULL,buf);fprintf(stderr,"GameMan shader %s\n",buf);glDeleteShader(s);return 0;}return s;}
+ static GLuint water_program(const char* source){GLuint v=water_compile(GL_VERTEX_SHADER,water_vs),f=water_compile(GL_FRAGMENT_SHADER,source);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}GLuint p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);GLint ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(p);return 0;}return p;}
+ static void water_rect(struct water_ctx *w,int x,int y,int a,int b,uint8_t r,uint8_t g,uint8_t blue,uint8_t alpha){
+@@ -276,7 +277,7 @@
+  glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,w->frame);
+  if(w->width!=width||w->height!=height){glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,data);w->width=width;w->height=height;}
+  else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,data);
+- water_top_draw(w,mode);water_publish(w,mode,water_ms(),layers);SDL_GL_SwapWindow(w->top);
++ water_top_draw(w,mode);if(mikeos_reflection_due(&w->cadence))water_publish(w,mode,water_ms(),layers);SDL_GL_SwapWindow(w->top);
+  /* The old SDL path remains available on startup failure. Runtime bottom
+   * failure must not masquerade as successful reflection or break gameplay. */
+  if(SDL_AtomicGet(&w->failed)&&w->bottom){fprintf(stderr,"GameMan bottom worker failed; top gameplay remains independent\n");
+--- a/native-gb/water_test.c
++++ b/native-gb/water_test.c
+@@ -75,7 +75,8 @@
+  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);assert(!SDL_GL_MakeCurrent(w.top,w.topctx));
+  w.thread=SDL_CreateThread(water_worker,"worker fixture",&w);assert(w.thread);
+  before=SDL_GetTicks64();while(!SDL_AtomicGet(&w.running)&&SDL_GetTicks64()-before<2000)SDL_Delay(1);assert(SDL_AtomicGet(&w.running));
+- w.width=0;for(int i=0;i<12;i++){assert(water_present(&w,rgb,320,240,240,layers));SDL_Delay(10);}
++ w.width=0;unsigned attempts_before=w.published+w.skipped;for(int i=0;i<12;i++){assert(water_present(&w,rgb,320,240,240,layers));SDL_Delay(10);}
++ assert(w.published+w.skipped-attempts_before==6); /* 12 top frames, exactly six bottom opportunities. */
+  before=SDL_GetTicks64();while(SDL_AtomicGet(&w.presented)==0&&SDL_GetTicks64()-before<2000)SDL_Delay(1);
+  assert(SDL_AtomicGet(&w.presented)>0&&!SDL_AtomicGet(&w.failed));
+  water_close(&w);SDL_Quit();puts("PASS: sharp original modes, GPU snapshot/cadence, black fade, static HUD, touch/timer, nonblocking occupied slots, real shared-context worker");return 0;
+--- /dev/null
++++ b/native-gb/reflection-cadence.h
+@@ -0,0 +1,14 @@
++/* Reflection snapshots are opportunities, not emulated frames.
++ * Set phase to zero on creation. One call per actual top presentation.
++ * No timers, waiting or catch-up: 59.7 -> 29.85, 50 -> 25, 60 -> 30.
++ */
++#ifndef MIKEOS_REFLECTION_CADENCE_H
++#define MIKEOS_REFLECTION_CADENCE_H
++#include <stdbool.h>
++struct mikeos_reflection_cadence { bool skip; };
++static inline bool mikeos_reflection_due(struct mikeos_reflection_cadence *c) {
++    bool due = !c->skip;
++    c->skip = !c->skip;
++    return due;
++}
++#endif
