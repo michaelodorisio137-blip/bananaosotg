@@ -1,0 +1,219 @@
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -13,6 +13,7 @@
+ #include "kirby1-runtime.h"
+ #include "wario13-runtime.h"
+ #include "wario-scene-frame.h"
++#include "wl1-overworld.h"
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+ #include "auto-scene-runtime.h"
+ #include "scene-layout-generic.h"
+@@ -63,6 +64,7 @@
+ }
+ static void scene_after_frame(GB_gameboy_t*g){if(scene_current==SCENE_SMBDX)dx_post_frame(g);}
+ static void scene_prepare_line(GB_gameboy_t*g,unsigned y){
++    wl1_overworld_observe(g,y,w13_kind==1&&w13_enabled);
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+     if(y==0){w13_used=false;w13_frame.valid=false;if(w13_enabled){w13_begin(g,&w13_current,w13_kind);w13_frame_build(g,&w13_current);}else if(w13_kind)w13_reset(&w13_current);ad_used_exterior=false;ad_snapshot_valid=false;land2_used=false;land1_used=false;m2_used=false;k1_used=false;}
+ #endif
+@@ -128,6 +130,7 @@
+ }
+ static void scene_auto_mode(GB_gameboy_t*g,int mode,struct gb_layers layers){
+     ad_snapshot_requested=mode!=144&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND;
++    if(w13_kind==1&&w13_enabled&&wl1_overworld_mode(g)&&wl1_map.valid){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     if(scene_current==SCENE_WL2&&wl_enabled&&wl_current.valid){ad_mode(g,false);azgb_scene_bg=wl_bg;return;}
+     if(scene_current==SCENE_SMBDX&&(dx_enabled||dx_ro_verified)){ad_mode(g,false);return;}
+     if(scene_current==SCENE_LAND2&&land2_enabled&&land2_current.valid&&land2_current.direct_attr&&land2_complete&&g->hram[0x1b]==4&&
+@@ -141,10 +144,11 @@
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=w13_enabled?w13_or_auto:scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:scene_current==SCENE_LAND1?land1_or_auto:scene_current==SCENE_M2?m2_or_auto:scene_current==SCENE_K1?k1_or_auto:ad_enabled?ad_live_sample:NULL;
+ }
+-static void scene_invalidate(void){w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
++static void scene_invalidate(void){wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
+ static void scene_shutdown(void){ad_finish();}
+ #endif
+ static bool scene_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
++    if(w13_kind==1&&w13_enabled&&wl1_overworld_compose(l,out,sx,sy))return true;
+     if(scene_current==SCENE_SMBDX&&dx_overlay_bg(g,l,out,sx,sy)){
+         dx_overlay_objects(g,l,out,sx,sy);return l.layout&&dx_layout_valid;}
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+--- /dev/null
++++ b/native-gb/wl1-overworld.h
+@@ -0,0 +1,94 @@
++#ifndef MIKEOS_WL1_OVERWORLD_H
++#define MIKEOS_WL1_OVERWORLD_H
++/* Wario Land 1 main island: the game loads its complete 32x32 island
++ * tilemap, not a streamed VRAM ring. Read the map and its animated water
++ * tile directly from the current game. No embedded ROM graphics.
++ * Game/state addresses: Kak2X/wl src/memory.asm, src/constants.asm.
++ * Proof: the authored top and side edges are all the island's water
++ * tile. Refuse other maps, unknown tile layouts, split rasters or
++ * unsupported native viewport positions. Do not write guest memory. */
++struct wl1_overworld {
++    bool valid, complete, cgb;
++    uint8_t sx,sy,ctrl,bgp,water,water_attr;
++    uint32_t colors[32];
++    uint8_t vram[0x4000];
++};
++static struct wl1_overworld wl1_map;
++static bool wl1_overworld_mode(const GB_gameboy_t *g) {
++    if(!g||!g->mbc_ram||g->mbc_ram_size<0x8c5)return false;
++    const uint8_t *s=g->mbc_ram;
++    return s[0x8c3]==1&&s[0x8c4]==0&&
++        (s[0x79c]==2||(s[0x79c]==7&&s[0x7ee]==2)||s[0x79c]==8);
++}
++static void wl1_overworld_observe(GB_gameboy_t *g,unsigned y,bool enabled) {
++    struct wl1_overworld *s=&wl1_map;
++    if(!y) {
++        s->valid=s->complete=false;
++        if(!enabled||!wl1_overworld_mode(g)||!g->vram||
++           g->vram_size<(g->cgb_mode?0x4000u:0x2000u))return;
++        unsigned ctrl=g->io_registers[GB_IO_LCDC];
++        unsigned sx=g->io_registers[GB_IO_SCX],sy=g->io_registers[GB_IO_SCY];
++        /* Map's full native LCD must be inside the authored map.
++         * No ribbon/window, no alternate tilemap. */
++        if((ctrl&0xa9)!=0x81||sx>96||sy>112)return;
++        if(g->mbc_ram[0x7d1]!=sx||g->mbc_ram[0x7d2]!=sy)return;
++        const unsigned map=0x1800;
++        /* In the retail main-island map, the animated water character
++         * (at game VRAM 8AA0 in signed-tile mode) is loaded in tile 0xAA.
++         * Demand matching boundaries before extending it. */
++        unsigned water=0xaa,at=g->cgb_mode?g->vram[map+0x2000]:0;
++        for(unsigned i=0;i<32;i++){
++            unsigned p[3]={map+i,map+i*32,map+i*32+31};
++            for(unsigned k=0;k<3;k++)
++                if(g->vram[p[k]]!=water||(g->cgb_mode&&g->vram[0x2000+p[k]]!=at))return;
++        }
++        memcpy(s->vram,g->vram,g->cgb_mode?0x4000:0x2000);
++        memcpy(s->colors,g->background_palettes_rgb,sizeof s->colors);
++        s->water=water;s->water_attr=at;s->sx=sx;s->sy=sy;s->ctrl=ctrl;
++        s->bgp=g->io_registers[GB_IO_BGP];s->cgb=g->cgb_mode;s->valid=true;
++    }
++    if(!enabled||!s->valid)return;
++    if(g->cgb_mode!=s->cgb||
++       s->sx!=g->io_registers[GB_IO_SCX]||s->sy!=g->io_registers[GB_IO_SCY]||
++       ((s->ctrl^g->io_registers[GB_IO_LCDC])&0xb9)||
++       (!s->cgb&&s->bgp!=g->io_registers[GB_IO_BGP])||
++       (s->cgb&&(y%8==0)&&memcmp(s->colors,g->background_palettes_rgb,sizeof s->colors))){
++        s->valid=s->complete=false;return;
++    }
++    if(y==143)s->complete=true;
++}
++/* Source coordinates are true map pixels; the outer canvas is water
++ * rather than modulo-256 tilemap repetition. A complete 256px wide map
++ * is centered in a 320px canvas; scroll vertically with the real camera.
++ * Copy the whole exact native LCD at that same world position. */
++static bool wl1_overworld_compose(struct gb_layers l,uint32_t *out,uint8_t sx,uint8_t sy) {
++    const struct wl1_overworld *s=&wl1_map;
++    if(!s->valid||!s->complete||!l.layout||l.state[LAYER_BG]<LAYER_EXTEND||
++       sx!=s->sx||sy!=s->sy)return false;
++    for(int y=0;y<240;y++){
++        uint32_t native[160],*row=out+y*320;
++        bool has_native=y>=48&&y<192;
++        if(has_native)memcpy(native,row+80,sizeof native);
++        int wy=(int)sy+y-48;
++        for(int x=0;x<320;x+=8) {
++            int wx=x-32;
++            unsigned tile=s->water,at=s->water_attr;
++            if(wx>=0&&wx<256&&wy>=0&&wy<256){
++                unsigned p=0x1800+(wy>>3)*32+(wx>>3);
++                tile=s->vram[p];at=s->cgb?s->vram[p+0x2000]:0;
++            }
++            unsigned address=((s->ctrl&0x10)?tile*16:0x1000+(int8_t)tile*16)+
++                ((at&8)?0x2000:0)+2*((wy&7)^((at&0x40)?7:0));
++            unsigned lo=s->vram[address],hi=s->vram[address+1];
++            const uint32_t *pal=s->colors+4*(at&7);
++            for(unsigned i=0;i<8;i++){
++                unsigned bit=(at&0x20)?i:7-i;
++                unsigned raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++                row[x+i]=pal[s->cgb?raw:(s->bgp>>(raw*2))&3];
++            }
++        }
++        if(has_native)memcpy(row+32+sx,native,sizeof native);
++    }
++    return true;
++}
++#endif
+--- /dev/null
++++ b/native-gb/test-wl1-overworld.c
+@@ -0,0 +1,80 @@
++#define GB_INTERNAL
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include "Core/gb.h"
++#include "layers.h"
++#include "wl1-overworld.h"
++static GB_gameboy_t g;
++static uint8_t vram[0x4000],sram[0x2000];
++static uint32_t out[320*240],original[160*144];
++static void init(bool cgb) {
++    memset(&g,0,sizeof g);memset(vram,0,sizeof vram);memset(sram,0,sizeof sram);
++    g.vram=vram;g.vram_size=cgb?0x4000:0x2000;g.mbc_ram=sram;g.mbc_ram_size=sizeof sram;g.cgb_mode=cgb;
++    sram[0x8c3]=1;sram[0x79c]=2;
++    g.io_registers[GB_IO_LCDC]=0xc3;g.io_registers[GB_IO_BGP]=0xe4;
++    for(unsigned i=0;i<32;i++)g.background_palettes_rgb[i]=0xff000000|(i*0x040605);
++    for(unsigned i=0;i<144*160;i++)original[i]=0xab000000+i;
++    for(unsigned i=0;i<0x1800;i++){vram[i]=(i*17+19)^0x37;vram[i+0x2000]=(i*13+79)^0xa1;}
++    for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++){
++        unsigned p=0x1800+y*32+x;
++        vram[p]=(!y||!x||x==31)?0xaa:((x*8+y*13)&0xff);
++        vram[0x2000+p]=(!y||!x||x==31)?0x4b:((x*17+y*29)&0xef);
++    }
++}
++static void frame(unsigned sx,unsigned sy) {
++    g.io_registers[GB_IO_SCX]=sram[0x7d1]=sx;
++    g.io_registers[GB_IO_SCY]=sram[0x7d2]=sy;
++    for(unsigned y=0;y<144;y++)wl1_overworld_observe(&g,y,true);
++}
++static void load_native(void) {
++    memset(out,0xa5,sizeof out);
++    for(unsigned y=0;y<144;y++)memcpy(out+320*(48+y)+80,original+160*y,160*4);
++}
++static uint32_t expected(int x,int y) {
++    unsigned tile=0xaa,at=g.cgb_mode?0x4b:0;
++    if(x>=0&&x<256&&y>=0&&y<256){
++        unsigned p=0x1800+(unsigned)(y/8)*32+(unsigned)(x/8);
++        tile=vram[p];at=g.cgb_mode?vram[p+0x2000]:0;
++    }
++    unsigned a=0x1000+(int8_t)tile*16+((at&8)?8192:0)+2*((y&7)^((at&64)?7:0));
++    unsigned bit=(x&7)^((at&32)?0:7);
++    unsigned raw=((vram[a]>>bit)&1)|(((vram[a+1]>>bit)&1)<<1);
++    return g.background_palettes_rgb[(at&7)*4+(g.cgb_mode?raw:(g.io_registers[GB_IO_BGP]>>(raw*2))&3)];
++}
++int main(void) {
++    struct gb_layers l=layers_auto_default();l.layout=1;
++    unsigned verified=0,water=0,native=0;
++    for(unsigned cgb=0;cgb<2;cgb++){
++      init(cgb);
++      for(unsigned i=0;i<9;i++){
++        unsigned sx=i*12,sy=i*14;
++        frame(sx,sy);
++        assert(wl1_map.valid&&wl1_map.complete);
++        load_native();assert(wl1_overworld_compose(l,out,sx,sy));
++        for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++            int wx=x-32,wy=(int)sy+y-48;
++            if(y>=48&&y<192&&x>=32+(int)sx&&x<192+(int)sx){
++                assert(out[y*320+x]==original[(y-48)*160+x-32-sx]);native++;
++            }else{
++                assert(out[y*320+x]==expected(wx,wy));
++                if(wx<0||wx>=256||wy<0||wy>=256)water++;
++            }
++            verified++;
++        }
++        /* Active texture changes are taken from the guest's next snapshot. */
++        vram[0x8aa0-0x8000]^=0x55;vram[0x2aa0]^=0x55;
++      }
++      load_native();l.layout=0;assert(!wl1_overworld_compose(l,out,96,112));l.layout=1;
++      l.state[LAYER_BG]=LAYER_ON;assert(!wl1_overworld_compose(l,out,96,112));l.state[LAYER_BG]=LAYER_EXTEND;
++      /* Reject a non-island map, even if mode says overworld. */
++      vram[0x1800+32]^=1;frame(96,112);assert(!wl1_map.valid);vram[0x1800+32]^=1;
++      /* Do not take a submap even with the coincidental tile signature. */
++      sram[0x79c]=4;frame(96,112);assert(!wl1_map.valid);sram[0x79c]=2;
++      /* Never use an incomplete or changed raster. */
++      wl1_overworld_observe(&g,0,true);assert(wl1_map.valid&&!wl1_map.complete);
++      g.io_registers[GB_IO_SCY]--;wl1_overworld_observe(&g,1,true);assert(!wl1_map.valid);
++      frame(0,0);assert(wl1_map.valid);wl1_overworld_observe(&g,0,false);assert(!wl1_map.valid);
++    }
++    printf("WL1 full-island viewport: %u exact oracle pixels, %u water, %u native; DMG/CGB, both scroll axes, animated water, opt-out and non-island rejection PASS\n",verified,water,native);
++}
