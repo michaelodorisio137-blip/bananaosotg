@@ -1,0 +1,90 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -111,6 +111,18 @@
+  }
+  return mask;
+ }
++/* SMA2 ordinary scene uses a dummy WIN0 at x=254..255, outside
++ * the native LCD. The game darkens backdrop only inside that window.
++ * WINOUT is the authentic mask for expanded scenery, not the LCD edge's
++ * cached window or an unconditional color-effect enable. */
++int azTitleExteriorWindowMask(void){
++ if(!azAutoSceneEnabled()||!asG||!asG->memory.rom||asG->memory.romSize<0xc0)return -1;
++ const uint8_t *rom=(const uint8_t*)asG->memory.rom;
++ if(memcmp(rom+0xac,"AA2E",4)||rom[0xbc]!=0)return -1;
++ const uint16_t *io=asG->memory.io;
++ if((io[0]&0xe000)!=0x2000||io[0x40/2]!=0xfeff)return -1;
++ return io[0x4a/2]&63;
++}
+ int azTitleWorldIndex(unsigned bg,int x,int y,int sx,int sy){
+  if(czActive)return azCrashWorldIndex(bg,x,y,sx,sy);
+  if(azEngineScene==1)return azDimpsWorldIndex(bg,x,y,sx,sy);
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -687,6 +687,7 @@
+ extern unsigned azTitleWorldMask(void);
+ extern unsigned azDirectExteriorMask(unsigned);
+ extern unsigned azSceneHudMask(void);
++extern int azTitleExteriorWindowMask(void);
+ static int azSwAffineHistory[4][2][4],azSwAffineRise[4][4];
+ static unsigned azSwAffineValid[4];
+ /* Regular-text BG tile data is stable within this synchronous exterior row.
+@@ -754,7 +755,9 @@
+         memset(azSwAffineValid,0,sizeof azSwAffineValid);
+         memset(azSwAffineRise,0,sizeof azSwAffineRise);
+     }
+-    const unsigned exteriorMask=azDirectExteriorMask(azGbaExtendedLayers);
++    const int titleWindow=azTitleExteriorWindowMask();
++    const unsigned exteriorMask=azDirectExteriorMask(azGbaExtendedLayers)&(titleWindow<0?31u:(unsigned)titleWindow);
++    const bool exteriorEffects=titleWindow<0||(titleWindow&32);
+     const struct GBAVideoSoftwareBackground* order[4];int count=0;
+     for(int priority=0;priority<4;++priority)for(int i=0;i<4;++i){
+         const struct GBAVideoSoftwareBackground* b=&r->bg[i];
+@@ -787,7 +790,7 @@
+         int y=row-origin;
+         uint16_t objLine[320];
+         struct azTextRowCache textCache[4]={{-1,0,0},{-1,0,0},{-1,0,0},{-1,0,0}};
+-        bool drawObj=(azGbaExtendedLayers&16u) && y>=-40 && y<200 &&
++        bool drawObj=(exteriorMask&16u) && y>=-40 && y<200 &&
+             !blank && !r->d.disableOBJ && GBARegisterDISPCNTIsObjEnable(r->dispcnt);
+         if(drawObj)azObjRow(objLine,&r->d,r->dispcnt,r->mosaic,y,r->objOffsetX,r->objOffsetY);
+         for(int x=0;x<320;){
+@@ -809,7 +812,7 @@
+                 if(!found){top=c;flags=f;found=true;if((r->blendEffect!=1&&!(flags&4))||!(flags&1))break;}
+                 else{second=c;flags2=f;break;}
+             }
+-            if(flags&1){
++            if((flags&1)&&(exteriorEffects||(flags&4))){
+                 if((r->blendEffect==1||(flags&4))&&(flags2&2))top=mColorMix5Bit(a,top,b,second);
+                 else if(r->blendEffect==2)top=mColorMix5Bit(16-d,top,d,M_COLOR_WHITE);
+                 else if(r->blendEffect==3)top=mColorMix5Bit(16-d,top,d,0);
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -847,6 +847,7 @@
+ extern const uint8_t* azDkcWorldImage(void);
+ extern bool azTitleWorldActive(void);
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
++extern int azTitleExteriorWindowMask(void);
+ extern unsigned azTitleWorldMask(void);
+ extern unsigned azDirectExteriorMask(unsigned);
+ static GLuint azTitleMapTex;
+@@ -1040,7 +1041,8 @@
+ "    // Never copy color pixels or change native composition. A full-screen\n"
+ "    // hardware window extends its own visible scene; no-window is free.\n"
+ "    int layerWindow=63;\n"
+-"    if(azUseWindow!=0) {\n"
++"    if(azUseWindow>=64) layerWindow=azUseWindow&63;\n"
++"    else if(azUseWindow!=0) {\n"
+ "        ivec2 sz=textureSize(azWindow,0);\n"
+ "        ivec2 coord=clamp(ivec2(floor(p*vec2(sz)/vec2(240.0,160.0))),ivec2(0),sz-1);\n"
+ "        layerWindow=texelFetch(azWindow,coord,0).r&63;\n"
+@@ -1240,7 +1242,8 @@
+         objFlags=r->target1Obj|(r->target2Obj<<1);
+     }
+     glUniform1i(azExtObjFlags,objFlags);
+-    const int useWindow=(r->dispcnt&0xE000)!=0;
++    const int titleWindow=azTitleExteriorWindowMask();
++    const int useWindow=titleWindow>=0?64|titleWindow:(r->dispcnt&0xE000)!=0;
+     glUniform1i(azUseWindowLoc,useWindow);
+     // Avoid an additional texture access for ordinary, unmasked gameplay.
+     glActiveTexture(GL_TEXTURE4);
