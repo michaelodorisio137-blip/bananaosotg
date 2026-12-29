@@ -164,6 +164,8 @@ jobs:
           python3 "$prior55/test-obj-cache.py" previous-gl.c gba/mgba/src/gba/renderers/gl.c gba/mgba/include
           (cd gba/mgba; patch -p1 < "$p/gba-combined.patch")
           (cd gba/mgba; patch -p1 < "$p/sma2-floor-continuation.patch")
+          cp "$p/scene-edge-repeat.h" gba/mgba/
+          (cd gba/mgba; patch -p1 < "$p/scene-edge-repeat.patch")
           python3 "$p/test-gba-cadence.py" gba/mgba/t2mgba.c
           cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build gba/build --target t2mgba --parallel 4
@@ -231,7 +233,7 @@ jobs:
             cc -O2 -fsanitize=undefined -ffunction-sections -fdata-sections -Wl,--gc-sections $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "gba/mgba/$t.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c -o "$t"
             "./$t"
           done
-          for t in test-sma1-cloud test-sma1-horizontal test-sma1-emptybg test-sma1-variant test-sma2-camera-anchor test-sma2-hud-proof test-sma2-reserve test-sma2-floor test-sma3-hud test-sma4-map test-kart-hud test-rayman-world test-dimps-reacquisition-precheck test-scene-transition-cache; do
+          for t in test-sma1-cloud test-sma1-horizontal test-sma1-emptybg test-sma1-variant test-sma2-camera-anchor test-sma2-hud-proof test-sma2-reserve test-sma2-floor test-edge-repeat test-sma3-hud test-sma4-map test-kart-hud test-rayman-world test-dimps-reacquisition-precheck test-scene-transition-cache; do
             cc -O2 -fsanitize=undefined -ffunction-sections -fdata-sections -Wl,--gc-sections $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$p/$t.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c $(pkg-config --cflags --libs sdl2) -lm -o "$t"
             "./$t"
           done
