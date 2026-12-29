@@ -224,7 +224,7 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
  AZW4PanelPlane*l=&azW4Panel[bg];if(!l->valid)return 0;
  if(g->memory.io[4+bg]!=l->bc)return 0;
  int w=l->w*8,h=l->h*8,wx=(sx&(w-1))+x,wy=(sy&(h-1))+y;
- int litWord=-1;
+ int litWord=-1;bool unlitFloor=false;
  /* The pyramid is a three-quarter-view room. Reuse complete 16px
   * brick courses, not half-bricks, with the opposing 2:1 slopes
   * of the rear and translucent foreground walls. Keep BG0/BG1/BG2
@@ -251,9 +251,22 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
   if(bg==2){
    int sampleY=wy-delta/2;
    int course=sampleY+phase/2;
+   /* Flat coping course: upper face uses the original purple,
+    * light bevel and dark mortar palette. Its far edge is straight
+    * in wall coordinates and its joints follow the other 2:1 axis.
+    * No repeated chunks of the irregular native roofline. */
+   if(course<28){
+    if(course<10)return 0;
+    int joint=(phase-(course-10))&15;
+    if(course==10||course==27||joint==15)return 15;
+    if(course==11||joint==14)return 13;
+    if(course==26)return 6;
+    return 5;
+   }
    if(course>=28&&course<=91)
     sampleY=28+((course-28)&15)-phase/2;
    if(sampleY<0||sampleY>=120)return 0;
+   unlitFloor=course>=92;
    wx=sampleX;wy=sampleY;
   }else{
    int sampleY=wy+delta/2;
@@ -264,7 +277,8 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
      * retain the actual alternating 16x9 masonry below it. */
     if(course<109){sampleX=right?239-64-phase:64+phase;sampleY+=32;}
    }else{
-    if(course<120||course>156||wy<92+(-inward)/2)return 0;
+    if(course<120||course>163||wy<92+(-inward)/2)return 0;
+    unlitFloor=course<146;
    }
    wx=sampleX;wy=sampleY;
   }
@@ -318,6 +332,10 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
  if(!azW4Bounds(0x10000,pos,32))return 0;
  if(word&0x400)px^=7;if(word&0x800)py^=7;
  unsigned n=(((const uint8_t*)g->video.vram)[pos+py*4+px/2]>>(4*(px&1)))&15;
+ /* The lamps are localized to the original doorway floor. In the
+  * extrapolated floor only, suppress their light shades, preserving
+  * the dark paver joints and lower platform rim. */
+ if(unlitFloor&&(n==5||n==6||n==13))n=7;
  return n?n+(word>>12)*16:0;
 }
 #endif
