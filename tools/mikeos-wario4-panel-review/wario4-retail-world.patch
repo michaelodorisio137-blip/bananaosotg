@@ -1,0 +1,186 @@
+--- a/wario4-world.h
++++ b/wario4-world.h
+@@ -31,6 +31,8 @@
+  int tx0,ty0;
+  uint16_t words[AZW4_WORDS];
+  uint8_t inside[AZW4_WORD_COLS*AZW4_WORD_ROWS];
++ uint8_t markerFlags[AZW4_WORD_COLS*AZW4_WORD_ROWS];
++ uint16_t markerFill[AZW4_WORD_COLS*AZW4_WORD_ROWS];
+ } AZW4Layer;
+ static struct GBA *azW4Owner;
+ static AZW4Layer azW4L[4];
+@@ -144,6 +146,66 @@
+   if(l->words[j]!=azW416((const uint8_t*)g->video.vram+base+2*j)||!azW4GfxWord(l->bc,l->words[j]))return false;
+  l->complete=true;l->w=tw;l->h=th;l->valid=true;return true;
+ }
++/* Exact retail MAP16 debug-border art appears in multiple tilesets:
++ * the same bitmap with different tile numbers and palette banks.
++ * Qualify both the four flipped source words and the actual live
++ * graphics signature. Never classify a tile merely by its color.
++ */
++static bool azW4MarkerProof(struct GBA*g,AZW4Layer*l,unsigned id){
++ if(g->romCrc32!=0xd6141609u||!azW4Bounds(g->memory.romSize,l->table+id*8,8))return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom+l->table+id*8;
++ /* Palm Tree Paradise's separate nonmirrored dot-grid editor mask:
++  * verify the exact four source words plus two independent live
++  * graphic signatures, only for this authentic tileset. */
++ if(l->table==0x558cbc&&id==2&&azW416(r)==0x2ef&&azW416(r+2)==0x2f0&&
++    azW416(r+4)==0x30a&&azW416(r+6)==0x30b){
++  const uint8_t*v=(const uint8_t*)g->video.vram;
++  unsigned base=((l->bc>>2)&3)*0x4000,tiles[]={0x2ef,0x30a};
++  const uint64_t sig[]={UINT64_C(0x87fe6b4ab9721edb),UINT64_C(0x2cad203ab2fbbc43)};
++  for(unsigned t=0;t<2;t++){
++   unsigned off=base+tiles[t]*32;if(!azW4Bounds(0x10000,off,32))return false;
++   uint64_t h=UINT64_C(1469598103934665603);
++   for(unsigned k=0;k<32;k++)h=(h^v[off+k])*UINT64_C(1099511628211);
++   if(h!=sig[t])return false;
++  }
++  return true;
++ }
++ unsigned word=azW416(r);
++ if(azW416(r+2)!=(word^0x400)||azW416(r+4)!=(word^0x800)||azW416(r+6)!=(word^0xc00))return false;
++ unsigned off=((l->bc>>2)&3)*0x4000+(word&1023)*32;
++ if(!azW4Bounds(0x10000,off,32))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram+off;uint64_t hash=UINT64_C(1469598103934665603);
++ for(unsigned j=0;j<32;j++)hash=(hash^v[j])*UINT64_C(1099511628211);
++ return hash==UINT64_C(0x50091b89e334ce2d);
++}
++static unsigned azW4MarkerCell(struct GBA*g,AZW4Layer*l,int x,int y){
++ if(x<0||y<0||x>=(int)l->w||y>=(int)l->h)return 0xffff;
++ return azW416((const uint8_t*)g->memory.wram+l->map+2*(y*l->w+x))&0x3fff;
++}
++static void azW4MarkerFill(struct GBA*g,AZW4Layer*l,unsigned q,int tx,int ty,unsigned markerId){
++ int mx=tx/2,my=ty/2,dx=0,dy=0;
++ l->markerFlags[q]=1;
++ /* For actual map-edge markers only, extend an adjoining repeated
++  * terrain material. Never clone a unique door, object or hazard. */
++ if(my>=(int)l->h-2&&ty*8-l->cy>=160)dy=-1;
++ else if(my<=1&&ty*8-l->cy<0)dy=1;
++ else if(mx>=(int)l->w-2&&tx*8-l->cx>=240)dx=-1;
++ else if(mx<=1&&tx*8-l->cx<0)dx=1;
++ if(!dx&&!dy&&markerId==2&&l->table==0x558cbc){
++  if(tx*8-l->cx>=240)dx=-1;else if(tx*8-l->cx<0)dx=1;
++  else if(ty*8-l->cy>=160)dy=-1;else if(ty*8-l->cy<0)dy=1;
++ }
++ if(!dx&&!dy)return;
++ for(int n=1;n<=3;n++){
++  int x=mx+dx*n,y=my+dy*n;unsigned id=azW4MarkerCell(g,l,x,y);
++  if(!id||id>=0x300)return;
++  if(id==markerId||azW4MarkerProof(g,l,id))continue;
++  if(azW4MarkerCell(g,l,x+dy,y+dx)!=id&&azW4MarkerCell(g,l,x-dy,y-dx)!=id)return;
++  int word=azW4Word(g,l,x*2+(tx&1),y*2+(ty&1));
++  if(word<0||!azW4GfxWord(l->bc,word))return;
++  l->markerFlags[q]=2;l->markerFill[q]=(uint16_t)word;return;
++ }
++}
+ static bool azW4PrepareStream(struct GBA*g,AZW4Layer*l,unsigned bg,unsigned table){
+  const uint8_t *i=(const uint8_t*)g->memory.iwram,*e=(const uint8_t*)g->memory.wram;
+  const uint16_t *io=g->memory.io;
+@@ -177,6 +239,9 @@
+   * once. Invalid cells inside the room invalidate the whole provider,
+   * rather than leaving arbitrary VRAM patches in a claimed scene. */
+  l->tx0=azW4Floor8(l->cx-40);l->ty0=azW4Floor8(l->cy-40);
++ bool retailMarker=g->romCrc32==0xd6141609u;
++ uint8_t markerStatus[0x300]={0};
++ memset(l->markerFlags,0,sizeof l->markerFlags);
+  for(unsigned y=0;y<AZW4_WORD_ROWS;y++)for(unsigned x=0;x<AZW4_WORD_COLS;x++){
+   unsigned q=y*AZW4_WORD_COLS+x;
+   int tx=l->tx0+(int)x,ty=l->ty0+(int)y;
+@@ -190,12 +255,20 @@
+    l->inside[q]=false;continue;
+   }
+   l->words[q]=(uint16_t)word;
++  if(retailMarker){
++   unsigned id=azW4MarkerCell(g,l,tx/2,ty/2);
++   if(id<0x300){
++    if(!markerStatus[id])markerStatus[id]=azW4MarkerProof(g,l,id)?2:1;
++    if(markerStatus[id]==2)azW4MarkerFill(g,l,q,tx,ty,id);
++   }
++  }
+  }
+  l->complete=false;l->valid=true;return true;
+ }
+ #include "wario4-panel.h"
++#include "wario4-boss.h"
+ bool azWario4Prepare(struct GBA*g){
+- azWario4Reset();
++ azWario4Reset();azW4BossRuby=false;
+  if(azW4PanelPrepare(g)){for(unsigned bg=0;bg<4;bg++){azW4L[bg].valid=true;azW4L[bg].empty=true;}azW4Owner=g;return true;}
+  if(!azW4Family(g)||!g->memory.wram||!g->memory.iwram||!g->video.vram)return false;
+  const uint8_t*i=(const uint8_t*)g->memory.iwram;
+@@ -225,7 +298,7 @@
+    l->empty=l->valid=true;
+   }
+  }
+- azW4Owner=g;return true;
++ azW4BossPrepare(g);azW4Owner=g;return true;
+ fail:
+  azWario4Reset();return false;
+ }
+@@ -242,31 +315,54 @@
+    * changes do not borrow any unrelated streamed ring cells. */
+   wx=(x+sx)&(l->w*8-1);wy=(y+sy)&(l->h*8-1);
+   word=l->words[azW4TileOffset(l->bc,wx/8,wy/8)];
++  /* Palm Tree Paradise's proven sky map has unused transparent
++   * padding above the camera. Continue the original solid sky
++   * shade rather than streaking a single row of cloud dithering. */
++  if(bg==3&&y<0&&g->romCrc32==0xd6141609u&&((const uint8_t*)g->memory.iwram)[4]==1&&word==0xf200u){
++   for(unsigned n=1;n<16;n++)if(g->video.palette[0xf0+n]==0x7e42)return 0xf0+n;
++  }
+  }else{
+   unsigned mx=(l->bc&0x4000)?511:255,my=(l->bc&0x8000)?511:255;
+   /* Once a streamed scene is admitted, do not return -1 for
+    * mismatched scanline state and accidentally resurrect raw
+    * VRAM checkerboards. A displaced unsupported row is empty. */
+   if(((sx-l->cx)&mx)||((sy-l->cy)&my))return x>=0&&x<240&&y>=0&&y<160?-1:0;
++  if(azW4BossRuby&&bg==2){int side=azW4BossSidePixel(g,bg,x,y);if(side>=0)return side;}
++  if(azW4BossExterior(g,bg,&x,&y)<0)return 0;
+   wx=l->cx+x;wy=l->cy+y;
++  const uint8_t*iw=(const uint8_t*)g->memory.iwram;
++  if(bg==1&&g->romCrc32==0xd6141609u&&l->table==0x558cbc&&iw[4]==1&&iw[0x24]==0&&x>=240&&y>=136){
++   unsigned id=azW4MarkerCell(g,l,wx/16,wy/16);
++   if(id==0xffff||id==0||id==0x40||id==2){
++    /* Continue the beachfront's repeated material through the
++     * newly exposed lower corner. Prove adjacent map16 identity. */
++    const int samples[]={80,64,96,112,144,160};
++    for(unsigned k=0;k<sizeof samples/sizeof samples[0];k++){
++     int src=l->cx+samples[k]+(x&15),mx=src/16,my=wy/16;
++     unsigned sid=azW4MarkerCell(g,l,mx,my);
++     if(sid<0x300&&sid&&
++        (azW4MarkerCell(g,l,mx-1,my)==sid||azW4MarkerCell(g,l,mx+1,my)==sid)){wx=src;break;}
++    }
++   }
++  }
+   if(wx<0||wy<0||wx>=(int)l->w*16||wy>=(int)l->h*16)return 0;
+   int tx=wx/8-l->tx0,ty=wy/8-l->ty0;
+   if(tx<0||ty<0||tx>=AZW4_WORD_COLS||ty>=AZW4_WORD_ROWS)return 0;
+   unsigned q=(unsigned)ty*AZW4_WORD_COLS+(unsigned)tx;
+   if(!l->inside[q])return 0;
+   word=l->words[q];
+-  /* Retail Curious Factory: map16 cell 0x40 refers to four mirrored
+-   * palette-zero marker tiles, 0058/0458/0858/0c58.
+-   * They are hidden by the stock camera; expose only real scenery.
+-   * Prove the live metatile ID and all four table words and never
+-   * modify the native 240x160 result. Other room/table IDs unchanged.
+-   */
+-  if((x<0||x>=240||y<0||y>=160)&&l->table==0x5631bc&&
+-     g->memory.romSize==0x800000&&!memcmp((uint8_t*)g->memory.rom+0xac,"AWAE",4)){
+-   unsigned id=azW416((uint8_t*)g->memory.wram+l->map+2*((wy/16)*l->w+wx/16))&0x3fff;
+-   if(id==0x40){
+-    const uint8_t*p=(uint8_t*)g->memory.rom+l->table+id*8;
+-    if(azW416(p)==0x58&&azW416(p+2)==0x458&&azW416(p+4)==0x858&&azW416(p+6)==0xc58)return 0;
++  if((x<0||x>=240||y<0||y>=160)&&l->markerFlags[q]){
++   if(l->markerFlags[q]==1)return 0;
++   word=l->markerFill[q];
++  }
++  if(bg==1&&l->table==0x558cbc&&((const uint8_t*)g->memory.iwram)[4]==1&&
++     ((const uint8_t*)g->memory.iwram)[0x24]==0&&x>=240&&y>=160){
++   int from=(l->cx+200+(x&15))/8-l->tx0;
++   if(from>=0&&from<AZW4_WORD_COLS){
++    unsigned k=(unsigned)ty*AZW4_WORD_COLS+from;
++    /* Only use the already authenticated repeating lower terrain,
++     * never copy a native character or unique map decoration. */
++    if(l->inside[k]&&l->markerFlags[k]==2)word=l->markerFill[k];
+    }
+   }
+  }
