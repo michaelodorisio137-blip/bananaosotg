@@ -1,0 +1,180 @@
+--- a/bananads/gpu2d/GPU_Banana.cpp
++++ b/bananads/gpu2d/GPU_Banana.cpp
+@@ -28,6 +28,7 @@
+ #include "NDS.h"
+ #include "Platform.h"
+ #include "GPU_Banana.h"
++#include "AzPanelPolicy.h"
+ 
+ #include <chrono>
+ #include "GPU_ColorOp.h"
+@@ -1390,6 +1391,8 @@
+     for(unsigned screen=0;screen<2;++screen) {
+         auto& bg=((screen!=0)!=GPU.ScreenSwap)?GPU.GPU2D_A:GPU.GPU2D_B;
+         const unsigned dc=bg.DispCnt, mode=dc&7;
++        const auto* panelCart=GPU.NDS.GetNDSCart();
++        const auto panel=panelCart?azpanel::select(panelCart->GetHeader().GameCode,panelCart->GetHeader().ROMVersion,bg):azpanel::Policy{};
+         // 3D/mixed layers still use the known expanded 3D compositor.
+         if(!bg.Num && (dc&8) && (dc&0x100)) {
+             if(AzSceneActive[bg.Num]) AzSceneReset(bg.Num);
+@@ -1405,7 +1408,7 @@
+         auto& objects=AzSceneObjects[bg.Num];
+         if(!scene&&AzSceneActive[bg.Num]) AzSceneReset(bg.Num);
+         AzSceneActive[bg.Num]=scene;
+-        const bool object_scene=scene && mode==0 && !(dc&0xe000u) && !bg.BlendCnt
++        const bool object_scene=scene && !panel.active && mode==0 && !(dc&0xe000u) && !bg.BlendCnt
+                             && (dc&0x1000u) && bg.OBJEnable && !(AzHiddenLayers(bg.Num)&16u);
+         if(object_scene) objects.prepare(&GPU.OAM[bg.Num*0x400],dc);
+         else objects.reset();
+@@ -1457,7 +1460,7 @@
+         Layer layers[4]; unsigned count=0;
+         if(text_active) for(int pr=3;pr>=0;--pr) for(int i=3;i>=0;--i) {
+             const unsigned bc=bg.BGCnt[i];
+-            if((AzHiddenLayers(bg.Num)&(1u<<i)) || !(dc&(0x100u<<i)) || (bc&3)!=(unsigned)pr) continue;
++            if(!(panel.mask&(1u<<i)) || (AzHiddenLayers(bg.Num)&(1u<<i)) || !(dc&(0x100u<<i)) || (bc&3)!=(unsigned)pr) continue;
+             unsigned kind=0;
+             if(i==3 && mode>=1) kind=mode>=3?2:1;
+             if(i==2 && (mode==2 || mode==4 || mode==5)) kind=mode==5?2:1;
+@@ -1547,6 +1550,7 @@
+             for(int index=(int)count-1;index>=0;--index) {
+                 const unsigned k=(unsigned)index;
+                 const auto& l=layers[k];
++                if(!panel.permits(l.i,x,y)) continue;
+                 const bool hud=(int)l.i==hudLayer;
+                 if(only>=0) {if((int)k!=only || hud)continue;}
+                 else if(!(win&(1u<<l.i)))continue;
+@@ -1624,7 +1628,7 @@
+                     }
+                     if(!cached.mapped)continue;
+                     t=cached.tile;
+-                    if(!hud&&!cached.verified) {
++                    if(!hud&&!cached.verified && !(panel.city && l.i==0 && sy>=0 && sy<192)) {
+                         const auto& h=history[l.i];
+                         if(!scene || !h.proven(azscene2d::floor8(h.wx+sx),azscene2d::floor8(h.wy+sy),uint16_t(t)))continue;
+                     }
+--- a/bananads/src/emu.cpp
++++ b/bananads/src/emu.cpp
+@@ -37,6 +37,7 @@
+ #include "GPU_Soft.h"
+ #ifdef BANANADS_2D
+ #include "GPU_Banana.h"
++#include "AzPanelPolicy.h"
+ #endif
+ #include "NDS.h"
+ #include "NDSCart.h"
+@@ -1715,6 +1716,14 @@
+     unsigned dc=bg.DispCnt;
+ #ifdef BANANADS_2D
+     dc &= ~(AzHiddenLayers(bg.Num)<<8);
++    const auto* panelCart=nds_->GetNDSCart();
++    const auto panel=panelCart?azpanel::select(panelCart->GetHeader().GameCode,panelCart->GetHeader().ROMVersion,bg):azpanel::Policy{};
++    const bool matte=panel.matte&&src;
++    const uint32_t matteColor=matte?azpanel::perimeterColor(src,sc):0u;
++    dc &= ~((~panel.mask&15u)<<8);
++#else
++    const bool matte=false;
++    const uint32_t matteColor=0;
+ #endif
+     const unsigned mode=dc&7;
+     int sc3=1;
+@@ -1815,6 +1824,9 @@
+             const auto& layer=layers[k];
+             const int i=layer.i;
+             const unsigned bc=layer.bc;
++#ifdef BANANADS_2D
++            if(!panel.permits(i,x,y))continue;
++#endif
+             if(only>=0 && (int)k!=only)continue;
+             if(i==0 && !bg.Num && (dc&8) && scene) {
+                 if(only>=0)continue;
+@@ -1856,6 +1868,9 @@
+                     // Unverified exterior cells reveal the next valid layer
+                     // (including expanded 3D) or the hardware backdrop.
+                     entry.mapmapped=(nativeKeys[k][key>>6]>>(key&63u))&1u;
++#ifdef BANANADS_2D
++                    if(panel.city&&i==0&&y>=0&&y<192)entry.mapmapped=true;
++#endif
+                 }
+             }
+             if(!entry.mapmapped) continue;
+@@ -1965,7 +1980,9 @@
+             int last=center && !span?32:320;
+             // Resolve each native pixel before expanding it to four output
+             // pixels. Never read back the write-combined scanout to test alpha.
+-            if(live) {
++            if(matte) {
++                for(int i=first;i<last;i++) a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=matteColor;
++            } else if(live) {
+                 // A valid live exterior row is already fully resolved to
+                 // opaque color, including hardware backdrop on misses.
+                 for(int i=first;i<last;i++) {
+--- /dev/null
++++ b/bananads/gpu2d/AzPanelPolicy.h
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <cstdint>
++#include <cstring>
++namespace azpanel {
++struct Policy {
++    unsigned mask=15; bool active=false; bool matte=false; int lowerBG2=-1; bool city=false;
++    bool permits(unsigned layer,int x,int y) const {
++        if(!(mask&(1u<<layer)))return false;
++        // File cards and the continuous flower field share BG2.
++        // Only the lower field may extend into the side margins.
++        return layer!=2 || lowerBG2<0 || y>=lowerBG2 || (x>=0&&x<256&&y>=0&&y<192);
++    }
++};
++template<class BG>
++inline Policy select(const char* code,unsigned revision,const BG& bg) {
++    if(!code||revision!=0) return {};
++    const auto dc=bg.DispCnt;
++    const auto* b=bg.BGCnt;
++    if(!std::memcmp(code,"ASPE",4)) {
++        // Exact live title/file-select register layouts from USA revision 0.
++        // Keep only scenery layers in the exterior. The native LCD still
++        // composites every BG and OBJ, including menus and input targets.
++        if(!bg.Num&&b[0]==0x0800&&b[1]==0x0989&&b[2]==0x0a92&&b[3]==0x0b93)
++            return {12,true,false};
++        if(bg.Num&&b[0]==0x1f80&&b[1]==0x1e91&&b[2]==0x1282&&b[3]==0x1383)
++            return {2,true,false};
++        if(bg.Num&&b[1]==0x0d00&&b[2]==0x0e01&&b[3]==0x0f01)
++            return {8,true,false};
++        if(!bg.Num&&b[0]==0x0086&&b[1]==0x0184&&b[2]==0x0385&&b[3]==0x0493)
++            return {12,true,false,104};
++    }
++    if(!std::memcmp(code,"AWAE",4)) {
++        // The blended TV-title panels have no reliable exterior scene.
++        // Use a color-only surround from the actual composited perimeter.
++        if(bg.Num&&b[0]==0x4087&&b[1]==0x4290&&b[2]==0x4492&&b[3]==0x0691)
++            return {0,true,true};
++        if(!bg.Num&&(dc&0x8)&&b[1]==0x6090&&b[2]==0x4087&&b[3]==0)
++            return {0,true,true};
++        // Logo fade: avoid bogus exterior stripes from opaque/alpha layers.
++        if((b[2]==0x4084&&bg.Num)||(b[1]==0x6090&&b[2]==0x4285&&!bg.Num))
++            return {0,true,true};
++    }
++    if(!std::memcmp(code,"AZWE",4)) {
++        // Static boot/copyright screen: no repeated text at either side.
++        if(b[0]==0x1c02&&b[1]==0x0f01&&b[2]==0x0e18&&b[3]==0x0d0b)
++            return {0,true,true};
++        // Scrolling opening city: BG0 is world; BG1 is screen-bound.
++        if(b[0]==0x480a&&b[1]==0x0f00&&b[2]==0x0e18&&b[3]==0x0d0b)
++            return {1,true,false,-1,true};
++    }
++    return {};
++}
++inline uint32_t perimeterColor(const uint32_t* src,int scale) {
++    // Flat color from the authentic LCD edge. No content stretching,
++    // mirrored logos, guessed texels, or changes to touchscreen coordinates.
++    if(!src||scale<1)return 0xff000000u;
++    uint64_t r=0,g=0,b=0,n=0;
++    const int w=256*scale,h=192*scale;
++    auto sample=[&](int x,int y) {
++        uint32_t p=src[y*w+x];r+=(p>>16)&255;g+=(p>>8)&255;b+=p&255;++n;
++    };
++    for(int x=8;x<256;x+=8){sample(x*scale,2*scale);sample(x*scale,h-1-2*scale);}
++    for(int y=8;y<192;y+=8){sample(2*scale,y*scale);sample(w-1-2*scale,y*scale);}
++    return 0xff000000u|uint32_t(r/n)<<16|uint32_t(g/n)<<8|uint32_t(b/n);
++}
++}
