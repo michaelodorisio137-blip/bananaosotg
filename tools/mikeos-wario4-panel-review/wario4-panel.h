@@ -172,7 +172,7 @@ static unsigned azW4PanelPrepare(struct GBA*g){
   azW4PanelKind=3;
  }
  if(!mask)azW4PanelKind=0;else for(unsigned b=0;b<4;b++)azW4PanelEdgesPrepare(b);
- if(azW4PanelKind==1&&azW4Panel[2].valid){
+ if(azW4PanelKind==1&&azW4Panel[0].valid&&azW4Panel[1].valid&&azW4Panel[2].valid){
   AZW4PanelPlane*l=&azW4Panel[2];
   azW4PyramidWall=azW4PanelWord(l,0,0)==0&&azW4PanelWord(l,29,0)==0x400&&
    azW4PanelWord(l,0,4)==0x5d&&azW4PanelWord(l,29,4)==0x45d&&
@@ -225,22 +225,54 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
  if(g->memory.io[4+bg]!=l->bc)return 0;
  int w=l->w*8,h=l->h*8,wx=(sx&(w-1))+x,wy=(sy&(h-1))+y;
  int litWord=-1;
- /* Pyramid's upper wall edge is authored at x=0/239. Extend only
-  * its outer 8px strip along the isometric 2:1 wall direction.
-  * This is a decorative continuation, not additional map data.
-  * Do not clone doors, lamps, stairs, pyramid objects, or floor
-  * below the upper wall. Current full map proof is mandatory.
+ /* The pyramid is a three-quarter-view room. Reuse complete 16px
+  * brick courses, not half-bricks, with the opposing 2:1 slopes
+  * of the rear and translucent foreground walls. Keep BG0/BG1/BG2
+  * separate so the original GBA alpha coefficients still apply.
+  * Floor continuation terminates at the real front wall boundary;
+  * stairs, doors, lamps and the pyramid never repeat.
   */
  if(azW4PyramidWall&&(wx<0||wx>=240)){
-  if(bg!=2||wy<0||wy>=144)return 0;
-  int delta=wx<0?-wx:wx-239,block=(delta+7)/8;
-  int sampleY=wy-block*4;
-  if(sampleY<0)sampleY&=7;
-  if(sampleY>=104)return 0;
-  wx=wx<0?(wx&7):232+((wx-240)&7);
-  wy=sampleY;
+  if(bg>2||wx < -40||wx>=280)return 0;
+  bool right=wx>=240;
+  int inward=right?239-wx:wx,phase=inward&15;
+  int delta=phase-inward;
+  /* Side staircases take an eight-pixel horizontal and vertical
+   * step in the outward direction. Continue their real tread,
+   * shadow and railing pixels on the separate floor plane. */
+  if(bg==1){
+   int sp=inward&7,sd=sp-inward,stairY=wy-sd;
+   if(stairY+sp>=185&&stairY+sp<=218){
+    wx=right?239-sp:sp;wy=stairY;
+    goto pyramid_sample;
+   }
+  }
+  int sampleX=right?239-phase:phase;
+  if(bg==2){
+   int sampleY=wy-delta/2;
+   int course=sampleY+phase/2;
+   if(course>=28&&course<=91)
+    sampleY=28+((course-28)&15)-phase/2;
+   if(sampleY<0||sampleY>=120)return 0;
+   wx=sampleX;wy=sampleY;
+  }else{
+   int sampleY=wy+delta/2;
+   int course=sampleY-phase/2;
+   if(bg==0){
+    if(course<100||course>156)return 0;
+    /* Clean cap from the same wall's uninterrupted section;
+     * retain the actual alternating 16x9 masonry below it. */
+    if(course<109){sampleX=right?239-64-phase:64+phase;sampleY+=32;}
+   }else{
+    if(course<120||course>156||wy<92+(-inward)/2)return 0;
+   }
+   wx=sampleX;wy=sampleY;
+  }
  }
 
+ if(azW4PyramidWall&&bg==1&&wx>=108&&wx<132&&wy>=240)
+  wy=226+(wy-226)%11;
+ pyramid_sample:
  if(azW4Wallpaper&&(azW4PanelKind==3||azW4PanelKind==5)){
   if(bg!=2)return 0;
   if(azW4PanelKind==3){wx&=63;wy=160+(wy&31);}
