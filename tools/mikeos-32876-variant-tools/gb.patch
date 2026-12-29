@@ -1,0 +1,223 @@
+--- a/SameBoy/Core/wario_color.c
++++ b/SameBoy/Core/wario_color.c
+@@ -14,6 +14,7 @@
+ static const uint8_t *slow_mask[40];
+ static uint32_t material_rgb[8];
+ static bool material_ready;
++static unsigned selected_palette=WC_PALETTE_WARIO;
+ static const uint8_t *cached_mask[40];
+ static uint64_t cached_hash[40];
+ static unsigned cached_kind[40];
+@@ -21,7 +22,7 @@
+     uint64_t h=UINT64_C(14695981039346656037);
+     for(size_t i=0;i<count;i++)h=(h^bytes[i])*UINT64_C(1099511628211);return h;
+ }
+-void wc_detach(void){wc_game=NULL;kind=0;loaded_count=0;material_ready=false;memset(cached_kind,0,sizeof cached_kind);}
++void wc_detach(void){wc_game=NULL;kind=0;loaded_count=0;selected_palette=WC_PALETTE_WARIO;material_ready=false;memset(cached_kind,0,sizeof cached_kind);}
+ static uint64_t get_le(const uint8_t *p,unsigned n){
+     uint64_t r=0;for(unsigned i=0;i<n;i++)r|=(uint64_t)p[i]<<(i*8);return r;
+ }
+@@ -50,6 +51,13 @@
+ done: close(fd);
+ }
+ bool wc_external_loaded(void){return loaded_count!=0;}
++bool wc_palette_eligible(const GB_gameboy_t *g){return g&&g==wc_game&&kind!=0;}
++unsigned wc_palette_get(const GB_gameboy_t *g){return wc_palette_eligible(g)?selected_palette:WC_PALETTE_WARIO;}
++bool wc_palette_set(GB_gameboy_t *g,unsigned selection){
++    if(!wc_palette_eligible(g)||selection>=WC_PALETTE_COUNT)return false;
++    if(selected_palette!=selection){selected_palette=selection;material_ready=false;}
++    return true;
++}
+ void wc_prepare_line(void){memset(slow_checked,0,sizeof slow_checked);}
+ void wc_attach(GB_gameboy_t *g){
+     wc_detach();if(!g||!g->rom||g->rom_size!=0x200000)return;
+@@ -90,7 +98,10 @@
+     if(!material||material==3||material>=8)return original;
+     if(!material_ready){
+         static const uint8_t c[8][3]={{0},{255,255,255},{246,175,132},{0},{148,74,187},{70,151,49},{255,209,35},{240,115,143}};
+-        for(unsigned i=0;i<8;i++)material_rgb[i]=g->rgb_encode_callback(g,c[i][0],c[i][1],c[i][2]);
++        for(unsigned i=0;i<8;i++){
++            const uint8_t *p=i>=4&&i<=6?wc_palette_v1[selected_palette][i-4]:c[i];
++            material_rgb[i]=g->rgb_encode_callback(g,p[0],p[1],p[2]);
++        }
+         material_ready=true;
+     }
+     return material_rgb[material];
+--- a/SameBoy/Core/wario_color.h
++++ b/SameBoy/Core/wario_color.h
+@@ -1,9 +1,13 @@
+ #ifndef MIKEOS_WARIO_COLOR_H
+ #define MIKEOS_WARIO_COLOR_H
+ #include "gb.h"
++#include "wario_palette_v1.h"
+ void wc_attach(GB_gameboy_t *g);
+ void wc_detach(void);
+ bool wc_external_loaded(void);
++bool wc_palette_eligible(const GB_gameboy_t *g);
++unsigned wc_palette_get(const GB_gameboy_t *g);
++bool wc_palette_set(GB_gameboy_t *g,unsigned selection);
+ void wc_prepare_line(void);
+ extern GB_gameboy_t *wc_game;
+ /* returns pointer to packed 4-bit material labels for this exact 8x16 sprite */
+--- /dev/null
++++ b/SameBoy/Core/wario_palette_v1.h
+@@ -0,0 +1,15 @@
++#ifndef MIKEOS_WARIO_PALETTE_V1_H
++#define MIKEOS_WARIO_PALETTE_V1_H
++/* Version 1 clothing-material palette data. Only materials 4 (overalls),
++   5 (shoes), and 6 (hat/shirt) may vary. All face, skin and glove colors
++   stay in the original Wario material pipeline. */
++#define WC_PALETTE_SCHEMA 1
++enum wc_palette { WC_PALETTE_WARIO=0, WC_PALETTE_MARIO, WC_PALETTE_LUIGI,
++                  WC_PALETTE_WALUIGI, WC_PALETTE_COUNT };
++static const uint8_t wc_palette_v1[WC_PALETTE_COUNT][3][3]={
++    {{148,74,187},{70,151,49},{255,209,35}},    /* yellow, original */
++    {{46,85,179},{139,79,45},{220,48,42}},     /* red */
++    {{46,85,179},{139,79,45},{48,158,49}},     /* green */
++    {{49,43,64},{222,114,35},{147,72,192}},    /* purple */
++};
++#endif
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -8,6 +8,7 @@
+ #include <string.h>
+ #include "Core/gb.h"
+ #include "Core/wario_color.h"
++#include "wario-palette-chord.h"
+ #include "water.h"
+ #include "session-tools.h"
+ #include "cheat-db.h"
+@@ -343,12 +344,32 @@
+         panel[(2*y+1)*PW+2*x]=panel[(2*y+1)*PW+2*x+1]=p;
+     }
+ }
+-static void keys(GB_gameboy_t *gb,SDL_GameController *pad) {
++static struct wc_chord palette_chord;
++static char palette_path[4096];
++static bool palette_persist;
++static void keys(GB_gameboy_t *gb,SDL_GameController *pad,bool active) {
+     const Uint8 *k=SDL_GetKeyboardState(NULL);
+-#define SET(g,s,b) GB_set_key_state(gb,GB_KEY_##g,k[SDL_SCANCODE_##s] || (pad && SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_##b)))
+-    SET(RIGHT,RIGHT,DPAD_RIGHT); SET(LEFT,LEFT,DPAD_LEFT); SET(UP,UP,DPAD_UP); SET(DOWN,DOWN,DPAD_DOWN);
+-    SET(A,X,B); SET(B,Z,A); SET(START,RETURN,START); SET(SELECT,BACKSPACE,BACK);
+-#undef SET
++#define PRESSED(s,b) (k[SDL_SCANCODE_##s] || (pad && SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_##b)))
++    const unsigned raw=(PRESSED(UP,DPAD_UP)?WC_UP:0)|
++                       (PRESSED(RIGHT,DPAD_RIGHT)?WC_RIGHT:0)|
++                       (PRESSED(DOWN,DPAD_DOWN)?WC_DOWN:0)|
++                       (PRESSED(LEFT,DPAD_LEFT)?WC_LEFT:0);
++    const bool a=PRESSED(X,B),b=PRESSED(Z,A);
++    unsigned pick,dirs=wc_chord_step(&palette_chord,wc_palette_eligible(gb),active,a&&b,raw,&pick);
++    if(pick<WC_PALETTE_COUNT&&pick!=wc_palette_get(gb)&&wc_palette_set(gb,pick)){
++        if(!palette_persist||!wc_palette_save(palette_path,pick))
++            fprintf(stderr,"MichaelBoy: palette changed (could not persist)\n");
++    }
++    if(!active){for(unsigned i=0;i<8;i++)GB_set_key_state(gb,i,false);return;}
++    GB_set_key_state(gb,GB_KEY_RIGHT,!!(dirs&WC_RIGHT));
++    GB_set_key_state(gb,GB_KEY_LEFT,!!(dirs&WC_LEFT));
++    GB_set_key_state(gb,GB_KEY_UP,!!(dirs&WC_UP));
++    GB_set_key_state(gb,GB_KEY_DOWN,!!(dirs&WC_DOWN));
++    GB_set_key_state(gb,GB_KEY_A,a);
++    GB_set_key_state(gb,GB_KEY_B,b);
++    GB_set_key_state(gb,GB_KEY_START,PRESSED(RETURN,START));
++    GB_set_key_state(gb,GB_KEY_SELECT,PRESSED(BACKSPACE,BACK));
++#undef PRESSED
+ }
+ static struct mb_db db;
+ static const char *db_rom;
+@@ -417,6 +438,8 @@
+     scene_auto_mode(&gb,mode,layers);
+     GB_set_pixels_output(&gb,lcd); GB_set_rgb_encode_callback(&gb,rgb);
+     wc_attach(&gb);
++    palette_persist=wc_palette_eligible(&gb)&&profile&&wc_palette_path(layer_path,palette_path);
++    if(palette_persist)wc_palette_set(&gb,wc_palette_load(palette_path));
+     GB_load_battery(&gb,save);
+     db_rom=getenv("MIKEOS_GB_ROM_NAME");if(!db_rom||!*db_rom)db_rom=argv[1];db_rev=gb.rom_size>0x14c?gb.rom[0x14c]:0;
+     struct mb_tools tools;bool tools_ok=mb_init(&tools,&gb,profile?layer_path:NULL);
+@@ -506,7 +529,7 @@
+             if(!profile||!profile_save(layer_path,layers))fprintf(stderr,"MichaelGB layer profile could not be saved\n");
+         }
+         if(!run)break;
+-        if(water.shown&&water.tools.page==3){for(unsigned k=0;k<8;k++)GB_set_key_state(&gb,k,false);}else keys(&gb,pad); memset(valid,0,sizeof valid);top_valid=bottom_valid=false;clean_ok=false; nsamples=0;
++        keys(&gb,pad,!(water.shown&&water.tools.page==3)); memset(valid,0,sizeof valid);top_valid=bottom_valid=false;clean_ok=false; nsamples=0;
+         camera_poll(&gb);
+         if(camera_error){fprintf(stderr,"Physical camera disconnected or capture failed\n");break;}
+         double sp0=sp_begin(&speed);
+--- /dev/null
++++ b/native-gb/wario-palette-chord.h
+@@ -0,0 +1,75 @@
++#ifndef MICHAELBOY_WARIO_PALETTE_CHORD_H
++#define MICHAELBOY_WARIO_PALETTE_CHORD_H
++#include "Core/wario_color.h"
++#include <stdbool.h>
++#include <stdio.h>
++#include <string.h>
++#include <errno.h>
++#include <sys/stat.h>
++#include <fcntl.h>
++#include <stdlib.h>
++#include <unistd.h>
++enum { WC_UP=1, WC_RIGHT=2, WC_DOWN=4, WC_LEFT=8, WC_DIRECTIONS=15 };
++struct wc_chord {unsigned previous, consumed;};
++static inline unsigned wc_chord_step(struct wc_chord*s,bool eligible,bool active,
++                                     bool both,unsigned directions,unsigned *pick){
++    directions&=WC_DIRECTIONS;
++    *pick=WC_PALETTE_COUNT; /* sentinel: no new single edge */
++    unsigned edges=directions&~s->previous;
++    s->previous=directions;
++    s->consumed&=directions; /* keep selected direction suppressed until released */
++    if(!eligible){s->consumed=0;return directions;}
++    if(active&&both&&edges&&(edges&(edges-1))==0){
++        switch(edges){
++            case WC_DOWN:*pick=WC_PALETTE_WARIO;break;
++            case WC_RIGHT:*pick=WC_PALETTE_MARIO;break;
++            case WC_LEFT:*pick=WC_PALETTE_LUIGI;break;
++            case WC_UP:*pick=WC_PALETTE_WALUIGI;break;
++        }
++        s->consumed|=edges;
++    }
++    /* Multi-direction simultaneous new edges are deliberately ambiguous:
++       no choice and no newly consumed direction. Existing consumed direction
++       stays suppressed; all ordinary directions pass through. */
++    return directions&~s->consumed;
++}
++static inline bool wc_palette_path(const char *profile,char path[4096]){
++    if(!profile)return false;
++    int n=snprintf(path,4096,"%s.palette",profile);return n>0&&n<4096;
++}
++static inline unsigned wc_palette_load(const char *path){
++    const char head[]="MichaelBoy-palette-v1 ";
++    char buf[sizeof head+2]; /* version, one digit, newline, optional NUL */
++    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
++    if(fd<0)return WC_PALETTE_WARIO;
++    struct stat st;
++    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size!=(off_t)(sizeof head+1)){close(fd);return WC_PALETTE_WARIO;}
++    size_t n=0;while(n<sizeof head+1){
++        ssize_t r=read(fd,buf+n,sizeof head+1-n);
++        if(r<0&&errno==EINTR)continue;
++        if(r<=0)break;n+=(size_t)r;
++    }
++    close(fd);
++    if(n!=sizeof head+1||memcmp(buf,head,sizeof head-1)||
++       buf[sizeof head]!='\n'||buf[sizeof head-1]<'0'||
++       buf[sizeof head-1]>='0'+WC_PALETTE_COUNT)return WC_PALETTE_WARIO;
++    return (unsigned)(buf[sizeof head-1]-'0');
++}
++static inline bool wc_palette_save(const char *path,unsigned pick){
++    if(!path||pick>=WC_PALETTE_COUNT)return false;
++    char temp[4096],data[40];int n=snprintf(temp,sizeof temp,"%s.XXXXXX",path);
++    if(n<=0||n>=(int)sizeof temp)return false;
++    int sz=snprintf(data,sizeof data,"MichaelBoy-palette-v1 %u\n",pick);
++    if(sz<=0||sz>=(int)sizeof data)return false;
++    int fd=mkstemp(temp);if(fd<0)return false;
++    size_t done=0;
++    while(done<(size_t)sz){ssize_t w=write(fd,data+done,(size_t)sz-done);
++        if(w<0&&errno==EINTR)continue;
++        if(w<=0)break;done+=(size_t)w;
++    }
++    bool ok=done==(size_t)sz&&fsync(fd)==0;
++    if(close(fd))ok=false;
++    if(ok&&rename(temp,path)==0)return true;
++    unlink(temp);return false;
++}
++#endif

@@ -1,0 +1,43 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -3257,6 +3257,7 @@
+         const std::string n64Route = "/usr/libexec/banana/run-retroarch mupen64plus_next %ROM%";
+         if (n64Mupen)
+             cmd = "/usr/libexec/banana/run-retroarch mupen64plus_next " + shellQuote(rom);
++        const bool nativeMod = !modLaunch.empty() && (sd.id=="gb"||sd.id=="gbc"||sd.id=="gba");
+         if (!modLaunch.empty()) { cmd=std::move(modLaunch); modLaunch.clear(); }
+ 		const double letGo = nowMs();
+ 		logf("starting %s: %s", sd.id.c_str(), cmd.c_str());
+@@ -3289,7 +3290,7 @@
+ 		bool ra = sd.run.find("run-retroarch") != std::string::npos || sd.run.find("run-ps1") != std::string::npos ||
+ 			sd.run.find("run-bananafront") != std::string::npos ||
+ 			(sd.run.find("run-pico8") != std::string::npos && access("/data/roms/pico-8/pico8_64", F_OK) != 0);
+-		if(t2native || vkGba || viewportTest || colorHacks) ra=false;
++		if(t2native || vkGba || viewportTest || colorHacks || nativeMod) ra=false;
+         if(n64Mupen) ra=true;
+         bool panel = ra && (n64Mupen || settings["retroarch_panel"] != "off") && disp.isOpen();
+ 		int gameScreen = 0, leaseFd = -1, cmdFd = -1, outFd = -1;
+@@ -3892,9 +3893,10 @@
+                 const bool raReady=!raCore.empty()&&access(("/usr/lib/libretro/"+raCore+"_libretro.so").c_str(),R_OK)==0&&
+                     access(bf?"/usr/bin/bananafront":"/usr/bin/retroarch",X_OK)==0&&
+                     access(bf?"/usr/libexec/banana/run-mod-bananafront":"/usr/libexec/banana/run-mod-retroarch",X_OK)==0;
+-                if(access(modTool.c_str(),R_OK)==0 && (((id=="gba"&&ext==".gba") || (id=="nds"&&ext==".nds"))||raReady)){
++                const bool nativeHandheld=(id=="gba"&&ext==".gba")||((id=="gb"||id=="gbc")&&(ext==".gb"||ext==".gbc"));
++                if(access(modTool.c_str(),R_OK)==0 && (nativeHandheld || (id=="nds"&&ext==".nds")||raReady)){
+                     std::lock_guard<std::mutex> lock(worker.uiLock);
+-                    modRom=path;modTitle=lib.gameAt(g).title;modRoute=raReady?(bf?"bf:":"ra:")+raCore:id;
++                    modRom=path;modTitle=lib.gameAt(g).title;modRoute=nativeHandheld?id:raReady?(bf?"bf:":"ra:")+raCore:id;
+                     ui->setLibrary(lib.currentShelf(),g);
+                     chooseMods();dirty=true;continue;
+                 }
+--- a/src/viewport-test-playlist.h
++++ b/src/viewport-test-playlist.h
+@@ -140,7 +140,7 @@
+     case Engine::MichaelDS:cmd="/usr/libexec/banana/run-bananads "+quoted;break;
+     default:return "";
+     }
+-    return testing?"MIKEOS_VIEWPORT_TEST=1 "+cmd:cmd;
++    return testing?"MIKEOS_VIEWPORT_TEST=1 "+cmd:"MIKEOS_COLOR_HACK=1 "+cmd;
+ }
+ inline const char* label(Group g) {
+     switch(g) {

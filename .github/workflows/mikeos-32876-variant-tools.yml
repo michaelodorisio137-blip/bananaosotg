@@ -1,0 +1,176 @@
+name: MikeOS 28.76 Wario palette selector and safe mod saves/cheats (candidate only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32876-variant-tools]
+    paths: [".github/workflows/mikeos-32876-variant-tools.yml", "tools/mikeos-32876-variant-tools/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build palette selector and safe handheld mod support from exact live 28.75
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config libssl-dev libsdl2-dev clang lld
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.75
+          p="$PWD/tools/mikeos-32876-variant-tools"
+          mkdir ota evidence original ui-src out board-links
+          gh release download v3.0.28.75 -R "$GITHUB_REPOSITORY" -D ota
+          (cd ota; sha256sum -c "$p/32875-SHA256SUMS.txt")
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 49
+          old=banana-rgds-3.0.28.75.update.tar
+          new=banana-rgds-3.0.28.76.update.tar
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.75
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          board="$PWD/rootfs"
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          ui="$PWD/ui-src/source/ui"
+          (cd "$ui"; patch --fuzz=0 -p1 < "$p/ui.patch")
+          mkdir gb
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          (cd gb; patch --fuzz=0 -p1 < "$p/gb.patch")
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 -std=c11 -D_GNU_SOURCE -DGB_INTERNAL -Igb/native-gb -Igb/SameBoy "$p/test-palette-chord.c" -o test-palette-chord
+          ./test-palette-chord | tee evidence/wario-palette.log
+          for t in test-wl2 test-session-tools test-cheat-db; do
+            clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/$t.c gb/SameBoy/Core/*.c -lm -o "$t"
+            "./$t" | tee "evidence/$t.log"
+          done
+          clang -O2 -Igb/SameBoy -Igb/native-gb gb/native-gb/test-wario3-stability.c -o test-wario3-stability
+          ./test-wario3-stability | tee evidence/wario3-stability.log
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 "${defs[@]}" -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o out/gameman
+          readelf -h out/gameman | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/gameman | grep NEEDED | sort) <(readelf -d out/gameman | grep NEEDED | sort)
+          strip --strip-unneeded out/gameman
+          sudo cp out/gameman rootfs/usr/bin/gameman
+          test -x "$board/usr/libexec/banana/run-gameman"
+          grep -F MIKEOS_VIEWPORT_TEST "$board/usr/libexec/banana/run-gameman"
+          python3 "$p/test-gb-launch.py" "$board" | tee evidence/test-gb-launch.log
+          python3 "$p/test-gba-launch.py" | tee evidence/test-gba-launch.log
+          ov="$p/rootfs-overlay"
+          for f in usr/libexec/banana/run-gameman usr/libexec/banana/run-t2mgba usr/libexec/banana/plaza/launch.py usr/libexec/banana/plaza/plaza_cli.py; do
+            test -f "$board/$f"
+            sudo cp "$ov/$f" "$board/$f"
+          done
+          sudo install -o root -g root -m 755 "$ov/usr/libexec/banana/mod-save-compat.py" "$board/usr/libexec/banana/mod-save-compat.py"
+          cheat_dir="usr/share/libretro/cheats/Nintendo - Game Boy Color"
+          cheat_file="mikeos-variant-9322bb17319fdd8df713557fac4ba560caf4048b45aef76f81ee6aef805571ab.cht"
+          sudo install -o 1001 -g 1001 -m 644 "$ov/$cheat_dir/$cheat_file" "$board/$cheat_dir/$cheat_file"
+          ./test-cheat-db "$board/usr/share/libretro/cheats" "mikeos-variant-9322bb17319fdd8df713557fac4ba560caf4048b45aef76f81ee6aef805571ab.gb" 0 | tee evidence/variant-cheat-db.log
+          links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            lib=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$lib"
+            real=$(realpath "$lib")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          echo 'c24fcc726ae21788e75fb2ea8f50fa1abbb3a58fcf38c6f4ad8ee78cd6b22cc7  ota/MikeOS-28.75-test-data-pack.zip' | sha256sum -c -
+          g++ -std=c++17 -O2 -I"$ui/src" "$PWD/ui-src/recipe/mikeos-32875-wario-colors/test-pack.cpp" "$ui/src/zipdir.cpp" "$ui/src/zip.cpp" -ldl -lz -pthread -o test-pack
+          ./test-pack "$PWD/ota/MikeOS-28.75-test-data-pack.zip" "$PWD/test-card" | tee evidence/test-pack.log
+          # Both UI collections and native launch dispatch remain intact.
+          g++ -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$ui/src" $(pkg-config --cflags freetype2) "$ui/tests/restored-playlists-test.cpp" "$ui/src/library.cpp" "$ui/src/theme.cpp" "$ui/src/zip.cpp" "$ui/src/zipdir.cpp" "$ui/rnds/RndsRaster.cpp" "$ui/rnds/RndsUI.cpp" $(pkg-config --libs freetype2 zlib) -lpthread -o test-collection
+          ./test-collection "$ui/assets/rnds" | tee evidence/playlist-test.log
+          strip --strip-unneeded "$ui/banana-ui"
+          sudo cp "$ui/banana-ui" rootfs/usr/bin/banana-ui
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.75
+          printf '%s\n' 3.0.28.76 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.76 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          added={
+              'usr/libexec/banana/mod-save-compat.py',
+              'usr/share/libretro/cheats/Nintendo - Game Boy Color/mikeos-variant-9322bb17319fdd8df713557fac4ba560caf4048b45aef76f81ee6aef805571ab.cht'}
+          assert b.keys()-a.keys()==added and not a.keys()-b.keys(),(b.keys()-a.keys(),a.keys()-b.keys())
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/banana-ui','usr/bin/gameman','etc/banana/version',
+              'usr/libexec/banana/run-gameman','usr/libexec/banana/run-t2mgba',
+              'usr/libexec/banana/plaza/launch.py','usr/libexec/banana/plaza/plaza_cli.py'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          assert b['usr/libexec/banana/mod-save-compat.py'][:3]==(0o100755,0,0)
+          assert b[next(k for k in added if k.endswith('.cht'))][:3]==(0o100644,1001,1001)
+          print('PASS exact overlay: two native binaries, four launch files, two new files and version only')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p ui-src/recipe/mikeos-32876-variant-tools
+          cp -a "$p/." ui-src/recipe/mikeos-32876-variant-tools/
+          cp .github/workflows/mikeos-32876-variant-tools.yml ui-src/recipe/mikeos-32876-variant-tools/
+          tar --exclude='banana-ui' --exclude='rc-obj' --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src .
+          mkdir -p gb/recipe/mikeos-32876-variant-tools
+          cp -a "$p/." gb/recipe/mikeos-32876-variant-tools/
+          cp .github/workflows/mikeos-32876-variant-tools.yml gb/recipe/mikeos-32876-variant-tools/
+          tar --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb .
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 49
+          (cd ota; grep -vE '  (banana-rgds-3\.0\.28\.75\.update\.tar|SHA256SUMS-rgds\.txt|mikeos-ui-corresponding-source\.tar\.gz|gameman-hidden-start-corresponding-source\.tar\.gz)$' "$p/32875-SHA256SUMS.txt" | sha256sum -c -)
+          (cd ota; sha256sum * > ../evidence/32876-SHA256SUMS.txt; sha256sum -c ../evidence/32876-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt ota/MikeOS-28.75-test-data-pack.zip firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32876-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32876-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32876-evidence
+          path: evidence/*
+          if-no-files-found: error

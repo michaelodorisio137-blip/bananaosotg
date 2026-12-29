@@ -1,0 +1,4 @@
+cheats = 1
+cheat0_desc = "Infinite Lives"
+cheat0_code = "010609A8"
+cheat0_enable = false
