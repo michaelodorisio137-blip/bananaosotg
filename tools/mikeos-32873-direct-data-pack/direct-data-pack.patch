@@ -1,0 +1,32 @@
+--- a/src/settings_files.cpp
++++ b/src/settings_files.cpp
+@@ -358,8 +358,6 @@
+                     if(!c.dev)continue;
+                     std::string label=c.label;
+                     if(c.id!="data"||c.root!="/data")label+=" (stage only)";
+-                    if(testpack::RelayLocal::available())
+-                        add("Receive Test Data Pack",label,R_TESTPACK_RECEIVE,(int)i);
+                     add("Download Test Data Pack",label,R_TESTPACK,(int)i);
+                     if(files::exists(pathJoin(c.root,"MikeOS-28.70-test-data-pack.zip")))
+                         add("Import local Test Data Pack",label,R_TESTPACK_LOCAL,(int)i);
+@@ -609,8 +607,9 @@
+                     return MOVED;
+                 }
+                 if(row.kind==R_TESTPACK_LOCAL){beginPack("",true);return MOVED;}
+-                ui->startEntry(ENTRY_TEST_DATA_PACK,"Download Test Data Pack",packCard.label+" - private HTTPS ZIP URL",FILES,"");
+-                ui->entryHelp="Enter the private HTTPS link to the exact 28.70 data pack. START downloads and verifies it. SELECT cancels. No firmware or ordinary saves are changed.";
++                // The owner-approved, immutable data-only pack has a fixed public asset URL.
++                // The original ZIP and per-member SHA256 checks remain mandatory.
++                beginPack("https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/mikeos-test-data-20261229/MikeOS-28.70-test-data-pack.zip",false);
+                 return MOVED;
+ 			// (the servers' pages: settings_servers.cpp's)
+ 			case R_JOB: message.clear(); ui->openFetchJob(); return MOVED;
+@@ -983,7 +982,7 @@
+ 				}
+ 				else if(kind==R_TESTPACK||kind==R_TESTPACK_LOCAL||kind==R_TESTPACK_RECEIVE){
+                     t.accent=cards[cur->index].label;
+-                    t.help=kind==R_TESTPACK_RECEIVE?"Receive the private pack with one chat approval. No URL, file selection or extraction. No screen or controller access is opened.":kind==R_TESTPACK?"Download the private verified 28.70 pack: test-save seeds and precache files only. Enter its HTTPS ZIP URL.":"Import the exact 28.70 ZIP already located at the selected card root.";
++                    t.help=kind==R_TESTPACK_RECEIVE?"Receive the private pack with one chat approval. No URL, file selection or extraction. No screen or controller access is opened.":kind==R_TESTPACK?"Downloads and verifies the test saves and scene precaches on the selected card. No pairing or URL entry.":"Import the exact 28.70 ZIP already located at the selected card root.";
+                     t.help+=" Ordinary saves and firmware are untouched.";
+                     if(cards[cur->index].id!="data"||cards[cur->index].root!="/data")t.help+=" This card is staging storage only; make it the active data partition before the emulator uses the pack.";
+                 }
