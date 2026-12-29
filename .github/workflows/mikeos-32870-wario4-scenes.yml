@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [mikeos-wario4-panel-review]
-    paths: [".github/workflows/mikeos-32870-wario4-scenes.yml"]
+    paths: [".github/workflows/mikeos-32870-wario4-scenes.yml", "tools/mikeos-wario4-panel-review/**"]
 permissions:
   contents: read
   actions: read
