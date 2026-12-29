@@ -89,7 +89,9 @@ jobs:
           # that it refuses mismatches before downloading or writing.
           mkdir -p "$card/roms/gba"
           printf 'unmatched test fixture' > "$card/roms/gba/Unmatched.gba"
-          "$ui/banana-ui" --headless "$PWD/evidence/romsave-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$card/roms" --data "$card/banana" --script "homeid gba; press a; press x; press a; filesdone; sleep 500; shot unknown" 2> evidence/rom-save-ui.log
+          "$ui/banana-ui" --headless "$PWD/evidence/romsave-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$card/roms" --data "$card/banana" --script "homeid gba; press a; press a; press x; press a; filesdone; sleep 500; shot unknown" 2> evidence/rom-save-ui.log
+          cat evidence/rom-save-ui.log
+          grep -F 'press x: game page for' evidence/rom-save-ui.log
           grep -F 'game page: requested verified completed test save' evidence/rom-save-ui.log
           grep -F 'No verified completed save for this ROM revision or archive format.' evidence/rom-save-ui.log
           sudo umount "$card"

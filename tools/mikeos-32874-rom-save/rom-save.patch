@@ -285,7 +285,7 @@
 +        if(fm->packPending){pgSaveStatus="A test data download is already running.";return;}
 +        // The emulators resolve saves under /data/banana even for ROMs on SD2.
 +        // Use that active data root, never stage a save on the wrong card.
-+        fm->cards=files::cards(romRoot);
++        fm->cards=files::cards(files::parent(data)+"/roms");
 +        const files::Card* card=nullptr;
 +        for(const auto&c:fm->cards)if(c.id=="data"&&c.root+"/banana"==data){card=&c;break;}
 +        if(!card){pgSaveStatus="Active data card is unavailable.";return;}
