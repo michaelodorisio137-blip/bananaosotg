@@ -1,4 +1,4 @@
-name: MikeOS 28.70 Wario Land 4 full-screen review
+name: MikeOS 28.70 Wario Land 4 full-screen review and final brick phases
 on:
   workflow_dispatch:
   push:
