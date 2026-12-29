@@ -53,9 +53,20 @@ static int azW4BossExterior(struct GBA*g,unsigned bg,int*x,int*y){
  if(bg==0){
   if((xx<0||xx>=240)&&yy>=-16&&yy<8&&id==0){*x=azW4BossMod(xx,64);return 1;}
   if(id==8)return -1;
- }else if(bg==1&&id==8){
-  if(yy>=144&&yy<176){*x=azW4BossMod(xx,48);return 1;}
-  return -1;
+ }else if(bg==1){
+  /* Extend the floor's existing red masonry body below the last
+   * opaque pixel row. Source x0..7 and 16..23 are the two clean
+   * red stone courses, y162..173 excludes the white cap and
+   * transparent bottom. Alternate the source phase every course;
+   * keep the original metal fixtures only in the authored ledge. */
+  if(yy>=174&&(id==8||id==-1||yy<176)){
+   int phase=azW4BossMod(xx+8*((yy-174)/12),16);
+   *x=phase<8?phase:phase+8;*y=162+azW4BossMod(yy-174,12);return 1;
+  }
+  if(id==8){
+   if(yy>=144&&yy<176){*x=azW4BossMod(xx,48);return 1;}
+   return -1;
+  }
  }else if(bg==2&&id==0){
   /* Use the existing repeating, unlit brickwork below the ornamental
    * wall: a 32x16 repeating course at native x40..71,y136..151.
