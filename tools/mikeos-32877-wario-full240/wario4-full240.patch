@@ -1,0 +1,366 @@
+--- a/wario4-world.h
++++ b/wario4-world.h
+@@ -71,6 +71,21 @@
+  unsigned ch=((bc>>2)&3)*0x4000;
+  return azW4Bounds(0x10000,ch+(word&1023)*32,32);
+ }
++/* Full retail room identity from the cartridge's level/room table and
++ * the current copied room header. Do not infer identity from scrolling
++ * pixels; neither stale room state nor a different ROM can qualify. */
++static bool azW4RetailRoom(struct GBA*g){
++ if(!azW4Family(g)||g->romCrc32!=0xd6141609u||g->memory.romSize!=0x800000||!g->memory.iwram)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*i=(const uint8_t*)g->memory.iwram;
++ unsigned idx=i[4],id=i[0x23],rid=i[0x24],rp;
++ if(azW416(i+0xc3a)!=2||idx>=29||id>=25)return false;
++ unsigned lp=0x639068+12*idx;
++ if(r[lp]!=id||rid>=r[lp+1]||!azW4Ptr(azW432(r+0x78f280+4*id),0x08000000,g->memory.romSize,44u*(rid+1),&rp))return false;
++ const uint8_t*h=r+rp+44*rid;
++ if(memcmp(i+0x74,h,5)||memcmp(i+0x7c,h+8,16))return false;
++ unsigned tp=0x3f2298+36*h[0],table=azW432(r+tp+20);
++ return azW432(i+0x31f4)==table&&azW4Ptr(table,0x08000000,g->memory.romSize,0x1800,&tp);
++}
+ static bool azW4Match(struct GBA*g,const AZW4Layer*l,int cx,int cy,bool mainLayer){
+  int left=cx<0?0:cx,top=cy<0?0:cy;
+  int right=cx+239,bottom=cy+159;
+@@ -84,7 +99,7 @@
+   if(first<0)first=expected;else if(expected!=first)varied++;
+   samples++;
+  }
+- return samples>=48&&(!mainLayer||varied>=16);
++ return samples>=48&&(!mainLayer||varied>=16||azW4RetailRoom(g));
+ }
+ static int azW4SignedDelta(unsigned a,unsigned b,unsigned mask){
+  unsigned d=(a-b)&mask;
+@@ -123,6 +138,53 @@
+  }
+  *count=words;return true;
+ }
++/* Exact-revision, immutable source map cache. Decode every authored 8x8
++ * room stream once at game load, outside gameplay frame deadlines; retain
++ * only decoded local ROM words in RAM. Native VRAM equality still proves
++ * every live frame. Never persist the decoded game art. */
++#include "wario4-complete-catalog.h"
++#define AZW4_CACHE_COUNT (sizeof azW4CompleteDescriptors/sizeof azW4CompleteDescriptors[0])
++typedef struct {unsigned pos,count,maximum;uint16_t words[AZW4_WORDS];} AZW4CompleteCache;
++static AZW4CompleteCache azW4Complete[AZW4_CACHE_COUNT+1];
++static struct GBA*azW4CompleteOwner;
++static const void*azW4CompleteROM;
++static unsigned azW4CompleteReady;
++static uint32_t azW4CrcWords(const uint16_t*words,unsigned count){
++ uint32_t crc=~0u;
++ for(unsigned j=0;j<count;j++)for(unsigned plane=0;plane<2;plane++){
++  crc^=(words[j]>>(8*plane))&255;
++  for(unsigned b=0;b<8;b++)crc=(crc>>1)^(0xedb88320u&-(crc&1u));
++ }
++ return ~crc;
++}
++static void azW4CompleteClear(void){
++ azW4CompleteOwner=NULL;azW4CompleteROM=NULL;azW4CompleteReady=0;
++}
++static void azW4CompleteInit(struct GBA*g){
++ azW4CompleteClear();
++ if(!azW4Family(g)||g->romCrc32!=0xd6141609u||g->memory.romSize!=0x800000)return;
++ const uint8_t*r=(const uint8_t*)g->memory.rom;unsigned n=0;
++ for(unsigned d=0;d<=AZW4_CACHE_COUNT;d++){
++  AZW4CompleteCache*c=&azW4Complete[n];unsigned pos=d==AZW4_CACHE_COUNT?0x58da7c:azW4CompleteDescriptors[d].pos;
++  unsigned count=0;
++  if(!azW4RLEWords(r,g->memory.romSize,pos,c->words,AZW4_WORDS,&count))continue;
++  if(d==AZW4_CACHE_COUNT){
++   if(count<1024)continue;memcpy(c->words+1024,c->words,2048);count=2048;
++  }else if(count!=azW4CompleteDescriptors[d].words||azW4CrcWords(c->words,count)!=azW4CompleteDescriptors[d].crc)continue;
++  c->pos=pos;c->count=count;c->maximum=0;
++  for(unsigned j=0;j<count;j++)if((c->words[j]&1023)>c->maximum)c->maximum=c->words[j]&1023;
++  n++;
++ }
++ azW4CompleteReady=n;azW4CompleteROM=g->memory.rom;azW4CompleteOwner=g;
++}
++static const AZW4CompleteCache*azW4CompleteFind(struct GBA*g,unsigned pos,unsigned count){
++ if(azW4CompleteOwner!=g||azW4CompleteROM!=g->memory.rom||g->romCrc32!=0xd6141609u)return NULL;
++ for(unsigned j=0;j<azW4CompleteReady;j++){
++  const AZW4CompleteCache*c=&azW4Complete[j];
++  if(c->pos==pos&&c->count==count)return c;
++ }
++ return NULL;
++}
+ static bool azW4PrepareComplete(struct GBA*g,AZW4Layer*l,unsigned bg){
+  const uint8_t*r=(const uint8_t*)g->memory.rom,*i=(const uint8_t*)g->memory.iwram;
+  unsigned mode=i[0x75+bg],pos,words;
+@@ -137,6 +199,18 @@
+   if(memcmp(r+0xac,"AWAE",4)||need!=2048)return false;
+   pos=0x058da7c;
+  }else if(!azW4Ptr(azW432(i+0x7c+bg*4),0x08000000,g->memory.romSize,1,&pos))return false;
++ const AZW4CompleteCache*c=azW4CompleteFind(g,pos,need);
++ if(c){
++  unsigned base=((l->bc>>8)&31)*2048;
++  if(!azW4Bounds(0x10000,base,2*need)||!azW4GfxWord(l->bc,c->maximum))return false;
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++  if(memcmp((const uint8_t*)g->video.vram+base,c->words,2*need))return false;
++#else
++  for(unsigned j=0;j<need;j++)if(c->words[j]!=azW416((const uint8_t*)g->video.vram+base+2*j))return false;
++#endif
++  memcpy(l->words,c->words,2*need);
++  l->complete=true;l->w=tw;l->h=th;l->valid=true;return true;
++ }
+  if(!azW4RLEWords(r,g->memory.romSize,pos,l->words,AZW4_WORDS,&words))return false;
+  if(defaultMap){if(words<1024)return false;memcpy(l->words+1024,l->words,1024*sizeof(uint16_t));words=2048;}
+  if(words!=need)return false;
+@@ -151,7 +225,7 @@
+  * Qualify both the four flipped source words and the actual live
+  * graphics signature. Never classify a tile merely by its color.
+  */
+-static bool azW4MarkerProof(struct GBA*g,AZW4Layer*l,unsigned id){
++static bool azW4MarkerProof(struct GBA*g,const AZW4Layer*l,unsigned id){
+  if(g->romCrc32!=0xd6141609u||!azW4Bounds(g->memory.romSize,l->table+id*8,8))return false;
+  const uint8_t*r=(const uint8_t*)g->memory.rom+l->table+id*8;
+  /* Palm Tree Paradise's separate nonmirrored dot-grid editor mask:
+@@ -178,7 +252,7 @@
+  for(unsigned j=0;j<32;j++)hash=(hash^v[j])*UINT64_C(1099511628211);
+  return hash==UINT64_C(0x50091b89e334ce2d);
+ }
+-static unsigned azW4MarkerCell(struct GBA*g,AZW4Layer*l,int x,int y){
++static unsigned azW4MarkerCell(struct GBA*g,const AZW4Layer*l,int x,int y){
+  if(x<0||y<0||x>=(int)l->w||y>=(int)l->h)return 0xffff;
+  return azW416((const uint8_t*)g->memory.wram+l->map+2*(y*l->w+x))&0x3fff;
+ }
+@@ -234,7 +308,18 @@
+  int dx=azW4SignedDelta(hx,wx,mx),dy=azW4SignedDelta(hy,wy,my);
+  if(dx<-16||dx>16||dy<-16||dy>16)return false;
+  l->cx=wx+dx;l->cy=wy+dy;
+- if(!azW4Match(g,l,l->cx,l->cy,bg==1))return false;
++ /* Prove every native tile while decoding the one expanded canvas.
++  * This saves an independent 31x21 ROM/WRAM tile pass per plane and
++  * preserves the old exact word/VRAM/variation contract. */
++ int left=l->cx<0?0:l->cx,top=l->cy<0?0:l->cy;
++ int right=l->cx+239,bottom=l->cy+159;
++ if(right>=(int)w*16)right=w*16-1;
++ if(bottom>=(int)h*16)bottom=h*16-1;
++ if(left>right||top>bottom)return false;
++ const unsigned nx0=left/8,ny0=top/8,nx1=right/8,ny1=bottom/8;
++ unsigned samples=0,varied=0;int first=-1;
++ const bool fullTable=azW4Bounds(g->memory.romSize,table,0x1800);
++ const uint8_t*rom=(const uint8_t*)g->memory.rom;
+  /* Whole target canvas, including corners, is qualified and cached
+   * once. Invalid cells inside the room invalidate the whole provider,
+   * rather than leaving arbitrary VRAM patches in a claimed scene. */
+@@ -247,22 +332,30 @@
+   int tx=l->tx0+(int)x,ty=l->ty0+(int)y;
+   l->inside[q]=tx>=0&&ty>=0&&tx<(int)w*2&&ty<(int)h*2;
+   if(!l->inside[q])continue;
+-  int word=azW4Word(g,l,tx,ty);
++  unsigned id=azW416(e+map+2*((ty/2)*w+tx/2))&0x3fff;
++  int word=id<0x300&&(fullTable||azW4Bounds(g->memory.romSize,table+id*8,8))?
++           azW416(rom+table+id*8+2*((ty&1)*2+(tx&1))):-1;
+   if(word<0||!azW4GfxWord(l->bc,word)){
+    /* Extra cache column/row must not make a legitimate exact
+     * canvas fail because a never-displayed tile is malformed. */
+    if(tx*8<=l->cx+279&&ty*8<=l->cy+199)return false;
+    l->inside[q]=false;continue;
+   }
++  if((unsigned)tx>=nx0&&(unsigned)tx<=nx1&&(unsigned)ty>=ny0&&(unsigned)ty<=ny1){
++   if(word!=azW4HW(g,l->bc,tx,ty))return false;
++   if(first<0)first=word;
++   else if(word!=first)varied++;
++   samples++;
++  }
+   l->words[q]=(uint16_t)word;
+   if(retailMarker){
+-   unsigned id=azW4MarkerCell(g,l,tx/2,ty/2);
+    if(id<0x300){
+     if(!markerStatus[id])markerStatus[id]=azW4MarkerProof(g,l,id)?2:1;
+     if(markerStatus[id]==2)azW4MarkerFill(g,l,q,tx,ty,id);
+    }
+   }
+  }
++ if(samples<48||(bg==1&&varied<16&&!azW4RetailRoom(g)))return false;
+  l->complete=false;l->valid=true;return true;
+ }
+ #include "wario4-panel.h"
+@@ -277,6 +370,7 @@
+  bool retailRoom=g->memory.romSize==0x800000&&!memcmp((uint8_t*)g->memory.rom+0xac,"AWAE",4)&&azW416(i+0xc3a)==2;
+  unsigned table;
+  if(!azW4Ptr(azW432(i+0x31f4),0x08000000,g->memory.romSize,8,&table)||(table&1))return false;
++ bool provenRoom=azW4RetailRoom(g);
+  for(unsigned bg=0;bg<4;bg++){
+   AZW4Layer*l=&azW4L[bg];
+   /* Disabled at snapshot: mark an explicitly empty exterior plane.
+@@ -372,4 +466,89 @@
+  unsigned n=(((uint8_t*)g->video.vram)[pos+py*4+px/2]>>(4*(px&1)))&15;
+  return n?n+(word>>12)*16:0;
+ }
++
++static unsigned azW4RowMask(void){
++ if(!azW4Owner||azW4PanelKind||azW4BossRuby)return 0;
++ const uint8_t*iw=(const uint8_t*)azW4Owner->memory.iwram;
++ unsigned mask=0;
++ for(unsigned bg=0;bg<4;bg++){
++  AZW4Layer*l=&azW4L[bg];
++  if(!l->valid)continue;
++  /* Palm Tree Paradise retains exact approved corner/sky treatments. */
++  if(iw[4]==1&&(bg==3||(bg==1&&l->table==0x558cbc&&iw[0x24]==0)))continue;
++  mask|=1u<<bg;
++ }
++ return mask;
++}
++/* HBlank can legitimately move a water/heat/parallax plane after the
++ * frame's initial scroll latch. Prove the exact live hardware tile row
++ * against the room's decoded mutable MAP16 cells, then sample the shifted
++ * authored map. At most 31 native tile checks and 40 exterior spans:
++ * no acquisition, no searching, no stale scanline or extrapolated ring. */
++static unsigned azW4RasterRows;
++static bool azW4ScanlineShift(struct GBA*g,const AZW4Layer*l,int y,int sx,int sy,int*dx,int*dy){
++ unsigned mx=l->bc&0x4000?511:255,my=l->bc&0x8000?511:255;
++ *dx=azW4SignedDelta(sx,l->cx,mx);*dy=azW4SignedDelta(sy,l->cy,my);
++ if(!*dx&&!*dy)return true;
++ if(*dx<-16||*dx>16||*dy<-16||*dy>16||!azW4RetailRoom(g))return false;
++ int ny=y<0?0:y>=160?159:y,wy=l->cy+*dy+ny;
++ int left=l->cx+*dx,right=left+239;
++ if(wy<0||wy>=(int)l->h*16)return false;
++ if(left<0)left=0;if(right>=(int)l->w*16)right=l->w*16-1;
++ if(right-left<127)return false;
++ for(int tx=left/8;tx<=right/8;tx++){
++  int word=azW4Word(g,l,tx,wy/8);
++  if(word<0||word!=azW4HW(g,l->bc,tx,wy/8)||!azW4GfxWord(l->bc,word))return false;
++ }
++ azW4RasterRows++;return true;
++}
++static bool azW4FillRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){
++ if(bg>=4||!(azW4RowMask()&(1u<<bg)))return false;
++ const AZW4Layer*l=&azW4L[bg];struct GBA*g=azW4Owner;
++ int dx=0,dy=0;
++ if(l->empty||(!l->complete&&!azW4ScanlineShift(g,l,y,sx,sy,&dx,&dy))){
++  memset(dst,0,320);return true;
++ }
++ int wy=l->complete?(y+sy)&(l->h*8-1):l->cy+dy+y;
++ unsigned ch=((l->bc>>2)&3)*0x4000;
++ if(!l->complete&&(wy<0||wy>=(int)l->h*16)){memset(dst,0,320);return true;}
++ for(int x=-40;x<280;){
++  if(y>=0&&y<160&&x==0){x=240;continue;}
++  int wx=l->complete?(x+sx)&(l->w*8-1):l->cx+dx+x;
++  unsigned px=(unsigned)wx&7,n=8-px,word=0;
++  if(y>=0&&y<160&&x<0&&x+(int)n>0)n=-x;
++  if(x+(int)n>280)n=280-x;
++  const uint8_t *source=NULL;
++  if(l->complete){
++   word=l->words[azW4TileOffset(l->bc,wx/8,wy/8)];
++   source=(const uint8_t*)g->video.vram+ch+(word&1023)*32;
++  }else if(wx<0){if(wx+(int)n>0)n=-wx;}
++  else if(wx<(int)l->w*16){
++   if(wx+(int)n>(int)l->w*16)n=l->w*16-wx;
++   int tx=wx/8-l->tx0,ty=wy/8-l->ty0;
++   if(tx>=0&&ty>=0&&tx<AZW4_WORD_COLS&&ty<AZW4_WORD_ROWS){
++    unsigned q=ty*AZW4_WORD_COLS+tx;
++    if(l->inside[q]&&l->markerFlags[q]!=1){
++     word=l->markerFlags[q]==2?l->markerFill[q]:l->words[q];
++     source=(const uint8_t*)g->video.vram+ch+(word&1023)*32;
++    }
++   }else if(dx||dy){
++    int tx=wx/8,ty=wy/8;
++    unsigned id=azW4MarkerCell(g,l,tx/2,ty/2);
++    int value=azW4Word(g,l,tx,ty);
++    if(value>=0&&id<0x300&&!azW4MarkerProof(g,l,id)&&azW4GfxWord(l->bc,value)){
++     word=value;source=(const uint8_t*)g->video.vram+ch+(word&1023)*32;
++    }
++   }
++  }
++  if(!source||!azW4GfxWord(l->bc,word))memset(dst+x+40,0,n);
++  else{
++   unsigned yy=(wy&7)^((word&0x800)?7:0),flip=(word&0x400)?7:0,pal=(word>>12)*16;
++   const uint8_t*p=source+yy*4;
++   for(unsigned k=0;k<n;k++){unsigned xx=(px+k)^flip,t=(p[xx/2]>>(4*(xx&1)))&15;dst[x+40+k]=t?pal+t:0;}
++  }
++  x+=n;
++ }
++ return true;
++}
+ #endif
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -80,8 +80,8 @@
+  while(n<expected){if(pos>=size)goto fail;unsigned flags=r[pos++];for(unsigned i=0;i<8&&n<expected;i++){
+  if(flags&(128u>>i)){if(pos+2>size)goto fail;unsigned a=r[pos++],b=r[pos++],dist=((a&15)<<8|b)+1,count=(a>>4)+3;if(dist>n)goto fail;while(count--&&n<expected){d[n]=d[n-dist];n++;}}
+  else {if(pos>=size)goto fail;d[n++]=r[pos++];}}}return d;fail:free(d);return NULL;}
+-void azDkcWorldClose(void){raReset();dkl1Reset();d2lReset();dkpReset();d2proofReset();d2reset();d3Panel=0;d3LevelActive=false;rareReset();czReset();dmReset();azWario4Reset();maReset();azKlonoaReset();vvReset();bjReset();kgaReset();dkCatalogClose();azEngineScene=0;azSma2FrameActive=false;azEngineWasEnabled=false;free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
+-void azDkcWorldInit(struct GBA*g){azDkcWorldClose();dkCatalogInit(g);if(!g||g->romCrc32!=0x12f7a968u||g->memory.romSize!=0x800000)return;const uint8_t*r=(const uint8_t*)g->memory.rom;size_t z=g->memory.romSize;
++void azDkcWorldClose(void){raReset();dkl1Reset();d2lReset();dkpReset();d2proofReset();d2reset();d3Panel=0;d3LevelActive=false;rareReset();czReset();dmReset();azWario4Reset();azW4CompleteClear();maReset();azKlonoaReset();vvReset();bjReset();kgaReset();dkCatalogClose();azEngineScene=0;azSma2FrameActive=false;azEngineWasEnabled=false;free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
++void azDkcWorldInit(struct GBA*g){azDkcWorldClose();dkCatalogInit(g);azW4CompleteInit(g);if(!g||g->romCrc32!=0x12f7a968u||g->memory.romSize!=0x800000)return;const uint8_t*r=(const uint8_t*)g->memory.rom;size_t z=g->memory.romSize;
+  azDkcTiles=azDkcLz(r,z,0x2d7cdc,0xe9e0);azDkcRaw=azDkcLz(r,z,0x4a57fc,0x5e4c);azDkcLayout=azDkcLz(r,z,0x4eaf90,0x1508);
+  if(!azDkcTiles||!azDkcRaw||!azDkcLayout)goto fail;azDkcN=azDkc16(azDkcRaw)&0x3fff;azDkcW=azDkc16(azDkcLayout);azDkcH=azDkc16(azDkcLayout+2);azDkcTileCount=0xe9e0/32;
+  if(azDkcN!=894||azDkcW!=168||azDkcH!=16||2+27*azDkcN!=0x5e4c||4+2*azDkcW*azDkcH>0x1508)goto fail;
+@@ -118,6 +118,16 @@
+   return false;
+  }
+  azEngineWasEnabled=true;raActive=false;
++ if(azW4Family(asG)&&asG->romCrc32==0xd6141609u&&asG->memory.romSize==0x800000){
++  azDkcActive=false;czActive=false;
++  if(azWario4Prepare(asG)){
++   azEngineScene=2;
++   if(previous!=2||asKnownObj||asActive||wsActive)asReset();
++   return true;
++  }
++  if(previous||asKnownObj||asActive||wsActive)asReset();
++  return false;
++ }
+  azSma2FrameActive=azSma2FramePrepare();
+  if(dkl1Prepare(asG)){azDkcActive=false;czActive=false;if(previous!=31||!asKnownObj){asReset();ssInvalidate();}asObjUpdate(dkl1L[0].x,dkl1L[0].y);asKnownObj=true;asHudReset();azEngineScene=31;return true;}
+  if(dkpPrepare(asG)){azDkcActive=false;czActive=false;if(previous!=11||asActive||wsActive||asKnownObj)asReset();azEngineScene=11;return true;}
+@@ -195,6 +205,11 @@
+  if(d3Panel)return d3PanelMask()|32u;
+  if(azEngineScene==21)return d2win;
+  const uint8_t *rom=(const uint8_t*)asG->memory.rom;
++ /* Any missed exact retail WL4 proof is a bounded native-frame
++  * transition: never reveal stale VRAM rings or launch scene search.
++  * Existing title/cinematic/menu/pause/world providers still win. */
++ if(azW4Family(asG)&&asG->romCrc32==0xd6141609u&&asG->memory.romSize==0x800000&&azEngineScene!=2)return 32;
++
+  /* SMA4 Rev1 menu/curtain/map transitions: native image is authoritative.
+   * The unused tile ring contains adjacent panels and unrelated HUD entries.
+   * For a certified map only the actual map, status, and OAM may extend. */
+@@ -270,8 +285,9 @@
+  if(azEngineScene==8)return bg==2&&kgaActive&&!((sx-kgaC.x)&(kgaC.geom.sw-1))&&!((sy-kgaC.y)&(kgaC.geom.sh-1))?kgaIndex(asG,x,y):-1;
+  return azAutoSceneEnabled()&&azAutoSceneActive()?wsExtraIndex(asG,bg,x,y,sx,sy):-1;
+ }
+-unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(dkl1Active)return dkl1Mask&5u;return azEngineScene==32&&d3LevelActive?15u:0;}
+-bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
++unsigned azWario4TitleRowMask(void){return azAutoSceneEnabled()&&azEngineScene==2?azW4RowMask():0;}
++unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(dkl1Active)return dkl1Mask&5u;if(azEngineScene==2)return azW4RowMask();return azEngineScene==32&&d3LevelActive?15u:0;}
++bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);if(azEngineScene==2)return azW4FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
+ bool azTitleAffineActive(void){return azAutoSceneEnabled()&&azEngineScene==5&&azKlonoaActive();}
+ int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
+ static unsigned azSceneProviderId(void){
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -885,6 +885,8 @@
+ extern const uint8_t* azDkcWorldImage(void);
+ extern bool azTitleWorldActive(void);
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
++extern unsigned azWario4TitleRowMask(void);
++extern bool azTitleWorldRow(unsigned,int,int,int,uint8_t*);
+ extern int azTitleExteriorWindowMask(void);
+ extern unsigned azTitleWorldMask(void);
+ extern unsigned azDirectExteriorMask(unsigned);
+@@ -1305,6 +1307,7 @@
+     const bool titleAffine=azTitleAffineActive()&&mode==1;
+     const unsigned titleMask=azTitleWorldMask();
+     const bool title=titleMask&&(mode==0||mode==1);
++    const unsigned warioRowMask=title?azWario4TitleRowMask():0;
+     glUniform1i(azTitleAffineLoc,titleAffine);
+     glUniform1i(azTitleMapValidLoc,title?(int)titleMask:0);
+     glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D,azTitleMapTex);
+@@ -1320,6 +1323,17 @@
+                    (extra[bg][3]&&(GBAMosaicControlGetBgH(r->mosaic)||GBAMosaicControlGetBgV(r->mosaic)))||vy<extra[bg][0])continue;
+                 if(affine && y>=160 && (rise[bg][0]||rise[bg][1]||rise[bg][2]||rise[bg][3]))continue;
+                 const int sx=rows[vy][bg][0]&511,sy=(rows[vy][bg][0]>>12)&511;
++                /* Wario4's authenticated text-layer spans are shared
++                 * with the 240p software path. Preserve 0xffff in the
++                 * native center; only write the actual exposed rows. */
++                uint8_t warioRow[320];
++                if(!affine&&(warioRowMask&(1u<<bg))&&azTitleWorldRow(bg,y,sx,sy,warioRow)){
++                    for(int px=0;px<320;px++){
++                        if(y>=0&&y<160&&px==40){px=279;continue;}
++                        titleRows[row][px][bg]=warioRow[px];
++                    }
++                    continue;
++                }
+                 for(int px=0;px<320;px++){
+                     if(y>=0&&y<160&&px==40){px=279;continue;}
+                     int x=px-40,n;

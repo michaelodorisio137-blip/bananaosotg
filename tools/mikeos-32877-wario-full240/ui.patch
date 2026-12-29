@@ -1,0 +1,66 @@
+--- a/src/test-data-manifest.h
++++ b/src/test-data-manifest.h
+@@ -2,8 +2,8 @@
+ // Pinned metadata only; no saves, cache payloads or URL embedded.
+ namespace banana { namespace testpack {
+ struct Member { const char* path; unsigned size; const char* sha; bool install; const char* prior; };
+-static constexpr unsigned PackBytes = 457144;
+-static constexpr char PackSHA[] = "c24fcc726ae21788e75fb2ea8f50fa1abbb3a58fcf38c6f4ad8ee78cd6b22cc7";
++static constexpr unsigned PackBytes = 497755;
++static constexpr char PackSHA[] = "59fe3447410cc5cd66a8599d1a74b83c5092b6da5b32fcbabda40c01068274b5";
+ static constexpr Member Members[] = {
+  {"banana/viewport-test/complete-saves/sml2-complete.sav",8192,"092fb9c598d050c35cf003dc3d4b28a29d680a9612b2f649d2ee270149b6aa8a",true,""},
+  {"banana/viewport-test/complete-saves/sml2dx-complete.sav",8192,"092fb9c598d050c35cf003dc3d4b28a29d680a9612b2f649d2ee270149b6aa8a",true,""},
+@@ -39,7 +39,7 @@
+  {"PRECACHE-EXPANSION.txt",664,"0967f8f10063a2f1ca8de9a43707f588a180955b2ee19a037a2e899061679986",false,""},
+  {"banana/viewport-test/complete-saves/wl4-usa-europe-complete.sav",32768,"dd80f048338ecd30e39a86b83fe91264904b7108b95421e0c7b83a409cc08396",true,""},
+  {"banana/visual-packs/v1/gb/wl2-40f366ccd5bd6a9643dc317db63a286f9104f164f9fc46ff037e548d5e83ed52.wcp",1256,"0f251073a0315c23c120025d38a888ef4f0e6b42a9c29d25545b6bb111b130f4",true,""},
+- {"banana/visual-packs/v1/gb/wl3-b625ed03e7553cc29ebc4203d919838312fc9f9f85915f5d2eddfe14aec77406.wcp",4280,"2224dfa4e5c57d880ad7b69601498e3a41399a747df444b1002d9bd45998f4e1",true,""},
+- {"VISUAL-PACK-MANIFEST.json",773,"714063f4e2dce7e251c91f44948db99f06404ce5927b8137bafa29ca549f35ed",false,""},
++ {"banana/visual-packs/v1/gb/wl3-b625ed03e7553cc29ebc4203d919838312fc9f9f85915f5d2eddfe14aec77406.wcp",39128,"825c40cc58d4c9aa1b3c69202b630a6001b06db43d89f899c9d7607127dc8b42",true,"2224dfa4e5c57d880ad7b69601498e3a41399a747df444b1002d9bd45998f4e1"},
++ {"VISUAL-PACK-MANIFEST.json",774,"5e98c8b4827de588a8be45ef5fa60c7cdf395834c89d83aeae30f0b76fcd97d8",false,""},
+ };
+ }}
+--- a/src/test-data-pack.h
++++ b/src/test-data-pack.h
+@@ -185,7 +185,7 @@
+  }
+  return stop.load()?"":sha.hash(v);
+ }
+-inline constexpr const char* PublicPackURL="https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.75/MikeOS-28.75-test-data-pack.zip";
++inline constexpr const char* PublicPackURL="https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.77/MikeOS-28.77-test-data-pack.zip";
+ inline std::string uniqueMount(int fd,const char*path,int flags){
+ #ifdef SYS_statx
+  // Linux 6.8+ returns a lifetime-unique mount ID. Unlike the legacy
+@@ -317,9 +317,9 @@
+ inline std::string localPack(const std::string&root,dev_t dev,Transfer&t){
+  Fd d(open(root.c_str(),O_RDONLY|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW));
+  if(!d||!onMount(d.n,dev,true)||!mountedRoot(root))return "Selected card is not available.";
+- Fd f(openat(d.n,"MikeOS-28.75-test-data-pack.zip",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
++ Fd f(openat(d.n,"MikeOS-28.77-test-data-pack.zip",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
+  struct stat s;if(!f||fstat(f.n,&s)!=0||!S_ISREG(s.st_mode)||s.st_dev!=dev||s.st_size!=PackBytes||!readBounded(f.n,t.bytes,PackBytes)||t.bytes.size()!=PackBytes)
+- return "Place the exact MikeOS-28.75-test-data-pack.zip at this card's root.";
++ return "Place the exact MikeOS-28.77-test-data-pack.zip at this card's root.";
+  t.progress->store(t.bytes.size());return "";
+ }
+ inline std::string receivedPack(const std::string&path,Transfer&t){
+--- a/src/settings_files.cpp
++++ b/src/settings_files.cpp
+@@ -360,7 +360,7 @@
+                     std::string label=c.label;
+                     if(c.id!="data"||c.root!="/data")label+=" (stage only)";
+                     add("Download Test Data Pack",label,R_TESTPACK,(int)i);
+-                    if(files::exists(pathJoin(c.root,"MikeOS-28.75-test-data-pack.zip")))
++                    if(files::exists(pathJoin(c.root,"MikeOS-28.77-test-data-pack.zip")))
+                         add("Import local Test Data Pack",label,R_TESTPACK_LOCAL,(int)i);
+                 }
+                 for (size_t i = 0; i < servers.size(); i++) add(servers[i].title, servers[i].protocol, R_SERVER, (int)i)->glyph = 3;
+@@ -610,7 +610,7 @@
+                 if(row.kind==R_TESTPACK_LOCAL){beginPack("",true);return MOVED;}
+                 // The owner-approved, immutable data-only pack has a fixed public asset URL.
+                 // The original ZIP and per-member SHA256 checks remain mandatory.
+-                beginPack("https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.75/MikeOS-28.75-test-data-pack.zip",false);
++                beginPack("https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.77/MikeOS-28.77-test-data-pack.zip",false);
+                 return MOVED;
+ 			// (the servers' pages: settings_servers.cpp's)
+ 			case R_JOB: message.clear(); ui->openFetchJob(); return MOVED;

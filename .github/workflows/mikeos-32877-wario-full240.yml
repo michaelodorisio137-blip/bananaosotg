@@ -1,0 +1,207 @@
+name: MikeOS 28.77 Wario Land 1–4 240p scene updates and visual profile (candidate only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32877-wario-full240]
+    paths: [".github/workflows/mikeos-32877-wario-full240.yml", "tools/mikeos-32877-wario-full240/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 55
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Wario 1–4 scene paths from exact live 28.76
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config libssl-dev libsdl2-dev clang lld
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.76
+          p="$PWD/tools/mikeos-32877-wario-full240"
+          mkdir ota evidence original ui-src out board-links
+          gh release download v3.0.28.76 -R "$GITHUB_REPOSITORY" -D ota
+          (cd ota; sha256sum -c "$p/32876-SHA256SUMS.txt")
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 49
+          old=banana-rgds-3.0.28.76.update.tar
+          new=banana-rgds-3.0.28.77.update.tar
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.76
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          board="$PWD/rootfs"
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          ui="$PWD/ui-src/source/ui"
+          (cd "$ui"; patch --fuzz=0 -p1 < "$p/ui.patch")
+          mkdir gb
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          (cd gb; patch --fuzz=0 -p1 < "$p/gb.patch")
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 -std=c11 -D_GNU_SOURCE -DGB_INTERNAL -Igb/native-gb -Igb/SameBoy "$PWD/gb/recipe/mikeos-32876-variant-tools/test-palette-chord.c" -o test-palette-chord
+          ./test-palette-chord | tee evidence/wario-palette.log
+          for t in test-wl2 test-session-tools test-cheat-db; do
+            clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/$t.c gb/SameBoy/Core/*.c -lm -o "$t"
+            "./$t" | tee "evidence/$t.log"
+          done
+          for t in test-wario1-span test-wario13-runtime test-wario3-stability test-wario-frame test-wl1-re-map-vm test-wl1-overworld test-wl1-title test-wl1-re; do
+            clang -O2 -D_GNU_SOURCE -Igb/SameBoy -Igb/native-gb gb/native-gb/$t.c -o "$t"
+            "./$t" | tee "evidence/$t.log"
+          done
+          clang -O2 -D_GNU_SOURCE -Igb/SameBoy -Igb/native-gb "$p/test-wario3-palette-cycle.c" -o test-wario3-palette-cycle
+          ./test-wario3-palette-cycle | tee evidence/test-wario3-palette-cycle.log
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-wario13-entry.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o test-wario13-entry
+          ./test-wario13-entry | tee evidence/test-wario13-entry.log
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 "${defs[@]}" -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o out/gameman
+          readelf -h out/gameman | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/gameman | grep NEEDED | sort) <(readelf -d out/gameman | grep NEEDED | sort)
+          strip --strip-unneeded out/gameman
+          sudo cp out/gameman rootfs/usr/bin/gameman
+          test -x "$board/usr/libexec/banana/run-gameman"
+          grep -F MIKEOS_VIEWPORT_TEST "$board/usr/libexec/banana/run-gameman"
+          old_recipe="$PWD/ui-src/recipe/mikeos-32876-variant-tools"
+          python3 "$old_recipe/test-gb-launch.py" "$board" | tee evidence/test-gb-launch.log
+          python3 "$old_recipe/test-gba-launch.py" | tee evidence/test-gba-launch.log
+          ./test-cheat-db "$board/usr/share/libretro/cheats" "mikeos-variant-9322bb17319fdd8df713557fac4ba560caf4048b45aef76f81ee6aef805571ab.gb" 0 | tee evidence/variant-cheat-db.log
+          mkdir -p gba/mgba
+          tar xzf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba
+          tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          (cd gba; bash "$p/prepare-gba.sh")
+          cp "$p/wario4-complete-catalog.h" gba/mgba/
+          (cd gba/mgba; patch --fuzz=0 -p1 < "$p/wario4-full240.patch")
+          python3 gba/recipe/mikeos-32869-scenes/test-gba-cadence.py gba/mgba/t2mgba.c
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build gba/build --target t2mgba --parallel 4
+          defs_gba=$(sed -n 's/^C_DEFINES = //p' gba/build/CMakeFiles/mgba.dir/flags.make)
+          cc -O2 -fsanitize=undefined $defs_gba -Igba/mgba -Igba/mgba/include -Igba/build/include "$p/test-wario4-full240-ci.c" -o test-wario4-full240
+          ./test-wario4-full240 | tee evidence/wario4-full240.log
+          cc -O2 -fsanitize=undefined $defs_gba -Igba/mgba -Igba/mgba/include -Igba/build/include gba/recipe/mikeos-wario4-panel-review/test-panels.c -o test-wario4-panel
+          ./test-wario4-panel | tee evidence/wario4-panel.log
+          cc -O2 $defs_gba -Igba/mgba -Igba/mgba/include -Igba/build/include gba/recipe/mikeos-32853-room-scenes/test-wario4-room.c -o test-wario4-room
+          ./test-wario4-room | tee evidence/wario4-room.log
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest | tee evidence/gba-scene-shader.log
+          gba/build/t2mgba --polygon-selftest | tee evidence/gba-polygon.log
+          gba/build/t2mgba --layers-selftest | tee evidence/gba-layers.log
+          env -u T2MGBA_PREFS_FILE gba/build/t2mgba --scene-default-selftest on
+          readelf -h gba/build/t2mgba | grep AArch64
+          ! readelf -Ws gba/build/t2mgba | grep -E ' retro_(run|init|load_game)$'
+          diff -u <(readelf -d "$board/usr/bin/t2mgba"|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort) <(readelf -d gba/build/t2mgba|grep NEEDED|sed -E 's/^.*Shared library: //'|grep -v '^\[ld-linux-aarch64.so.1\]$'|sort)
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$PWD/gba/build/t2mgba" --version
+          python3 gba/recipe/test-gba-overlay-recovery.py "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$PWD/gba/build/t2mgba" | tee evidence/gba-board-runtime.log
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$PWD/gba/build/t2mgba" --layers-selftest
+          strip --strip-unneeded gba/build/t2mgba
+          sudo cp gba/build/t2mgba rootfs/usr/bin/t2mgba
+          links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            lib=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$lib"
+            real=$(realpath "$lib")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          python3 "$p/make-pack.py" ota/MikeOS-28.75-test-data-pack.zip ota/MikeOS-28.77-test-data-pack.zip
+          echo '59fe3447410cc5cd66a8599d1a74b83c5092b6da5b32fcbabda40c01068274b5  ota/MikeOS-28.77-test-data-pack.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile('ota/MikeOS-28.75-test-data-pack.zip') as z:
+              p=next(n for n in z.namelist() if '/wl3-' in n and n.endswith('.wcp'))
+              Path('old-wl3.wcp').write_bytes(z.read(p))
+          PY
+          g++ -std=c++17 -O2 -I"$ui/src" "$p/test-install-upgrade.cpp" "$ui/src/zipdir.cpp" "$ui/src/zip.cpp" -ldl -lz -pthread -o test-pack
+          ./test-pack "$PWD/ota/MikeOS-28.77-test-data-pack.zip" "$PWD/test-card" "$PWD/old-wl3.wcp" | tee evidence/test-pack.log
+          # Both UI collections and native launch dispatch remain intact.
+          g++ -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$ui/src" $(pkg-config --cflags freetype2) "$ui/tests/restored-playlists-test.cpp" "$ui/src/library.cpp" "$ui/src/theme.cpp" "$ui/src/zip.cpp" "$ui/src/zipdir.cpp" "$ui/rnds/RndsRaster.cpp" "$ui/rnds/RndsUI.cpp" $(pkg-config --libs freetype2 zlib) -lpthread -o test-collection
+          ./test-collection "$ui/assets/rnds" | tee evidence/playlist-test.log
+          strip --strip-unneeded "$ui/banana-ui"
+          sudo cp "$ui/banana-ui" rootfs/usr/bin/banana-ui
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.76
+          printf '%s\n' 3.0.28.77 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.77 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          assert a.keys()==b.keys(),(b.keys()-a.keys(),a.keys()-b.keys())
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/banana-ui','usr/bin/gameman','usr/bin/t2mgba','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS exact overlay: native GB/GBA, UI and version only; launchers preserved')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p ui-src/recipe/mikeos-32877-wario-full240
+          cp -a "$p/." ui-src/recipe/mikeos-32877-wario-full240/
+          cp .github/workflows/mikeos-32877-wario-full240.yml ui-src/recipe/mikeos-32877-wario-full240/
+          tar --exclude='banana-ui' --exclude='rc-obj' --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src .
+          mkdir -p gb/recipe/mikeos-32877-wario-full240
+          cp -a "$p/." gb/recipe/mikeos-32877-wario-full240/
+          cp .github/workflows/mikeos-32877-wario-full240.yml gb/recipe/mikeos-32877-wario-full240/
+          tar --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb .
+          mkdir -p gba/recipe/mikeos-32877-wario-full240
+          cp -a "$p/." gba/recipe/mikeos-32877-wario-full240/
+          cp .github/workflows/mikeos-32877-wario-full240.yml gba/recipe/mikeos-32877-wario-full240/
+          tar czf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba recipe
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 50
+          (cd ota; grep -vE '  (banana-rgds-3\.0\.28\.76\.update\.tar|SHA256SUMS-rgds\.txt|mikeos-ui-corresponding-source\.tar\.gz|gameman-hidden-start-corresponding-source\.tar\.gz|mikeos-gba-overlay-recovery-corresponding-source\.tar\.gz)$' "$p/32876-SHA256SUMS.txt" | sha256sum -c -)
+          (cd ota; sha256sum * > ../evidence/32877-SHA256SUMS.txt; sha256sum -c ../evidence/32877-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt ota/MikeOS-28.75-test-data-pack.zip ota/MikeOS-28.77-test-data-pack.zip firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32877-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32877-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32877-evidence
+          path: evidence/*
+          if-no-files-found: error
