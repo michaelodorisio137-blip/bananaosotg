@@ -1,0 +1,189 @@
+name: MikeOS 28.72 owner-approved data-only Receive Test Data Pack (candidate)
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32872-test-data-relay]
+    paths: [".github/workflows/mikeos-32872-test-data-relay.yml", "tools/mikeos-32872-test-data-relay/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test data-only relay and Files UI from exact live 28.71
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config libssl-dev python3-cryptography python3-qrcode openssl
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.71
+          p="$PWD/tools/mikeos-32872-test-data-relay"
+          mkdir ota evidence original ui-src assist-src relay-test/native out board-links -p
+          gh release download v3.0.28.71 -R "$GITHUB_REPOSITORY" -D ota
+          (cd ota; sha256sum -c "$p/32871-SHA256SUMS.txt")
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          old=banana-rgds-3.0.28.71.update.tar
+          new=banana-rgds-3.0.28.72.update.tar
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.71
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          board="$PWD/rootfs"
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          ui="$PWD/ui-src/source/ui"
+          (cd "$ui"; patch -p1 < "$p/test-data-pack-relay-ui.patch")
+          tar xzf ota/mikeos-assist-ping-corresponding-source.tar.gz -C assist-src
+          cmp "$board/usr/libexec/banana/assist/httpsbridge.py" assist-src/tools/remote-assist/httpsbridge.py
+          cmp "$board/usr/libexec/banana/assist/ping_queue.py" assist-src/tools/remote-assist/ping_queue.py
+          test -x "$board/usr/bin/python3.14"
+          cp assist-src/tools/remote-assist/{httpsbridge.py,ping_queue.py} relay-test/
+          tar xOf ota/mikeos-remote-assist-corresponding-source.tar.gz tools/remote-assist/fowlbridge.py > relay-test/fowlbridge.py
+          cp "$p/"{testpack_bridge.py,test-testpack-relay.py} relay-test/
+          # Real TLS + AES-GCM slots, strictly synthetic bytes: no private pack in CI.
+          /usr/bin/python3 relay-test/test-testpack-relay.py | tee evidence/test-data-relay.txt
+          /usr/bin/python3 "$p/test-synthetic.py" "$ui/src" "$p/test-installer.cpp" --mount-test | tee evidence/test-data-mount.txt
+          links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            lib=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$lib"
+            real=$(realpath "$lib")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          # The actual Files entry is exercised using a local no-network
+          # helper stub on this CI runner ONLY. Real protocol above is tested
+          # independently; board rootfs receives the real helper below.
+          cat > receive-stub.py <<'PY'
+          import pathlib,os,sys,time,re
+          os.umask(0o077)
+          n=sys.argv[1]
+          assert re.fullmatch("[0-9a-f]{32}",n)
+          run=pathlib.Path("/run/banana/mikeos-testpack-"+n)
+          assert (run/"request").read_text()==n
+          (run/"status").write_text("Waiting for chat approval")
+          (pathlib.Path("/run/banana")/"receive-fixture-started").write_text("started")
+          for i in range(400):
+              if (run/"cancel").exists():break
+              time.sleep(.025)
+          (run/"status").write_text("Cancelled — no pack installed")
+          PY
+          test ! -e /usr/libexec/banana/assist/testpack_bridge.py
+          sudo install -Dm755 receive-stub.py /usr/libexec/banana/assist/testpack_bridge.py
+          if [ ! -e /usr/bin/python3.14 ]; then sudo ln -s /usr/bin/python3 /usr/bin/python3.14; fi
+          sudo install -d -m700 -o "$(id -u)" -g "$(id -g)" /run/banana
+          card="$PWD/test-card"
+          mkdir -p "$card/roms" "$card/banana" "$card/saves"
+          printf ordinary-save > "$card/saves/normal.sav"
+          sudo mount --bind "$card" "$card"
+          trap 'sudo umount "$card" || true' EXIT
+          "$ui/banana-ui" --headless "$PWD/evidence/receive-" --size 640x480 --assets "$ui/assets/rnds"             --systems "$board/etc/banana/systems.conf" --roms "$card/roms" --data "$card/banana"             --script "homeid files; press a; press down; press a; sleep 500; shot waiting; press b; filesdone; sleep 500; shot cancelled"             2> evidence/receive-ui.log
+          grep -F 'files: test data pack: data-only receive requested' evidence/receive-ui.log
+          grep -F 'files: test data pack: Receive cancelled; no pack installed.' evidence/receive-ui.log
+          rm -f /run/banana/receive-fixture-started
+          "$ui/banana-ui" --headless "$PWD/evidence/swap-" --size 640x480 --assets "$ui/assets/rnds"             --systems "$board/etc/banana/systems.conf" --roms "$card/roms" --data "$card/banana"             --script "homeid files; press a; press down; press a; sleep 4000; filesdone; sleep 500; shot removed"             2> evidence/receive-swap.log &
+          test_pid=$!
+          for i in $(seq 1 150); do [ -f /run/banana/receive-fixture-started ] && break; sleep .1; done
+          test -f /run/banana/receive-fixture-started
+          sudo umount "$card"
+          sudo mount --bind "$card" "$card"
+          wait "$test_pid"
+          grep -F 'files: test data pack: Receive cancelled; no pack installed.' evidence/receive-swap.log
+          test "$(cat "$card/saves/normal.sav")" = ordinary-save
+          test ! -e "$card/banana/viewport-test"
+          test ! -e "$card/banana/scene-precache"
+          sudo umount "$card"
+          trap - EXIT
+          strip --strip-unneeded "$ui/banana-ui"
+          sudo cp "$ui/banana-ui" rootfs/usr/bin/banana-ui
+          sudo install -m755 "$p/testpack_bridge.py" "$board/usr/libexec/banana/assist/testpack_bridge.py"
+          cmp "$p/testpack_bridge.py" "$board/usr/libexec/banana/assist/testpack_bridge.py"
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.71
+          printf '%s\n' 3.0.28.72 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.72 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          added='usr/libexec/banana/assist/testpack_bridge.py'
+          assert b.keys()-a.keys()=={added} and not a.keys()-b.keys()
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/banana-ui','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          assert b[added][:3]==(0o100755,0,0)
+          print('PASS exact overlay: banana-ui, data-only helper and version only')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p ui-src/recipe/mikeos-32872-test-data-relay assist-src/recipe/mikeos-32872-test-data-relay
+          cp "$p/testpack_bridge.py" assist-src/tools/remote-assist/
+          for dest in ui-src assist-src; do
+            cp "$p/"* "$dest/recipe/mikeos-32872-test-data-relay/"
+            cp .github/workflows/mikeos-32872-test-data-relay.yml "$dest/recipe/mikeos-32872-test-data-relay/"
+          done
+          tar --exclude='banana-ui' --exclude='rc-obj' --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src .
+          tar --exclude='__pycache__' --exclude='.git' -czf ota/mikeos-assist-ping-corresponding-source.tar.gz -C assist-src .
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; grep -vE '  (banana-rgds-3\.0\.28\.71\.update\.tar|SHA256SUMS-rgds\.txt|mikeos-ui-corresponding-source\.tar\.gz|mikeos-assist-ping-corresponding-source\.tar\.gz)$' "$p/32871-SHA256SUMS.txt" | sha256sum -c -)
+          (cd ota; sha256sum * > ../evidence/32872-SHA256SUMS.txt; sha256sum -c ../evidence/32872-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32872-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32872-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32872-evidence
+          path: evidence/*
+          if-no-files-found: error

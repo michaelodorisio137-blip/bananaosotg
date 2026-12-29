@@ -1,0 +1,312 @@
+--- a/src/settings_files.cpp
++++ b/src/settings_files.cpp
+@@ -18,6 +18,7 @@
+ #include "settings_draw.h"
+ #include "fileops.h"
+ #include "test-data-pack.h"
++#include "test-pack-relay.h"
+ #include "fetch/names.h"
+ #include <algorithm>
+ #include <cmath>
+@@ -62,7 +63,7 @@
+ 	{
+ 		enum Sub { CARDS, SETTINGS, FOLDER, ACTIONS, CLASH, JOB, SUBS };
+ 		// what each row does
+-		enum Kind { R_CARD, R_ENTRY, R_JOB, R_SERVER, R_ADD, R_OPTIONS, R_TESTPACK, R_TESTPACK_LOCAL, A_PASTE, A_COPY, A_MOVE, A_RENAME, A_DELETE, A_UNPACK, A_FOLDER,
++		enum Kind { R_CARD, R_ENTRY, R_JOB, R_SERVER, R_ADD, R_OPTIONS, R_TESTPACK, R_TESTPACK_LOCAL, R_TESTPACK_RECEIVE, A_PASTE, A_COPY, A_MOVE, A_RENAME, A_DELETE, A_UNPACK, A_FOLDER,
+ 			A_MARKALL, A_UNMARKALL, A_CLEAR, C_KEEP, C_REPLACE, C_SKIP, J_ITEM };
+ 		// choosing a folder for the server pages (pick): a download's, an unpacking's
+ 		enum Pick { NO_PICK, PICK_DOWNLOAD, PICK_UNPACK, PICK_BIOS };
+@@ -107,13 +108,14 @@
+ 		std::string renaming;					// the name the keyboard renames
+ 		// the job
+ 		files::Job job;
++        testpack::RelayLocal packRelay;
+         testpack::Job testPack;
+         files::Card packCard;
+         std::string packMount;
+-        bool packPending=false;
++        bool packPending=false,packReceiving=false,packFromRelay=false;
+         double packDraw=0;
+         void beginPack(const std::string& url,bool local) {
+-            packPending=true;packDraw=0;message="Checking test data pack...";
++            packPending=true;packReceiving=false;packFromRelay=false;packDraw=0;message="Checking test data pack...";
+             // Keep this explicit job modal, never schedule or run during gameplay.
+             testPack.start(url,packCard.root,packCard.dev,local,packCard.id=="data"&&packCard.root=="/data",packMount);
+         }
+@@ -355,6 +357,8 @@
+                     if(!c.dev)continue;
+                     std::string label=c.label;
+                     if(c.id!="data"||c.root!="/data")label+=" (stage only)";
++                    if(testpack::RelayLocal::available())
++                        add("Receive Test Data Pack",label,R_TESTPACK_RECEIVE,(int)i);
+                     add("Download Test Data Pack",label,R_TESTPACK,(int)i);
+                     if(files::exists(pathJoin(c.root,"MikeOS-28.70-test-data-pack.zip")))
+                         add("Import local Test Data Pack",label,R_TESTPACK_LOCAL,(int)i);
+@@ -432,7 +436,10 @@
+ 		Result press(Key k)
+         {
+             if(packPending){
+-                if(k==Key::B&&testPack.running.load()){testPack.stop.store(true);message="Cancelling...";return MOVED;}
++                if(k==Key::B){
++                    if(packReceiving){packRelay.cancel();message="Cancelling...";return MOVED;}
++                    if(testPack.running.load()){testPack.stop.store(true);message="Cancelling...";return MOVED;}
++                }
+                 return NONE;
+             }
+             if (pending)
+@@ -582,10 +589,19 @@
+ 			case R_CARD: openDir(cards[row.index].root); return MOVED;
+             case R_TESTPACK:
+             case R_TESTPACK_LOCAL:
++            case R_TESTPACK_RECEIVE:
+                 if(row.index<0||row.index>=(int)cards.size()||!cards[row.index].dev)return NONE;
+                 packCard=cards[row.index];packMount=testpack::mountToken(packCard.root);message.clear();
+                 if(packMount.empty()){message="The selected card is not mounted.";return MOVED;}
+                 log("test data pack: selected "+packCard.label);
++                if(row.kind==R_TESTPACK_RECEIVE){
++                    std::string why;
++                    if(!packRelay.start(why)){message=why;log("test data pack: "+why);return MOVED;}
++                    packPending=true;packReceiving=true;packFromRelay=true;packDraw=0;
++                    message="Waiting for private data relay.";
++                    log("test data pack: data-only receive requested");
++                    return MOVED;
++                }
+                 if(row.kind==R_TESTPACK_LOCAL){beginPack("",true);return MOVED;}
+                 ui->startEntry(ENTRY_TEST_DATA_PACK,"Download Test Data Pack",packCard.label+" - private HTTPS ZIP URL",FILES,"");
+                 ui->entryHelp="Enter the private HTTPS link to the exact 28.70 data pack. START downloads and verifies it. SELECT cancels. No firmware or ordinary saves are changed.";
+@@ -867,7 +883,30 @@
+ 		{
+ 			now = t;
+             if(packPending){
+-                if(!testPack.running.load()){message=testPack.outcome();log("test data pack: "+message);packPending=false;return true;}
++                if(packReceiving){
++                    if(testpack::mountToken(packCard.root)!=packMount||packRelay.expired()){
++                        packRelay.cancel();message="Card removed or receive expired. Cancelling...";
++                    }
++                    if(packRelay.ready()&&!packRelay.cancelled()){
++                        packReceiving=false;message="Checking and installing received test data...";
++                        testPack.start("",packCard.root,packCard.dev,false,packCard.id=="data"&&packCard.root=="/data",packMount,packRelay.payloadDir());
++                        return true;
++                    }
++                    if(!packRelay.running()){
++                        auto result=packRelay.cancelled()?"Receive cancelled; no pack installed.":packRelay.status();packRelay.cleanup();
++                        message=result.empty()?"Private data receive ended; no pack installed.":result;
++                        packPending=false;packReceiving=false;packFromRelay=false;log("test data pack: "+message);return true;
++                    }
++                    if(t>=packDraw+250){packDraw=t;return true;}
++                    return false;
++                }
++                if(!testPack.running.load()){
++                    // Allow the final encrypted ACK to remain visible before
++                    // removing the private receive directory.
++                    if(packFromRelay&&packRelay.running())return false;
++                    message=testPack.outcome();if(packFromRelay)packRelay.cleanup();
++                    log("test data pack: "+message);packPending=false;packFromRelay=false;return true;
++                }
+                 if(t>=packDraw+250){packDraw=t;return true;}
+                 return false;
+             }
+@@ -883,7 +922,7 @@
+ 
+ 		int wake(double t) const
+ 		{
+-			if(packPending)return testPack.running.load()?250:0;
++			if(packPending)return packReceiving||packFromRelay||testPack.running.load()?250:0;
+             if (!pending) return -1;
+             if (!job.running() || jobDue < 0) return 0;
+ 			return std::max(0, (int)((jobShown ? lastDraw + 500 : jobDue) - t));
+@@ -911,7 +950,15 @@
+ 				t.label = pick ? "Choose a folder" : "Files";
+ 				t.title = cur ? cur->label : "Files";
+                 if(packPending){
+-                    t.title="Download Test Data Pack";t.accent=packCard.label;
++                    t.title=packFromRelay?"Receive Test Data Pack":"Download Test Data Pack";t.accent=packCard.label;
++                    if(packReceiving){
++                        auto status=packRelay.status();auto code=packRelay.code();
++                        t.meter=true;t.fraction=(double)packRelay.progress()/testpack::PackBytes;
++                        t.meterLine=status.empty()?"Starting private data relay...":status;
++                        t.help="Approve the private data request in chat. Only the exact test data pack can be received. B cancels.";
++                        if(status=="Waiting for private code"&&!code.empty())t.help="No enrolled approval inbox. Share this one-time code privately: "+code+". B cancels.";
++                        break;
++                    }
+                     t.meter=true;t.fraction=(double)testPack.bytes.load()/testpack::PackBytes;
+                     t.meterLine=message=="Cancelling..."?message:testPack.bytes.load()==testpack::PackBytes?"Verifying and installing...":"Downloading...";
+                     t.help="Private data only. B cancels. No firmware or ordinary saves are changed.";
+@@ -927,9 +974,9 @@
+ 						: "The cards' folders and files: A opens a card. In a folder, Y marks, X copies, moves, renames, deletes or unpacks what is marked, or makes a new folder. "
+ 						"LEFT and RIGHT turn a page, L and R go to the first and last rows. START: Files' settings (a new server, the download options).";
+ 				}
+-				else if(kind==R_TESTPACK||kind==R_TESTPACK_LOCAL){
++				else if(kind==R_TESTPACK||kind==R_TESTPACK_LOCAL||kind==R_TESTPACK_RECEIVE){
+                     t.accent=cards[cur->index].label;
+-                    t.help=kind==R_TESTPACK?"Download the private verified 28.70 pack: test-save seeds and precache files only. Enter its HTTPS ZIP URL.":"Import the exact 28.70 ZIP already located at the selected card root.";
++                    t.help=kind==R_TESTPACK_RECEIVE?"Receive the private pack with one chat approval. No URL, file selection or extraction. No screen or controller access is opened.":kind==R_TESTPACK?"Download the private verified 28.70 pack: test-save seeds and precache files only. Enter its HTTPS ZIP URL.":"Import the exact 28.70 ZIP already located at the selected card root.";
+                     t.help+=" Ordinary saves and firmware are untouched.";
+                     if(cards[cur->index].id!="data"||cards[cur->index].root!="/data")t.help+=" This card is staging storage only; make it the active data partition before the emulator uses the pack.";
+                 }
+@@ -1301,7 +1348,7 @@
+ 		fm->clip.clear();
+ 		fm->rclip = c;
+ 	}
+-	bool Settings::filesWorking() const { return fm && (fm->job.running() || fm->testPack.running.load()); }
++	bool Settings::filesWorking() const { return fm && (fm->job.running() || fm->testPack.running.load() || (fm->packReceiving&&fm->packRelay.running())); }
+ 
+ 	void Settings::offerSd2Roms()
+ 	{
+--- a/src/test-data-pack.h
++++ b/src/test-data-pack.h
+@@ -231,20 +231,35 @@
+  return "Place the exact MikeOS-28.70-test-data-pack.zip at this card's root.";
+  t.progress->store(t.bytes.size());return "";
+ }
++inline std::string receivedPack(const std::string&path,Transfer&t){
++ const std::string prefix="/run/banana/mikeos-testpack-";
++ if(path.compare(0,prefix.size(),prefix)!=0||path.size()!=prefix.size()+32||
++    path.substr(prefix.size()).find_first_not_of("0123456789abcdef")!=std::string::npos)return "Invalid local receive path.";
++ Fd d(open(path.c_str(),O_RDONLY|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW));struct stat s;
++ if(!d||fstat(d.n,&s)||s.st_uid!=geteuid()||(s.st_mode&077))return "Private receive directory unavailable.";
++ Fd marker(openat(d.n,"ready",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));std::vector<uint8_t>r;
++ if(!marker||fstat(marker.n,&s)||!S_ISREG(s.st_mode)||s.st_uid!=geteuid()||(s.st_mode&077)||!readBounded(marker.n,r,32)||
++    std::string(r.begin(),r.end())!=path.substr(prefix.size()))return "Private transfer not verified.";
++ Fd f(openat(d.n,"payload.zip",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
++ if(!f||fstat(f.n,&s)||!S_ISREG(s.st_mode)||s.st_uid!=geteuid()||(s.st_mode&077)||s.st_size!=PackBytes||
++    !readBounded(f.n,t.bytes,PackBytes)||t.bytes.size()!=PackBytes)return "Private transferred ZIP unavailable.";
++ t.progress->store(t.bytes.size());return "";
++}
++
+ struct Job {
+  std::thread th;std::atomic<bool> running{false},stop{false};std::atomic<unsigned> bytes{0};
+  std::mutex mu;std::string result;
+  ~Job(){stop.store(true);if(th.joinable())th.join();}
+- void start(std::string url,std::string root,dev_t dev,bool local,bool active,std::string expectedMount){
++ void start(std::string url,std::string root,dev_t dev,bool local,bool active,std::string expectedMount,std::string received=""){
+   if(running.load())return;
+   if(th.joinable())th.join();
+   stop.store(false);bytes.store(0);running.store(true);
+-  try {th=std::thread([this,url=std::move(url),root=std::move(root),dev,local,active,expectedMount=std::move(expectedMount)]{
++  try {th=std::thread([this,url=std::move(url),root=std::move(root),dev,local,active,expectedMount=std::move(expectedMount),received=std::move(received)]{
+    std::string msg;
+    try {
+     Transfer t{{},&stop,&bytes};
+     if(expectedMount.empty()||mountToken(root)!=expectedMount)msg="Selected card was removed or is not mounted.";
+-    else msg=local?localPack(root,dev,t):download(url,t);
++    else msg=!received.empty()?receivedPack(received,t):local?localPack(root,dev,t):download(url,t);
+     if(msg.empty())msg=installPack(t.bytes,root,dev,stop,true,expectedMount);
+    } catch (...) {msg="Test data pack operation failed; retry.";}
+    if(!active&&(msg.compare(0,9,"Verified:")==0||msg.compare(0,22,"Verified and installed")==0))
+--- /dev/null
++++ b/src/test-pack-relay.h
+@@ -0,0 +1,112 @@
++#pragma once
++// Local owner request for a dedicated encrypted data-only room. The helper
++// has a fixed command and path; it never opens remote controller/diagnostics.
++#include "test-data-pack.h"
++#include <chrono>
++#include <dirent.h>
++#include <csignal>
++#include <sys/wait.h>
++
++namespace banana { namespace testpack {
++class RelayLocal {
++ Fd parent,dir;
++ pid_t child=-1;
++ std::chrono::steady_clock::time_point beginAt;
++ bool cancelSent=false;
++ std::string token;
++ static constexpr const char* prefix="/run/banana";
++ static constexpr const char* helper="/usr/libexec/banana/assist/testpack_bridge.py";
++ static bool fillRandom(uint8_t*p,size_t n){
++  Fd f(open("/dev/urandom",O_RDONLY|O_CLOEXEC));if(!f)return false;
++  size_t k=0;while(k<n){ssize_t z=read(f.n,p+k,n-k);if(z<0&&errno==EINTR)continue;if(z<=0)return false;k+=z;}return true;
++ }
++ bool writeMarker(const char*name){
++  if(!dir)return false;
++  Fd f(openat(dir.n,name,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600));
++  if(!f)return errno==EEXIST;
++  std::vector<uint8_t>v(token.begin(),token.end());return writeAll(f.n,v);
++ }
++ std::string readPrivate(const char*name,size_t max)const{
++  if(!dir)return "";
++  Fd f(openat(dir.n,name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));struct stat st;
++  if(!f||fstat(f.n,&st)!=0||!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||
++      (st.st_mode&077)||st.st_size<0||(uint64_t)st.st_size>max)return "";
++  std::vector<uint8_t>v;if(!readBounded(f.n,v,max))return "";
++  return std::string(v.begin(),v.end());
++ }
++public:
++ RelayLocal()=default;RelayLocal(const RelayLocal&)=delete;RelayLocal&operator=(const RelayLocal&)=delete;
++ ~RelayLocal(){cleanup();}
++ static bool available(){return access(helper,R_OK)==0&&access("/usr/bin/python3.14",X_OK)==0;}
++ bool start(std::string&why){
++  if(!token.empty()){why="A data pack request is already open.";return false;}
++  if(!available()){why="Private data relay is unavailable on this build.";return false;}
++  if(access("/run/banana/mikeos-assist",F_OK)==0){why="Disconnect regular assistance first.";return false;}
++  parent=Fd(open(prefix,O_DIRECTORY|O_CLOEXEC|O_RDONLY|O_NOFOLLOW));
++  struct stat p;if(!parent||fstat(parent.n,&p)||!S_ISDIR(p.st_mode)||p.st_uid!=geteuid()){why="Runtime storage unavailable.";return false;}
++  uint8_t random[16];if(!fillRandom(random,sizeof random)){why="Private request setup failed.";return false;}
++  static constexpr char hex[]="0123456789abcdef";
++  for(auto b:random){token+=hex[b>>4];token+=hex[b&15];}
++  std::string name="mikeos-testpack-"+token;
++  if(mkdirat(parent.n,name.c_str(),0700)!=0){token.clear();why="Private request folder unavailable.";return false;}
++  dir=Fd(openat(parent.n,name.c_str(),O_DIRECTORY|O_CLOEXEC|O_RDONLY|O_NOFOLLOW));
++  if(!dir||!writeMarker("request")){cleanup();why="Private request setup failed.";return false;}
++  beginAt=std::chrono::steady_clock::now();cancelSent=false;
++  child=fork();
++  if(child==0){
++   setsid();int null=open("/dev/null",O_RDWR);if(null>=0){dup2(null,0);dup2(null,1);dup2(null,2);if(null>2)close(null);}
++   execl("/usr/bin/python3.14","python3.14",helper,token.c_str(),(char*)nullptr);_exit(127);
++  }
++  if(child<0){cleanup();why="Could not start private data relay.";return false;}
++  return true;
++ }
++ bool running(){
++  if(child<0)return false;
++  int st;pid_t r=waitpid(child,&st,WNOHANG);
++  if(r==child||(r<0&&errno==ECHILD)){child=-1;return false;}return true;
++ }
++ bool expired()const{return !token.empty()&&std::chrono::steady_clock::now()-beginAt>std::chrono::seconds(370);}
++ bool cancelled()const{return cancelSent;}
++ void cancel(){if(!token.empty()){cancelSent=true;writeMarker("cancel");}}
++ std::string status()const{return cancelSent?"Cancelling private transfer...":readPrivate("status",128);}
++ std::string code()const{
++  auto c=readPrivate("transport-code",24);if(!c.empty()&&c.back()=='\n')c.pop_back();
++  if(c.size()!=22||c.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=std::string::npos)return "";
++  return c;
++ }
++ unsigned progress()const{
++  auto s=readPrivate("progress",8);
++  if(s.empty()||s.find_first_not_of("0123456789")!=std::string::npos)return 0;
++  unsigned n=0;for(char c:s)n=n*10+(c-'0');return std::min<unsigned>(n,PackBytes);
++ }
++ bool ready()const{
++  if(token.empty()||cancelSent||readPrivate("ready",32)!=token)return false;
++  Fd f(openat(dir.n,"payload.zip",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));struct stat s;
++  return f&&fstat(f.n,&s)==0&&S_ISREG(s.st_mode)&&s.st_uid==geteuid()&&!(s.st_mode&077)&&s.st_size==PackBytes;
++ }
++ std::string payloadDir()const{return token.empty()?"":std::string(prefix)+"/mikeos-testpack-"+token;}
++ void cleanup(){
++  if(token.empty())return;
++  cancel();
++  if(running()){
++   kill(child,SIGTERM);
++   for(int i=0;i<15&&running();++i)usleep(100000);
++   if(running()){kill(child,SIGKILL);waitpid(child,nullptr,0);child=-1;}
++  }
++  // Fixed names only, no recursive delete nor path traversal. In case of
++  // an unknown local file we leave the private directory for reboot.
++  if(dir){
++   for(auto n:{"request","cancel","status","transport-code","ready","progress","payload.zip"})unlinkat(dir.n,n,0);
++   // Only atomic-write temp names in our own private runtime directory.
++   // An interrupted finish must leave no partial pack sitting in /run.
++   DIR*d=fdopendir(dup(dir.n));
++   if(d){while(auto *e=readdir(d)){std::string n=e->d_name;
++    for(auto p:{".payload.zip.",".ready.",".status.",".progress.",".transport-code."})
++     if(n.compare(0,strlen(p),p)==0){unlinkat(dir.n,n.c_str(),0);break;}
++   }closedir(d);}
++  }
++  dir=Fd();if(parent)unlinkat(parent.n,("mikeos-testpack-"+token).c_str(),AT_REMOVEDIR);
++  parent=Fd();token.clear();cancelSent=false;
++ }
++};
++}} // namespace banana::testpack
