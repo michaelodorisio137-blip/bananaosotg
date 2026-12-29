@@ -1,0 +1,568 @@
+--- a/src/settings.h
++++ b/src/settings.h
+@@ -423,7 +423,7 @@
+ 		void renderGame();
+ 		// the keyboard types a text for a purpose: a Wi-Fi password, or an account's name or password
+ 		// (banana/accounts.conf: RetroAchievements for DraStic and RetroArch, ScreenScraper for the scraper to come)
+-		enum Entry { ENTRY_WIFI, ENTRY_RA_USER, ENTRY_RA_PASS, ENTRY_SS_USER, ENTRY_SS_PASS, ENTRY_SMB_USER, ENTRY_SMB_PASS, ENTRY_GAME_NAME, ENTRY_GAME_SORT, ENTRY_ART_SEARCH, ENTRY_DS_NAME, ENTRY_SEARCH, ENTRY_HS_ADDR, ENTRY_HS_CODE, ENTRY_MOD_KEY, ENTRY_BETA_PASS, ENTRY_FOLDER, ENTRY_RENAME, ENTRY_BSHARE_PIN, ENTRY_BSHARE_MYPIN, ENTRY_SERVER, ENTRY_AZCHAT, ENTRY_CAST_TOP_HOST } entry = ENTRY_WIFI;
++		enum Entry { ENTRY_WIFI, ENTRY_RA_USER, ENTRY_RA_PASS, ENTRY_SS_USER, ENTRY_SS_PASS, ENTRY_SMB_USER, ENTRY_SMB_PASS, ENTRY_GAME_NAME, ENTRY_GAME_SORT, ENTRY_ART_SEARCH, ENTRY_DS_NAME, ENTRY_SEARCH, ENTRY_HS_ADDR, ENTRY_HS_CODE, ENTRY_MOD_KEY, ENTRY_BETA_PASS, ENTRY_FOLDER, ENTRY_RENAME, ENTRY_BSHARE_PIN, ENTRY_BSHARE_MYPIN, ENTRY_SERVER, ENTRY_AZCHAT, ENTRY_CAST_TOP_HOST, ENTRY_TEST_DATA_PACK } entry = ENTRY_WIFI;
+ 		std::string entryTitle, entrySub;
+ 		std::string entryHelp;		// what the keyboard is for, when the purpose says it itself (Files' names, Bshare's PINs)
+ 		size_t entryMax = 63;		// the longest text (Wi-Fi's 63; a path or an address is longer)
+--- a/src/settings.cpp
++++ b/src/settings.cpp
+@@ -3507,7 +3507,7 @@
+ 		case Key::SELECT:
+ 			// Files' names and its servers' fields: back with nothing changed (B takes a character off, and Rename starts with
+ 			// the whole name)
+-			if (entry != ENTRY_FOLDER && entry != ENTRY_RENAME && entry != ENTRY_SERVER) return NONE;
++			if (entry != ENTRY_FOLDER && entry != ENTRY_RENAME && entry != ENTRY_SERVER && entry != ENTRY_TEST_DATA_PACK) return NONE;
+ 			pw.clear();
+ 			page = entryBack;
+ 			message.clear();
+@@ -3903,7 +3903,7 @@
+ 		be->beginScreen(0);
+ 		box("screen", false, 0, 0, 640, 480);
+ 		box("hero", false, 18, 20, 604, 436);
+-		icon(entry == ENTRY_SEARCH ? "search" : entry == ENTRY_FOLDER || entry == ENTRY_RENAME || entry == ENTRY_SERVER ? "files" : entry == ENTRY_BSHARE_PIN || entry == ENTRY_BSHARE_MYPIN ? "bshare" : "phone", 50, 56, 3);
++		icon(entry == ENTRY_SEARCH ? "search" : entry == ENTRY_FOLDER || entry == ENTRY_RENAME || entry == ENTRY_SERVER || entry == ENTRY_TEST_DATA_PACK ? "files" : entry == ENTRY_BSHARE_PIN || entry == ENTRY_BSHARE_MYPIN ? "bshare" : "phone", 50, 56, 3);
+ 		text(entryTitle, true, 17, 170, 62, p.muted, true, 1.4f);
+ 		text(fit(entrySub, true, 30, 420), true, 30, 170, 88, p.ink);
+ 		box("slot", true, 50, 150, 540, 56);
+@@ -4000,7 +4000,7 @@
+ 		std::vector<Chip> cs = { { Key::B, "B", pw.empty() ? "Back" : "Delete" }, { Key::X, "X", "Shift" } };
+ 		// Files' names: SELECT leaves it as it was, in Y Space's place (five chips don't fit the 640 px row; Y still types
+ 		// a space, as the Space key and the help say)
+-		if (entry == ENTRY_FOLDER || entry == ENTRY_RENAME) cs.push_back({ Key::SELECT, "SELECT", "Cancel" });
++		if (entry == ENTRY_FOLDER || entry == ENTRY_RENAME || entry == ENTRY_TEST_DATA_PACK) cs.push_back({ Key::SELECT, "SELECT", "Cancel" });
+ 		else cs.push_back({ Key::Y, "Y", "Space" });
+ 		cs.push_back({ Key::START, "START", entry == ENTRY_WIFI ? "Join" : "Done", true });
+ 		return cs;
+@@ -6506,7 +6506,7 @@
+ 		entryHelp.clear();
+ 		// (a name on the card: 255 characters on exFAT and FAT32, up to 3 bytes each; files::nameProblem says what it takes)
+ 		// (a server's address, a start folder, a password: up to 255)
+-		entryMax = e == ENTRY_AZCHAT ? 800 : e == ENTRY_FOLDER || e == ENTRY_RENAME ? 765 : e == ENTRY_SERVER ? 255 : 63;
++		entryMax = e == ENTRY_TEST_DATA_PACK ? 2048 : e == ENTRY_AZCHAT ? 800 : e == ENTRY_FOLDER || e == ENTRY_RENAME ? 765 : e == ENTRY_SERVER ? 255 : 63;
+ 		pw = start;
+ 		layer = 0; krow = 1; kcol = 0;
+ 		message.clear();
+@@ -6747,7 +6747,7 @@
+ 			pw.clear();
+ 			close();
+ 			return SEARCH;
+-		case ENTRY_FOLDER: case ENTRY_RENAME:
++		case ENTRY_FOLDER: case ENTRY_RENAME: case ENTRY_TEST_DATA_PACK:
+ 			return finishFilesEntry();
+ 		case ENTRY_BSHARE_PIN:
+ 		case ENTRY_BSHARE_MYPIN:
+--- a/src/settings_files.cpp
++++ b/src/settings_files.cpp
+@@ -17,6 +17,7 @@
+ #include "settings.h"
+ #include "settings_draw.h"
+ #include "fileops.h"
++#include "test-data-pack.h"
+ #include "fetch/names.h"
+ #include <algorithm>
+ #include <cmath>
+@@ -61,7 +62,7 @@
+ 	{
+ 		enum Sub { CARDS, SETTINGS, FOLDER, ACTIONS, CLASH, JOB, SUBS };
+ 		// what each row does
+-		enum Kind { R_CARD, R_ENTRY, R_JOB, R_SERVER, R_ADD, R_OPTIONS, A_PASTE, A_COPY, A_MOVE, A_RENAME, A_DELETE, A_UNPACK, A_FOLDER,
++		enum Kind { R_CARD, R_ENTRY, R_JOB, R_SERVER, R_ADD, R_OPTIONS, R_TESTPACK, R_TESTPACK_LOCAL, A_PASTE, A_COPY, A_MOVE, A_RENAME, A_DELETE, A_UNPACK, A_FOLDER,
+ 			A_MARKALL, A_UNMARKALL, A_CLEAR, C_KEEP, C_REPLACE, C_SKIP, J_ITEM };
+ 		// choosing a folder for the server pages (pick): a download's, an unpacking's
+ 		enum Pick { NO_PICK, PICK_DOWNLOAD, PICK_UNPACK, PICK_BIOS };
+@@ -106,6 +107,16 @@
+ 		std::string renaming;					// the name the keyboard renames
+ 		// the job
+ 		files::Job job;
++        testpack::Job testPack;
++        files::Card packCard;
++        std::string packMount;
++        bool packPending=false;
++        double packDraw=0;
++        void beginPack(const std::string& url,bool local) {
++            packPending=true;packDraw=0;message="Checking test data pack...";
++            // Keep this explicit job modal, never schedule or run during gameplay.
++            testPack.start(url,packCard.root,packCard.dev,local,packCard.id=="data"&&packCard.root=="/data",packMount);
++        }
+ 		bool pending = false, jobShown = false;	// a job started and not yet told; its page up
+ 		double jobDue = 0, lastDraw = 0;			// its page once it has run this long; its last progress frame
+ 		files::Op jobOp = files::Op::COPY;
+@@ -219,7 +230,7 @@
+ 			for (size_t i = 0; same && i < now.size(); i++) same = now[i].root == cards[i].root;
+ 			if (same) return false;
+ 			cards = now;
+-			if (pending) return true;
++			if (pending || packPending) return true;
+ 			// (the settings' page has no card on it: it stays, and B goes back to the cards as they are now)
+ 			if (!dir.empty() && !cardOf(dir))
+ 			{
+@@ -253,6 +264,7 @@
+ 			cards = files::cards(ui->romRoot);
+ 			ui->serversRefresh();
+ 			servers = ui->serverList();
++			if (packPending) {sub=CARDS;return;}
+ 			if (pending) { sub = jobShown ? JOB : FOLDER; return; }
+ 			message.clear();
+ 			if (dir.empty() || !cardOf(dir)) { home(); return; }	// (the first time, or the second card taken out)
+@@ -338,7 +350,16 @@
+ 					add(cards[i].label, files::space(cards[i].root, sp) ? files::bytes(sp.free) + " free" : "", R_CARD, (int)i)->glyph = 2;
+ 				}
+ 				if (pick) break;
+-				for (size_t i = 0; i < servers.size(); i++) add(servers[i].title, servers[i].protocol, R_SERVER, (int)i)->glyph = 3;
++                for(size_t i=0;i<cards.size();i++){
++                    const auto& c=cards[i];
++                    if(!c.dev)continue;
++                    std::string label=c.label;
++                    if(c.id!="data"||c.root!="/data")label+=" (stage only)";
++                    add("Download Test Data Pack",label,R_TESTPACK,(int)i);
++                    if(files::exists(pathJoin(c.root,"MikeOS-28.70-test-data-pack.zip")))
++                        add("Import local Test Data Pack",label,R_TESTPACK_LOCAL,(int)i);
++                }
++                for (size_t i = 0; i < servers.size(); i++) add(servers[i].title, servers[i].protocol, R_SERVER, (int)i)->glyph = 3;
+ 				break;
+ 			}
+ 			case SETTINGS:
+@@ -409,8 +430,12 @@
+ 
+ 		// ---- keys -----------------------------------------------------------------------------------------------------
+ 		Result press(Key k)
+-		{
+-			if (pending)
++        {
++            if(packPending){
++                if(k==Key::B&&testPack.running.load()){testPack.stop.store(true);message="Cancelling...";return MOVED;}
++                return NONE;
++            }
++            if (pending)
+ 			{
+ 				// the job's page: Y stops it (twice); nothing else while it works
+ 				if (k != Key::Y || !jobShown) return NONE;
+@@ -555,6 +580,16 @@
+ 			switch (row.kind)
+ 			{
+ 			case R_CARD: openDir(cards[row.index].root); return MOVED;
++            case R_TESTPACK:
++            case R_TESTPACK_LOCAL:
++                if(row.index<0||row.index>=(int)cards.size()||!cards[row.index].dev)return NONE;
++                packCard=cards[row.index];packMount=testpack::mountToken(packCard.root);message.clear();
++                if(packMount.empty()){message="The selected card is not mounted.";return MOVED;}
++                log("test data pack: selected "+packCard.label);
++                if(row.kind==R_TESTPACK_LOCAL){beginPack("",true);return MOVED;}
++                ui->startEntry(ENTRY_TEST_DATA_PACK,"Download Test Data Pack",packCard.label+" - private HTTPS ZIP URL",FILES,"");
++                ui->entryHelp="Enter the private HTTPS link to the exact 28.70 data pack. START downloads and verifies it. SELECT cancels. No firmware or ordinary saves are changed.";
++                return MOVED;
+ 			// (the servers' pages: settings_servers.cpp's)
+ 			case R_JOB: message.clear(); ui->openFetchJob(); return MOVED;
+ 			case R_SERVER: message.clear(); ui->openServer(servers[row.index].id); return MOVED;
+@@ -758,7 +793,15 @@
+ 
+ 		// ---- the keyboard's text --------------------------------------------------------------------------------------
+ 		bool entered(Entry e, const std::string& text, std::string& why)
+-		{
++        {
++            if(e==ENTRY_TEST_DATA_PACK){
++                if(!testpack::urlOK(text)){why="Enter an HTTPS ZIP link without URL credentials.";log("test data pack: rejected non-HTTPS URL");return false;}
++                bool mounted=false;
++                for(const auto& c:files::cards(ui->romRoot))
++                    if(c.root==packCard.root&&c.dev==packCard.dev&&c.id==packCard.id)mounted=true;
++                if(!mounted||packMount.empty()||testpack::mountToken(packCard.root)!=packMount){why="The selected card was removed.";return false;}
++                beginPack(text,false);return true;
++            }
+ 			// (the card taken out while the keyboard was up: nothing made in its mount point's own folder. dir stays as it
+ 			// is: the keyboard is still up, and a name typed again goes nowhere else; out of it once it is down, cardsBack)
+ 			cards = files::cards(ui->romRoot);
+@@ -793,7 +836,7 @@
+ 				Key k = ui->chipAt(chips(r), dx);
+ 				return k == Key::NONE ? NONE : press(k);
+ 			}
+-			if (pending) return NONE;
++			if (pending || packPending) return NONE;
+ 			int& s = sel[sub];
+ 			int& t = top[sub];
+ 			// a swipe up or down scrolls a page, wherever it started (first: one that starts on a row isn't a tap on it)
+@@ -823,7 +866,12 @@
+ 		bool update(double t)
+ 		{
+ 			now = t;
+-			if (!pending) return false;
++            if(packPending){
++                if(!testPack.running.load()){message=testPack.outcome();log("test data pack: "+message);packPending=false;return true;}
++                if(t>=packDraw+250){packDraw=t;return true;}
++                return false;
++            }
++            if (!pending) return false;
+ 			if (!job.running()) { finish(); return true; }
+ 			if (jobDue < 0) jobDue = t + 300;
+ 			// Stop's first press lets go after 3 s (a second press much later isn't the one it asked for)
+@@ -835,8 +883,9 @@
+ 
+ 		int wake(double t) const
+ 		{
+-			if (!pending) return -1;
+-			if (!job.running() || jobDue < 0) return 0;
++			if(packPending)return testPack.running.load()?250:0;
++            if (!pending) return -1;
++            if (!job.running() || jobDue < 0) return 0;
+ 			return std::max(0, (int)((jobShown ? lastDraw + 500 : jobDue) - t));
+ 		}
+ 
+@@ -861,6 +910,13 @@
+ 			{
+ 				t.label = pick ? "Choose a folder" : "Files";
+ 				t.title = cur ? cur->label : "Files";
++                if(packPending){
++                    t.title="Download Test Data Pack";t.accent=packCard.label;
++                    t.meter=true;t.fraction=(double)testPack.bytes.load()/testpack::PackBytes;
++                    t.meterLine=message=="Cancelling..."?message:testPack.bytes.load()==testpack::PackBytes?"Verifying and installing...":"Downloading...";
++                    t.help="Private data only. B cancels. No firmware or ordinary saves are changed.";
++                    break;
++                }
+ 				int kind = cur ? cur->kind : -1;
+ 				if (kind == R_CARD)
+ 				{
+@@ -871,8 +927,14 @@
+ 						: "The cards' folders and files: A opens a card. In a folder, Y marks, X copies, moves, renames, deletes or unpacks what is marked, or makes a new folder. "
+ 						"LEFT and RIGHT turn a page, L and R go to the first and last rows. START: Files' settings (a new server, the download options).";
+ 				}
+-				else if (kind == R_JOB)
+-				{
++				else if(kind==R_TESTPACK||kind==R_TESTPACK_LOCAL){
++                    t.accent=cards[cur->index].label;
++                    t.help=kind==R_TESTPACK?"Download the private verified 28.70 pack: test-save seeds and precache files only. Enter its HTTPS ZIP URL.":"Import the exact 28.70 ZIP already located at the selected card root.";
++                    t.help+=" Ordinary saves and firmware are untouched.";
++                    if(cards[cur->index].id!="data"||cards[cur->index].root!="/data")t.help+=" This card is staging storage only; make it the active data partition before the emulator uses the pack.";
++                }
++                else if (kind == R_JOB)
++                {
+ 					std::string label, value, title, state;
+ 					bool warn = false;
+ 					ui->fetchJobRow(label, value, title, state, warn);
+@@ -1117,7 +1179,8 @@
+ 		// the buttons, drawn and tapped from this one list: B on the left (and the page's others after it), A on the right
+ 		std::vector<Settings::Chip> chips(const std::vector<Row>& r)
+ 		{
+-			if (pending) return jobShown ? std::vector<Settings::Chip>{ { Key::Y, "Y", armed == J_ITEM ? "Stop!" : "Stop" } } : std::vector<Settings::Chip>();
++			if(packPending)return {{Key::B,"B","Cancel"}};
++            if (pending) return jobShown ? std::vector<Settings::Chip>{ { Key::Y, "Y", armed == J_ITEM ? "Stop!" : "Stop" } } : std::vector<Settings::Chip>();
+ 			const Row* cur = sel[sub] < (int)r.size() ? &r[sel[sub]] : nullptr;
+ 			const files::Card* c = cardOf(dir);
+ 			bool atRoot = dir.empty() || !c || dir == c->root;
+@@ -1238,7 +1301,7 @@
+ 		fm->clip.clear();
+ 		fm->rclip = c;
+ 	}
+-	bool Settings::filesWorking() const { return fm && fm->job.running(); }
++	bool Settings::filesWorking() const { return fm && (fm->job.running() || fm->testPack.running.load()); }
+ 
+ 	void Settings::offerSd2Roms()
+ 	{
+--- /dev/null
++++ b/src/test-data-pack.h
+@@ -0,0 +1,257 @@
++#pragma once
++// MikeOS explicit, private test-data installer. No network or writes unless
++// the Files action is selected; no game/firmware/BIOS extraction route.
++#include "test-data-manifest.h"
++#include "settings_curl.h"
++#include "zipdir.h"
++#include <atomic>
++#include <algorithm>
++#include <cerrno>
++#include <cstdint>
++#include <cstring>
++#include <fcntl.h>
++#include <mutex>
++#include <set>
++#include <string>
++#include <thread>
++#include <vector>
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++#include <sys/statvfs.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++#include <limits.h>
++#include <fstream>
++
++namespace banana { namespace testpack {
++struct Fd {
++ int n=-1; Fd()=default; explicit Fd(int fd):n(fd){} ~Fd(){if(n>=0)close(n);}
++ Fd(const Fd&)=delete; Fd& operator=(const Fd&)=delete;
++ Fd(Fd&&o) noexcept:n(o.n){o.n=-1;}
++ Fd&operator=(Fd&&o) noexcept{if(this!=&o){if(n>=0)close(n);n=o.n;o.n=-1;}return *this;}
++ explicit operator bool()const{return n>=0;}
++};
++struct SHA {
++ void *lib=nullptr;
++ using Fn=unsigned char*(*)(const unsigned char*,size_t,unsigned char*);
++ Fn fn=nullptr;
++ SHA(){for(auto s:{"libcrypto.so.3","libcrypto.so.1.1","libcrypto.so"}){
++  lib=dlopen(s,RTLD_NOW|RTLD_LOCAL);
++  if(lib){fn=(Fn)dlsym(lib,"SHA256");if(fn)break;dlclose(lib);lib=nullptr;}
++ }}
++ ~SHA(){if(lib)dlclose(lib);}
++ std::string hash(const std::vector<uint8_t>&v) const{
++  unsigned char h[32]; if(!fn||!fn(v.data(),v.size(),h))return "";
++  static constexpr char hex[]="0123456789abcdef";std::string s; s.reserve(64);
++  for(auto b:h){s+=hex[b>>4];s+=hex[b&15];}return s;
++ }
++};
++inline bool readBounded(int fd,std::vector<uint8_t>&v,size_t max){
++ v.clear();uint8_t b[8192];for(;;){ssize_t n=read(fd,b,sizeof b);if(n<0&&errno==EINTR)continue;
++  if(n<0)return false;
++  if(!n)return true;
++  if((size_t)n>max-v.size())return false;
++  v.insert(v.end(),b,b+n);}
++}
++inline bool writeAll(int fd,const std::vector<uint8_t>&v){
++ size_t i=0;while(i<v.size()){ssize_t n=write(fd,v.data()+i,v.size()-i);if(n<0&&errno==EINTR)continue;if(n<=0)return false;i+=n;}return true;
++}
++inline bool urlOK(const std::string&u){
++ if(u.size()<9||u.size()>2048||u.compare(0,8,"https://")!=0)return false;
++ for(unsigned char c:u)if(c<=32||c>=127||c=='\\')return false;
++ auto end=u.find_first_of("/?#",8);auto auth=u.substr(8,end==std::string::npos?end:end-8);
++ return !auth.empty()&&auth.find('@')==std::string::npos&&auth.find('%')==std::string::npos&&u.find('#')==std::string::npos;
++}
++struct Transfer {std::vector<uint8_t> bytes;std::atomic<bool>*stop;std::atomic<unsigned>*progress;};
++inline size_t onData(char*p,size_t z,size_t n,void *ctx){
++ auto&t=*static_cast<Transfer*>(ctx);if(t.stop->load()||(z&&(n>SIZE_MAX/z)))return 0;
++ size_t m=z*n;if(m>PackBytes-t.bytes.size())return 0;
++ t.bytes.insert(t.bytes.end(),p,p+m);t.progress->store(t.bytes.size());return m;
++}
++inline int onProgress(void *ctx,long long,long long,long long,long long){return static_cast<Transfer*>(ctx)->stop->load()?1:0;}
++inline std::string download(const std::string&url,Transfer&t
++#ifdef MIKEOS_TESTPACK_HOST_TEST
++ ,const char*testCA=nullptr
++#endif
++ ){
++ if(!urlOK(url))return "Use a private HTTPS ZIP URL (no HTTP or URL credentials).";
++ Curl c;if(!c.load())return "HTTPS is unavailable on this build.";
++ void*h=c.init();if(!h)return "HTTPS setup failed.";
++ // libcurl dynamically loaded just like existing Settings networking;
++ // protocol=HTTPS only, TLS peer+host verification, bounded redirects,
++ // timeout/abort, no credential forwarding, no URL or token logging.
++ bool ok=c.setopt(h,10002,url.c_str())==0&&c.setopt(h,10001,&t)==0&&c.setopt(h,20011,onData)==0&&
++ c.setopt(h,52,1L)==0&&c.setopt(h,68,3L)==0&&c.setopt(h,78,15L)==0&&c.setopt(h,13,90L)==0&&
++ c.setopt(h,45,1L)==0&&c.setopt(h,64,1L)==0&&c.setopt(h,81,2L)==0&&
++ c.setopt(h,181,2L)==0&&c.setopt(h,182,2L)==0&&c.setopt(h,99,1L)==0&&
++ c.setopt(h,43,0L)==0&&c.setopt(h,20219,onProgress)==0&&c.setopt(h,10057,&t)==0;
++#ifdef MIKEOS_TESTPACK_HOST_TEST
++ // Host harness only: trust a loopback test CA, never a production URL option.
++ if(testCA)ok=ok&&c.setopt(h,10065,testCA)==0;
++#endif
++ long code=0;int result=ok?c.perform(h):-1;if(ok)c.getinfo(h,2097154,&code);c.cleanup(h);
++ if(t.stop->load())return "Cancelled; no pack files installed.";
++ return result==0&&code==200&&t.bytes.size()==PackBytes?"":"HTTPS download failed or did not match the expected size.";
++}
++inline bool installPath(const std::string&p){
++ const std::string seeds="banana/viewport-test/complete-saves/",gb="banana/scene-precache/gb/",gba="banana/scene-precache/gba/";
++ auto prefix=p.compare(0,seeds.size(),seeds)==0?seeds:p.compare(0,gb.size(),gb)==0?gb:p.compare(0,gba.size(),gba)==0?gba:"";
++ if(prefix.empty())return false;
++ auto n=p.substr(prefix.size());
++ if(n.empty()||n.size()>128||n[0]=='.'||n.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")!=std::string::npos)return false;
++ auto dot=n.rfind('.');auto ext=dot==std::string::npos?"":n.substr(dot);
++ if(prefix==seeds)return ext==".sav"||n=="manifest.tsv"||n=="provenance.json";
++ return prefix==gb?ext==".l1pc"||ext==".raypc":ext==".mksc"||ext==".dkpc";
++}
++struct Verified{const Member*m;std::vector<uint8_t> data;};
++inline std::string verifyPack(const std::vector<uint8_t>&bytes,const SHA&sha,std::vector<Verified>&out){
++ if(bytes.size()!=PackBytes||sha.hash(bytes)!=PackSHA)return "ZIP SHA-256 mismatch; no files installed.";
++ // Unlinked anonymous temporary file is never installed. ZipDir is
++ // already used by the firmware to validate stored/deflated ZIP CRCs.
++ char tmp[]="/tmp/mikeos-testpack-XXXXXX";Fd f(mkstemp(tmp));
++ if(!f)return "Temporary storage unavailable.";
++ unlink(tmp);
++ if(!writeAll(f.n,bytes))return "Temporary write failed.";
++ ZipDir zip;if(!zip.open("/proc/self/fd/"+std::to_string(f.n)))return "Invalid ZIP.";
++ if(zip.entries().size()!=sizeof(Members)/sizeof(Members[0]))return "Unexpected ZIP member count.";
++ std::set<std::string>seen;out.clear();
++ for(auto&e:zip.entries()){
++  const Member*m=nullptr;for(auto&row:Members)if(e.name==row.path){m=&row;break;}
++  unsigned mode=(e.attrs>>16)&0170000;
++  if(!m||!seen.insert(e.name).second||e.dir()||e.symlink()||e.encrypted()||
++   ((e.madeBy>>8)==3&&mode!=0&&mode!=0100000)||(e.method!=0&&e.method!=8)||e.size!=m->size||
++   e.size>2u*1024u*1024u||(m->install&&!installPath(e.name)))return "Unexpected or unsafe ZIP member.";
++  std::vector<uint8_t>v;bool bounded=true;
++  if(!zip.read(e,[&](const uint8_t*p,size_t n){if(n>m->size-v.size()){bounded=false;return false;}v.insert(v.end(),p,p+n);return true;})||
++      !bounded||v.size()!=m->size||sha.hash(v)!=m->sha)return "ZIP member length, CRC or SHA-256 mismatch.";
++  if(m->install)out.push_back({m,std::move(v)});
++ }
++ return "";
++}
++inline std::string mountToken(const std::string&root){
++ // Exact mountpoint, not an empty /data or /run/sd2 fallback on
++ // the root filesystem. /proc/self/mountinfo escapes spaces; current
++ // supported data roots are /data and /run/sd2 with no spaces.
++ std::ifstream f("/proc/self/mountinfo");std::string line;
++ while(std::getline(f,line)){size_t p=0;for(unsigned i=0;i<4;i++){p=line.find(' ',p);if(p==std::string::npos)break;++p;}
++  if(p==std::string::npos)continue;
++  size_t end=line.find(' ',p);
++  if(line.substr(p,end-p)==root)return line.substr(0,line.find(' '));
++ }
++ return "";
++}
++inline bool mountedRoot(const std::string&root){return !mountToken(root).empty();}
++inline bool sameRoot(const std::string&root,const struct stat&expected){
++ struct stat s;return lstat(root.c_str(),&s)==0&&S_ISDIR(s.st_mode)&&s.st_dev==expected.st_dev&&s.st_ino==expected.st_ino;
++}
++inline bool onMount(int fd,dev_t dev,bool physical=true){
++ struct stat s;struct statfs fs;return fstat(fd,&s)==0&&S_ISDIR(s.st_mode)&&s.st_dev==dev&&fstatfs(fd,&fs)==0&&
++  (!physical||(fs.f_type!=0x01021994&&fs.f_type!=0x858458f6));
++}
++inline Fd openDirs(int root,const std::string&path,dev_t dev){
++ Fd dir(dup(root));size_t p=0;while(p<path.size()){
++  size_t end=path.find('/',p);if(end==std::string::npos)end=path.size();auto part=path.substr(p,end-p);
++  if(part.empty()||part=="."||part=="..")return Fd();
++  if(mkdirat(dir.n,part.c_str(),0700)!=0&&errno!=EEXIST)return Fd();
++  Fd next(openat(dir.n,part.c_str(),O_RDONLY|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW));if(!next||!onMount(next.n,dev,false))return Fd();
++  dir=std::move(next);p=end+1;
++ }return dir;
++}
++inline std::string existingHash(int dir,const std::string&name,const SHA&sha,bool&missing){
++ missing=false;Fd f(openat(dir,name.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
++ if(!f){missing=errno==ENOENT;return "";}
++ struct stat s;if(fstat(f.n,&s)!=0||!S_ISREG(s.st_mode)||s.st_size<0||s.st_size>2*1024*1024)return "";
++ std::vector<uint8_t>v;if(!readBounded(f.n,v,2*1024*1024))return "";return sha.hash(v);
++}
++inline bool moveNoReplace(int d,const char*s,const char*t){
++#ifdef SYS_renameat2
++ return syscall(SYS_renameat2,d,s,d,t,1 /* RENAME_NOREPLACE */)==0;
++#else
++ (void)d;(void)s;(void)t;errno=ENOSYS;return false;
++#endif
++}
++struct Planned{Verified*v;Fd dir;std::string name,prior;bool replace=false;};
++inline std::string installPack(const std::vector<uint8_t>&bytes,const std::string&root,dev_t cardDev,std::atomic<bool>&stop,bool physical=true,const std::string&expectedMount=""){
++ SHA sha;if(!sha.fn)return "SHA-256 support unavailable.";
++ std::vector<Verified> files;auto error=verifyPack(bytes,sha,files);if(!error.empty())return error;
++ if(stop.load())return "Cancelled; no pack files installed.";
++ Fd base(open(root.c_str(),O_RDONLY|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW));struct stat id;
++ char real[PATH_MAX];if(!base||fstat(base.n,&id)!=0||!cardDev||id.st_dev!=cardDev||!onMount(base.n,cardDev,physical)||
++    !realpath(root.c_str(),real)||root!=real||!sameRoot(root,id)||(physical&&(!mountedRoot(root)||(!expectedMount.empty()&&mountToken(root)!=expectedMount))))return "Selected card was removed or is not writable storage.";
++ struct statvfs free;if(fstatvfs(base.n,&free)!=0||(free.f_flag&ST_RDONLY))return "Selected card is read-only.";
++ // Lock file is kept (no stale process lock): flock is released at exit.
++ // Every child is opened relative to the same pinned, non-symlink card FD.
++ Fd banana=openDirs(base.n,"banana",cardDev);if(!banana)return "Unsafe or unwritable banana folder.";
++ Fd lock(openat(banana.n,".test-data-pack.lock",O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600));
++ struct stat ls;if(!lock||fstat(lock.n,&ls)!=0||!S_ISREG(ls.st_mode)||ls.st_dev!=cardDev||flock(lock.n,LOCK_EX|LOCK_NB)!=0)return "Test data pack is already busy or storage is unsafe.";
++ std::vector<Planned> plan;uint64_t need=0;
++ // Install seeds/cache before their manifest (which activates the new
++ // save only after all files have been checked and flushed).
++ std::stable_sort(files.begin(),files.end(),[](const Verified&a,const Verified&b){
++  return std::string(a.m->path).find("manifest.tsv")==std::string::npos&&std::string(b.m->path).find("manifest.tsv")!=std::string::npos;});
++ for(auto&v:files){
++  std::string p=v.m->path;size_t split=p.rfind('/');auto dir=openDirs(base.n,p.substr(0,split),cardDev);
++  if(!dir||!sameRoot(root,id)||(physical&&!expectedMount.empty()&&mountToken(root)!=expectedMount))return "Unsafe pack folder or selected card removed.";
++  auto name=p.substr(split+1);bool missing;auto current=existingHash(dir.n,name,sha,missing);
++  if(current==v.m->sha)continue;
++  if(!missing&&(!*v.m->prior||current!=v.m->prior))return "Existing different test-pack file found; nothing overwritten: "+name;
++  plan.push_back({&v,std::move(dir),name,current,!missing});
++  need+=v.data.size()+65536;
++ }
++ if(plan.empty())return "Verified: this test data pack is already installed.";
++ if(uint64_t(free.f_bavail)*uint64_t(free.f_frsize)<need)return "Not enough free space on selected card.";
++ if(stop.load())return "Cancelled; no pack files installed.";
++ // Commit each exact data file via exclusive staging + atomic rename.
++ // Interruption leaves only verified complete files, never partial saves;
++ // rerun skips verified files. Manifest is written last.
++ for(size_t i=0;i<plan.size();i++){
++  auto&x=plan[i];
++  if(stop.load())return "Cancelled; verified files already copied remain, retry to complete.";
++  if(!sameRoot(root,id)||!onMount(x.dir.n,cardDev,false)||(physical&&!expectedMount.empty()&&mountToken(root)!=expectedMount))return "Card removed; retry on the same card.";
++  std::string temp=".testpack-"+std::to_string(getpid())+"-"+std::to_string(i)+".partial";
++  Fd f(openat(x.dir.n,temp.c_str(),O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW|O_CLOEXEC,0600));
++  if(!f)return "Unable to stage test data; retry.";
++  if(!writeAll(f.n,x.v->data)||fsync(f.n)!=0||!sameRoot(root,id)||(physical&&!expectedMount.empty()&&mountToken(root)!=expectedMount)){unlinkat(x.dir.n,temp.c_str(),0);return "Card write failed; retry.";}
++  bool missing;auto current=existingHash(x.dir.n,x.name,sha,missing);
++  if(current==x.v->m->sha){unlinkat(x.dir.n,temp.c_str(),0);continue;}
++  bool moved=x.replace?(!missing&&current==x.prior&&renameat(x.dir.n,temp.c_str(),x.dir.n,x.name.c_str())==0):
++    (missing&&moveNoReplace(x.dir.n,temp.c_str(),x.name.c_str()));
++  if(!moved){unlinkat(x.dir.n,temp.c_str(),0);return "Destination changed or atomic card write not supported; no different file overwritten.";}
++  if(existingHash(x.dir.n,x.name,sha,missing)!=x.v->m->sha||syncfs(base.n)!=0)return "Card did not verify the copied data; retry.";
++ }
++ if(!sameRoot(root,id)||(physical&&!expectedMount.empty()&&mountToken(root)!=expectedMount))return "Card removed during final verification.";
++ return "Verified and installed: 17 test saves, 8 precache files. Ordinary saves untouched.";
++}
++inline std::string localPack(const std::string&root,dev_t dev,Transfer&t){
++ Fd d(open(root.c_str(),O_RDONLY|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW));
++ if(!d||!onMount(d.n,dev,true)||!mountedRoot(root))return "Selected card is not available.";
++ Fd f(openat(d.n,"MikeOS-28.70-test-data-pack.zip",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
++ struct stat s;if(!f||fstat(f.n,&s)!=0||!S_ISREG(s.st_mode)||s.st_dev!=dev||s.st_size!=PackBytes||!readBounded(f.n,t.bytes,PackBytes)||t.bytes.size()!=PackBytes)
++ return "Place the exact MikeOS-28.70-test-data-pack.zip at this card's root.";
++ t.progress->store(t.bytes.size());return "";
++}
++struct Job {
++ std::thread th;std::atomic<bool> running{false},stop{false};std::atomic<unsigned> bytes{0};
++ std::mutex mu;std::string result;
++ ~Job(){stop.store(true);if(th.joinable())th.join();}
++ void start(std::string url,std::string root,dev_t dev,bool local,bool active,std::string expectedMount){
++  if(running.load())return;
++  if(th.joinable())th.join();
++  stop.store(false);bytes.store(0);running.store(true);
++  try {th=std::thread([this,url=std::move(url),root=std::move(root),dev,local,active,expectedMount=std::move(expectedMount)]{
++   std::string msg;
++   try {
++    Transfer t{{},&stop,&bytes};
++    if(expectedMount.empty()||mountToken(root)!=expectedMount)msg="Selected card was removed or is not mounted.";
++    else msg=local?localPack(root,dev,t):download(url,t);
++    if(msg.empty())msg=installPack(t.bytes,root,dev,stop,true,expectedMount);
++   } catch (...) {msg="Test data pack operation failed; retry.";}
++   if(!active&&(msg.compare(0,9,"Verified:")==0||msg.compare(0,22,"Verified and installed")==0))
++    msg+=" Staged only; this is not the active data partition.";
++   {std::lock_guard<std::mutex>g(mu);result=msg;}running.store(false);
++  });}catch(...){std::lock_guard<std::mutex>g(mu);result="Unable to start test data pack job.";running.store(false);}
++ }
++ std::string outcome(){if(th.joinable())th.join();std::lock_guard<std::mutex>g(mu);return result;}
++};
++}} // namespace banana::testpack
+--- /dev/null
++++ b/src/test-data-manifest.h
+@@ -0,0 +1,42 @@
++#pragma once
++// Pinned metadata only; no saves, cache payloads or URL embedded.
++namespace banana { namespace testpack {
++struct Member { const char* path; unsigned size; const char* sha; bool install; const char* prior; };
++static constexpr unsigned PackBytes = 450165;
++static constexpr char PackSHA[] = "4643b690f162076bc95f94f96c6a2429143d20b198576e8303b75b430fa68741";
++static constexpr Member Members[] = {
++ {"banana/viewport-test/complete-saves/sml2-complete.sav",8192,"092fb9c598d050c35cf003dc3d4b28a29d680a9612b2f649d2ee270149b6aa8a",true,""},
++ {"banana/viewport-test/complete-saves/sml2dx-complete.sav",8192,"092fb9c598d050c35cf003dc3d4b28a29d680a9612b2f649d2ee270149b6aa8a",true,""},
++ {"banana/viewport-test/complete-saves/smbdx-complete.sav",8192,"7d4cf2ec70e13f5d58369daaf76293310f20e51359ca030afc096d403d580645",true,""},
++ {"banana/viewport-test/complete-saves/wl1-complete.sav",8192,"5bcd49c957e88dd49ff90717ef25f6c215cd4c09ec5a6ef45d0bc9780ce0c000",true,""},
++ {"banana/viewport-test/complete-saves/wlre-complete.sav",8192,"5bcd49c957e88dd49ff90717ef25f6c215cd4c09ec5a6ef45d0bc9780ce0c000",true,""},
++ {"banana/viewport-test/complete-saves/wl2-complete.sav",32768,"8a62b05078aada771e2d425729a29488ab9e662f1616e46a41ae7d9b8c9be424",true,""},
++ {"banana/viewport-test/complete-saves/wl3-complete.sav",32768,"b87b9b78b3b0e7f6d35c9f4760af25c3c13f3db57e55331d02dea11bccf59ff4",true,""},
++ {"banana/viewport-test/complete-saves/rayman-advance-usa-complete.sav",512,"dcb234d4a9ed6c4ef1a2e97efbc5654d4d169bc74cfce13c9ed78e54714d0a80",true,""},
++ {"banana/viewport-test/complete-saves/rayman3-usa-complete.sav",512,"f198890d2d51392bda4b15bdc31e5884b64e01598c5fd638b0992f6887447f06",true,""},
++ {"banana/viewport-test/complete-saves/sma1-usa-complete.sav",512,"80423febf14a85bdfcdeaaf69d1e4f35cb0e3c856878e8b3012a6662617bc2aa",true,""},
++ {"banana/viewport-test/complete-saves/sma2-usa-complete.sav",8192,"26420244da2a0943045c2b247051a37d158f48cf5e5a37a48b2e88039d3ff52a",true,""},
++ {"banana/viewport-test/complete-saves/sma3-usa-complete.sav",8192,"f6c8ac4d79938d6e07bf37ea603cd05c42e3eda4febaaa1f7d82cb5671bb8a04",true,""},
++ {"banana/viewport-test/complete-saves/sma4-usa-complete.sav",131072,"dbab07d7c39e7b1a802fcf9a0d6a9713365cdf078094402b48d4417c4a611c3a",true,""},
++ {"banana/viewport-test/complete-saves/sonic-advance-2-usa-complete.sav",65536,"675170b76ebfdd31b7501c584cfca0217e02ffd2b3ce69389e5a77e55af00f01",true,""},
++ {"banana/viewport-test/complete-saves/mario-kart-super-circuit-usa-complete.sav",65536,"24e894417ff4517eaff379841773705cec17c4040f1b2cc0631406ee22fecafc",true,""},
++ {"banana/viewport-test/complete-saves/sonic-advance-1-usa-complete.sav",65536,"bfabd719948b3090b9eb1244d890e6e88546592411d4cadc7f4be829dc19e7f2",true,""},
++ {"banana/viewport-test/complete-saves/manifest.tsv",2707,"5b8a3f9b1d846b7b38629d81c17857dd58cf103707570cb6367d6c7c0f1a31ac",true,"69f545a42cd50a7cfadfd930b3adadb39568fd559e64eee615afaf03dc1f960e"},
++ {"banana/viewport-test/complete-saves/provenance.json",7336,"87951d2884f73aacec3935230f0cacbf5eaf2bc7d84155d47ab503d752faee2a",true,"b0c93302969abeb438ad1ea860bd00477c0942d4e0ef982c46cc9dab790abde9"},
++ {"TEST-SAVES-README.txt",1468,"653a4829abd518276947f02e1d2e7bbb63cd17896ed77f278ff487d93fb2bc3a",false,""},
++ {"PASSWORDS.txt",1331,"35998d00d3fd107dbe829f7a41cb1d6712f3624f5522cf1e9a92db149db0af60",false,""},
++ {"reference-only-unverified/Sonic Advance 3 (Europe) (En,Ja,Fr,De,Es,It).sav",65536,"c1b8ce3a2a43730ba2e104aea8cdf256ef8bc9b766ec2f9ce9bbf4dd8ec1ea80",false,""},
++ {"reference-only-unverified/README.txt",244,"517592bb6d4b543a004789990ddde46855324b3c28df42ea4302bcc5fab47fad",false,""},
++ {"banana/scene-precache/gb/470d6c45c9bcf7f0397d00c1ae6de727c63dd471049c8eedbefdc540ceea80b4.l1pc",61480,"f4f54c5efce9263c21c38fe3a221b3d223130389442e861b1f9e1aa3fe055c35",true,""},
++ {"banana/scene-precache/gba/d842afa7dd1e84de08addb94a51506f1bcafd551.mksc",1052,"c813b990ad16b53fa2eb1f846cd5a46d4dd1548bcf63b2ef6999156db2de2eac",true,""},
++ {"banana/scene-precache/gba/7bcd6a07af7c894746fa28073fe0c0e34408022d.mksc",1444,"76028d5aa04a2c6edd511693d20555d15502495e39ef94c1146ac681be3d3124",true,""},
++ {"PRECACHE-SHA256.txt",437,"237d8033a23484606e5b03e7e94556a5138d0cd3a81682a16acdb2c29f9dc58b",false,""},
++ {"banana/scene-precache/gb/9ca5b01d04985e0c83c68d5b434f322d2e7ee494fffed08cd747e8ade1569b0a.raypc",385068,"50ddc5af4acf97e65fe823cf288d19d27ec1b0d3684263e7811c744c4af0a5bc",true,""},
++ {"banana/scene-precache/gba/02d0756f7e95308aec4f44598433e93a9a66bf5eabbf0cec7fd8d5f31a06a2f5.dkpc",149694,"69ae723504e8c2e3670477e3a9a3dfb3139b5ea91fa858254082322e8017ee6f",true,""},
++ {"banana/scene-precache/gba/15baff9967ca06b048dfa0bd4e33bb9315115b913b1820e88a18f36e4aeeda61.dkpc",115869,"cedb0474c4d42f70b640c20132f70a8381eb1e3165ac0c55cb5bd73c7a87be37",true,""},
++ {"banana/scene-precache/gba/3d624dba4b99aca263e70ddb041e448c9d41ea43b52ffed320198e1e12d8980e.dkpc",115869,"0058b22a96647cf4cd8a89e80a8194ad0e97b17d609cadf13f68268a897b55a2",true,""},
++ {"banana/scene-precache/gba/eef5120a58feaf194d3b47c67ba30e249217953e898cdcf5c3297f1c531ba24f.dkpc",259369,"687a5d40034a732bfdf074c3700a9a5b5e753c02c895599bdbf5aae910c1db4b",true,""},
++ {"PRECACHE-EXPANSION.txt",664,"0967f8f10063a2f1ca8de9a43707f588a180955b2ee19a037a2e899061679986",false,""},
++ {"banana/viewport-test/complete-saves/wl4-usa-europe-complete.sav",32768,"dd80f048338ecd30e39a86b83fe91264904b7108b95421e0c7b83a409cc08396",true,""},
++};
++}}
