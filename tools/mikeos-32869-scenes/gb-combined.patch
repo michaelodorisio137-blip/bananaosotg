@@ -1,0 +1,955 @@
+--- a/native-gb/auto-scene-runtime.h
++++ b/native-gb/auto-scene-runtime.h
+@@ -10,13 +10,21 @@
+ struct adjob{
+  SDL_Thread *th;SDL_atomic_t done,cancel;uint64_t deadline,slice,freq;
+  uint32_t epoch;int ax,ay;uint8_t sx,sy,lcdc;bool cgb,ok,prefer32;
+- size_t rn,sn,vn,romn;uint8_t*rom;
++ size_t rn,sn,vn,romn;const uint8_t*rom;bool owns_rom;
+  uint8_t ram[32768],sram[32768],vram[16384];
+  uint32_t tags[2][32768],times[2][32768];
+  struct adtrack tracks[AD_MAX];unsigned n;
+  struct dk32track tracks32[DK32_MAX_TRACK];unsigned n32;
+ };
+ static struct adjob *ad_pending,*ad_working;
++/* ROM identity is fixed for a GameMan launch. Stage an immutable copy
++ * before gameplay, then reuse it during losing/reacquiring scene proof.
++ * Discovery workers never read live guest memory or receive mutable ROM
++ * bytes; final descriptor checks still use the current guest data. */
++static const GB_gameboy_t *ad_rom_owner;
++static const uint8_t *ad_rom_source;
++static uint8_t *ad_rom_snapshot;
++static size_t ad_rom_snapshot_size;
+ static SDL_atomic_t ad_pressure={.value=1};
+ static unsigned ad_good_frames;
+ static void ad_slack(double milliseconds){
+@@ -60,7 +68,21 @@
+  }
+  ad_cancelled=NULL;ad_working=NULL;SDL_AtomicSet(&j->done,1);return 0;
+ }
+-static void ad_job_free(struct adjob*j){if(!j)return;free(j->rom);free(j);}
++static void ad_job_free(struct adjob*j){if(!j)return;if(j->owns_rom)free((void*)j->rom);free(j);}
++static void ad_snapshot_release(void){
++ free(ad_rom_snapshot);ad_rom_snapshot=NULL;ad_rom_owner=NULL;ad_rom_source=NULL;ad_rom_snapshot_size=0;
++}
++static void ad_reset(bool erase);
++static void ad_snapshot_configure(GB_gameboy_t*g){
++ /* Only called by scene_detect, after GB_load_rom/reset, before frames.
++  * Drain any previous job before replacing its source (tests/reuse). */
++ if(ad_rom_owner||ad_enabled||ad_pending)ad_reset(true);
++ if(ad_pending){SDL_AtomicSet(&ad_pending->cancel,1);SDL_WaitThread(ad_pending->th,NULL);ad_job_free(ad_pending);ad_pending=NULL;}
++ ad_snapshot_release();
++ if(!g||!g->rom||!g->rom_size||g->rom_size>8*1024*1024)return;
++ uint8_t*p=malloc(g->rom_size);if(!p)return;
++ memcpy(p,g->rom,g->rom_size);ad_rom_snapshot=p;ad_rom_owner=g;ad_rom_source=g->rom;ad_rom_snapshot_size=g->rom_size;
++}
+ static void ad_reset(bool erase){
+  ++ad_epoch;ad_cache.ready=false;ad_snapshot_valid=false;ad_used_exterior=false;ad_nlive=ad_nlive32=ad_misses=0;ad_have_scroll=false;ad_ax=ad_ay=0;
+  if(ad_pending)SDL_AtomicSet(&ad_pending->cancel,1);
+@@ -85,11 +107,12 @@
+ static bool ad_prefer32(GB_gameboy_t*g){return dk32_title_candidate((struct admem){g->rom,g->rom_size});}
+ static void ad_start(GB_gameboy_t*g,uint8_t sx,uint8_t sy,uint8_t ctrl){
+  if(ad_pending||!ad_sizes(g))return;struct adjob*j=calloc(1,sizeof *j);if(!j)return;
+- j->rom=malloc(g->rom_size);if(!j->rom){ad_job_free(j);return;}
++ if(ad_rom_snapshot&&ad_rom_owner==g&&ad_rom_source==g->rom&&ad_rom_snapshot_size==g->rom_size)j->rom=ad_rom_snapshot;
++ else{uint8_t*p=malloc(g->rom_size);if(!p){ad_job_free(j);return;}memcpy(p,g->rom,g->rom_size);j->rom=p;j->owns_rom=true;}
+  j->epoch=ad_epoch;j->ax=ad_ax;j->ay=ad_ay;j->sx=sx;j->sy=sy;j->lcdc=ctrl;j->cgb=g->cgb_mode;j->prefer32=ad_prefer32(g);
+  j->rn=g->ram_size;j->sn=g->mbc_ram_size;j->vn=g->vram_size;j->romn=g->rom_size;
+  memcpy(j->ram,g->ram,j->rn);if(j->sn)memcpy(j->sram,g->mbc_ram,j->sn);memcpy(j->vram,g->vram,j->vn);
+- memcpy(j->rom,g->rom,j->romn);memcpy(j->tags,ad_tags_mem,sizeof j->tags);memcpy(j->times,ad_times_mem,sizeof j->times);
++ memcpy(j->tags,ad_tags_mem,sizeof j->tags);memcpy(j->times,ad_times_mem,sizeof j->times);
+  SDL_AtomicSet(&j->done,0);SDL_AtomicSet(&j->cancel,0);
+  j->th=SDL_CreateThread(ad_worker,"MichaelBoy Scene",j);if(!j->th){ad_job_free(j);return;}ad_pending=j;
+ }
+@@ -111,6 +134,7 @@
+ static void ad_finish(void){
+  azgb_committed_write=NULL;ad_enabled=false;ad_reset(true);
+  if(ad_pending){SDL_WaitThread(ad_pending->th,NULL);ad_job_free(ad_pending);ad_pending=NULL;}
++ ad_snapshot_release();
+ }
+ /* Same 8-pixel presentation cache for both metatile layouts; the
+  * renderer and CGB palette decode are unchanged. */
+--- a/native-gb/exterior.h
++++ b/native-gb/exterior.h
+@@ -16,6 +16,10 @@
+  * remain untouched. Null for all unrecognized titles. */
+ static bool (*azgb_scene_bg)(GB_gameboy_t*,int,int,struct exterior_pixel*);
+ static unsigned (*azgb_scene_span)(GB_gameboy_t*,int,int,unsigned,struct exterior_pixel*);
++/* Optional line-level provider readiness cache: no guest mutation inside
++ * the line raster. A rejected certificate cannot return any pixel;
++ * avoid calling the same failed provider for all 160/320 samples. */
++static bool (*azgb_scene_row_ready)(void);
+ static struct exterior_pixel azgb_backdrop(GB_gameboy_t*gb){
+     return (struct exterior_pixel){gb->background_palettes_rgb[gb->cgb_mode?0:gb->io_registers[GB_IO_BGP]&3],0,0};
+ }
+@@ -173,16 +177,19 @@
+     const unsigned bgmap=(ctrl&GB_LCDC_BG_MAP)?0x1c00:0x1800,winmap=(ctrl&GB_LCDC_WIN_MAP)?0x1c00:0x1800;
+     const struct wc_reader observed=wc_row_reader(clean,y);
+     azgb_rendering_row=true;++azgb_row_serial;
++    const bool scene_ready=(draw_bg||clean_bg)&&(!azgb_scene_row_ready||azgb_scene_row_ready());
++    bool (*scene_bg)(GB_gameboy_t*,int,int,struct exterior_pixel*)=scene_ready?azgb_scene_bg:NULL;
++    unsigned (*scene_span)(GB_gameboy_t*,int,int,unsigned,struct exterior_pixel*)=scene_ready?azgb_scene_span:NULL;
+     for(int x=-80;x<240;x++){
+         if(native&&x==0)x=160;
+         struct exterior_pixel p=base;
+         const bool window_here=draw_win&&x>=wx&&x>=0&&x-wx<256;
+-        if(!window_here&&(draw_bg||clean_bg)&&azgb_scene_span){
++        if(!window_here&&scene_span){
+             unsigned limit=native&&x<0?-x:240-x;
+             if(draw_win&&x<wx&&wx>0&&limit>(unsigned)(wx-x))limit=wx-x;
+             if(draw_win&&x<0&&wx<=0&&limit>(unsigned)-x)limit=-x;
+             struct exterior_pixel span[8];
+-            unsigned n=azgb_scene_span(gb,x,y,limit,span);
++            unsigned n=scene_span(gb,x,y,limit,span);
+             if(n>0&&n<=8&&n<=limit){
+                 int ix=x+80;
+                 for(unsigned j=0;j<n;j++){row[ix+j]=span[j].rgb;raw[ix+j]=span[j].raw;priority[ix+j]=span[j].priority;}
+@@ -191,7 +198,7 @@
+         }
+         if(window_here)
+             p=azgb_row_sample(gb,&win_tile,x-wx,wy,winmap,ctrl,cgb,color,bgp);
+-        else if((draw_bg||clean_bg)&&azgb_scene_bg&&azgb_scene_bg(gb,x,y,&p)) { /* validated game map */ }
++        else if(scene_bg&&scene_bg(gb,x,y,&p)) { /* validated game map */ }
+         else if(clean_bg){
+             uint32_t packed;
+             if(wc_row_get(&observed,x,&packed))p=azgb_unpack(packed);
+--- /dev/null
++++ b/native-gb/land1-panel.h
+@@ -0,0 +1,30 @@
++#ifndef MIKEOS_LAND1_PANEL_H
++#define MIKEOS_LAND1_PANEL_H
++/* SML1's first 16 native rows contain the two-line status display. The
++ * following sixteen are its horizontal separator, not world scenery.
++ * Relocate only if the actual LCD proves the uniform separator and two
++ * small glyph rows. Never apply to color hacks with unverified layouts. */
++static bool land1_panel_compose(const uint32_t*lcd,uint32_t*out,uint32_t fill){
++ unsigned count=0;
++ const uint32_t background=lcd[0];
++ for(unsigned y=0;y<16;y++)for(unsigned x=0;x<160;x++)count+=lcd[y*160+x]==background;
++ if(count<160*16*3/4||count==160*16)return false;
++ for(unsigned y=16;y<32;y++)for(unsigned x=1;x<160;x++)
++  if(lcd[y*160+x]!=lcd[y*160])return false;
++ /* The native world starts at y32; retain it and the already validated
++  * horizontal extension at exact placement. Discard only separator,
++  * old HUD area and unowned vertical margins. */
++ for(unsigned y=0;y<80;y++)for(unsigned x=0;x<320;x++)out[y*320+x]=fill;
++ for(unsigned y=192;y<240;y++)for(unsigned x=0;x<320;x++)out[y*320+x]=fill;
++ for(unsigned y=0;y<16;y++)for(unsigned x=0;x<160;x++)
++  if(lcd[y*160+x]!=background)out[(8+y)*320+80+x]=lcd[y*160+x];
++ return true;
++}
++/* Some modes have no level stream correspondence (title, pause, load or
++ * death). Do not expose whichever unrelated tilemap ring happens to be
++ * in VRAM. The original native LCD is the authoritative fallback. */
++static void land1_panel_fallback(const uint32_t*lcd,uint32_t*out,uint32_t fill){
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++)out[y*320+x]=fill;
++ for(unsigned y=0;y<144;y++)memcpy(out+(48+y)*320+80,lcd+y*160,160*sizeof(uint32_t));
++}
++#endif
+--- /dev/null
++++ b/native-gb/land1-precache.h
+@@ -0,0 +1,89 @@
++#ifndef MIKEOS_LAND1_PRECACHE_H
++#define MIKEOS_LAND1_PRECACHE_H
++#include <stdio.h>
++#include <stdlib.h>
++#include "land-world.h"
++#define L1_LEVELS 12
++#define L1_COLS (128*20)
++#define L1_MISSING UINT16_MAX
++/* Immutable decoder offsets only; no tile graphics or pixels. The source ROM
++ * remains the authority. Built once per cartridge, never during a frame. */
++static uint16_t l1_pc[L1_LEVELS][L1_COLS];
++static const uint8_t *l1_pc_rom;
++static size_t l1_pc_size;
++static bool l1_pc_disk;
++static uint32_t l1_ror(uint32_t x,unsigned n){return (x>>n)|(x<<(32-n));}
++static void l1_sha256(const uint8_t*data,size_t n,uint8_t digest[32]){
++ static const uint32_t k[64]={
++ 0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
++ 0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
++ 0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
++ 0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
++ 0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
++ 0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
++ 0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
++ 0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
++ uint32_t h[]={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
++ size_t blocks=(n+9+63)/64;uint64_t bits=(uint64_t)n*8;
++ for(size_t b=0;b<blocks;b++){uint32_t w[64]={0};
++  for(unsigned i=0;i<64;i++){size_t p=b*64+i;uint8_t x=p<n?data[p]:p==n?0x80:0;
++   if(p>=blocks*64-8)x=(uint8_t)(bits>>(8*(blocks*64-1-p)));w[i/4]|=(uint32_t)x<<(24-8*(i%4));}
++  for(unsigned i=16;i<64;i++){uint32_t a=w[i-15],z=w[i-2];w[i]=w[i-16]+(l1_ror(a,7)^l1_ror(a,18)^(a>>3))+w[i-7]+(l1_ror(z,17)^l1_ror(z,19)^(z>>10));}
++  uint32_t a=h[0],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],z=h[7],bb=h[1];
++  for(unsigned i=0;i<64;i++){uint32_t t=z+(l1_ror(e,6)^l1_ror(e,11)^l1_ror(e,25))+((e&f)^(~e&g))+k[i]+w[i];
++   uint32_t u=(l1_ror(a,2)^l1_ror(a,13)^l1_ror(a,22))+((a&bb)^(a&c)^(bb&c));z=g;g=f;f=e;e=d+t;d=c;c=bb;bb=a;a=t+u;}
++  h[0]+=a;h[1]+=bb;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=z;}
++ for(unsigned i=0;i<32;i++)digest[i]=(uint8_t)(h[i/4]>>(24-8*(i%4)));
++}
++static bool l1_pc_load(const uint8_t*rom,size_t n){
++ /* A pinned, independently generated descriptor manifest. SHA binds the
++  * precise cartridge revision and every file byte; unknown ROMs generate
++  * a local index instead. No untrusted descriptor can enter the hot path. */
++ static const char romid[]="470d6c45c9bcf7f0397d00c1ae6de727c63dd471049c8eedbefdc540ceea80b4";
++ static const char cacheid[]="f4f54c5efce9263c21c38fe3a221b3d223130389442e861b1f9e1aa3fe055c35";
++ uint8_t sha[32];char hex[65],path[1024];l1_sha256(rom,n,sha);
++ for(unsigned i=0;i<32;i++)snprintf(hex+2*i,3,"%02x",sha[i]);
++ if(strcmp(hex,romid))return false;
++ const char*dir=getenv("MIKEOS_GB_SCENE_PRECACHE");if(!dir||!*dir)dir="/data/banana/scene-precache/gb";
++ int len=snprintf(path,sizeof path,"%s/%s.l1pc",dir,hex);
++ if(len<0||(size_t)len>=sizeof path)return false;
++ FILE*f=fopen(path,"rb");if(!f)return false;
++ enum {file_n=40+L1_LEVELS*L1_COLS*2};
++ uint8_t*buf=malloc(file_n);if(!buf){fclose(f);return false;}
++ bool ok=fread(buf,1,file_n,f)==file_n&&fgetc(f)==EOF&&!ferror(f)&&!memcmp(buf,"L1PC\1\0\0\0",8)&&!memcmp(buf+8,sha,32);fclose(f);
++ if(ok){l1_sha256(buf,file_n,sha);for(unsigned i=0;i<32;i++)snprintf(hex+2*i,3,"%02x",sha[i]);ok=!strcmp(hex,cacheid);}
++ if(ok)for(unsigned lv=0;ok&&lv<L1_LEVELS;lv++)for(unsigned c=0;c<L1_COLS;c++){
++  size_t i=40+2*(lv*L1_COLS+c);unsigned z=buf[i]|((unsigned)buf[i+1]<<8);
++  if(z!=L1_MISSING&&z>=0x4000){ok=false;break;}l1_pc[lv][c]=(uint16_t)z;
++ }
++ free(buf);return ok;
++}
++static void l1_pc_configure(const uint8_t*rom,size_t n){
++ l1_pc_rom=NULL;l1_pc_size=0;l1_pc_disk=false;
++ if(!rom||n<0x10000||n>8*1024*1024)return;
++ l1_pc_disk=l1_pc_load(rom,n);
++ if(!l1_pc_disk){
++ memset(l1_pc,0xff,sizeof l1_pc);
++ static const unsigned banks[]={2,1,3,1};
++ for(unsigned lv=0;lv<L1_LEVELS;lv++){const uint8_t*b=rom+0x4000*banks[lv/3];size_t table;
++  if(!land1_ptr(b,0x4000,lv*2,&table))continue;
++  for(unsigned sc=0;sc<128;sc++){size_t entry=table+sc*2,pos;
++   if(entry>=0x4000||b[entry]==0xff||!land1_ptr(b,0x4000,entry,&pos))continue;
++   for(unsigned col=0;col<20;col++){size_t start=pos;uint8_t tmp[16];
++    if(!land1_column(b,0x4000,&pos,tmp,0x2c))break;
++    l1_pc[lv][sc*20+col]=(uint16_t)start;}
++  }
++ }
++ }
++ l1_pc_rom=rom;l1_pc_size=n;
++}
++static bool l1_pc_column(const uint8_t*rom,size_t n,unsigned lv,unsigned col,uint8_t out[16]){
++ if(!rom||lv>=L1_LEVELS||col>=L1_COLS)return false;
++ static const unsigned banks[]={2,1,3,1};
++ const uint8_t*b=rom+0x4000*banks[lv/3];size_t p;
++ if(rom==l1_pc_rom&&n==l1_pc_size){p=l1_pc[lv][col];if(p==L1_MISSING)return false;return land1_column(b,0x4000,&p,out,0x2c);}
++ size_t table;if(!land1_ptr(b,0x4000,lv*2,&table)||table+2*(col/20)>=0x4000||b[table+2*(col/20)]==0xff||!land1_ptr(b,0x4000,table+2*(col/20),&p))return false;
++ for(unsigned i=0;i<=col%20;i++)if(!land1_column(b,0x4000,&p,out,0x2c))return false;
++ return true;
++}
++#endif
+--- a/native-gb/land1-probe.h
++++ b/native-gb/land1-probe.h
+@@ -1,6 +1,7 @@
+ #ifndef MIKEOS_LAND1_PROBE_H
+ #define MIKEOS_LAND1_PROBE_H
+ #include "land-world.h"
++#include "land1-precache.h"
+ /* Static SML1 live stream correspondence certificate. The runtime provider
+  * may consume only forward, unseen columns; historical and CGB use are not
+  * authorized by this certificate. */
+@@ -10,6 +11,28 @@
+  (!memcmp(g->rom+0x134,"SUPER MARIOLAND",15)||
+   (g->rom[0x143]&0x80&&!memcmp(g->rom+0x134,"SUPER MARIO",11)&&!memcmp(g->rom+0x13f,"LAND",4)));
+ }
++/* Decode each ROM stream column once per certificate attempt. Adjacent
++ * camera candidates overlap heavily. A local bounded cache is safe even
++ * for malformed streams: columns before the first decode failure remain
++ * usable; later columns fail exactly as a fresh prefix decode would. */
++struct land1_probe_chunk {unsigned screen,decoded;size_t pos;bool live,failed;uint8_t col[20][16];};
++struct land1_probe_cache {struct land1_probe_chunk chunk[4];unsigned used;};
++static const uint8_t* land1_probe_column(const uint8_t*bank,unsigned level,unsigned worldcol,struct land1_probe_cache*c){
++ unsigned screen=worldcol/20,index=worldcol%20;if(screen>=128)return NULL;
++ struct land1_probe_chunk*k=NULL;
++ for(unsigned i=0;i<c->used;i++)if(c->chunk[i].screen==screen){k=&c->chunk[i];break;}
++ if(!k){if(c->used>=4)return NULL;k=&c->chunk[c->used++];k->screen=screen;
++  size_t table;
++  if(land1_ptr(bank,0x4000,level*2,&table)&&table+2*screen<0x4000&&bank[table+2*screen]!=0xff)
++   k->live=land1_ptr(bank,0x4000,table+2*screen,&k->pos);
++ }
++ if(!k->live)return NULL;
++ while(k->decoded<=index&&!k->failed){
++  if(!land1_column(bank,0x4000,&k->pos,k->col[k->decoded],0x2c)){k->failed=true;break;}
++  k->decoded++;
++ }
++ return index<k->decoded?k->col[index]:NULL;
++}
+ static bool land1_probe(GB_gameboy_t*g,struct land1_probe_result*out){
+  memset(out,0,sizeof *out);
+  if(!land1_family(g)||!g->vram||g->vram_size<(g->cgb_mode?0x4000u:0x2000u)||
+@@ -18,8 +41,6 @@
+  if((g->hram[0x33]!=0&&g->hram[0x33]!=0x0d)||g->io_registers[GB_IO_SCY])return false;
+  unsigned level=g->hram[0x64],screen=g->hram[0x65],col=g->hram[0x66],sx=g->io_registers[GB_IO_SCX];
+  if(level>=12||col>=20)return false;
+- unsigned banks[4]={2,1,3,1};
+- const uint8_t*bank=g->rom+0x4000*banks[level/3];
+  int next=20*(int)screen+col,base=next-27;
+  /* Stream initially loads 27 columns and advances once per 8px. Confirm
+  * a small neighborhood independently against the live 20x16 native map.
+@@ -30,13 +51,7 @@
+   int camera=c*8+(sx&7);unsigned match=0,total=0,distinct=0;uint8_t seen[256]={0};
+   for(unsigned xx=4;xx<160;xx+=8){
+    unsigned worldcol=(camera+xx)>>3,livecol=((sx+xx)&255)>>3;
+-   size_t table,pos;
+-   if(!land1_ptr(bank,0x4000,level*2,&table)||worldcol/20>=128||
+-      table+2*(worldcol/20)>=0x4000||bank[table+2*(worldcol/20)]==0xff||
+-      !land1_ptr(bank,0x4000,table+2*(worldcol/20),&pos))continue;
+-   uint8_t tiles[16];bool decoded=true;
+-   for(unsigned k=0;k<=worldcol%20;k++)if(!land1_column(bank,0x4000,&pos,tiles,0x2c)){decoded=false;break;}
+-   if(!decoded)continue;
++   uint8_t tiles[16];if(!l1_pc_column(g->rom,g->rom_size,level,worldcol,tiles))continue;
+    for(unsigned row=0;row<16;row++){
+     uint8_t tile=tiles[row];
+     total++;if(g->vram[0x1840+row*32+livecol]==tile){match++;if(!seen[tile]){seen[tile]=1;distinct++;}}
+--- a/native-gb/land1-runtime.h
++++ b/native-gb/land1-runtime.h
+@@ -60,16 +60,10 @@
+  s->screen=g->hram[0x65];s->col=g->hram[0x66];s->cgb=g->cgb_mode;
+  if(s->cgb&&!land1_color_proof(g,s))return false;
+  if(s->stable<3||s->motion<4)return false;
+- unsigned banks[4]={2,1,3,1};const uint8_t*b=g->rom+0x4000*banks[level/3];
+  s->cached_first=(s->furthest>>3)+1;s->cached_n=0;
+  for(unsigned c=s->cached_first;c<=((unsigned)(x+239)>>3)&&s->cached_n<12;c++){
+   unsigned i=s->cached_n++;s->ok[i]=1;
+-  size_t table,pos;
+-  if(!land1_ptr(b,0x4000,level*2,&table)||c/20>=128||
+-     table+2*(c/20)>=0x4000||b[table+2*(c/20)]==0xff||
+-     !land1_ptr(b,0x4000,table+2*(c/20),&pos)){s->ok[i]=0;continue;}
+-  for(unsigned k=0;k<=c%20;k++)
+-   if(!land1_column(b,0x4000,&pos,s->columns[i],0x2c)){s->ok[i]=0;break;}
++  if(!l1_pc_column(g->rom,g->rom_size,level,c,s->columns[i]))s->ok[i]=0;
+  }
+  return s->valid=s->cached_n>0;
+ }
+--- a/native-gb/land2-frame.h
++++ b/native-gb/land2-frame.h
+@@ -121,9 +121,17 @@
+  for(int y=0;y<144;y++)if(!valid[y])return false;
+  memcpy(out,f->pixels,sizeof f->pixels);
+  int nx=f->nx,ny=f->ny;
+- if(l.state[LAYER_OBJ]==LAYER_EXTEND)for(int y=0;y<f->rows;y++)for(int x=0;x<320;x++){
+-  int dx=x+nx-80;if((x>=80&&x<240)||dx<0||dx>=320||!mask[y][x])continue;
+-  out[(ny+y)*320+dx]=side[(y+48)*320+x];
++ if(l.state[LAYER_OBJ]==LAYER_EXTEND){
++  /* Native LCD has precedence over the middle. Scan only source side
++   * pixels whose translated destination fits the authored frame, and skip
++   * rows whose scanline proof already established zero side OAM. */
++  int shift=nx-80,left0=shift<0?-shift:0,right1=shift>0?320-shift:320;
++  for(int y=0;y<f->rows;y++){
++   if(land2_sparse_rows[y])continue;
++   uint32_t*d=out+(ny+y)*320;const uint32_t*s=side+(y+48)*320;const uint8_t*m=mask[y];
++   for(int x=left0;x<80;x++)if(m[x])d[x+shift]=s[x];
++   for(int x=240;x<right1;x++)if(m[x])d[x+shift]=s[x];
++  }
+  }
+  for(int y=0;y<f->rows;y++)memcpy(out+(ny+y)*320+nx,lcd+y*160,160*sizeof(uint32_t));
+  if(f->hud&&l.state[LAYER_WIN]!=LAYER_OFF)top_hud_draw(&f->hud_capture,out,lcd+f->rows*160,f->rows,f->hud,nx,ny,2);
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -16,6 +16,7 @@
+ #include "scene-adapter.h"
+ #include "speed-probe.h"
+ #include "dkc-world.h"
++#include "land1-panel.h"
+ static struct speed_probe speed;
+ static bool capture_exterior=true;
+ unsigned azgb_hide_flags;
+@@ -105,6 +106,20 @@
+     if(y==0){dkc_valid=false;ad_authoritative_scene=false;azgb_world_objs.valid=false;memset(azgb_obj_capture_valid,0,sizeof azgb_obj_capture_valid);}
+     if(y==32&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){dkc_observe(gb);ad_authoritative_scene=dkc_valid;}
+     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) { if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;return; }
++    if(ray_catalog.target&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
++        ray_observe(gb,y);
++        if(y==0){slg_clear();if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;top_valid=false;}
++        backdrop[y]=azgb_backdrop(gb).rgb;
++        memset(exterior_objs[y],0,CW);
++        if(ray_frame.valid&&y<128&&layers.state[LAYER_OBJ]==LAYER_EXTEND&&land2_side_candidate(gb,layers,y)){
++            azgb_exterior_row_clean(gb,layers,y,y,exterior[IY+y],NULL,backdrop[y]);
++            ray_frame.side_rows[y]=true;
++            memcpy(exterior_objs[y],azgb_exterior_obj_mask,CW);
++        }
++        if(y==NH-1)bottom_valid=true;
++        if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
++        return;
++    }
+     scene_prepare_line(gb,y);
+     if(y==0)dx_panel_fast=scene_current==SCENE_SMBDX&&dx_enabled&&dx_layout_requested&&dx_panel_preflight(gb,layers);
+     if(dx_panel_fast&&scene_current==SCENE_SMBDX){
+@@ -132,6 +147,17 @@
+         backdrop[y]=azgb_backdrop(gb).rgb;
+         valid[y]=false;
+         if(y==NH-1){last_scx=wl1_map.sx;last_scy=wl1_map.sy;last_lcdc=wl1_map.ctrl;bottom_valid=true;}
++        if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
++        return;
++    }
++    /* RE's unqualified rooms always use a centered native fallback in
++     * compose(). Never spend scanline time on the discarded exterior.
++     * Frame, island and title proof continue to be observed above. A lost
++     * gameplay proof cannot become valid again before the next line zero. */
++    if(wl1_re&&w13_enabled&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND&&!w13_frame.valid){
++        if(y==0){slg_clear();if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;top_valid=false;}
++        backdrop[y]=azgb_backdrop(gb).rgb;valid[y]=false;top_valid=false;
++        if(y==NH-1){bottom_valid=true;last_scx=gb->io_registers[GB_IO_SCX];last_scy=gb->io_registers[GB_IO_SCY];last_lcdc=gb->io_registers[GB_IO_LCDC];}
+         if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
+         return;
+     }
+@@ -164,6 +190,10 @@
+     if(layers.state[LAYER_WIN]==LAYER_EXTEND&&(ctrl&GB_LCDC_WIN_ENABLE)&&gb->wy_triggered)azgb_track_obj_winners=false;
+     if(scene_current==SCENE_LAND2&&land2_frame.valid&&!ad_enabled&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND&&!land2_side_candidate(gb,layers,y)){
+         land2_sparse_rows[y]=true;memset(exterior_objs[y],0,CW);azgb_track_obj_winners=false;azgb_current_obj_winners.n=0;
++    }else if(wl1_re&&w13_frame.valid&&w13_enabled&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND&&!land2_side_candidate(gb,layers,y)){
++        /* Whole-frame RE output owns the background. No side object means
++         * no scanline contribution, and a revoked proof is native-only. */
++        memset(exterior_objs[y],0,CW);azgb_track_obj_winners=false;azgb_current_obj_winners.n=0;
+     }else{
+         azgb_exterior_row_clean(gb,layers,y,y,exterior[IY+y],clean_ok?&clean_cache:NULL,clean_fill);
+         if(layers.layout)memcpy(exterior_objs[y],azgb_exterior_obj_mask,CW);
+@@ -199,6 +229,11 @@
+     memset(valid,0,sizeof valid);top_valid=bottom_valid=clean_ok=false;
+ }
+ static void compose(GB_gameboy_t *gb) {
++    if(ray_catalog.target&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
++        scene_layout_applied=bottom_valid&&ray_compose(layers,lcd,scene,&exterior[0][0],exterior_objs);
++        if(!scene_layout_applied)ray_fallback(lcd,scene,backdrop[0]);
++        return;
++    }
+     dx_panel_applied=false;
+     if(dx_panel_fast&&scene_current==SCENE_SMBDX){
+         dx_panel_fast=false;dx_panel_applied=dx_layout_valid=false;
+@@ -275,6 +310,16 @@
+     }
+     bool dkc_rendered=layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND&&dkc_draw(gb,scene,exterior_objs,valid);
+     scene_layout_applied=(bottom_valid&&(w13_frame_compose(layers,scene,lcd,exterior_objs,valid)||scene_compose(gb,layers,scene,last_scx,last_scy)))||dkc_rendered;
++    if(scene_current==SCENE_LAND1&&land1_enabled&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND&&!gb->cgb_mode){
++        /* Only certified gameplay gets the separator/HUD treatment. Other
++         * native states cannot display stale wraparound content. Do not use
++         * auto-discovered scenery as a substitute for the level proof. */
++        const uint32_t fill=azgb_backdrop(gb).rgb;
++        if(!(land1_current.valid&&land1_used&&bottom_valid&&land1_panel_compose(lcd,scene,fill))){
++            land1_panel_fallback(lcd,scene,fill);scene_layout_applied=false;
++        }else scene_layout_applied=true;
++        return;
++    }
+     if(fixed_panel_enabled(scene_fixed_panel,layers)){
+         /* These minigames have a fixed vertical playfield. Adjacent
+          * map columns are usable; rows beyond the authored LCD are not.
+--- /dev/null
++++ b/native-gb/rayman-scene.h
+@@ -0,0 +1,169 @@
++#ifndef MIKEOS_RAYMAN_SCENE_H
++#define MIKEOS_RAYMAN_SCENE_H
++/* Rayman GBC authored map. Format reference: Ray1Map developer GBC_ROM,
++ * GBC_BaseBlock, GBC_LevelList, GBC_Level, GBC_Scene and GBC_PlayField;
++ * paired type 06 tiles and 07 attributes are uncompressed row-major
++ * level maps. No game data is stored here. Live LCD proof independently
++ * validates every map/camera selected. */
++#define RAY_MAP_MAX 64
++struct ray_map {uint8_t w,h;const uint8_t*t,*a;};
++struct ray_block {unsigned type,len,nd;size_t data,deps;};
++struct ray_catalog {bool target;unsigned n;struct ray_map maps[RAY_MAP_MAX];};
++static struct ray_catalog ray_catalog;
++static unsigned ray_u16(const uint8_t*r,size_t p){return r[p]|((unsigned)r[p+1]<<8);}
++static bool ray_ptr(const uint8_t*r,size_t n,size_t p,size_t*out){
++ if(p>n||n-p<4)return false;unsigned a=ray_u16(r,p),b=ray_u16(r,p+2);
++ if(a<0x4000||a>=0x8000||b>=n/0x4000)return false;*out=(size_t)b*0x4000+a-0x4000;return *out<n;
++}
++static bool ray_block_read(const uint8_t*r,size_t n,size_t p,unsigned type,struct ray_block*b){
++ if(p>n||n-p<10)return false;
++ b->type=ray_u16(r,p+2);b->len=ray_u16(r,p+5);unsigned a=ray_u16(r,p+7);b->nd=r[p+9];b->deps=p+10;
++ if(b->type!=type||a<0x4000||a>=0x8000||b->nd>(n-b->deps)/4)return false;
++ b->data=p/0x4000*0x4000+a-0x4000;
++ return b->data>=b->deps+4*b->nd&&b->data<=n&&b->len<=n-b->data&&b->len<=0x4000-(b->data&0x3fff);
++}
++static bool ray_dependency(const uint8_t*r,size_t n,const struct ray_block*b,unsigned i,size_t*out){return i<b->nd&&ray_ptr(r,n,b->deps+4*i,out);}
++static bool ray_parse(const uint8_t*r,size_t n,struct ray_catalog*c){
++ memset(c,0,sizeof *c);
++ if(!r||n!=0x400000||memcmp(r+0x134,"RAYMAN",6)||memcmp(r+0x13f,"AYQ",3))return false;
++ size_t root=15u*0x4000,levels=0;unsigned refs=ray_u16(r,root);
++ if(!refs||refs>128)return false;
++ for(unsigned i=0;i<refs;i++){size_t p=root+3+9*i;if(ray_u16(r,p+2)==0x17){if(levels||!ray_ptr(r,n,p+5,&levels))return false;}}
++ struct ray_block list;if(!levels||!ray_block_read(r,n,levels,0x17,&list)||!list.nd||list.nd>RAY_MAP_MAX)return false;
++ for(unsigned i=0;i<list.nd;i++){
++  size_t l,s,p,t,a;struct ray_block level,scene,pf,tile,attr;
++  if(!ray_dependency(r,n,&list,i,&l)||!ray_block_read(r,n,l,0x16,&level)||
++     !ray_dependency(r,n,&level,0,&s)||!ray_block_read(r,n,s,0x10,&scene)||scene.len<16||!r[scene.data+13]||
++     !ray_dependency(r,n,&scene,r[scene.data+13]-1,&p)||!ray_block_read(r,n,p,0x05,&pf)||pf.len<5||
++     !ray_dependency(r,n,&pf,1,&t)||!ray_block_read(r,n,t,0x06,&tile)||
++     !ray_dependency(r,n,&pf,2,&a)||!ray_block_read(r,n,a,0x07,&attr))return false;
++  unsigned w=r[pf.data],h=r[pf.data+1];
++  if(!w||!h||tile.len!=w*h||attr.len!=w*h)return false;
++  c->maps[c->n++]=(struct ray_map){w,h,r+tile.data,r+attr.data};
++ }
++ return c->target=c->n!=0;
++}
++struct ray_grid_point {uint8_t x,y,t,a;};
++struct ray_grid {unsigned n,sx,sy;struct ray_grid_point p[320];};
++static bool ray_grid_build(GB_gameboy_t*g,struct ray_grid*grid,unsigned sx,unsigned sy){
++ if(!g->vram||g->vram_size<0x4000)return false;
++ grid->n=0;grid->sx=sx&7;grid->sy=sy&7;unsigned diversity=0;bool seen[256]={0};
++ for(unsigned y=(-sy)&7;y+8<=128;y+=8)for(unsigned x=(-sx)&7;x+8<=160;x+=8){
++  unsigned xx=(sx+x)>>3,yy=(sy+y)>>3,k=0x1800+(yy&31)*32+(xx&31);uint8_t t=g->vram[k],a=g->vram[k+8192];
++  grid->p[grid->n++]=(struct ray_grid_point){xx-(sx>>3),yy-(sy>>3),t,a};
++  if(!seen[t]){seen[t]=true;diversity++;}
++ }
++ return grid->n>=270&&diversity>=16;
++}
++static bool ray_grade(const struct ray_map*m,const struct ray_grid*g,unsigned x,unsigned y){
++ if(x*8+g->sx+160>m->w*8||y*8+g->sy+128>m->h*8)return false;
++ /* Cheap dispersed witnesses reject unrelated maps before full proof. */
++ for(unsigned j=0;j<5;j++){const struct ray_grid_point*p=&g->p[(g->n-1)*j/4];unsigned k=(y+p->y)*m->w+x+p->x;
++  if(m->t[k]!=p->t||m->a[k]!=p->a)return false;}
++ for(unsigned i=0;i<g->n;i++){const struct ray_grid_point*p=&g->p[i];unsigned k=(y+p->y)*m->w+x+p->x;
++  if(m->t[k]!=p->t||m->a[k]!=p->a)return false;}
++ return true;
++}
++struct ray_frame {bool valid,complete;unsigned map,lines;int x,y,nx,ny;unsigned sx,sy;
++ uint32_t pal[32],pixels[320*240];bool side_rows[128];};
++static struct ray_frame ray_frame;
++static int ray_prev=-1,ray_prevx,ray_prevy;
++static unsigned ray_retry;
++static void ray_invalidate(void){ray_frame.valid=ray_frame.complete=false;ray_prev=-1;ray_retry=0;}
++static int ray_clamp(int x,int n){return n<0?n/2:x<0?0:x>n?n:x;}
++static bool ray_draw_pixel(GB_gameboy_t*g,const struct ray_map*m,int x,int y,struct exterior_pixel*out){
++ if(x<0||y<0||x>=m->w*8||y>=m->h*8){*out=azgb_backdrop(g);return true;}
++ unsigned k=(y>>3)*m->w+(x>>3),a=m->a[k];uint8_t t=m->t[k];
++ unsigned p=0x1000+(int8_t)t*16+((a&8)?8192:0)+2*((y&7)^((a&64)?7:0));
++ if(p+1>=g->vram_size)return false;
++ unsigned bit=(x&7)^((a&32)?0:7),raw=((g->vram[p]>>bit)&1)|(((g->vram[p+1]>>bit)&1)<<1);
++ *out=(struct exterior_pixel){g->background_palettes_rgb[(a&7)*4+raw],raw,!!(a&128)};return true;
++}
++static bool ray_live_world(GB_gameboy_t*g){
++ return g->cgb_mode&&g->io_registers[GB_IO_LCDC]==0xc3&&g->io_registers[GB_IO_WY]==144&&g->io_registers[GB_IO_WX]==7;
++}
++static bool ray_bg(GB_gameboy_t*g,int x,int y,struct exterior_pixel*out){
++ struct ray_frame*f=&ray_frame;if(!f->valid||!ray_live_world(g)||y<0||y>=128||f->sx!=g->io_registers[GB_IO_SCX]||f->sy!=g->io_registers[GB_IO_SCY])return false;
++ return ray_draw_pixel(g,&ray_catalog.maps[f->map],f->x+x,f->y+y,out);
++}
++static void ray_begin(GB_gameboy_t*g){
++ struct ray_frame*f=&ray_frame;f->valid=f->complete=false;f->lines=0;memset(f->side_rows,0,sizeof f->side_rows);
++ if(!ray_catalog.target||!ray_live_world(g)){ray_prev=-1;ray_retry=0;return;}
++ unsigned sx=g->io_registers[GB_IO_SCX],sy=g->io_registers[GB_IO_SCY];struct ray_grid grid;
++ if(!ray_grid_build(g,&grid,sx,sy))return;
++ unsigned winners=0,mi=0,tx=0,ty=0;
++ /* Every normal frame only checks prior authenticated map plus bounded
++  * wrapped scroll. Full catalog scan throttled for transitions. */
++ if(ray_prev>=0){
++  int px=ray_prevx+(int8_t)(sx-(uint8_t)ray_prevx),py=ray_prevy+(int8_t)(sy-(uint8_t)ray_prevy);
++  if(px>=0&&py>=0&&ray_grade(&ray_catalog.maps[ray_prev],&grid,px>>3,py>>3)){
++   winners=1;mi=ray_prev;tx=px>>3;ty=py>>3;
++  }
++ }
++ if(!winners){
++  if(ray_retry){ray_retry--;return;}ray_retry=8;
++  for(unsigned i=0;i<ray_catalog.n;i++){const struct ray_map*m=&ray_catalog.maps[i];
++   for(unsigned y=sy>>3;y+16<=m->h;y+=32)for(unsigned x=sx>>3;x+20<=m->w;x+=32)
++    if(ray_grade(m,&grid,x,y)){winners++;mi=i;tx=x;ty=y;if(winners>1)return;}
++  }
++ }
++ if(winners!=1)return;
++ f->map=mi;f->x=tx*8+(sx&7);f->y=ty*8+(sy&7);f->sx=sx;f->sy=sy;
++ const struct ray_map*m=&ray_catalog.maps[mi];
++ int ox=ray_clamp(f->x-80,m->w*8-320),oy=ray_clamp(f->y-56,m->h*8-240);
++ f->nx=f->x-ox;f->ny=f->y-oy;
++ if(f->nx<0||f->nx+160>320||f->ny<0||f->ny+128>240)return;
++ /* All exterior pixels come from exact authored tile and attribute maps
++  * and the live VRAM/palette. Native gameplay later replaces center. */
++ for(int y=0;y<240;y++){
++  int wy=oy+y;bool native_y=y>=f->ny&&y<f->ny+128;
++  for(int x=0;x<320;){
++   if(native_y&&x==f->nx){x+=160;continue;}
++   int wx=ox+x,n=8-(wx&7);
++   if(n>320-x)n=320-x;
++   if(native_y&&x<f->nx&&x+n>f->nx)n=f->nx-x;
++   uint32_t*dst=f->pixels+y*320+x;
++   if(wx<0||wy<0||wx>=m->w*8||wy>=m->h*8){
++    uint32_t rgb=azgb_backdrop(g).rgb;for(int i=0;i<n;i++)dst[i]=rgb;
++   }else{
++    unsigned k=(wy>>3)*m->w+(wx>>3),a=m->a[k];
++    unsigned p=0x1000+(int8_t)m->t[k]*16+((a&8)?8192:0)+2*((wy&7)^((a&64)?7:0));
++    unsigned lo=g->vram[p],hi=g->vram[p+1],flip=(a&32)?0:7;
++    const uint32_t*pal=g->background_palettes_rgb+4*(a&7);
++    for(int i=0;i<n;i++){unsigned bit=((wx+i)&7)^flip;dst[i]=pal[((lo>>bit)&1)|(((hi>>bit)&1)<<1)];}
++   }
++   x+=n;
++  }
++ }
++ memcpy(f->pal,g->background_palettes_rgb,sizeof f->pal);
++ f->valid=true;ray_prev=mi;ray_prevx=f->x;ray_prevy=f->y;ray_retry=0;
++}
++static void ray_observe(GB_gameboy_t*g,unsigned y){
++ if(y==0)ray_begin(g);struct ray_frame*f=&ray_frame;if(!f->valid)return;
++ if(y!=f->lines++){f->valid=false;return;}
++ if(y<128){
++  if(!ray_live_world(g)||g->io_registers[GB_IO_SCX]!=f->sx||g->io_registers[GB_IO_SCY]!=f->sy||memcmp(f->pal,g->background_palettes_rgb,sizeof f->pal))f->valid=false;
++ }else if(g->io_registers[GB_IO_LCDC]!=0xc9||g->io_registers[GB_IO_SCX]!=0||g->io_registers[GB_IO_SCY]!=4||g->io_registers[GB_IO_WX]!=167)f->valid=false;
++ if(y==143&&f->valid)f->complete=true;
++}
++static void ray_fallback(const uint32_t*lcd,uint32_t*out,uint32_t fill){
++ if(lcd[0]==lcd[159]&&lcd[143*160]==lcd[0]&&lcd[144*160-1]==lcd[0])fill=lcd[0];
++ for(unsigned i=0;i<320*240;i++)out[i]=fill;
++ for(unsigned y=0;y<144;y++)memcpy(out+(48+y)*320+80,lcd+y*160,160*sizeof(uint32_t));
++}
++static bool ray_compose(struct gb_layers l,const uint32_t*lcd,uint32_t*out,const uint32_t*side,const uint8_t mask[144][320]){
++ struct ray_frame*f=&ray_frame;if(!f->valid||!f->complete)return false;
++ memcpy(out,f->pixels,sizeof f->pixels);
++ for(int y=0;y<128;y++){
++  if(l.state[LAYER_OBJ]==LAYER_EXTEND&&f->side_rows[y])for(int x=0;x<320;x++){int ox=x+f->nx-80;if((x>=80&&x<240)||ox<0||ox>=320||!mask[y][x])continue;out[(f->ny+y)*320+ox]=side[(48+y)*320+x];}
++  memcpy(out+(f->ny+y)*320+f->nx,lcd+y*160,160*sizeof(uint32_t));
++ }
++ /* HUD is a native raster split, not a separate Window. Preserve its
++  * 16 exact rows together, centered on the full viewport. If this anchor
++  * would touch the protected native world, place it below instead. */
++ int hy=f->ny>=16?0:f->ny+128;
++ if(hy+16>240)return false;
++ for(unsigned y=0;y<16;y++)memcpy(out+(hy+y)*320+80,lcd+(128+y)*160,160*sizeof(uint32_t));
++ return true;
++}
++#endif
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -18,6 +18,7 @@
+ #include "wl1-re-scene.h"
+ #include "land2-frame.h"
+ #include "land2-panel.h"
++#include "rayman-scene.h"
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+ #include "auto-scene-runtime.h"
+ #include "scene-layout-generic.h"
+@@ -39,8 +40,16 @@
+  unsigned n=land2_span(g,x,y,limit,out);if(n)land2_used=true;return n;
+ }
+ #endif
++#ifdef MICHAELBOY_AUTO_RUNTIME
++static bool scene_row_ready(void);
++#endif
+ static void scene_detect(GB_gameboy_t*g,const char*key){
++#ifdef MICHAELBOY_AUTO_RUNTIME
++    azgb_scene_row_ready=scene_row_ready;ad_snapshot_configure(g);
++#endif
+     scene_fixed_panel=fixed_panel_gallery(g->rom,g->rom_size);
++    l1_pc_configure(land1_family(g)?g->rom:NULL,g->rom_size);
++    ray_parse(g->rom,g->rom_size,&ray_catalog);ray_invalidate();
+     land2_color_identify(g);wl1_re_identify(g);
+ #ifdef AZGB_ROW_CACHE_LAND2
+     azgb_scene_span=land2_authored_colors?land2_span_used:NULL;
+@@ -120,6 +129,23 @@
+ #endif
+ }
+ #ifdef MICHAELBOY_AUTO_RUNTIME
++/* Eligibility only, never relaxed world proof. Cache whether any
++ * currently selected provider can produce a valid exterior pixel for
++ * this line. Keep all existing per-tile/room/scroll proof checks. */
++static bool scene_row_ready(void){
++    if(ray_catalog.target&&ray_frame.valid)return true;
++    if(ad_enabled&&ad_cache.ready)return true;
++    if(w13_kind&&w13_current.valid)return true;
++    switch(scene_current){
++        case SCENE_WL2:return wl_current.valid;
++        case SCENE_LAND1:return land1_current.valid;
++        case SCENE_LAND2:return land2_current.valid;
++        case SCENE_M2:return m2_current.valid;
++        case SCENE_K1:return k1_current.valid;
++        /* SMBDX is composed separately after the scanline raster. */
++        default:return false;
++    }
++}
+ static bool wl_or_auto(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){return wl_bg(g,x,y,p)||(ad_enabled&&ad_live_sample(g,x,y,p));}
+ static bool land1_or_auto(GB_gameboy_t*g,int x,int y,struct exterior_pixel*p){
+  if(land1_enabled&&land1_bg(g,x,y,p)){land1_used=true;return true;}
+@@ -148,6 +174,7 @@
+ }
+ static void scene_auto_mode(GB_gameboy_t*g,int mode,struct gb_layers layers){
+     ad_snapshot_requested=mode!=144&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND;
++    if(ray_catalog.target&&mode!=144&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){ad_mode(g,false);azgb_scene_bg=ray_bg;return;}
+     if((wl1_re||wl1_title.valid)&&w13_enabled){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     if(w13_kind==1&&w13_enabled&&wl1_overworld_mode(g)&&wl1_map.valid){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     if(scene_current==SCENE_WL2&&wl_enabled&&wl_current.valid){ad_mode(g,false);azgb_scene_bg=wl_bg;return;}
+@@ -164,7 +191,7 @@
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=w13_enabled?w13_or_auto:scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:scene_current==SCENE_LAND1?land1_or_auto:scene_current==SCENE_M2?m2_or_auto:scene_current==SCENE_K1?k1_or_auto:ad_enabled?ad_live_sample:NULL;
+ }
+-static void scene_invalidate(void){land2_panel.route=land2_panel.valid=land2_panel.complete=false;wl1_title.valid=wl1_title.complete=false;land2_frame.valid=false;wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
++static void scene_invalidate(void){ray_invalidate();land2_panel.route=land2_panel.valid=land2_panel.complete=false;wl1_title.valid=wl1_title.complete=false;land2_frame.valid=false;wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
+ static void scene_shutdown(void){ad_finish();}
+ #endif
+ static bool scene_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
+--- /dev/null
++++ b/native-gb/test-gb-fallback-cache.c
+@@ -0,0 +1,58 @@
++#include "Core/gb.h"
++#include "Core/memory.h"
++#include "exterior.h"
++#include "layer_profile.h"
++#define MICHAELBOY_AUTO_RUNTIME 1
++#include "scene-adapter.h"
++#include <assert.h>
++#include <stdio.h>
++#include <time.h>
++unsigned azgb_hide_flags;
++void azgb_invalidate_observation(void){}
++void azgb_capture_line(GB_gameboy_t*g,unsigned y){(void)g;(void)y;}
++bool azgb_camera_tile(GB_gameboy_t*g,uint16_t a,uint8_t*p){(void)g;(void)a;(void)p;return false;}
++static uint8_t rom[8*1024*1024];
++static uint64_t ns(void){struct timespec t;clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;}
++int main(void){
++ assert(!SDL_Init(SDL_INIT_TIMER));GB_gameboy_t g;GB_init(&g,GB_MODEL_CGB_E);
++ GB_load_rom_from_buffer(&g,rom,sizeof rom);g.cgb_mode=true;g.io_registers[GB_IO_LCDC]=0x91;
++ for(unsigned i=0;i<g.vram_size;i++)g.vram[i]=(uint8_t)(i*73u+19);
++ for(unsigned i=0;i<32;i++)g.background_palettes_rgb[i]=0xff000000u|(i*18921);
++#ifdef CANDIDATE
++ ad_snapshot_configure(&g);assert(ad_rom_snapshot&&ad_rom_snapshot!=g.rom&&ad_rom_snapshot_size==sizeof rom);
++#endif
++ ad_mode(&g,true);
++ uint64_t starts=0;
++ for(unsigned j=0;j<8;j++){
++  uint64_t t=ns();ad_start(&g,0,0,0x91);starts+=ns()-t;assert(ad_pending);
++#ifdef CANDIDATE
++  assert(ad_pending->rom==ad_rom_snapshot&&!ad_pending->owns_rom);
++#endif
++  ad_reset(false);assert(!ad_cache.ready);
++  SDL_WaitThread(ad_pending->th,NULL);ad_job_free(ad_pending);ad_pending=NULL;
++ }
++#ifdef CANDIDATE
++ uint8_t *old=ad_rom_snapshot;g.rom[12]=42;ad_snapshot_configure(&g);
++ assert(ad_rom_snapshot&&ad_rom_snapshot[12]==42&&ad_rom_source==g.rom);
++ (void)old;ad_start(&g,0,0,0x91);assert(ad_pending->rom==ad_rom_snapshot);
++ ad_snapshot_configure(&g);assert(!ad_pending);
++#endif
++ scene_current=SCENE_LAND2;land2_enabled=true;land2_current.valid=false;ad_cache.ready=false;
++ azgb_scene_bg=land2_or_auto;azgb_scene_span=land2_span_used;
++#ifdef CANDIDATE
++ azgb_scene_row_ready=scene_row_ready;
++ assert(!scene_row_ready());land2_current.valid=true;assert(scene_row_ready());land2_current.valid=false;
++ ad_cache.ready=true;assert(scene_row_ready());ad_cache.ready=false;
++#endif
++ struct gb_layers layers=layers_auto_default();uint32_t row[320];uint64_t h=UINT64_C(1469598103934665603),begin=ns();
++ for(unsigned f=0;f<300;f++)for(int y=-48;y<192;y++){
++  memset(row,0,sizeof row);azgb_exterior_row_clean(&g,layers,y,y<0?0:y>143?143:y,row,NULL,azgb_backdrop(&g).rgb);
++  for(unsigned j=0;j<320;j++)h=(h^row[j])*UINT64_C(1099511628211);
++ }
++ printf("hash %016llx mean_failed_frame_ms %.6f mean_8MiB_start_us %.3f\n",(unsigned long long)h,(ns()-begin)/300e6,starts/8e3);
++ ad_finish();
++#ifdef CANDIDATE
++ assert(!ad_rom_snapshot&&!ad_pending);
++#endif
++ GB_free(&g);SDL_Quit();return 0;
++}
+--- /dev/null
++++ b/native-gb/test-land1-cache.c
+@@ -0,0 +1,36 @@
++#define GB_INTERNAL
++#include "Core/gb.h"
++#include "land1-probe.h"
++#include <assert.h>
++#include <stdio.h>
++static uint32_t rng=0x13579bdf;
++static unsigned rand32(void){rng=rng*1664525u+1013904223u;return rng;}
++static bool oracle(const uint8_t*b,unsigned level,unsigned col,uint8_t*out){
++ size_t table,p;unsigned screen=col/20;
++ if(screen>=128||!land1_ptr(b,0x4000,level*2,&table)||table+2*screen>=0x4000||b[table+2*screen]==0xff||!land1_ptr(b,0x4000,table+2*screen,&p))return false;
++ for(unsigned k=0;k<=col%20;k++)if(!land1_column(b,0x4000,&p,out,0x2c))return false;
++ return true;
++}
++int main(void){
++ uint8_t b[0x4000],want[16];unsigned n=0;
++ for(unsigned trial=0;trial<1000;trial++){
++  memset(b,0xff,sizeof b);b[0]=0;b[1]=0x41;
++  for(unsigned i=0;i<8;i++){
++   unsigned p=0x400+i*0x400;b[0x100+i*2]=p&255;b[0x101+i*2]=0x40+(p>>8);
++   for(unsigned x=0;x<20;x++){
++    b[p++]=0;for(unsigned y=0;y<16;y++)b[p++]=(rand32()>>24)%0xfa;b[p++]=0xfe;
++   }
++   if(trial&1)b[0x400+i*0x400+(rand32()%360)]=0xff;
++   if(trial%13==0)b[0x100+i*2]=0xff;
++  }
++  struct land1_probe_cache c={0};unsigned start=rand32()%125;
++  /* All camera candidates span <=25 world columns, even at sub-tile offsets. */
++  for(unsigned i=0;i<100;i++){
++   unsigned col=start+rand32()%25;const uint8_t*got=land1_probe_column(b,0,col,&c);
++   bool ok=oracle(b,0,col,want);assert(ok==!!got);
++   if(ok)assert(!memcmp(want,got,16));n++;
++  }
++  assert(c.used<=3);
++ }
++ printf("PASS %u immutable cached column samples vs independent fresh prefix, malformed and missing chunks included.\n",n);return 0;
++}
+--- /dev/null
++++ b/native-gb/test-land1-panel.c
+@@ -0,0 +1,26 @@
++#include <stdint.h>
++#include <stdbool.h>
++#include <string.h>
++#include <assert.h>
++#include <stdio.h>
++#include "land1-panel.h"
++int main(void){
++ static uint32_t native[160*144],out[320*240],prior[320*240];
++ const uint32_t fill=0xffeeeeee,fg=0xff112233;
++ for(unsigned y=0;y<144;y++)for(unsigned x=0;x<160;x++){
++    native[y*160+x]=y<16?((x%13==2)?fg:fill):y<32?(y&1?0xff777777:0xff888888):0xff000000u|(y<<8)|x;
++ }
++ for(unsigned i=0;i<320*240;i++)prior[i]=out[i]=0xff000000u|i;
++ assert(land1_panel_compose(native,out,fill));
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  uint32_t expected=y>=80&&y<192?prior[y*320+x]:fill;
++  if(y>=8&&y<24&&x>=80&&x<240&&native[(y-8)*160+x-80]!=native[0])expected=native[(y-8)*160+x-80];
++  assert(out[y*320+x]==expected);
++ }
++ native[20*160+19]^=1;
++ memcpy(out,prior,sizeof out);assert(!land1_panel_compose(native,out,fill));assert(!memcmp(out,prior,sizeof out));
++ land1_panel_fallback(native,out,fill);
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++)assert(out[y*320+x]==(x>=80&&x<240&&y>=48&&y<192?native[(y-48)*160+x-80]:fill));
++ puts("PASS SML1 exact retained scenery, transparent native glyphs, nonuniform separator fails closed, native fallback: 153600 output pixels.");
++ return 0;
++}
+--- /dev/null
++++ b/native-gb/test-rayman.c
+@@ -0,0 +1,31 @@
++/* Synthetic fixture; no cartridge data. Compile with same internal SameBoy headers. */
++#include <stdint.h>
++#include <stdbool.h>
++#include <stdlib.h>
++#include <string.h>
++#include <assert.h>
++#include <stdio.h>
++#include "Core/gb.h"
++#include "exterior.h"
++#include "rayman-scene.h"
++unsigned azgb_hide_flags;
++int main(void){
++ uint8_t *r=calloc(1,0x400000);assert(r);
++ struct ray_catalog c;assert(!ray_parse(r,0x400000,&c));
++ memcpy(r+0x134,"RAYMAN",6);memcpy(r+0x13f,"AYQ",3);
++ assert(!ray_parse(r,0x400000,&c));
++ r[15*0x4000]=255;assert(!ray_parse(r,0x400000,&c));free(r);
++ uint8_t t[20*16],a[20*16];
++ struct ray_grid grid={.n=320,.sx=0,.sy=0};
++ for(unsigned i=0;i<320;i++){t[i]=i%63;a[i]=i%8;grid.p[i]=(struct ray_grid_point){i%20,i/20,t[i],a[i]};}
++ struct ray_map m={20,16,t,a};
++ assert(ray_grade(&m,&grid,0,0));assert(!ray_grade(&m,&grid,1,0));assert(!ray_grade(&m,&grid,0,1));grid.sx=1;assert(!ray_grade(&m,&grid,0,0));grid.sx=0;
++ t[17]^=1;assert(!ray_grade(&m,&grid,0,0));t[17]^=1;
++ GB_gameboy_t *g=calloc(1,sizeof(*g));g->vram=calloc(1,0x4000);g->vram_size=0x4000;g->cgb_mode=true;
++ t[0]=0x80;a[0]=0xa9;
++ g->vram[0x2800]=1;g->vram[0x2801]=1;
++ g->background_palettes_rgb[7]=0xff123456;
++ struct exterior_pixel p;assert(ray_draw_pixel(g,&m,0,0,&p));assert(p.rgb==0xff123456&&p.raw==3&&p.priority);
++ assert(ray_draw_pixel(g,&m,-1,0,&p)&&p.raw==0);
++ free(g->vram);free(g);puts("Rayman synthetic boundary, tile, attribute and parser rejection checks PASS");
++}
+--- /dev/null
++++ b/native-gb/test-wario-tile-bench.c
+@@ -0,0 +1,18 @@
++#define main fixture_main
++#include "test-wario-frame.c"
++#undef main
++#include <time.h>
++static uint64_t ns(void){struct timespec t;clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;}
++int main(void){
++ for(int kind=1;kind<=3;kind+=2){
++  GB_gameboy_t g;int table=0x641,x=540,y=kind==1?240:64;uint64_t digest=1469598103934665603ULL,elapsed=0;
++  init(&g,kind,kind==3,table);if(kind==1)g.io_registers[GB_IO_WY]=136;
++  for(int i=0;i<4;i++){setpos(&g,kind,x+2*i,y,table);w13_begin(&g,&w13_current,kind);}
++  assert(w13_current.valid);
++  for(int i=0;i<1200;i++){
++   uint64_t start=ns();w13_frame_build(&g,&w13_current);elapsed+=ns()-start;assert(w13_frame.valid);
++   for(unsigned j=0;j<320*240;j++)digest=(digest^w13_frame.pixels[j])*1099511628211ULL;
++  }
++  printf("WL%d %016llx %.3f us\n",kind,(unsigned long long)digest,elapsed/1200000.);
++ }
++}
+--- a/native-gb/wario-scene-frame.h
++++ b/native-gb/wario-scene-frame.h
+@@ -34,14 +34,19 @@
+  int rows=144-hud;
+  if(nx<0||nx+160>320||ny<0||ny+144>240)return;
+  const uint32_t back=azgb_backdrop(g).rgb;
+- for(int yy=0;yy<240;yy++){
++ /* A source tile's map ID, attributes and address base do not change
++  * while building this synchronous frame. Decode once per tile rectangle,
++  * not once per scanline. Partial spans preserve exact pixel alignment. */
++ const unsigned bgp=g->io_registers[GB_IO_BGP];
++ for(int yy=0;yy<240;){
+   int wy=y+yy;
++  unsigned height=8-(wy&7);if(height>(unsigned)(240-yy))height=240-yy;
+   for(int xx=0;xx<320;){
+    int wx=x+xx;
+    unsigned span=8-(wx&7);if(span>(unsigned)(320-xx))span=320-xx;
+-   uint32_t *dst=w13_frame.pixels+yy*320+xx;
+    if(wx<s->left||wx>=s->right||wy<s->top||wy>=s->bottom){
+-    for(unsigned q=0;q<span;q++)dst[q]=back;xx+=span;continue;
++    for(unsigned r=0;r<height;r++)for(unsigned q=0;q<span;q++)w13_frame.pixels[(yy+r)*320+xx+q]=back;
++    xx+=span;continue;
+    }
+    unsigned k;
+    if(!w13_key(g,s->kind,wx,wy,&k,NULL))return;
+@@ -49,13 +54,17 @@
+    if(tile!=s->signature[k])return;
+    if(s->kind==3){at=g->ram[0x3300+k];if(at!=s->attr[k])return;}
+    else if(g->cgb_mode){if(s->votes[k]<3||!s->other[k]||s->conflict[k])return;at=s->attr[k];}
+-   unsigned addr=((s->ctrl&0x10)?tile*16:0x1000+(int8_t)tile*16)+((at&8)?0x2000:0)+2*((wy&7)^((at&0x40)?7:0));
+-   if(addr+1>=g->vram_size)return;
+-   unsigned lo=g->vram[addr],hi=g->vram[addr+1],bgp=g->io_registers[GB_IO_BGP];
+-   for(unsigned q=0;q<span;q++){unsigned bit=((wx+q)&7)^((at&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
+-    unsigned col=g->cgb_mode?raw:(bgp>>(raw*2))&3;dst[q]=g->background_palettes_rgb[col+4*(at&7)];}
++   unsigned addr=((s->ctrl&0x10)?tile*16:0x1000+(int8_t)tile*16)+((at&8)?0x2000:0);
++   for(unsigned r=0;r<height;r++){
++    unsigned row=addr+2*(((wy+r)&7)^((at&0x40)?7:0));
++    if(row+1>=g->vram_size)return;
++    unsigned lo=g->vram[row],hi=g->vram[row+1];uint32_t *dst=w13_frame.pixels+(yy+r)*320+xx;
++    for(unsigned q=0;q<span;q++){unsigned bit=((wx+q)&7)^((at&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++     unsigned col=g->cgb_mode?raw:(bgp>>(raw*2))&3;dst[q]=g->background_palettes_rgb[col+4*(at&7)];}
++   }
+    xx+=span;
+   }
++  yy+=height;
+  }
+  w13_frame.x=x;w13_frame.y=y;w13_frame.nx=nx;w13_frame.ny=ny;w13_frame.hud=hud;w13_frame.world_rows=rows;w13_frame.kind=s->kind;w13_frame.sx=s->sx;w13_frame.sy=s->sy;w13_frame.ctrl=s->ctrl;w13_frame.bgp=g->io_registers[GB_IO_BGP];memcpy(w13_frame.palette,g->background_palettes_rgb,sizeof w13_frame.palette);w13_frame.valid=true;
+ }
+--- a/native-gb/water.h
++++ b/native-gb/water.h
+@@ -3,7 +3,6 @@
+ #define GAMEMAN_WATER_H
+ #include <GLES3/gl3.h>
+ #include "layers.h"
+-#include "reflection-cadence.h"
+ #include "hud-font.h"
+ #include <unistd.h>
+ #include <math.h>
+@@ -64,7 +63,7 @@
+ /* One filtered sample, static depth gradient, ambient wave plus touch ripple. */
+ static const char* water_bottom_fs="#version 300 es\n"
+ "precision highp float;precision highp int;uniform sampler2D frame,hud;uniform int overlay;uniform vec3 ripple;uniform float ambient_phase;out vec4 color;\n"
+-"void main(){vec2 uv=gl_FragCoord.xy/vec2(640.,480.);vec2 p=vec2(uv.x,1.-uv.y);float wv=abs(fract(uv.x*1.5+uv.y*2.25-ambient_phase)*2.-1.);p.x+=(wv*wv*(3.-2.*wv)*2.-1.)*.002*min(1.,min(uv.x,1.-uv.x)*40.);"
++"void main(){vec2 uv=gl_FragCoord.xy/vec2(640.,480.);vec2 p=vec2(uv.x,1.-uv.y);float row=(floor(uv.y*240.)+.5)/240.;float wv=abs(fract(row*6.-ambient_phase*3.)*2.-1.);p.x+=(wv*wv*(3.-2.*wv)*2.-1.)*.00625*min(1.,min(uv.x,1.-uv.x)*40.);"
+ "if(ripple.z>=0.&&ripple.z<.75){float radius=length(vec2(uv.x,1.-uv.y)-ripple.xy);float ring=radius-ripple.z*.50;"
+ "p.x+=sin(ring*60.)*max(0.,1.-abs(ring)*24.)*(.75-ripple.z)*.012;}"
+ "vec3 c=texture(frame,clamp(p,vec2(0),vec2(1))).rgb*smoothstep(0.,.92,uv.y)*vec3(.84,.92,.98);"
+@@ -75,7 +74,7 @@
+ struct water_slot{SDL_atomic_t state;GLuint frame,hud;GLsync fence;unsigned serial;uint64_t hudmode;int overlay;float ripple[3];};
+ enum water_tool_action { WT_NONE, WT_SAVE, WT_LOAD, WT_SLOT_PREV, WT_SLOT_NEXT, WT_GLOBAL, WT_TOGGLE, WT_REMOVE, WT_ADD, WT_DB_OPEN, WT_DB_ADD };
+ struct water_tools { unsigned page,slot,count,selected,scroll,revision,db_count,db_scroll,db_selected; bool occupied,enabled; char status[40],input[10],rows[4][28],db_rows[4][36]; enum water_tool_action action; };
+-struct water_ctx{struct mikeos_reflection_cadence cadence;struct water_tools tools;SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height;uint64_t mode;bool shown,layout_applied;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
++struct water_ctx{struct water_tools tools;SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height;uint64_t mode;bool shown,layout_applied;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
+ static GLuint water_compile(GLenum type,const char* src){GLuint s=glCreateShader(type);glShaderSource(s,1,&src,NULL);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){char buf[2048];glGetShaderInfoLog(s,sizeof(buf),NULL,buf);fprintf(stderr,"GameMan shader %s\n",buf);glDeleteShader(s);return 0;}return s;}
+ static GLuint water_program(const char* source){GLuint v=water_compile(GL_VERTEX_SHADER,water_vs),f=water_compile(GL_FRAGMENT_SHADER,source);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}GLuint p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);GLint ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(p);return 0;}return p;}
+ static void water_rect(struct water_ctx *w,int x,int y,int a,int b,uint8_t r,uint8_t g,uint8_t blue,uint8_t alpha){
+@@ -277,7 +276,7 @@
+  glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,w->frame);
+  if(w->width!=width||w->height!=height){glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,data);w->width=width;w->height=height;}
+  else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,data);
+- water_top_draw(w,mode);if(mikeos_reflection_due(&w->cadence))water_publish(w,mode,water_ms(),layers);SDL_GL_SwapWindow(w->top);
++ water_top_draw(w,mode);water_publish(w,mode,water_ms(),layers);SDL_GL_SwapWindow(w->top);
+  /* The old SDL path remains available on startup failure. Runtime bottom
+   * failure must not masquerade as successful reflection or break gameplay. */
+  if(SDL_AtomicGet(&w->failed)&&w->bottom){fprintf(stderr,"GameMan bottom worker failed; top gameplay remains independent\n");
+--- a/native-gb/water_test.c
++++ b/native-gb/water_test.c
+@@ -76,7 +76,7 @@
+  w.thread=SDL_CreateThread(water_worker,"worker fixture",&w);assert(w.thread);
+  before=SDL_GetTicks64();while(!SDL_AtomicGet(&w.running)&&SDL_GetTicks64()-before<2000)SDL_Delay(1);assert(SDL_AtomicGet(&w.running));
+  w.width=0;unsigned attempts_before=w.published+w.skipped;for(int i=0;i<12;i++){assert(water_present(&w,rgb,320,240,240,layers));SDL_Delay(10);}
+- assert(w.published+w.skipped-attempts_before==6); /* 12 top frames, exactly six bottom opportunities. */
++ assert(w.published+w.skipped-attempts_before==12); /* 12 actual top frames, 12 bottom opportunities. */
+  before=SDL_GetTicks64();while(SDL_AtomicGet(&w.presented)==0&&SDL_GetTicks64()-before<2000)SDL_Delay(1);
+  assert(SDL_AtomicGet(&w.presented)>0&&!SDL_AtomicGet(&w.failed));
+  water_close(&w);SDL_Quit();puts("PASS: sharp original modes, GPU snapshot/cadence, black fade, static HUD, touch/timer, nonblocking occupied slots, real shared-context worker");return 0;
