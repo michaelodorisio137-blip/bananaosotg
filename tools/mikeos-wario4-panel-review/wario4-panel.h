@@ -10,6 +10,8 @@
 typedef struct { const uint8_t* data; const uint8_t* coverage; unsigned bc,w,h; bool valid; } AZW4PanelPlane;
 static AZW4PanelPlane azW4Panel[4];
 static unsigned azW4PanelKind;
+static bool azW4Wallpaper;
+static uint16_t azW4PauseRow[2][20][2];
 typedef struct {uint8_t left[64],right[64],top[64],bottom[64],corner[4];} AZW4PanelEdges;
 static AZW4PanelEdges azW4Edges[4];
 static uint16_t azW4PanelDecoded[3][AZW4_WORDS];
@@ -100,8 +102,34 @@ static void azW4PanelEdgesPrepare(unsigned bg){
   e->corner[c]=ok;
  }
 }
+/* func_807CADC: stage-entry card strip has two 32x32 screen blocks
+ * for BG0/1; the cartridge streams them as the selection scrolls.
+ * Prove each loaded block against current passage's seven authored
+ * entries; never display an unloaded neighboring card.
+ */
+static uint16_t azW4EntryWords[2][2048];
+static uint8_t azW4EntryCoverage[2][2048];
+static bool azW4EntryPlane(struct GBA*g,unsigned bg,unsigned bc,unsigned passage){
+ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
+ unsigned base=((bc>>8)&31)*2048,table=bg?0x63a184:0x63a0dc;
+ if(bg>=2||passage>=6||!(g->memory.io[0]&(0x100<<bg))||!azW4Bounds(0x10000,base,4096))return false;
+ uint16_t*out=azW4EntryWords[bg];uint8_t*seen=azW4EntryCoverage[bg];memset(out,0,4096);memset(seen,0,2048);
+ bool any=false;
+ for(unsigned block=0;block<2;block++){
+  const uint8_t*hw=v+base+2048*block;
+  for(unsigned stage=0;stage<7;stage++){
+   unsigned p,a=azW432(r+table+4*(passage*7+stage));
+   if(!azW4Ptr(a,0x08000000,g->memory.romSize,2048,&p)||memcmp(r+p,hw,2048))continue;
+   bool ok=true;for(unsigned j=0;j<1024;j++)if(!azW4GfxWord(bc,azW416(r+p+2*j))){ok=false;break;}
+   if(!ok)continue;
+   memcpy(out+1024*block,r+p,2048);memset(seen+1024*block,1,1024);any=true;break;
+  }
+ }
+ if(any)azW4Panel[bg]=(AZW4PanelPlane){(const uint8_t*)out,seen,bc,64,32,true};
+ return any;
+}
 static unsigned azW4PanelPrepare(struct GBA*g){
- memset(azW4Panel,0,sizeof azW4Panel);azW4PanelKind=0;
+ memset(azW4Panel,0,sizeof azW4Panel);azW4PanelKind=0;azW4Wallpaper=false;
  if(!g||!g->memory.rom||g->memory.romSize!=0x800000||!g->memory.iwram||!g->video.vram)return 0;
  const uint8_t*r=(const uint8_t*)g->memory.rom,*i=(const uint8_t*)g->memory.iwram;
  const uint16_t*io=g->memory.io;
@@ -119,6 +147,10 @@ static unsigned azW4PanelPrepare(struct GBA*g){
     if(azW4Ptr(a,0x08000000,g->memory.romSize,2,&p)&&azW4PanelAdmit(g,b,pbc[b],p,b==2?2048:1024,NULL))mask|=1u<<b;
    }
    azW4PanelKind=2;
+  }else if(io[4]==0x5802&&io[5]==0x5a01&&i[2]<6){
+   if(azW4EntryPlane(g,0,0x5802,i[2]))mask|=1;
+   if(azW4EntryPlane(g,1,0x5a01,i[2]))mask|=2;
+   azW4PanelKind=6;
   }
  }else if(mode==0&&io[4]==0x5000&&io[5]==0x1201&&io[6]==0x5402&&io[7]==0x5603){
   /* func_8005CC0: BG0 carries changing title overlays. BG1..3
@@ -133,13 +165,47 @@ static unsigned azW4PanelPrepare(struct GBA*g){
   if(azW4PanelAdmit(g,0,0x1800,0x6dce38,1024,NULL)||azW4PanelAdmit(g,0,0x1800,0x6e29f8,1024,NULL))mask|=1;
   if(azW4PanelAdmit(g,2,0x1c02,0x6de638,1024,NULL))mask|=4;
   azW4PanelKind=5;
- }else if(mode==9&&io[4]==0x7801&&io[5]==0x3a06&&io[6]==0x3c07){
-  if(azW4PanelRLE(g,1,0x3a06,0,0x7429ec))mask|=2;
+ }else if(mode==9&&(io[4]&0xdfff)==0x5801&&(io[5]&0xdfff)==0x1a06&&(io[6]&0xdfff)==0x1c07){
+  if(azW4PanelRLE(g,1,io[5],0,0x7429ec))mask|=2;
   unsigned style=i[0x15]!=0;
-  if(azW4PanelRLE(g,2,0x3c07,1+style,style?0x742e00:0x742b2c))mask|=4;
+  if(azW4PanelRLE(g,2,io[6],1+style,style?0x742e00:0x742b2c))mask|=4;
   azW4PanelKind=3;
  }
  if(!mask)azW4PanelKind=0;else for(unsigned b=0;b<4;b++)azW4PanelEdgesPrepare(b);
+ /* Verified decorative wallpaper strips in the actual AWAE menu maps.
+  * Full map equality already proved above; validate the repeat phases
+  * rather than replicating text, stats, icons or selection boxes.
+  */
+ if(azW4PanelKind==3&&azW4Panel[2].valid){
+  AZW4PanelPlane*l=&azW4Panel[2];azW4Wallpaper=true;
+  for(int y=0;y<4;y++)for(int x=0;x<32;x++)
+   if(azW4PanelWord(l,x,20+y)!=(unsigned)(0x1010+32*y+(x&7)))azW4Wallpaper=false;
+ }else if(azW4PanelKind==5&&azW4Panel[2].valid){
+  AZW4PanelPlane*l=&azW4Panel[2];azW4Wallpaper=true;
+  for(int y=0;y<2;y++)for(int x=0;x<30;x++)
+   if(azW4PanelWord(l,x,15+y)!=(unsigned)(0xb0e3+((x+y+1)&1)))azW4Wallpaper=false;
+  if(azW4Wallpaper){
+   /* Original pause map includes a row-specific gradient from dark
+    * brick through brighter pink/red to dark again. Capture authentic
+    * left/right edge variants, pair by texture phase; UI frame tiles
+    * are excluded. 16x16 wallpaper is no longer uniformly bright.
+    */
+   const unsigned first[]={0xb11d,0xb121,0xb103,0xb083,0xb0a3,0xb0c3,0xb0e3};
+   for(unsigned side=0;side<2;side++)for(unsigned y=0;y<20;y++){
+    unsigned x=side?29:0,word=azW4PanelWord(l,x,y),pair=0;
+    for(unsigned k=0;k<sizeof first/sizeof *first;k++)if(word==first[k]||word==first[k]+1)pair=first[k];
+    if(!pair){
+     /* Button-frame rows 3..5: use actual dark masonry row 2,
+        with row 6 as the final highlighted brick before icons. */
+     unsigned safe=y==5?6:2;word=azW4PanelWord(l,x,safe);
+     for(unsigned k=0;k<sizeof first/sizeof *first;k++)if(word==first[k]||word==first[k]+1)pair=first[k];
+    }
+    if(!pair){azW4Wallpaper=false;continue;}
+    azW4PauseRow[side][y][x&1]=word;
+    azW4PauseRow[side][y][(x&1)^1]=pair+(word==pair);
+   }
+  }
+ }
  return mask;
 }
 /* Respect physical map bounds. Only a locally repeated 4-tile strip
@@ -151,11 +217,38 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
  AZW4PanelPlane*l=&azW4Panel[bg];if(!l->valid)return 0;
  if(g->memory.io[4+bg]!=l->bc)return 0;
  int w=l->w*8,h=l->h*8,wx=(sx&(w-1))+x,wy=(sy&(h-1))+y;
+ int litWord=-1;
+
+ if(azW4Wallpaper&&(azW4PanelKind==3||azW4PanelKind==5)){
+  if(bg!=2)return 0;
+  if(azW4PanelKind==3){wx&=63;wy=160+(wy&31);}
+  else {
+   int row=wy<0?0:wy>=160?19:wy/8;
+   unsigned side=x>=240?1:x<0?0:x>=120;
+   litWord=azW4PauseRow[side][row][(unsigned)azW4Floor8(wx)&1];
+   wx&=15;wy=120+(wy&7);
+  }
+ }
+ if(azW4PanelKind==6){wx&=w-1;if(y<0||y>=160)return 0;}
+ if(azW4PanelKind==4){
+  /* Real AWAE title capture proves BG1 dirt, BG2 mesas, BG3 sky.
+   * The game continuously scrolls the complete horizontal ring.
+   * Only the sky and soil are deliberately extended vertically.
+   * Never extend the logo, caption, car, or other overlay.
+   */
+  wx&=w-1;
+  if(y<0){if(bg!=3)return 0;wy=sy&(h-1);}
+  else if(y>=160){if(bg!=1)return 0;wy=(sy+152+(y&7))&(h-1);}
+ }
  int tx=azW4Floor8(wx),ty=azW4Floor8(wy),px=wx&7,py=wy&7;
+ /* Pyramid and passage maps are finite layouts. Never continue
+  * decorative borders beyond their verified map rectangle.
+  */
+ if((azW4PanelKind==1||azW4PanelKind==2)&&(tx<0||ty<0||tx>=(int)l->w||ty>=(int)l->h))return 0;
  int qx=tx<0?0:tx>=(int)l->w?(int)l->w-1:tx;
  int qy=ty<0?0:ty>=(int)l->h?(int)l->h-1:ty;
  if(!azW4PanelCovered(l,qx,qy))return 0;
- unsigned word=azW4PanelWord(l,qx,qy);
+ unsigned word=litWord>=0?(unsigned)litWord:azW4PanelWord(l,qx,qy);
  AZW4PanelEdges*e=&azW4Edges[bg];
  if(tx!=qx&&!(tx<0?e->left[qy]:e->right[qy]))return 0;
  if(ty!=qy&&!(ty<0?e->top[qx]:e->bottom[qx]))return 0;
