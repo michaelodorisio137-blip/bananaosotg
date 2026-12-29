@@ -84,6 +84,35 @@ static bool azW4TitlePlane(struct GBA*g,unsigned bg,unsigned bc,unsigned p0,unsi
  if(matched<64)return false;
  azW4Panel[bg]=(AZW4PanelPlane){(const uint8_t*)out,seen,bc,w,h,true};return true;
 }
+/* Cinematic sparse maps are bounded presentations rather than repeating
+ * gameplay rings. Decode the actual cartridge's authored writes into
+ * an independent cache; never sample omitted cells or stale screenblocks.
+ * A blank opaque tile provides the same dark matte used by the cutscene,
+ * following the current live palette during fades. */
+static uint16_t azW4CinemaWords[4][4096];
+static uint8_t azW4CinemaCoverage[4][4096];
+static bool azW4CinemaPlane(struct GBA*g,unsigned bg,unsigned bc,unsigned pos){
+ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
+ unsigned w=azW4TileWidth(bc),h=azW4TileHeight(bc),base=((bc>>8)&31)*2048;
+ if(bg>=4||g->memory.io[4+bg]!=bc||w*h>4096||!azW4Bounds(0x10000,base,w*h*2))return false;
+ uint16_t*out=azW4CinemaWords[bg];uint8_t*seen=azW4CinemaCoverage[bg];
+ memset(seen,0,4096);memset(out,0,4096*sizeof(*out));
+ if(!azW4TitleRun(r,g->memory.romSize,pos,out,seen))return false;
+ unsigned matched=0;
+ for(unsigned k=0;k<1024;k++)if(seen[k]){
+  if(out[k]!=azW416(v+base+2*k)||!azW4GfxWord(bc,out[k]))return false;
+  matched++;
+ }
+ if(matched<64)return false;
+ azW4Panel[bg]=(AZW4PanelPlane){(const uint8_t*)out,seen,bc,w,h,true};return true;
+}
+static bool azW4CinemaFlat(struct GBA*g,unsigned bg,unsigned tile,unsigned byte){
+ const uint8_t*v=(const uint8_t*)g->video.vram;
+ unsigned p=((g->memory.io[4+bg]>>2)&3)*0x4000+tile*32;
+ if(!azW4Bounds(0x10000,p,32))return false;
+ for(unsigned k=0;k<32;k++)if(v[p+k]!=byte)return false;
+ return true;
+}
 static bool azW4PanelCovered(const AZW4PanelPlane*l,int x,int y){
  return !l->coverage||l->coverage[azW4TileOffset(l->bc,x,y)];
 }
@@ -159,6 +188,12 @@ static unsigned azW4PanelPrepare(struct GBA*g){
    if(azW4PanelAdmit(g,1,0x1a01,0x6b3088,1024,NULL))mask|=2;
    azW4PanelKind=7;
   }
+  /* Boss clear panel: exact cartridge gradient map; logo and flowers
+   * remain confined to the native frame. */
+  if(azW416(i+0xc3c)==31&&io[4]==0x1800&&io[5]==0x1a01&&io[6]==0x1c02&&
+     azW4PanelAdmit(g,2,0x1c02,0x69ad28,1024,NULL)){
+   mask|=4;azW4PanelKind=22;
+  }
   bool map=true,pass=true;
   for(unsigned b=0;b<4;b++){map&=io[4+b]==mbc[b];pass&=io[4+b]==pbc[b];}
   if(map){for(unsigned b=0;b<4;b++)if(azW4PanelAdmit(g,b,mbc[b],mp[b],1024,NULL))mask|=1u<<b;azW4PanelKind=1;}
@@ -173,6 +208,33 @@ static unsigned azW4PanelPrepare(struct GBA*g){
    if(azW4EntryPlane(g,1,0x5a01,i[2]))mask|=2;
    azW4PanelKind=6;
   }
+ }else if(mode==0&&azW416(i+0xc3c)==5&&io[4]==0x1000&&io[5]==0x1100&&io[6]==0x5180&&
+    azW4CinemaPlane(g,0,0x1000,0x28566c)&&
+    (azW4CinemaPlane(g,1,0x1100,0x2856de)||azW4CinemaPlane(g,1,0x1100,0x28588c))){
+  mask=3;azW4PanelKind=30; /* opening alley, sparse vertical image */
+ }else if(mode==0&&azW416(i+0xc3c)==7&&io[4]==0x1000&&io[5]==0x1100&&io[6]==0x1200&&
+    azW4CinemaPlane(g,2,0x1200,0x28759c)){
+  mask=4;azW4PanelKind=31; /* projected shadow; do not duplicate actor */
+ }else if(mode==0&&azW416(i+0xc3c)==9&&io[4]==0x5000&&io[5]==0x5200&&io[6]==0x1400&&
+    azW4CinemaFlat(g,2,21,0xee)){
+  /* The game fills the car cutscene BG2 with tile 21 (palette 14),
+   * leaving palette[0] white. Verify the source sparse foregrounds
+   * independently and continue the known opaque matte. */
+  mask=4;azW4PanelKind=32;
+  if(azW4CinemaPlane(g,0,0x5000,0x288d2e))mask|=1;
+  if(azW4CinemaPlane(g,1,0x5200,0x288c48))mask|=2;
+  azW4Panel[2]=(AZW4PanelPlane){NULL,NULL,0x1400,32,32,false};
+ }else if(mode==0&&azW416(i+0xc3c)==11&&io[4]==0xd000&&io[5]==0xd401&&io[6]==0xd802&&
+    azW4CinemaPlane(g,0,0xd000,0x28ae70)&&azW4CinemaPlane(g,2,0xd802,0x28acd8)){
+  mask=5;azW4PanelKind=34; /* car spotlight, foreground/real background */
+ }else if(mode==0&&azW416(i+0xc3c)==15&&io[4]==0xd000&&io[5]==0x9101&&io[6]==0x1302&&
+    azW4CinemaPlane(g,0,0xd000,0x293fac)&&azW4CinemaPlane(g,1,0x9101,0x2940c8)&&azW4CinemaPlane(g,2,0x1302,0x293fbe)){
+  mask=7;azW4PanelKind=35; /* newspaper: no duplicate headline or paper */
+ }else if(mode==0&&azW416(i+0xc3c)==29&&io[4]==0x1000&&io[5]==0x1101&&io[6]==0x1202&&io[7]==0x1303&&
+    azW4CinemaFlat(g,0,0x220,0xff)&&azW4CinemaPlane(g,0,0x1000,0x2aa07c)&&
+    azW4CinemaPlane(g,1,0x1101,0x29d212)&&azW4CinemaPlane(g,2,0x1202,0x29d270)&&
+    azW4CinemaPlane(g,3,0x1303,0x2aa2b0)){
+  mask=15;azW4PanelKind=33; /* ending forest, bounded authored camera */
  }else if(mode==0&&io[4]==0x5000&&io[5]==0x1201&&io[6]==0x5402&&io[7]==0x5603){
   /* func_8005CC0: BG0 carries changing title overlays. BG1..3
    * are explicitly written sparse maps. Do not extend the logo
@@ -186,7 +248,7 @@ static unsigned azW4PanelPrepare(struct GBA*g){
   if(azW4PanelAdmit(g,0,0x1800,0x6dce38,1024,NULL)||azW4PanelAdmit(g,0,0x1800,0x6e29f8,1024,NULL))mask|=1;
   if(azW4PanelAdmit(g,2,0x1c02,0x6de638,1024,NULL))mask|=4;
   azW4PanelKind=5;
- }else if(mode==6&&io[4]==0x5800&&io[5]==0x5a01&&io[6]==0x5c02&&io[7]==0x1e03&&azW4MiniAdmit(g)){
+ }else if(mode==6&&io[4]==0x5800&&io[5]==0x5a01&&io[6]==0x5c02&&!(io[0]&0x0800)&&azW4MiniAdmit(g)){
   mask|=4;azW4PanelKind=8;
  }else if(mode==6&&io[4]==0xda00&&io[5]==0x1901&&io[6]==0x1e02&&io[7]==0x1803&&
     azW4PanelAdmit(g,3,0x1803,0x71e6e4,1024,NULL)){
@@ -209,6 +271,11 @@ static unsigned azW4PanelPrepare(struct GBA*g){
    poles&=azW416(v+0xc000+k*2)==azW416(r+0x70ba28+k*2);
   }
   if(poles)mask|=1,azW4Panel[0]=(AZW4PanelPlane){r+0x70ba28,NULL,0x1800,32,32,true};
+ }else if(mode==7&&io[4]==0x1800&&io[5]==0x1a01&&io[6]==0x1c02&&io[7]==0x1e03&&
+    azW4PanelAdmit(g,3,0x1e03,0x732058,1024,NULL)){
+  /* Item Shop: admit only the static shop wall, never the merchandise
+   * overlay, speech bubble, menu text or sprites. */
+  mask|=8;azW4PanelKind=21;
  }else if(mode==9&&(io[4]&0xdfff)==0x5801&&(io[5]&0xdfff)==0x1a06&&(io[6]&0xdfff)==0x1c07){
   if(azW4PanelRLE(g,1,io[5],0,0x7429ec))mask|=2;
   unsigned style=i[0x15]!=0;
@@ -274,10 +341,123 @@ static unsigned azW4PanelPrepare(struct GBA*g){
 static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
  if(!azW4PanelKind||bg>=4||!g)return -1;
  if(x>=0&&x<240&&y>=0&&y<160)return -1;
- AZW4PanelPlane*l=&azW4Panel[bg];if(!l->valid)return 0;
+ AZW4PanelPlane*l=&azW4Panel[bg];
+ if(azW4PanelKind==32&&bg==2){
+  if(y>=120&&y<136&&(x<0||x>=240)){
+   int edge=x<0?0:239,step=x<0?8:-8,ty=(sy+y)/8;
+   unsigned bx=g->memory.io[0x14/2],by=g->memory.io[0x16/2];
+   int road=azW4HW(g,0x5200,(bx+edge)/8,(by+136)/8);
+   bool stripe=road==0x2109||road==0x20c7;
+   /* The original white highlight is the backdrop revealed as BG2
+    * scrolls; preserve it only on a verified continuous road edge. */
+   for(int k=0;k<4;k++){
+    stripe&=azW4HW(g,0x5200,(bx+edge+k*step)/8,(by+136)/8)==road;
+    stripe&=azW4HW(g,0x1400,(sx+edge+k*step)/8,ty)==0x3ff;
+   }
+   if(stripe)return 0;
+  }
+  return 14;
+ }
+ if(azW4PanelKind==32&&bg==1&&y>=136&&y<144&&(x<0||x>=240)){
+  /* The original moving road stripe has long runs of identical
+   * cartridge tiles on the native edge (before/after its flash).
+   * Continue only a proven uniform run, at its original tile phase. */
+  int edge=x<0?0:239,step=x<0?8:-8,ty=(sy+y)/8;
+  int word=azW4HW(g,0x5200,(sx+edge)/8,ty);
+  if(word==0x2109||word==0x20c7){
+   bool same=true;
+   for(int k=1;k<4;k++)same&=azW4HW(g,0x5200,(sx+edge+k*step)/8,ty)==word;
+   if(same){
+    unsigned px=(sx+x)&7,py=(sy+y)&7,pos=(word&1023)*32;
+    unsigned n=(((const uint8_t*)g->video.vram)[pos+py*4+px/2]>>(4*(px&1)))&15;
+    return n?n+(word>>12)*16:0;
+   }
+  }
+ }
+ if(azW4PanelKind==33&&bg==3)return 15;
+ if(!l->valid)return 0;
  if(g->memory.io[4+bg]!=l->bc)return 0;
  int w=l->w*8,h=l->h*8,wx=(sx&(w-1))+x,wy=(sy&(h-1))+y;
  int litWord=-1;bool unlitFloor=false;
+ if(azW4PanelKind>=30&&azW4PanelKind<=35){
+  /* A 9-bit scroll above half the map represents a negative camera
+   * origin in these finite scenes. Match authored positions once. */
+  if(sx&(w/2))wx-=w;
+  if(sy&(h/2))wy-=h;
+  /* Cinematic extensions are horizontal only. These three cartridge
+   * maps carry rectangular letterboxes over their actual drawings.
+   * Never expose the masked upper/lower areas in either side gutter. */
+  if(azW4PanelKind==34&&bg==2&&y>=0&&y<160&&(y<16||y>=144)&&azW4CinemaFlat(g,2,0xb,0xee))return 14;
+  if((azW4PanelKind==31||azW4PanelKind==34||azW4PanelKind==35)&&(y<16||y>=144))return 0;
+  if(azW4PanelKind==31&&bg==2&&(x<0||x>=240)){
+   /* Continue the two projected light rays along their measured
+    * diagonal direction, sampling their existing blue/dither colors
+    * at the original pixel phase. Never repeat a standing silhouette.
+    * Beyond the last genuine ray section, retain the dark matte. */
+   if(y<118)return 0;
+   if(x<0){int step=(-wx+15)/16;wx+=step*16;wy-=step*12;}
+   else{int step=(wx-224)/16;wx-=step*16;wy-=step*14;}
+   if(wy<105||wy>=144||wx<0||wx>=240)return 0;
+  }
+  if(azW4PanelKind==34&&bg==2&&(x<0||x>=240)){
+   /* The source backdrop is one diagonal spotlight, with cyan and
+    * black fields on its sides. Continue the gradient along its own
+    * 1:1 diagonal, retaining the exact original 8-pixel dither phase. */
+   if(wx<0){int step=(-wx+7)/8;wx+=step*8;wy+=step*8;
+     if(wy>=144)wy=136+(wy&7);
+   }else if(wx>=240){int step=(wx-232)/8;wx-=step*8;wy-=step*8;
+     if(wy<16)return 0;
+   }
+  }
+  if(azW4PanelKind==35&&bg==2&&(wx<0||wx>=256)){
+   /* The actual newspaper map is 256px wide. Its authentic blank
+    * margin tiles remain paper, not a second copy of the headline,
+    * photos or tiny text. Match each row with the blank margin from
+    * the same printed sheet: right for rows 0..6, left thereafter. */
+   if(wy<0||wy>=160)return 0;
+   int phase=wx&7,row=wy/8;
+   /* Select adjacent blank border tiles at the same grain scale to
+    * avoid an obvious repeated 8px texture strip. */
+   unsigned variation=((unsigned)azW4Floor8(wx)*3u+(unsigned)row)&3u;
+   if(row<7){wx=248+phase;wy=((row+variation)%12)*8+(wy&7);}
+   else{wx=phase;wy=(7+(row-7+variation)%13)*8+(wy&7);}
+  }
+  if(wx<0||wy<0||wx>=w||wy>=h)return 0;
+  if(!azW4PanelCovered(l,wx/8,wy/8))return 0;
+  /* The intro shadow and ending actors are confined to the actual
+   * recorded cinematic frame. Never duplicate them above/below it. */
+  if(y<0||y>=160)return 0;
+ }
+ if(azW4PanelKind==21){
+  if(bg!=3)return 0;
+  if(wy<0){
+   /* Continue dark ceiling above the original steel rail. */
+   wx=wx&7;wy=0;
+  }else if(wy>=160){
+   /* Two alternating authored 8px brick phases; preserve mortar. */
+   wx=wx&15;wy=144+(wy&15);
+  }else if(wx<0||wx>=240){
+   if(wy<32)wx=wx&7; /* uninterrupted steel rail */
+   else if(wy>=128)wx=wx&15; /* exact brick staggering */
+   else if(wy>=120)wx=wx&7; /* floor rim */
+   else if(wx<0){
+    /* Left wall bay and the original shelf sequence, no UI data. */
+    wx=wy<72?48+(wx&7):48+(wx&31);
+   }else{
+    /* The rightmost cabinet reaches the edge; use only its
+     * unobstructed wall panels, not the shop's item controls. */
+    wx=(wy>=72&&wy<80)?224+(wx&15):239;
+   }
+  }
+ }
+ if(azW4PanelKind==22){
+  if(bg!=2)return 0;
+  wx=wx&7;
+  /* Continue the actual row gradient to both sides; keep the end
+   * colors at top and bottom, without repeating the CLEAR logo. */
+  if(wy<0)wy=0;
+  else if(wy>=160)wy=159;
+ }
  if(azW4PanelKind==10){
   if(bg>2)return 0;
   wx&=w-1;
@@ -333,6 +513,18 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
  }
  if(azW4PanelKind==8){
   if(bg!=2||wx< -40||wx>=280||wy< -40||wy>=200)return 0;
+  /* The lunar foyer opens/closes an authenticated WIN0 aperture between
+   * the arcade games and its menu. While narrow, extend vertically
+   * only inside the native aperture: never leave a bright exterior
+   * ring around the darkened native center. At the final symmetric
+   * 5-pixel inset (or less), the presentation helper fills the
+   * decorative BG2 margin, permitting the full canvas. */
+  if((g->memory.io[0]&0x2000)&&g->memory.io[0x44/2]==0x00a0&&
+     g->memory.io[0x48/2]==0x003f&&g->memory.io[0x4a/2]==0){
+   unsigned h=g->memory.io[0x40/2],left=h>>8,right=h&255;
+   if(left>=right)return 0;
+   if(!(left<=5&&right==240-left)&&(x<(int)left||x>=(int)right))return 0;
+  }
   if(wy>=160){
    /* One coherent forty-pixel-deep lunar patch, different lateral
     * phase: no repeated tile rows or isolated mirrored craters. */
@@ -542,13 +734,91 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
  if(unlitFloor&&(n==5||n==6||n==13))n=7;
  return n?n+(word>>12)*16:0;
 }
+/* The opening has a narrow painted alley in an intentional matte,
+ * including black areas INSIDE the original LCD. For the wider
+ * composition, continue only shadowed decorative masonry into that
+ * matte. Original actors, moon, sky, cat, architectural edges and all
+ * non-matte pixels stay exactly where the guest rendered them.
+ * The 16x16 material is sampled from authenticated original wall tiles
+ * at (56,176); the dark grades are already in the scene's palette. */
+static bool azW4CinemaBlack(mColor c){
+#ifdef COLOR_16_BIT
+ return c==0;
+#else
+ return (c&0xffffffu)==0;
+#endif
+}
+static unsigned azW4CinemaAlley(struct GBA*g,mColor*dst,unsigned stride,int ox,int oy){
+ if(!g||!dst||azW4PanelKind!=30||!azW4Panel[1].valid||ox!=40||stride<320||
+    g->memory.io[4]!=0x1000||g->memory.io[5]!=0x1100||
+    azW416((uint8_t*)g->memory.iwram+0xc3c)!=5||g->video.palette[0]!=0)return 0;
+ const AZW4PanelPlane*l=&azW4Panel[1];const uint8_t*v=(const uint8_t*)g->video.vram;
+ const mColor black=mColorFrom555(0);
+ mColor shade=mColorFrom555(g->video.palette[5]),mid=mColorFrom555(g->video.palette[14]);
+ const unsigned blend=g->memory.io[0x50/2],d=g->memory.io[0x54/2]&31;
+ if((blend&0xc2)==0xc2){unsigned f=d>16?16:d;shade=mColorMix5Bit(16-f,shade,f,black);mid=mColorMix5Bit(16-f,mid,f,black);}
+ unsigned changed=0;const int scroll=g->memory.io[0x16/2]&255;
+ uint8_t material[16][16];
+ for(int py=0;py<16;py++)for(int px=0;px<16;px++){
+  int wx=56+px,wy=176+py;
+  if(!azW4PanelCovered(l,wx/8,wy/8))return 0;
+  unsigned word=azW4PanelWord(l,wx/8,wy/8),tx=wx&7,ty=wy&7;
+  if(word&0x400)tx^=7;if(word&0x800)ty^=7;
+  material[py][px]=(v[(word&1023)*32+ty*4+(tx/2)]>>(4*(tx&1)))&15;
+ }
+ for(int y=16;y<144;y++){
+  mColor*line=dst+(oy+y)*stride;int left=40,right=279;
+  while(left<=right&&azW4CinemaBlack(line[left]))left++;
+  while(right>=left&&azW4CinemaBlack(line[right]))right--;
+  if(right-left<16||left<48||right>271)continue;
+  int worldY=y+scroll;
+  for(int side=0;side<2;side++){
+   int edge=side?right:left,a=side?right+1:0,b=side?320:left;
+   for(int x=a;x<b;x++){
+    if(!azW4CinemaBlack(line[x]))continue;
+    int dist=side?x-edge:edge-x; mColor c=shade;
+    if(!side){
+     /* Preserve the actual brick pattern and stagger courses in
+      * shadow, never reusing the cat/sky/window tiles. */
+     unsigned n=material[worldY&15][(x+(worldY/16)*8)&15];
+     if(n==14)c=black;else if(n==1||n==2)c=dist>72?shade:mid;
+    }else{
+     /* Right-hand facade is the tall, broad angled wall, not the
+      * smaller left bricks. Preserve its perspective joint slope.
+      * Source palette supplies all three dark stone grades. */
+     int phase=(x-(worldY/4))&31;
+     if(phase==0)c=black;else if(phase==1&&dist<72)c=mid;
+    }
+    if(c!=black){line[x]=c;changed++;}
+   }
+  }
+ }
+ return changed;
+}
 static unsigned azW4MiniFillWindow(struct GBA*g,mColor*dst,unsigned stride,int ox,int oy){
- if(azW4PanelKind!=8||!azW4Panel[2].valid||!g||g->memory.io[0x40/2]!=0x05eb||
-    g->memory.io[0x44/2]!=0x00a0||g->memory.io[0x4a/2]!=0)return 0;
+ if(azW4PanelKind==30)return azW4CinemaAlley(g,dst,stride,ox,oy);
+ if(azW4PanelKind==34&&g&&dst&&ox==40&&stride>=320&&azW4Panel[2].valid&&
+    g->memory.io[6]==0xd802&&azW4CinemaFlat(g,2,0xb,0xee)){
+  /* Copy only the actual opaque letterbox in the native camera;
+   * the host exterior brightness blend must not brighten its matte. */
+  unsigned changed=0;
+  for(int y=0;y<160;y++)if(y<16||y>=144){
+   mColor*line=dst+(oy+y)*stride;bool left=true,right=true;
+   for(int k=0;k<8;k++){left&=azW4CinemaBlack(line[40+k]);right&=azW4CinemaBlack(line[279-k]);}
+   if(left)for(int x=0;x<40;x++)line[x]=line[40],changed++;
+   if(right)for(int x=280;x<320;x++)line[x]=line[279],changed++;
+  }
+  return changed;
+ }
+ if(azW4PanelKind!=8||!azW4Panel[2].valid||!g||!(g->memory.io[0]&0x2000)||
+    g->memory.io[0x44/2]!=0x00a0||g->memory.io[0x48/2]!=0x003f||
+    g->memory.io[0x4a/2]!=0)return 0;
+ unsigned h=g->memory.io[0x40/2],margin=h>>8;
+ if(margin>5||(h&255)!=240-margin||!margin)return 0;
  const uint8_t*v=(const uint8_t*)g->video.vram;const AZW4PanelPlane*l=&azW4Panel[2];
  const mColor blank=mColorFrom555(g->video.palette[0]);unsigned changed=0;
- for(unsigned y=0;y<160;y++)for(unsigned side=0;side<2;side++)for(unsigned k=0;k<5;k++){
-  unsigned x=side?235+k:k,w=azW4PanelWord(l,x/8,y/8),px=x&7,py=y&7;
+ for(unsigned y=0;y<160;y++)for(unsigned side=0;side<2;side++)for(unsigned k=0;k<margin;k++){
+  unsigned x=side?240-margin+k:k,w=azW4PanelWord(l,x/8,y/8),px=x&7,py=y&7;
   if(w&0x400)px^=7;if(w&0x800)py^=7;
   unsigned n=(v[(w&1023)*32+py*4+(px>>1)]>>(4*(px&1)))&15;
   mColor*d=&dst[(oy+y)*stride+ox+x];
