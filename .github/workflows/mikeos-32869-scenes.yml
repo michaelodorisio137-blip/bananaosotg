@@ -43,6 +43,8 @@ jobs:
           p="$PWD/tools/mikeos-32869-scenes"
           tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
           (cd gb; patch -p1 < "$p/gb-combined.patch")
+          cp "$p/rayman-precache.h" gb/native-gb/
+          (cd gb; patch -p1 < "$p/rayman-precache.patch")
           python3 gb/recipe/mikeos-32859-wario-speed/performance-gate.py --self-test
           clang -O2 -fsanitize=undefined -Igb/SameBoy -Igb/native-gb gb/native-gb/test-land2-frame.c -o test-land2-frame
           ./test-land2-frame
@@ -96,6 +98,8 @@ jobs:
           done
           clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-gb-fallback-cache.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o test-gb-fallback-cache
           ./test-gb-fallback-cache
+          clang -O2 -fsanitize=undefined "${defs[@]}" -Igb/SameBoy -Igb/native-gb "$p/test-ray-pc-synthetic.c" -o test-ray-pc-synthetic
+          ./test-ray-pc-synthetic
           clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o test-water
           font="$(find rootfs/usr/share/banana -name Anton-Regular.ttf -print -quit)"
           test -n "$font"
@@ -166,6 +170,8 @@ jobs:
           (cd gba/mgba; patch -p1 < "$p/sma2-floor-continuation.patch")
           cp "$p/scene-edge-repeat.h" gba/mgba/
           (cd gba/mgba; patch -p1 < "$p/scene-edge-repeat.patch")
+          cp "$p/dkc-precache.h" gba/mgba/
+          (cd gba/mgba; patch -p1 < "$p/dkc-precache.patch")
           python3 "$p/test-gba-cadence.py" gba/mgba/t2mgba.c
           cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build gba/build --target t2mgba --parallel 4
@@ -233,7 +239,7 @@ jobs:
             cc -O2 -fsanitize=undefined -ffunction-sections -fdata-sections -Wl,--gc-sections $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "gba/mgba/$t.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c -o "$t"
             "./$t"
           done
-          for t in test-sma1-cloud test-sma1-horizontal test-sma1-emptybg test-sma1-variant test-sma2-camera-anchor test-sma2-hud-proof test-sma2-reserve test-sma2-floor test-edge-repeat test-sma3-hud test-sma4-map test-kart-hud test-rayman-world test-dimps-reacquisition-precheck test-scene-transition-cache; do
+          for t in test-sma1-cloud test-sma1-horizontal test-sma1-emptybg test-sma1-variant test-sma2-camera-anchor test-sma2-hud-proof test-sma2-reserve test-sma2-floor test-edge-repeat test-sma3-hud test-sma4-map test-kart-hud test-rayman-world test-dimps-reacquisition-precheck test-scene-transition-cache test-dkc-pc-synthetic; do
             cc -O2 -fsanitize=undefined -ffunction-sections -fdata-sections -Wl,--gc-sections $defs -Igba/mgba -Igba/mgba/include -Igba/build/include "$p/$t.c" gba/mgba/gbahuff50.c gba/mgba/gbahuff60.c $(pkg-config --cflags --libs sdl2) -lm -o "$t"
             "./$t"
           done
@@ -345,3 +351,59 @@ jobs:
           path: evidence/32869-SHA256SUMS.txt
           if-no-files-found: error
 
+
+  publish:
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/mikeos-32869-scenes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-32869-firmware
+          path: ota
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-32869-sources
+          path: ota
+      - uses: actions/download-artifact@v4
+        with:
+          name: mikeos-32869-evidence
+          path: evidence
+      - name: Verify package, upload draft, verify all assets, publish normal OTA
+        shell: bash
+        run: |
+          set -euxo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=v3.0.28.69
+          old=v3.0.28.67
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$old"
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; sha256sum -c ../evidence/32869-SHA256SUMS.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(stat -c %s ota/banana-rgds-3.0.28.69.update.tar)" -le 268435456
+          cat > release-notes.txt <<'EOF'
+          MikeOS 3 RG DS normal OTA. Restores full-rate bottom-screen reflection with horizontal raster motion; adds proof-driven title and gameplay scene repairs, transparent anchored HUD and continuous terrain, and faster scene reacquisition. Optional complete-save testing and ROM-specific precache metadata may be installed separately in the data partition; no private ROMs, BIOS, saves, images or cache files are included in release assets. Supported caches also rebuild locally. ARM64 package and host/fixture validation passed; actual handheld performance remains to be measured.
+          EOF
+          if gh release view "$tag" -R "$repo" --json isDraft,targetCommitish > existing.json 2>/dev/null; then
+            test "$(jq -r .isDraft existing.json)" = true
+            test "$(jq -r .targetCommitish existing.json)" = "$GITHUB_SHA"
+          else
+            gh release create "$tag" -R "$repo" --draft --target "$GITHUB_SHA" --title "MikeOS 3.0.28.69" --notes-file release-notes.txt
+          fi
+          gh release upload "$tag" -R "$repo" ota/* --clobber
+          gh release view "$tag" -R "$repo" --json isDraft,assets > draft.json
+          test "$(jq -r .isDraft draft.json)" = true
+          test "$(jq '.assets | length' draft.json)" -eq 48
+          diff -u <(cd ota; printf '%s\n' * | LC_ALL=C sort) <(jq -r '.assets[].name' draft.json | LC_ALL=C sort)
+          mkdir verified-release
+          gh release download "$tag" -R "$repo" --dir verified-release --pattern '*'
+          (cd verified-release; sha256sum -c ../evidence/32869-SHA256SUMS.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$old"
+          gh release edit "$tag" -R "$repo" --draft=false --prerelease=false --latest
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$tag"
+          gh api "repos/$repo/releases/latest" --jq '{tag_name,draft,prerelease,assets: (.assets|length),html_url}'
