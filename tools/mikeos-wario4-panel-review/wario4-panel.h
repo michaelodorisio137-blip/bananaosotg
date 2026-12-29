@@ -10,7 +10,7 @@
 typedef struct { const uint8_t* data; const uint8_t* coverage; unsigned bc,w,h; bool valid; } AZW4PanelPlane;
 static AZW4PanelPlane azW4Panel[4];
 static unsigned azW4PanelKind;
-static bool azW4Wallpaper,azW4PyramidWall;
+static bool azW4Wallpaper,azW4PyramidWall,azW4PassageHall;
 static uint16_t azW4PauseRow[2][20][2];
 typedef struct {uint8_t left[64],right[64],top[64],bottom[64],corner[4];} AZW4PanelEdges;
 static AZW4PanelEdges azW4Edges[4];
@@ -29,6 +29,18 @@ static bool azW4PanelAdmit(struct GBA*g,unsigned bg,unsigned bc,unsigned pos,uns
  if(memcmp(d,v+base,count*2))return false;
  for(unsigned k=0;k<count;k++)if(!azW4GfxWord(bc,azW416(d+2*k)))return false;
  azW4Panel[bg]=(AZW4PanelPlane){d,NULL,bc,w,h,true};return true;
+}
+/* Minigame foyer: exact first cartridge screenblock; the
+ * second screenblock is mutable scratch, never sampled. */
+static uint8_t azW4MiniCoverage[2048];
+static bool azW4MiniAdmit(struct GBA*g){
+ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
+ if(g->memory.io[6]!=0x5c02||!(g->memory.io[0]&0x400)||!azW4Bounds(g->memory.romSize,0x6f301c,2048)||
+    memcmp(r+0x6f301c,v+0xe000,2048))return false;
+ for(unsigned k=0;k<1024;k++)if(!azW4GfxWord(0x5c02,azW416(v+0xe000+k*2)))return false;
+ memset(azW4MiniCoverage,0,sizeof azW4MiniCoverage);memset(azW4MiniCoverage,1,1024);
+ azW4Panel[2]=(AZW4PanelPlane){r+0x6f301c,azW4MiniCoverage,0x5c02,64,32,true};
+ return true;
 }
 static bool azW4PanelRLE(struct GBA*g,unsigned bg,unsigned bc,unsigned slot,unsigned pos){
  if(azW4PanelRomOwner!=g||azW4PanelRomPtr!=g->memory.rom){
@@ -129,7 +141,7 @@ static bool azW4EntryPlane(struct GBA*g,unsigned bg,unsigned bc,unsigned passage
  return any;
 }
 static unsigned azW4PanelPrepare(struct GBA*g){
- memset(azW4Panel,0,sizeof azW4Panel);azW4PanelKind=0;azW4Wallpaper=false;azW4PyramidWall=false;
+ memset(azW4Panel,0,sizeof azW4Panel);azW4PanelKind=0;azW4Wallpaper=false;azW4PyramidWall=false;azW4PassageHall=false;
  if(!g||!g->memory.rom||g->memory.romSize!=0x800000||!g->memory.iwram||!g->video.vram)return 0;
  const uint8_t*r=(const uint8_t*)g->memory.rom,*i=(const uint8_t*)g->memory.iwram;
  const uint16_t*io=g->memory.io;
@@ -138,6 +150,15 @@ static unsigned azW4PanelPrepare(struct GBA*g){
  static const unsigned mbc[]={0x1801,0x1a02,0x1c03,0x1e00},mp[]={0x64a558,0x64ad58,0x64b558,0x64bf58};
  static const unsigned pbc[]={0x1800,0x1a01,0x5c02,0x1e03};
  if(mode==1){ /* actual register tuples, not a title alone */
+  if(io[4]==0x1800&&io[5]==0x1a01&&io[6]==0x1c02&&io[7]==0x1e00&&
+     azW4PanelAdmit(g,2,0x1c02,0x6b3888,1024,NULL)){
+   /* Sound Room: full cartridge-owned wall/floor map is separate
+    * from the disc rack, monitors, cursor and scrolling song text.
+    * Only that background is eligible for exterior sampling. */
+   mask|=4;
+   if(azW4PanelAdmit(g,1,0x1a01,0x6b3088,1024,NULL))mask|=2;
+   azW4PanelKind=7;
+  }
   bool map=true,pass=true;
   for(unsigned b=0;b<4;b++){map&=io[4+b]==mbc[b];pass&=io[4+b]==pbc[b];}
   if(map){for(unsigned b=0;b<4;b++)if(azW4PanelAdmit(g,b,mbc[b],mp[b],1024,NULL))mask|=1u<<b;azW4PanelKind=1;}
@@ -165,6 +186,29 @@ static unsigned azW4PanelPrepare(struct GBA*g){
   if(azW4PanelAdmit(g,0,0x1800,0x6dce38,1024,NULL)||azW4PanelAdmit(g,0,0x1800,0x6e29f8,1024,NULL))mask|=1;
   if(azW4PanelAdmit(g,2,0x1c02,0x6de638,1024,NULL))mask|=4;
   azW4PanelKind=5;
+ }else if(mode==6&&io[4]==0x5800&&io[5]==0x5a01&&io[6]==0x5c02&&io[7]==0x1e03&&azW4MiniAdmit(g)){
+  mask|=4;azW4PanelKind=8;
+ }else if(mode==6&&io[4]==0xda00&&io[5]==0x1901&&io[6]==0x1e02&&io[7]==0x1803&&
+    azW4PanelAdmit(g,3,0x1803,0x71e6e4,1024,NULL)){
+  /* Homerun Derby actual field. UI and sprites are separate planes. */
+  mask|=8;azW4PanelKind=9;
+ }else if(mode==6&&io[4]==0x1801&&io[5]==0x5a02&&io[6]==0x5c03&&io[7]==0x1e00){
+  if(azW4PanelAdmit(g,0,0x1801,0x71a4f8,1024,NULL))mask|=1;
+  if(azW4PanelAdmit(g,1,0x5a02,0x71acf8,2048,NULL))mask|=2;
+  if(azW4PanelAdmit(g,2,0x5c03,0x71bcf8,2048,NULL))mask|=4;
+  if((mask&7)==7)azW4PanelKind=10;else mask=0;
+ }else if(mode==6&&io[4]==0x1800&&io[5]==0x1a01&&io[6]==0x5c02&&io[7]==0x1e03&&
+    azW4PanelAdmit(g,1,0x1a01,0x70c228,1024,NULL)){
+  /* Roulette's static, actual barber shop and cape image. */
+  mask|=2;azW4PanelKind=11;
+  /* Score/HUD cells may change. Prove both fixed pole strips
+   * independently and never use the score map for extension. */
+  const uint8_t*v=(const uint8_t*)g->video.vram;bool poles=true;
+  for(unsigned row=17;row<20;row++)for(unsigned side=0;side<2;side++)for(unsigned col=0;col<2;col++){
+   unsigned k=row*32+(side?27:1)+col;
+   poles&=azW416(v+0xc000+k*2)==azW416(r+0x70ba28+k*2);
+  }
+  if(poles)mask|=1,azW4Panel[0]=(AZW4PanelPlane){r+0x70ba28,NULL,0x1800,32,32,true};
  }else if(mode==9&&(io[4]&0xdfff)==0x5801&&(io[5]&0xdfff)==0x1a06&&(io[6]&0xdfff)==0x1c07){
   if(azW4PanelRLE(g,1,io[5],0,0x7429ec))mask|=2;
   unsigned style=i[0x15]!=0;
@@ -172,6 +216,15 @@ static unsigned azW4PanelPrepare(struct GBA*g){
   azW4PanelKind=3;
  }
  if(!mask)azW4PanelKind=0;else for(unsigned b=0;b<4;b++)azW4PanelEdgesPrepare(b);
+ if(azW4PanelKind==2&&azW4Panel[1].valid&&azW4Panel[3].valid){
+  AZW4PanelPlane*f=&azW4Panel[1],*b=&azW4Panel[3];
+  /* Shared passage hallway: verify stair crest, foundation, and
+   * the final door jamb on the exact authored layer maps. */
+  azW4PassageHall=(azW4PanelWord(f,0,8)&0xfff)==0x024&&
+   (azW4PanelWord(f,0,9)&0xfff)==0x022&&
+   (azW4PanelWord(f,1,9)&0xfff)==0x023&&
+   (azW4PanelWord(b,29,6)&0xfff)==0x02a;
+ }
  if(azW4PanelKind==1&&azW4Panel[0].valid&&azW4Panel[1].valid&&azW4Panel[2].valid){
   AZW4PanelPlane*l=&azW4Panel[2];
   azW4PyramidWall=azW4PanelWord(l,0,0)==0&&azW4PanelWord(l,29,0)==0x400&&
@@ -225,6 +278,157 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
  if(g->memory.io[4+bg]!=l->bc)return 0;
  int w=l->w*8,h=l->h*8,wx=(sx&(w-1))+x,wy=(sy&(h-1))+y;
  int litWord=-1;bool unlitFloor=false;
+ if(azW4PanelKind==10){
+  if(bg>2)return 0;
+  wx&=w-1;
+  if(wy<0){if(bg!=2)return 0;wy=0;}
+  if(wy>=160){if(bg!=0)return 0;wy=152+(wy&7);}
+ }
+ if(azW4PanelKind==11){
+  if(bg==0){
+   if(wy<160||!((wx>=12&&wx<20)||(wx>=220&&wx<228)))return 0;
+   wy=156+(wy&3);
+  }else if(bg==1){
+   if(wy<0){
+    /* Large wall panels in the original olive and gold pigments.
+     * Broad frames rather than densely repeating the tiny trim. */
+    int col=(wx+40)&31,row=wy+40;
+    if(row==39||col==31)return 0x7a;
+    if(row==0||col==0)return 0x76;
+    if(row==1||col==1)return 0x78;
+    if(row==38||col==30)return 0x78;
+    unsigned grain=(unsigned)(wx+40)*UINT32_C(0x9e3779b1)^(unsigned)row*UINT32_C(0x85ebca6b);
+    grain^=grain>>16;
+    return (grain&31u)==0?0x78:0x79;
+   }else if(wy>=160){
+    /* The cape widens into the foreground. Sample its original
+     * lower hem and neighbouring shop surfaces, not a copied head. */
+    int depth=wy-159;
+    if(wx>=0&&wx<240)wx=120+(wx-120)*140/(140+depth);
+    wy=156+(wy&3);
+   }
+   if(wx<0){
+    /* Continue the edge surface, rather than horizontal repetitions
+     * of an eight-pixel fragment of a window or a chair. */
+    if(wy<84){
+     int col=(wx+40)&31,row=wy&31;
+     if(col==31||row==31)return 0x7a;
+     if(col==0||row==0)return 0x76;
+     if(col==1||row==1)return 0x78;
+     return 0x79;
+    }
+    wx=0;
+   }else if(wx>=240){
+    if(wy<46&&wx>=270)return wx==270?0x76:wx==271?0x7a:0x79;
+    wx=239;
+   }
+  }else return 0;
+ }
+ if(azW4PanelKind==9){
+  if(bg!=3)return 0;
+  if(wy<0)return wx==144+wy?2:1;
+  if(wy>=160)return wx==303-wy?2:1;
+  if(wx>=240){int dx=wx-216,dy=wy-80;return dx*dx+dy*dy<40*40?5:1;}
+  return 1;
+ }
+ if(azW4PanelKind==8){
+  if(bg!=2||wx< -40||wx>=280||wy< -40||wy>=200)return 0;
+  if(wy>=160){
+   /* One coherent forty-pixel-deep lunar patch, different lateral
+    * phase: no repeated tile rows or isolated mirrored craters. */
+   wx=(wx+104+240)%240;wy=120+(wy-160);
+  }else if(wy<0){
+   int stripe=(wx+40)/64,phase=(wx+40)&63;
+   wx=(stripe&1)?176+phase:phase;
+   wy=(wy+40+stripe*13)&63;
+  }else if(wx<0)wx=-wx-1;
+  else if(wx>=240)wx=479-wx;
+ }
+ if(azW4PanelKind==7){
+  if(bg==1){
+   /* Upper pipe shafts are the only foreground art touching the
+    * top boundary. Source-verified stripes, no duplicated screens. */
+   if(wy>=0||!((wx>=124&&wx<132)||(wx>=180&&wx<188)))return 0;
+   wy&=3;
+   goto sound_sample;
+  }
+  if(bg!=2)return 0;
+  /* The nearest floor and ceiling are large continuous surfaces.
+   * Extend the perspective, not the tiny fragment of original
+   * edge rows: no repeated crack columns or molding stripes.
+   * All shades are from the verified retail room palette 6.
+   */
+  if(wy>=160){
+   int depth=wy-159;
+   int left=32-(depth*3)/4,right=239-left;
+   int dl=wx-left,dr=right-wx;
+   if(dl==0||dr==0)return 0x65;
+   if(dl==1||dr==1)return 0x64;
+   if(dl==2||dr==2)return 0x63;
+   /* Very subtle broad stone grain, not repeated native cracks. */
+   unsigned dust=(unsigned)(wx+4096)*UINT32_C(0x9e3779b1)^(unsigned)(wy+4096)*UINT32_C(0x85ebca6b);
+   dust^=dust>>16;
+   return (dust&127u)==0?0x63:0x62;
+  }
+  if(wy<0){
+   int inward=wx<0?wx:wx>=240?239-wx:0;
+   if((wx>=0&&wx<240)||wy<4+inward/4){
+    /* Ceiling face: extend the original broad warm wood plane.
+     * Sparse, short grain marks reuse its original darker swatch. */
+    unsigned grain=(unsigned)((wx+4096)/3)*UINT32_C(0x9e3779b1)^(unsigned)(wy+4096)*UINT32_C(0x85ebca6b);
+    grain^=grain>>16;
+    return (grain&127u)==0?0x65:0x64;
+   }
+  }
+  if(wx<0||wx>=240){
+   bool right=wx>=240;int inward=right?239-wx:wx;
+   /* Unobstructed side-wall bay, between speaker and corner.
+    * Extend panel seams using their measured perspective instead
+    * of cloning the speaker, switch, or the UI layers. */
+   int phase=((inward%24)+24)%24,sample=24+phase;
+   int from[]={4+inward/4,32+inward/4,64+inward/16,90+inward/32,116+inward/32,144-inward/16};
+   int to[]={4+sample/4,32+sample/4,64+sample/16,90+sample/32,116+sample/32,144-sample/16};
+   if(wy<from[0]){
+    /* Continuous wood ceiling: use the uninterrupted outer
+     * surface instead of repeating the front molding band. */
+    sample=inward&7;wy&=3;
+   }
+   else if(wy>=from[5])wy=wy>=160?152+(wy&7):to[5]+(wy-from[5]);
+   else for(unsigned b=0;b<5;b++)if(wy>=from[b]&&wy<from[b+1]){
+    wy=to[b]+(wy-from[b])*(to[b+1]-to[b])/(from[b+1]-from[b]);break;
+   }
+   wx=right?239-sample:sample;
+  }
+  if(wy<0)wy&=3;
+  if(wy>=160)wy=152+(wy&3);
+ }
+ sound_sample:
+ if(azW4PassageHall&&(wx<0||wx>=240)){
+  if(bg!=1&&bg!=3)return 0;
+  if(wx<0){
+   if(wx < -40)return 0;
+   int phase=wx&7,delta=phase-wx,rise=delta/2;
+   if(rise>20)rise=20;
+   if(bg==1){
+    /* Actual stair tread: eight pixels along, four pixels rise.
+     * Fill the supporting masonry down to the original baseline. */
+    if(wy>=88||wy+rise<64)return 0;
+    int stair=wy+rise;
+    wx=phase;wy=stair<72?stair:80+(wy&7);
+   }else{
+    if(wy<24||wy>=80)return 0;
+    wx=phase; /* seam-matched, unobstructed entrance wall */
+   }
+  }else{
+   /* Complete the far wall as a blank brick bay. The original
+    * jamb stays as a support column, not a repeated doorway; the
+    * farther jamb and continuous floor finish the new frame. */
+   if(bg!=3||wx>=280||wy<24||wy>=88)return 0;
+   if(wx>=272)wx=232+(wx&7);
+   else if(wy>=48&&wy<80){wx=24+(wx&7);wy=72+(wy&7);}
+   else wx=32+(wx&7);
+  }
+ }
  /* The pyramid is a three-quarter-view room. Reuse complete 16px
   * brick courses, not half-bricks, with the opposing 2:1 slopes
   * of the rear and translucent foreground walls. Keep BG0/BG1/BG2
@@ -337,5 +541,19 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
   * the dark paver joints and lower platform rim. */
  if(unlitFloor&&(n==5||n==6||n==13))n=7;
  return n?n+(word>>12)*16:0;
+}
+static unsigned azW4MiniFillWindow(struct GBA*g,mColor*dst,unsigned stride,int ox,int oy){
+ if(azW4PanelKind!=8||!azW4Panel[2].valid||!g||g->memory.io[0x40/2]!=0x05eb||
+    g->memory.io[0x44/2]!=0x00a0||g->memory.io[0x4a/2]!=0)return 0;
+ const uint8_t*v=(const uint8_t*)g->video.vram;const AZW4PanelPlane*l=&azW4Panel[2];
+ const mColor blank=mColorFrom555(g->video.palette[0]);unsigned changed=0;
+ for(unsigned y=0;y<160;y++)for(unsigned side=0;side<2;side++)for(unsigned k=0;k<5;k++){
+  unsigned x=side?235+k:k,w=azW4PanelWord(l,x/8,y/8),px=x&7,py=y&7;
+  if(w&0x400)px^=7;if(w&0x800)py^=7;
+  unsigned n=(v[(w&1023)*32+py*4+(px>>1)]>>(4*(px&1)))&15;
+  mColor*d=&dst[(oy+y)*stride+ox+x];
+  if(n&&*d==blank){*d=mColorFrom555(g->video.palette[(w>>12)*16+n]);changed++;}
+ }
+ return changed;
 }
 #endif
