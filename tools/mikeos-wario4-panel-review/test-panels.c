@@ -40,7 +40,7 @@ int main(){
  assert(azWario4Prepare(&g)&&azW4PanelKind==1);
  unsigned n=0;for(int y=-40;y<200;y++)for(int x=-40;x<280;x++){
   int c=azWario4Index(3,x,y,0,0);
-  if(x>=0&&x<240&&y>=0&&y<160)assert(c==-1);else {assert(c==19);n++;}
+  if(x>=0&&x<240&&y>=0&&y<160)assert(c==-1);else {assert(c==((x>=0&&x<256&&y>=0&&y<256)?19:0));n++;}
  }
  v[0xf000]^=1;assert(azWario4Prepare(&g)&&!azW4Panel[3].valid&&azWario4Index(3,-1,0,0,0)==0);v[0xf000]^=1;
  /* Finite edge: a different adjacent tile defeats the repeat proof. */
@@ -57,7 +57,7 @@ int main(){
  titleRun(0x295864,64,0x3003,0xb000);titleRun(0x2958f2,64,0x3003,0xb800);
  assert(azWario4Prepare(&g)&&azW4PanelKind==4);
  assert(azWario4Index(2,250,1,0,0)==52);
- assert(azWario4Index(2,250,25,0,0)==0);
+ assert(azWario4Index(2,250,25,0,0)==0);assert(azWario4Index(2,250,200,0,0)==0);
  assert(azWario4Index(0,250,0,0,0)==0);
  u16(r+0x295604,0x8000|(1023<<5)|31);assert(azWario4Prepare(&g)&&!azW4Panel[2].valid);
  /* File menu: RLE originals, artwork styles and immutable guest state. */
