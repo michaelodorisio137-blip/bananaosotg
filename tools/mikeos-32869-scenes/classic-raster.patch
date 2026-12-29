@@ -1,0 +1,11 @@
+--- a/src/water-source.h
++++ b/src/water-source.h
+@@ -10,7 +10,7 @@
+     vec2 pos=gl_FragCoord.xy;
+     vec2 uv=pos/output_size;
+     vec2 p=vec2(uv.x,1.0-uv.y);
+-    float wv=abs(fract(uv.x*1.5+uv.y*2.25-ambient_phase)*2.-1.);p.x+=(wv*wv*(3.-2.*wv)*2.-1.)*.002*min(1.,min(uv.x,1.-uv.x)*40.);
++    float row=(floor(uv.y*240.)+.5)/240.;float wv=abs(fract(row*6.-ambient_phase*3.)*2.-1.);p.x+=(wv*wv*(3.-2.*wv)*2.-1.)*.00625*min(1.,min(uv.x,1.-uv.x)*40.);
+     // Real touch ripples are additive to the inexpensive ambient wave.
+     if(ripple.z>=0.0&&ripple.z<.75){
+         float a=length(uv-ripple.xy)-ripple.z*.50;
