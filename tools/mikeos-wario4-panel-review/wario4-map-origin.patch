@@ -1,0 +1,11 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -155,7 +155,7 @@
+ int azDkcWorldLayer(void){return (czActive||azEngineScene)?-1:azDkcWorldActive()?(azKnownDkcActive()?0:azAutoSceneLayer()):-1;}
+ int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
+ /* Called only for exterior samples of enabled text BG layers. */
+-int azSma4ViewportOrigin(void){if(azAutoSceneEnabled()&&dkl1Active)return dkl1OriginY();if(azAutoSceneEnabled()&&azEngineScene==33)return raOrigin;return azAutoSceneEnabled()&&azEngineScene==3?maNativeY():40;}
++int azSma4ViewportOrigin(void){if(azAutoSceneEnabled()&&dkl1Active)return dkl1OriginY();if(azAutoSceneEnabled()&&azEngineScene==33)return raOrigin;if(azAutoSceneEnabled()&&azEngineScene==2&&azW4PanelKind==1&&azW4Owner){int sy=azW4Owner->memory.io[13]&255;int y=sy-8;return y<0?0:y>80?80:y;}return azAutoSceneEnabled()&&azEngineScene==3?maNativeY():40;}
+ bool azSma4TopHudAnchor(void){return azEngineScene==3&&azSma4ViewportOrigin()>40&&maTopHudAnchor();}
+ bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
+ unsigned azTitleWorldMask(void){
