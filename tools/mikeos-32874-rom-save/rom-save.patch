@@ -1,0 +1,306 @@
+--- a/src/test-data-pack.h
++++ b/src/test-data-pack.h
+@@ -130,6 +130,61 @@
+  }
+  return "";
+ }
++// Exact ROM identity catalog for the approved immutable test-data pack.
++struct SaveIdentity { const char* sha; const char* name; };
++inline constexpr SaveIdentity SaveIdentities[] = {
++ {"5450dce1bd0c073964c374b5b5b5729dce8d00f2e807892c34af32b8bce1392e","sml2-complete.sav"},
++ {"1dd604a91b9ee99ef381cc795da3ae28c72d04ba9de78b355df829e56ce49c46","sml2dx-complete.sav"},
++ {"af5a78f29f7e5e70bfe4d0122bdb99d5d0e38a3e8912ff49c2630c7d6be7db67","smbdx-complete.sav"},
++ {"ac1682f17abcf590311a233289ee325214c2d71ab3a5aa175004002d85075e56","wl1-complete.sav"},
++ {"9322bb17319fdd8df713557fac4ba560caf4048b45aef76f81ee6aef805571ab","wlre-complete.sav"},
++ {"40f366ccd5bd6a9643dc317db63a286f9104f164f9fc46ff037e548d5e83ed52","wl2-complete.sav"},
++ {"b625ed03e7553cc29ebc4203d919838312fc9f9f85915f5d2eddfe14aec77406","wl3-complete.sav"},
++ {"412eefc515fe40033e9bac640bc5842e60b531014c563c60659c9e574570fb72","rayman-advance-usa-complete.sav"},
++ {"3a9e63aef6ec813fb42bb07315e3d8a63095735d9f9603b2f7b3df4b06fcdec8","rayman3-usa-complete.sav"},
++ {"243b24c4844c798d7f836a93a09b3a78a2ad23b7dcc9a091554e08caeaf6a63e","sma1-usa-complete.sav"},
++ {"650466366ec760d3e9a724fd3a05d43916459b39f4d29b728e17bad83d0ca61b","sma2-usa-complete.sav"},
++ {"f90953d8e0f29620661e6476beb1254bb94642037cb9a325114512398870fcd1","sma3-usa-complete.sav"},
++ {"d3d55f8fe135414704f5cce2e618a4c56407fdafcf74ef602ed80a63c98f65df","sma4-usa-complete.sav"},
++ {"f2b7a3329401a02706d87560f61da3e6da2ca42f2b9ae98a86d78e0529cb7260","sonic-advance-2-usa-complete.sav"},
++ {"c3b340ae81211ad3038354ed919ff282d803c77969b30871009d7fc9bdad4da1","mario-kart-super-circuit-usa-complete.sav"},
++ {"afc29e3325baf68a1822e88b25fcb59c8bdc29b8cdc48fa21c56defbd60ca020","sonic-advance-1-usa-complete.sav"},
++ {"d16c7bf6e62bb84049fff1b387108fbd1e6e2cd38ca994ab5310dd9cbf9ba414","wl4-usa-europe-complete.sav"},
++};
++inline const char* findSave(const std::string&digest){
++ for(const auto&x:SaveIdentities)if(digest==x.sha)return x.name;
++ return nullptr;
++}
++inline bool romExtension(std::string path){
++ auto pos=path.rfind('.');if(pos==std::string::npos)return false;
++ auto ext=path.substr(pos);for(char&c:ext)if(c>='A'&&c<='Z')c+=32;
++ return ext==".gb"||ext==".gbc"||ext==".gba";
++}
++inline std::string identifyRom(const std::string&path,const SHA&sha,std::atomic<bool>&stop){
++ // The ROM is read only on an explicit request, never while browsing.
++ Fd f(open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK));struct stat st;
++ constexpr size_t limit=32u*1024u*1024u;
++ if(!f||fstat(f.n,&st)||!S_ISREG(st.st_mode)||st.st_size<=0||!sha.fn||stop.load())return "";
++ std::vector<uint8_t>v;
++ if(romExtension(path)){
++  if((uint64_t)st.st_size>limit||!readBounded(f.n,v,limit)||stop.load())return "";
++ }else{
++  auto pos=path.rfind('.');if(pos==std::string::npos)return "";
++  auto ext=path.substr(pos);for(char&c:ext)if(c>='A'&&c<='Z')c+=32;
++  if(ext!=".zip"||(uint64_t)st.st_size>limit+1024*1024)return "";
++  ZipDir z;if(!z.open("/proc/self/fd/"+std::to_string(f.n)))return "";
++  const ZipEntry* member=nullptr;
++  for(const auto&e:z.entries())if(!e.dir()&&romExtension(e.name)){
++   if(member||e.symlink()||e.encrypted()||!e.size||e.size>limit||!(e.method==0||e.method==8))return "";
++   member=&e;
++  }
++  if(!member)return "";
++  bool ok=true;
++  if(!z.read(*member,[&](const uint8_t*b,size_t n){if(stop.load()||n>limit-v.size()){ok=false;return false;}v.insert(v.end(),b,b+n);return true;})||!ok||v.size()!=member->size)return "";
++ }
++ return stop.load()?"":sha.hash(v);
++}
++inline constexpr const char* PublicPackURL="https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/mikeos-test-data-20261229/MikeOS-28.70-test-data-pack.zip";
+ inline std::string uniqueMount(int fd,const char*path,int flags){
+ #ifdef SYS_statx
+  // Linux 6.8+ returns a lifetime-unique mount ID. Unlike the legacy
+@@ -197,9 +252,19 @@
+ #endif
+ }
+ struct Planned{Verified*v;Fd dir;std::string name,prior;bool replace=false;};
+-inline std::string installPack(const std::vector<uint8_t>&bytes,const std::string&root,dev_t cardDev,std::atomic<bool>&stop,bool physical=true,const std::string&expectedMount=""){
++inline std::string installPack(const std::vector<uint8_t>&bytes,const std::string&root,dev_t cardDev,std::atomic<bool>&stop,bool physical=true,const std::string&expectedMount="",const std::string&selectedSave=""){
+  SHA sha;if(!sha.fn)return "SHA-256 support unavailable.";
+  std::vector<Verified> files;auto error=verifyPack(bytes,sha,files);if(!error.empty())return error;
++ if(!selectedSave.empty()){
++  const std::string prefix="banana/viewport-test/complete-saves/";
++  const std::string chosen=prefix+selectedSave;
++  bool found=false;
++  files.erase(std::remove_if(files.begin(),files.end(),[&](const Verified&v){
++   std::string path=v.m->path;if(path==chosen){found=true;return false;}
++   return path!=prefix+"manifest.tsv"&&path!=prefix+"provenance.json";
++  }),files.end());
++  if(!found||files.size()!=3)return "Selected test save is not present in the verified pack.";
++ }
+  if(stop.load())return "Cancelled; no pack files installed.";
+  Fd base(open(root.c_str(),O_RDONLY|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW));struct stat id;
+  char real[PATH_MAX];if(!base||fstat(base.n,&id)!=0||!cardDev||id.st_dev!=cardDev||!onMount(base.n,cardDev,physical)||
+@@ -224,7 +289,7 @@
+   plan.push_back({&v,std::move(dir),name,current,!missing});
+   need+=v.data.size()+65536;
+  }
+- if(plan.empty())return "Verified: this test data pack is already installed.";
++ if(plan.empty())return selectedSave.empty()?"Verified: this test data pack is already installed.":"Verified: this test save is already installed. Play from Viewport Fix WIP.";
+  if(uint64_t(free.f_bavail)*uint64_t(free.f_frsize)<need)return "Not enough free space on selected card.";
+  if(stop.load())return "Cancelled; no pack files installed.";
+  // Commit each exact data file via exclusive staging + atomic rename.
+@@ -246,7 +311,7 @@
+   if(existingHash(x.dir.n,x.name,sha,missing)!=x.v->m->sha||syncfs(base.n)!=0)return "Card did not verify the copied data; retry.";
+  }
+  if(!sameRoot(root,id)||(physical&&!expectedMount.empty()&&mountToken(root)!=expectedMount))return "Card removed during final verification.";
+- return "Verified and installed: 17 test saves, 8 precache files. Ordinary saves untouched.";
++ return selectedSave.empty()?"Verified and installed: 17 test saves, 8 precache files. Ordinary saves untouched.":"Verified and installed: selected test save. Play from Viewport Fix WIP. Ordinary saves untouched.";
+ }
+ inline std::string localPack(const std::string&root,dev_t dev,Transfer&t){
+  Fd d(open(root.c_str(),O_RDONLY|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW));
+@@ -275,17 +340,24 @@
+  std::thread th;std::atomic<bool> running{false},stop{false};std::atomic<unsigned> bytes{0};
+  std::mutex mu;std::string result;
+  ~Job(){stop.store(true);if(th.joinable())th.join();}
+- void start(std::string url,std::string root,dev_t dev,bool local,bool active,std::string expectedMount,std::string received=""){
++ void start(std::string url,std::string root,dev_t dev,bool local,bool active,std::string expectedMount,std::string received="",std::string romPath=""){
+   if(running.load())return;
+   if(th.joinable())th.join();
+   stop.store(false);bytes.store(0);running.store(true);
+-  try {th=std::thread([this,url=std::move(url),root=std::move(root),dev,local,active,expectedMount=std::move(expectedMount),received=std::move(received)]{
++  try {th=std::thread([this,url=std::move(url),root=std::move(root),dev,local,active,expectedMount=std::move(expectedMount),received=std::move(received),romPath=std::move(romPath)]{
+    std::string msg;
+    try {
+     Transfer t{{},&stop,&bytes};
+     if(expectedMount.empty()||mountToken(root)!=expectedMount)msg="Selected card was removed or is not mounted.";
+-    else msg=!received.empty()?receivedPack(received,t):local?localPack(root,dev,t):download(url,t);
+-    if(msg.empty())msg=installPack(t.bytes,root,dev,stop,true,expectedMount);
++    std::string selected;
++    if(msg.empty()&&!romPath.empty()){
++     SHA sha;auto hash=identifyRom(romPath,sha,stop);const char*save=findSave(hash);
++     if(stop.load())msg="Cancelled; no save installed.";
++     else if(!save)msg="No verified completed save for this ROM revision or archive format.";
++     else selected=save;
++    }
++    if(msg.empty())msg=!received.empty()?receivedPack(received,t):local?localPack(root,dev,t):download(url,t);
++    if(msg.empty())msg=installPack(t.bytes,root,dev,stop,true,expectedMount,selected);
+    } catch (...) {msg="Test data pack operation failed; retry.";}
+    if(!active&&(msg.compare(0,9,"Verified:")==0||msg.compare(0,22,"Verified and installed")==0))
+     msg+=" Staged only; this is not the active data partition.";
+--- a/src/settings.h
++++ b/src/settings.h
+@@ -383,12 +383,16 @@
+ 		std::string pgTitle, pgRom;
+ 		int pgRow = 0, pgTop = 0, pgEmu = 0, pgShader = 0, pg3d = 0, pgMic = 0, pgRes = 0, pgTiming = 0, pgCpu = 0;	// (pg3d, pgMic, pgRes, pgTiming, pgCpu: 0 as in Settings)
+ 		bool pgNds = true;
+-		enum PgRow { PG_EMU, PG_SHADER, PG_3D, PG_MIC, PG_NAME, PG_SORT, PG_ART, PG_DELETE, PG_RES, PG_TIMING, PG_CPU, PG_ACH };
++		enum PgRow { PG_EMU, PG_SHADER, PG_3D, PG_MIC, PG_NAME, PG_SORT, PG_ART, PG_DELETE, PG_RES, PG_TIMING, PG_CPU, PG_ACH, PG_TEST_SAVE };
+ 		bool pgDelAll = false, pgDelArmed = false;	// Delete game: its saves, states and art too; A pressed once
+ 		std::string pgPath;	// the game's file (Box art: banana-scrape --match)
+ 		std::string pgScraped;	// the game's title without its own name (the page's name compares with it)
+ 		std::string pgSystem;	// the game's system id (the Achievements row's console)
+-		std::string pgAchValue;	// the Achievements row's value: "12 / 40" from the card's cache, else "Show the list"
++		std::string pgSaveStatus;
++        void beginGameTestSave();
++        bool gameTestSaveWorking() const;
++        void cancelGameTestSave();
++        std::string pgAchValue;	// the Achievements row's value: "12 / 40" from the card's cache, else "Show the list"
+ 		// ---- the Achievements page (settings_achievements.cpp): a game's whole list from RetroAchievements, read-only.
+ 		// The loader (achievements.h) does the hashing and the network on its threads; the page draws its snapshots
+ 		std::shared_ptr<ach::Loader> achLoader;
+--- a/src/settings.cpp
++++ b/src/settings.cpp
+@@ -6239,7 +6239,9 @@
+ 		if (!key.empty()) { pgRows.push_back(PG_NAME); pgRows.push_back(PG_SORT); }
+ 		if (!key.empty() && !path.empty()) pgRows.push_back(PG_ART);
+ 		if (nds && !path.empty()) pgRows.push_back(PG_ACH);
+-		pgDelAll = pgDelArmed = pgChanged = false;
++		pgSaveStatus.clear();
++        if(!path.empty())pgRows.insert(pgRows.begin(),PG_TEST_SAVE);
++        pgDelAll = pgDelArmed = pgChanged = false;
+ 		if (deletableRom(path)) pgRows.push_back(PG_DELETE);	// (last: never the row the page opens on)
+ 		std::string cur = gameEmulator(romName);
+ 		pgEmu = 0;
+@@ -6279,7 +6281,8 @@
+ 	}
+ 
+ 	Settings::Result Settings::pressGame(Key k)
+-	{
++    {
++        if(gameTestSaveWorking()){if(k==Key::B)cancelGameTestSave();return MOVED;}
+ 		int n = (int)pgRows.size();
+ 		if (!n) { if (k == Key::B || k == Key::A) { close(); return CLOSED; } return NONE; }
+ 		PgRow row = pgRows[std::min(pgRow, n - 1)];
+@@ -6327,6 +6330,7 @@
+ 		}
+ 		case Key::A: case Key::START:
+ 			// on the name or the sort title: the keyboard (kept as soon as it's typed); else Done
++			if (k == Key::A && row == PG_TEST_SAVE) { beginGameTestSave(); return MOVED; }
+ 			if (k == Key::A && row == PG_ART)
+ 			{
+ 				if (!wifiOn()) { message = "Wi-Fi is off: switch it on in Settings > Network first."; return MOVED; }
+@@ -6362,13 +6366,14 @@
+ 	Settings::Result Settings::touchGame(float cx, float cy)
+ 	{
+ 		(void)cx; (void)cy;
++        if(gameTestSaveWorking()){if(downY>=418&&downY<=466&&downX<320)cancelGameTestSave();return MOVED;}
+ 		if (downY >= 418 && downY <= 466) return pressGame(downX < 320 ? Key::B : Key::A);
+ 		for (int r = pgTop; r < (int)pgRows.size() && r < pgTop + ROWS; r++)
+ 		{
+ 			float ry = 82 + (r - pgTop) * 64;
+ 			if (downY < ry || downY > ry + 56) continue;
+ 			if (r != pgRow) { pgRow = r; return MOVED; }
+-			if (pgRows[r] == PG_NAME || pgRows[r] == PG_SORT || pgRows[r] == PG_ART || pgRows[r] == PG_DELETE || pgRows[r] == PG_ACH) return pressGame(Key::A);	// a tap again: the keyboard (Delete: its two steps; Achievements: its page)
++			if (pgRows[r] == PG_NAME || pgRows[r] == PG_SORT || pgRows[r] == PG_ART || pgRows[r] == PG_DELETE || pgRows[r] == PG_ACH || pgRows[r] == PG_TEST_SAVE) return pressGame(Key::A);	// a tap again: the keyboard (Delete: its two steps; Achievements: its page)
+ 			return pressGame(downX < 320 ? Key::LEFT : Key::RIGHT);	// the value's left or right half steps it
+ 		}
+ 		return NONE;
+@@ -6404,6 +6409,7 @@
+ 				: row == PG_DELETE ? (!message.empty() ? message : std::string("Removes this game's file from the card: ") + pgRom + ". Left and right choose whether its saves, save "
+ 				  "states and box art go too, or stay (they come back if you copy the game again). Nothing else is touched: no other "
+ 				  "game, no BIOS. A asks first; A again deletes.")
++				: row == PG_TEST_SAVE ? (pgSaveStatus.empty() ? "A checks the exact ROM revision, downloads its verified completed test save to active storage, and keeps normal saves untouched. Play the downloaded seed from Viewport Fix WIP." : pgSaveStatus)
+ 				: row == PG_ACH ? lang::tr("Every achievement of this game on RetroAchievements: which are unlocked (when, and softcore or hardcore) and which "
+ 				  "are still locked, with their points and what each asks for. A shows the list. It is read from the site with the account in "
+ 				  "Settings > System > First-time setup, and kept on the card for when there is no connection.")
+@@ -6454,9 +6460,9 @@
+ 		const PgRow row = n ? pgRows[std::min(pgRow, n - 1)] : PG_NAME;
+ 		const std::string nameValue = gameName.empty() ? "As scraped" : gameName, sortValue = gameSort.empty() ? "By its name" : gameSort;
+ 		auto label = [](PgRow r) { return r == PG_EMU ? "Emulator" : r == PG_SHADER ? "Shader" : r == PG_3D ? "Threaded 3D" : r == PG_RES ? "3D resolution" : r == PG_MIC ? "Microphone" : r == PG_TIMING ? "Timing" : r == PG_CPU ? "DS CPU speed"
+-			: r == PG_NAME ? "Name" : r == PG_SORT ? "Sort title" : r == PG_DELETE ? "Delete game..." : r == PG_ACH ? "Achievements" : "Box art"; };
++			: r == PG_NAME ? "Name" : r == PG_SORT ? "Sort title" : r == PG_DELETE ? "Delete game..." : r == PG_ACH ? "Achievements" : r == PG_TEST_SAVE ? "Download Test Save" : "Box art"; };
+ 		auto value = [&](PgRow r) { return r == PG_EMU ? emuValue : r == PG_SHADER ? shValue : r == PG_3D ? v3d : r == PG_RES ? vres : r == PG_MIC ? vmic : r == PG_TIMING ? vtiming : r == PG_CPU ? vcpu
+-			: r == PG_NAME ? nameValue : r == PG_SORT ? sortValue : r == PG_ACH ? pgAchValue
++			: r == PG_NAME ? nameValue : r == PG_SORT ? sortValue : r == PG_ACH ? pgAchValue : r == PG_TEST_SAVE ? (gameTestSaveWorking() ? "Checking / downloading..." : "Check exact ROM")
+ 			: r == PG_DELETE ? std::string(pgDelArmed ? (pgDelAll ? "A again: the game, saves and art" : "A again: the game (saves kept)") : pgDelAll ? "With its saves, states and art" : "Keep its saves and art")
+ 			: std::string(pgArtDone ? "Fetched" : "Find it by name"); };
+ 
+@@ -6464,7 +6470,7 @@
+ 		box("screen", false, 0, 0, 640, 480);
+ 		box("hero", false, 18, 20, 604, 436);
+ 		icon(pgNds ? "nds" : "gamepad", 50, HEAD_ICON_Y, 3);
+-		text(row == PG_EMU ? "This game's emulator" : row == PG_SHADER ? "This game's shader" : row == PG_3D ? "This game's 3D" : row == PG_RES ? "This game's 3D resolution" : row == PG_MIC ? "This game's microphone" : row == PG_TIMING ? "This game's timing" : row == PG_CPU ? "This game's DS CPU speed" : row == PG_NAME ? "This game's name" : row == PG_SORT ? "This game's sort title" : row == PG_DELETE ? "Delete this game" : row == PG_ACH ? "This game's achievements" : "This game's box art",
++		text(row == PG_EMU ? "This game's emulator" : row == PG_SHADER ? "This game's shader" : row == PG_3D ? "This game's 3D" : row == PG_RES ? "This game's 3D resolution" : row == PG_MIC ? "This game's microphone" : row == PG_TIMING ? "This game's timing" : row == PG_CPU ? "This game's DS CPU speed" : row == PG_NAME ? "This game's name" : row == PG_SORT ? "This game's sort title" : row == PG_DELETE ? "Delete this game" : row == PG_ACH ? "This game's achievements" : row == PG_TEST_SAVE ? "Download Test Save" : "This game's box art",
+ 			true, 17, 170, HEAD_SECTION_Y, p.muted, true, 1.4f);
+ 		{ AsNamed named(*this); textFit(pgTitle, true, 30, 170, HEAD_LABEL_Y, 420, p.ink, true); }
+ 		textFit(value(row), true, 22, 170, HEAD_VALUE_Y, 420, row == PG_DELETE && pgDelArmed ? Color::hex(0xff8a96) : p.accent, true);
+@@ -6483,7 +6489,7 @@
+ 			box(on ? "pick" : "slot", on, 18, y, 604, 56);
+ 			Color c = on ? p.onPick : p.muted;
+ 			text(label(pgRows[r]), true, 20, 38, y + 16, c);
+-			bool typed = pgRows[r] == PG_NAME || pgRows[r] == PG_SORT || pgRows[r] == PG_ART || pgRows[r] == PG_ACH || (pgRows[r] == PG_DELETE && pgDelArmed);
++			bool typed = pgRows[r] == PG_NAME || pgRows[r] == PG_SORT || pgRows[r] == PG_ART || pgRows[r] == PG_ACH || pgRows[r] == PG_TEST_SAVE || (pgRows[r] == PG_DELETE && pgDelArmed);
+ 			std::string v = fit(value(pgRows[r]), true, 19, typed ? 400 : 380);
+ 			float vw = text(v, true, 19, 0, 0, p.ink, false, 0, true);
+ 			if (typed) { text(v, true, 19, 586 - vw, y + 17, c); continue; }
+@@ -6493,7 +6499,7 @@
+ 		}
+ 		float bw = faceWidth("B", "Back");
+ 		face("B", "Back", 18, bw);
+-		const char* act = row == PG_NAME || row == PG_SORT ? "Type" : row == PG_ART ? "Find" : row == PG_ACH ? "Show" : row == PG_DELETE ? (pgDelArmed ? "Delete" : "Delete...") : "Done";
++		const char* act = row == PG_NAME || row == PG_SORT ? "Type" : row == PG_ART ? "Find" : row == PG_ACH ? "Show" : row == PG_TEST_SAVE ? "Download" : row == PG_DELETE ? (pgDelArmed ? "Delete" : "Delete...") : "Done";
+ 		float aw = faceWidth("A", act);
+ 		face("A", act, 622 - aw, aw);
+ 		be->endScreen();
+--- a/src/settings_files.cpp
++++ b/src/settings_files.cpp
+@@ -113,12 +113,13 @@
+         testpack::Job testPack;
+         files::Card packCard;
+         std::string packMount;
+-        bool packPending=false,packReceiving=false,packFromRelay=false;
++        bool packPending=false,packReceiving=false,packFromRelay=false,packGame=false;
+         double packDraw=0;
+-        void beginPack(const std::string& url,bool local) {
++        void beginPack(const std::string& url,bool local,const std::string&romPath="") {
++            packGame=!romPath.empty();
+             packPending=true;packReceiving=false;packFromRelay=false;packDraw=0;message="Checking test data pack...";
+             // Keep this explicit job modal, never schedule or run during gameplay.
+-            testPack.start(url,packCard.root,packCard.dev,local,packCard.id=="data"&&packCard.root=="/data",packMount);
++            testPack.start(url,packCard.root,packCard.dev,local,packCard.id=="data"&&(packCard.root=="/data"||packGame),packMount,"",romPath);
+         }
+ 		bool pending = false, jobShown = false;	// a job started and not yet told; its page up
+ 		double jobDue = 0, lastDraw = 0;			// its page once it has run this long; its last progress frame
+@@ -910,7 +911,7 @@
+                     // Allow the final encrypted ACK to remain visible before
+                     // removing the private receive directory.
+                     if(packFromRelay&&packRelay.running())return false;
+-                    message=testPack.outcome();if(packFromRelay)packRelay.cleanup();
++                    message=testPack.outcome();if(packGame){ui->pgSaveStatus=message;packGame=false;}if(packFromRelay)packRelay.cleanup();
+                     log("test data pack: "+message);packPending=false;packFromRelay=false;packAnchor=testpack::Fd();return true;
+                 }
+                 if(t>=packDraw+250){packDraw=t;return true;}
+@@ -1280,7 +1281,29 @@
+ 	};
+ 
+ 	// ---- Settings' side -------------------------------------------------------------------------------------------
+-	void Settings::openFiles()
++	bool Settings::gameTestSaveWorking() const {return fm&&fm->packGame&&fm->packPending;}
++    void Settings::cancelGameTestSave(){if(gameTestSaveWorking()){fm->testPack.stop.store(true);pgSaveStatus="Cancelling...";}}
++    void Settings::beginGameTestSave(){
++        if(!fm){fm=std::make_shared<Files>();fm->ui=this;}
++        if(fm->packPending){pgSaveStatus="A test data download is already running.";return;}
++        // The emulators resolve saves under /data/banana even for ROMs on SD2.
++        // Use that active data root, never stage a save on the wrong card.
++        fm->cards=files::cards(romRoot);
++        const files::Card* card=nullptr;
++        for(const auto&c:fm->cards)if(c.id=="data"&&c.root+"/banana"==data){card=&c;break;}
++        if(!card){pgSaveStatus="Active data card is unavailable.";return;}
++        fm->packCard=*card;
++        fm->packAnchor=testpack::Fd(::open(card->root.c_str(),O_RDONLY|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW));
++        fm->packMount=testpack::mountToken(card->root);
++        if(!fm->packAnchor||fm->packMount.empty()||!testpack::onMount(fm->packAnchor.n,card->dev)||
++           testpack::mountTokenForFd(fm->packAnchor.n)!=fm->packMount){
++           fm->packAnchor=testpack::Fd();pgSaveStatus="The active card is not mounted.";return;
++        }
++        pgSaveStatus="Checking exact ROM and downloading its completed test save. B cancels.";
++        fm->beginPack(testpack::PublicPackURL,false,pgPath);
++        if(log)log("game page: requested verified completed test save");
++    }
++    void Settings::openFiles()
+ 	{
+ 		if (!fm)
+ 		{

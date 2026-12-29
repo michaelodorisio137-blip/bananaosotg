@@ -1,0 +1,162 @@
+name: MikeOS 28.74 ROM-list Test Save downloader (candidate only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32874-rom-save]
+    paths: [".github/workflows/mikeos-32874-rom-save.yml", "tools/mikeos-32874-rom-save/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build one-button downloader from exact live 28.73, test, package without publishing
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config libssl-dev
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.73
+          p="$PWD/tools/mikeos-32874-rom-save"
+          mkdir ota evidence original ui-src out board-links
+          gh release download v3.0.28.73 -R "$GITHUB_REPOSITORY" -D ota
+          (cd ota; sha256sum -c "$p/32873-SHA256SUMS.txt")
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          old=banana-rgds-3.0.28.73.update.tar
+          new=banana-rgds-3.0.28.74.update.tar
+          sudo tar --numeric-owner -xf "ota/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir=$(dirname "$root")
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.73
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot-sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          board="$PWD/rootfs"
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          ui="$PWD/ui-src/source/ui"
+          (cd "$ui"; patch -p1 < "$p/rom-save.patch")
+          python3 "$p/test-synthetic.py" "$ui/src" "$p/test-installer.cpp" --mount-test | tee evidence/test-pack-synthetic.txt
+          links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            lib=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$lib"
+            real=$(realpath "$lib")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          # Actual public, owner-approved data-only pack: no user ROMs or personal saves.
+          public_url=https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/mikeos-test-data-20261229/MikeOS-28.70-test-data-pack.zip
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 "$public_url" -o expected-public.zip
+          echo '4643b690f162076bc95f94f96c6a2429143d20b198576e8303b75b430fa68741  expected-public.zip' | sha256sum -c -
+          python3 "$p/test-romsave.py" "$ui/src" "$p/test-romsave.cpp" expected-public.zip | tee evidence/romsave-tests.txt
+          card="$PWD/test-card"
+
+          mkdir -p "$card/roms" "$card/banana" "$card/saves"
+          printf ordinary-save > "$card/saves/normal.sav"
+          sudo mount --bind "$card" "$card"
+          trap 'sudo umount "$card"' EXIT
+          "$ui/banana-ui" --headless "$PWD/evidence/testpack-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$card/roms" --data "$card/banana" --script "homeid files; press a; press down; press a; filesdone; sleep 500; shot installed" 2> evidence/test-pack-ui.log
+          grep -F 'files: test data pack: selected This card' evidence/test-pack-ui.log
+          grep -F 'Verified and installed: 17 test saves, 8 precache files. Ordinary saves untouched.' evidence/test-pack-ui.log
+          python3 - <<'PY2'
+          import zipfile,pathlib
+          with zipfile.ZipFile('expected-public.zip') as z:
+              paths=[n for n in z.namelist() if n.startswith('banana/')]
+              assert len(paths)==27
+              for n in paths:
+                  assert (pathlib.Path('test-card')/n).read_bytes()==z.read(n),n
+          assert pathlib.Path('test-card/saves/normal.sav').read_bytes()==b'ordinary-save'
+          print('PASS actual public ZIP downloaded by Files button and 27 approved files installed exactly; existing save preserved.')
+          PY2
+          # Exercise the actual ROM-list X action on an unknown ROM to prove
+          # that it refuses mismatches before downloading or writing.
+          mkdir -p "$card/roms/gba"
+          printf 'unmatched test fixture' > "$card/roms/gba/Unmatched.gba"
+          "$ui/banana-ui" --headless "$PWD/evidence/romsave-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$card/roms" --data "$card/banana" --script "homeid gba; press a; press x; press a; filesdone; sleep 500; shot unknown" 2> evidence/rom-save-ui.log
+          grep -F 'game page: requested verified completed test save' evidence/rom-save-ui.log
+          grep -F 'No verified completed save for this ROM revision or archive format.' evidence/rom-save-ui.log
+          sudo umount "$card"
+          trap - EXIT
+          strip --strip-unneeded "$ui/banana-ui"
+          sudo cp "$ui/banana-ui" rootfs/usr/bin/banana-ui
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.73
+          printf '%s\n' 3.0.28.74 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.74 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d baseline-root baseline.squashfs
+          sudo unsquashfs -no-progress -d verified-root "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base)); s=p.lstat()
+                  mode=s.st_mode; value=None
+                  if stat.S_ISLNK(mode): value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f: value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode): value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('baseline-root'),tree('verified-root')
+          assert a.keys()==b.keys(),(b.keys()-a.keys(),a.keys()-b.keys())
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/banana-ui','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS exact overlay: banana-ui and version only')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          rm "ota/$old"
+          sudo tar --numeric-owner -cf "ota/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "ota/$new"
+          test "$(stat -c %s "ota/$new")" -le 268435456
+          (cd ota; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          mkdir -p ui-src/recipe/mikeos-32874-rom-save
+          cp "$p/"* ui-src/recipe/mikeos-32874-rom-save/
+          cp .github/workflows/mikeos-32874-rom-save.yml ui-src/recipe/mikeos-32874-rom-save/
+          tar --exclude='banana-ui' --exclude='rc-obj' --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src .
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; grep -vE '  (banana-rgds-3\.0\.28\.73\.update\.tar|SHA256SUMS-rgds\.txt|mikeos-ui-corresponding-source\.tar\.gz)$' "$p/32873-SHA256SUMS.txt" | sha256sum -c -)
+          (cd ota; sha256sum * > ../evidence/32874-SHA256SUMS.txt; sha256sum -c ../evidence/32874-SHA256SUMS.txt)
+          mkdir firmware-out sources-out
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt firmware-out/
+          cp ota/*.tar.gz sources-out/
+          echo "Rootfs bytes: $(stat -c %s "$root")"
+          echo "OTA bytes: $(stat -c %s "ota/$new")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32874-firmware
+          path: firmware-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32874-sources
+          path: sources-out/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32874-evidence
+          path: evidence/*
+          if-no-files-found: error
