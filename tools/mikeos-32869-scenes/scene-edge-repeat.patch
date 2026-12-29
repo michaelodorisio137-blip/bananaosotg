@@ -1,0 +1,233 @@
+--- a/mario-world.h
++++ b/mario-world.h
+@@ -8,6 +8,7 @@
+ #include <stdbool.h>
+ #include <string.h>
+ #include <mgba/internal/gba/gba.h>
++#include "scene-edge-repeat.h"
+ typedef struct { unsigned sc,ch,sw,sh,deep; int role; } MA_BG;
+ static struct GBA *maOwner;
+ static const uint8_t *maRom;
+@@ -69,6 +70,39 @@
+  return true;
+ }
+ static unsigned maTileValid(MA_BG b,unsigned word){return b.ch+(word&1023)*(b.deep?64:32)+(b.deep?64:32)<=0x10000;}
++/* Reuse exact cached tile words and live tile/palette attributes from any
++ * certified Mario map. Derive a bounded bottom-connected continuation,
++ * not a ROM-title or stage whitelist. Only exterior samples can remap. */
++typedef struct { const uint16_t*word[2]; const bool*valid; MA_BG b[2];
++ const uint8_t*v; int left,top,cols,rows; unsigned mask; } MA_EDGE;
++static SERFloor maEdge[2];
++static bool maEdgeWords(void*opaque,int x,int y,uint16_t w[2]){
++ MA_EDGE*c=opaque;int tx=x-c->left,ty=y-c->top;
++ if(tx<0||ty<0||tx>=c->cols||ty>=c->rows)return false;
++ unsigned k=ty*42+tx;if(c->valid&&!c->valid[k])return false;
++ for(unsigned i=0;i<2;i++){
++  w[i]=0;if(c->mask&(1u<<i)){w[i]=c->word[i][k];if(!maTileValid(c->b[i],w[i]))return false;}
++ }
++ return true;
++}
++static bool maEdgeInk(void*opaque,const uint16_t w[2],unsigned x,unsigned y){
++ MA_EDGE*c=opaque;for(unsigned i=0;i<2;i++)if(c->mask&(1u<<i)){
++  MA_BG b=c->b[i];unsigned px=x^((w[i]&0x400)?7:0),py=y^((w[i]&0x800)?7:0);
++  const uint8_t*v=c->v+b.ch+(w[i]&1023)*(b.deep?64:32);
++  unsigned n=b.deep?v[py*8+px]:(v[py*4+px/2]>>(4*(px&1)))&15;
++  if(n)return true;
++ }return false;
++}
++static void maEdgePrepare(MA_EDGE*c,int w,int h,int cx){
++ memset(maEdge,0,sizeof maEdge);if(w<64||h<24||(w&15)||(h&7))return;
++ if(cx<40)maEdge[0]=serFloor(c,maEdgeWords,maEdgeInk,w/8,h/8,0,c->top,c->top+c->rows-1);
++ if(cx+280>w)maEdge[1]=serFloor(c,maEdgeWords,maEdgeInk,w/8,h/8,1,c->top,c->top+c->rows-1);
++}
++static void maEdgeCached(struct GBA*g,unsigned mask){
++ if((maPresentationMask&mask)!=mask)return;
++ MA_EDGE c={{maWords[0],maWords[1]},maValid,{maBg[0],maBg[1]},(const uint8_t*)g->video.vram,
++    maLeft,maTop,maCols,maRows,mask};maEdgePrepare(&c,maMaxX,maMaxY,maCamX);
++}
+ /* SMA2 gameplay HUD is a fixed BG3 layer. Prove nonempty score glyphs
+  * confined to its first two character rows before relocating the whole
+  * group; dialogs and level-intro text remain at native coordinates. */
+@@ -190,7 +224,7 @@
+   }
+  }
+  maMaxX=maScreenCount*256;maMaxY=432;maLayerMask=3;
+- ma2FloorExtend=ma2FloorProof(g,level,mode,count);
++ ma2FloorExtend=ma2FloorProof(g,level,mode,count);maEdgeCached(g,3);
+  /* Real SMA2 HUD is screen-fixed BG3; no repeated HUD outside the LCD. */
+  ma2Hud=ma2HudProof(g);
+  if(g->memory.io[7]==0xdc44&&!g->memory.io[14]&&!g->memory.io[15])maLayerMask|=8;
+@@ -408,6 +442,7 @@
+   unsigned k=yy*42+xx;uint16_t w;maValid[k]=maWord4(g,s,count,maLeft+xx,maTop+yy,&w)&&maTileValid(b,w);if(maValid[k])maWords[1][k]=w;
+  }
+  maMaxX=count*256;maMaxY=room432?432:1024;maLayerMask=2;
++ if(room432)maEdgeCached(g,2);
+  /* Observed Rev1 SMB3 status plane, not scenery. */
+  if(g->memory.io[4]==0x9400&&!g->memory.io[8]&&!g->memory.io[9])maLayerMask|=1;maActive=true;return true;
+ reject:maConfirm=0;maMoved=false;maActive=false;return false;
+@@ -555,6 +590,7 @@
+  MA1_ROOM_PLANE*p=&ma1Room[bg];MA_BG b=p->bg;
+  if(((sx-p->cx)&(b.sw-1))||((sy-p->cy)&(b.sh-1)))return -1;
+  int wx=p->cx+x,wy=p->cy+y;
++ if(bg==0)serRemap(maEdge,p->pages*256,&wx,wy);
+  if(wx<0||wx>=(int)p->pages*256||wy<0||wy>=240)return 0;
+  int tx=wx/8-p->left,ty=wy/8-p->top;
+  if(tx<0||ty<0||tx>=(int)p->cols||ty>=(int)p->rows)return 0;
+@@ -598,6 +634,9 @@
+   if(paused||!ma1RoomPrepare(g))goto reject;
+   if(maConfirm<3)maConfirm++;if(maConfirm<3)return false;
+   maCamX=ma1Room[0].cx;maCamY=ma1Room[0].cy;
++  MA1_ROOM_PLANE*p=&ma1Room[0];
++  MA_EDGE edge={{p->words,NULL},NULL,{p->bg,{0}},(const uint8_t*)g->video.vram,
++    p->left,p->top,p->cols,p->rows,1};if(maPresentationMask&1)maEdgePrepare(&edge,p->pages*256,240,p->cx);
+   maLayerMask=15;maActive=ma1Horizontal=true;maHudSma1=maSma1HudProof();return true;
+  }
+  if(room!=0)goto reject;
+@@ -619,7 +658,7 @@
+  for(unsigned yy=0;yy<maRows;yy++)for(unsigned xx=0;xx<maCols;xx++){
+   unsigned k=yy*42+xx;uint16_t w;maValid[k]=maWord1(g,maLeft+xx,maTop+yy,&w)&&maTileValid(b,w);if(maValid[k])maWords[0][k]=w;
+  }
+- maMaxX=256;maMaxY=1280;maLayerMask=15;maActive=true;maHudSma1=!paused&&maSma1HudProof();ma1CloudActive=ma1CloudPrepare(g);ma1EmptyBg1=ma1Bg1EmptyProof(g);return true;
++ maMaxX=256;maMaxY=1280;maLayerMask=15;maEdgeCached(g,1);maActive=true;maHudSma1=!paused&&maSma1HudProof();ma1CloudActive=ma1CloudPrepare(g);ma1EmptyBg1=ma1Bg1EmptyProof(g);return true;
+ reject:maConfirm=0;maMoved=false;maActive=false;return false;
+ }
+ /* AMAE vertical room authentic status plane: exact live WORLD/SCORE
+@@ -653,6 +692,7 @@
+  *dx=0;*dy=-(ma1Horizontal?ma1Room[0].cy:40);return true;
+ }
+ static bool maPrepare(struct GBA*g){
++ memset(maEdge,0,sizeof maEdge);
+  const uint8_t*r=g?(const uint8_t*)g->memory.rom:NULL;
+  if(maOwner!=g||maRom!=r){maReset();maOwner=g;maRom=r;}maActive=false;
+  if(!g||!r||g->memory.romSize<0xc0)return false;
+@@ -751,6 +791,7 @@
+  int wx=maCamX+x,wy=maCamY+y;
+  if(maFamily==2&&ma2FloorExtend&&wy>=384&&wy<432&&(wx<0||wx>=maMaxX))
+   wx=(int)((unsigned)wx&15u);
++ if(maFamily==1||maFamily==2||maFamily==4)serRemap(maEdge,maMaxX,&wx,wy);
+  if(wx<0||wy<0||wx>=maMaxX||wy>=maMaxY)return 0;
+  int tx=wx/8-maLeft,ty=wy/8-maTop;
+  if(tx<0||ty<0||tx>=(int)maCols||ty>=(int)maRows)return -1;
+--- a/dimps-world.h
++++ b/dimps-world.h
+@@ -1,5 +1,6 @@
+ #ifndef MIKEOS_DIMPS_WORLD_H
+ #define MIKEOS_DIMPS_WORLD_H
++#include "scene-edge-repeat.h"
+ /* Read-only 8/16-bit Dimps stage layout bridge. Descriptor shape described by
+  * gba-rom DimpsMapLayerDesc/DimpsCollisionDesc reference (docs.rs/gba-rom/latest/gba_rom/formats/dimps_stage/). No ROM assets,
+  * guest writes. Known published pointer tables accelerate discovery; all candidates are revalidated. Runtime map, tile and motion
+@@ -291,14 +292,39 @@
+  }
+  return true;
+ }
++/* Repeat the actual, verified foreground tile pattern only where solid
++ * material connects to the authored bottom and side. Skip parallax,
++ * objects, and inactive/uncertain layers. */
++typedef struct { const DMStage*s;DMCamera*c;const uint8_t*v; } DM_EDGE;
++static SERFloor dmEdge[4][2];
++static bool dmEdgeWords(void*ctx,int x,int y,uint16_t w[2]){
++ DM_EDGE*e=ctx;unsigned raw=dmRaw(e->s,e->c->layer,x,y);
++ if(raw>0xffff||!dmTile(e->v,e->c->bc,e->s,raw))return false;
++ w[0]=raw;w[1]=0;return true;
++}
++static bool dmEdgeInk(void*ctx,const uint16_t w[2],unsigned x,unsigned y){
++ DM_EDGE*e=ctx;unsigned raw=w[0],px=x^((raw&0x400)?7:0),py=y^((raw&0x800)?7:0);
++ return ((e->v[((e->c->bc>>2)&3)*16384+(raw&1023)*32+py*4+px/2]>>(4*(px&1)))&15)!=0;
++}
++static void dmEdgePrepare(void){
++ for(unsigned bg=0;bg<4;bg++){
++  DMCamera*c=&dmCam[bg];if(!c->active||(dmParallaxMask&(1u<<bg)))continue;
++  const DMStage*s=&dmStages[c->stage];int cols=s->w*s->tw,rows=s->h*s->th;
++  if(c->y+199<rows*8-1)continue;
++  DM_EDGE e={s,c,(const uint8_t*)dmOwner->video.vram};
++  if(c->x<40)dmEdge[bg][0]=serFloor(&e,dmEdgeWords,dmEdgeInk,cols,rows,0,0,rows-1);
++  if(c->x+280>cols*8)dmEdge[bg][1]=serFloor(&e,dmEdgeWords,dmEdgeInk,cols,rows,1,0,rows-1);
++ }
++}
+ static bool dmPrepare(struct GBA*g){
++ memset(dmEdge,0,sizeof dmEdge);
+  const uint8_t*r=g?(const uint8_t*)g->memory.rom:NULL;
+  if(dmOwner!=g||dmRom!=r||dmSize!=(g?g->memory.romSize:0)){dmReset();dmOwner=g;dmRom=r;dmSize=g?g->memory.romSize:0;dmPrecacheRestore(g);}
+  if(!r||!dmFamily(g))return false;
+  memset(dmTileState,0,sizeof dmTileState);
+  for(unsigned bg=0;bg<4;bg++)dmCam[bg].active=false;
+  if(!dmTableTried){dmTableTried=true;dmPointerTable();dmTableFound=dmCount!=0;}
+- if(dmStreamPrepare(g))return true;
++ if(dmStreamPrepare(g)){dmEdgePrepare();return true;}
+  /* Valid pointer table may activate immediately. Unknown revisions still use
+   * the incremental descriptor catalog, including nonadjacent pointer pairs. */
+  if(!dmTableFound&&dmScan+0x64<=dmSize&&!dmOverflow){
+@@ -343,7 +369,7 @@
+   if(found==1&&budget)*c=next;
+  }
+  if(dmDelay)dmDelay--;else dmDelay=29;
+- return any;
++ if(any)dmEdgePrepare();return any;
+ }
+ /* Presentation HUD classification from actual ASOE/A2NE retail OAM.
+  * Whole-group proof (reserved tile ranges, shape, position and palette)
+@@ -414,6 +440,7 @@
+  if(dmStreamActive){if(((sx-c->x)&7)||((sy-c->y)&7))return -1;}
+  else if(((sx-c->x)&(c->sw*8-1))||((sy-c->y)&(c->sh*8-1)))return -1;
+  int wx=c->x+x,wy=c->y+y;
++ serRemap(dmEdge[bg],s->w*s->tw*8,&wx,wy);
+  if(wx<0||wy<0||wx>=(int)(s->w*s->tw*8)||wy>=(int)(s->h*s->th*8))return 0;
+  unsigned raw=dmRaw(s,c->layer,wx/8,wy/8);
+  unsigned t=raw&1023;
+--- a/rayman-advance-world.h
++++ b/rayman-advance-world.h
+@@ -1,5 +1,6 @@
+ #ifndef MIKEOS_RAYMAN_ADVANCE_WORLD_H
+ #define MIKEOS_RAYMAN_ADVANCE_WORLD_H
++#include "scene-edge-repeat.h"
+ /* Independently implemented from format documentation:
+  * BinarySerializer.Ray1 GBA_LevelMapData / GBA_DefinedPointers / Block
+  * 378db65df82cd7f6a8dc097099a74edfefd8205d and runtime replay.
+@@ -72,6 +73,20 @@
+  unsigned id=ra16(raBlock+2*idx);if(id*32+32>raTileBytes)return NULL;
+  *pal=raPal[idx];return raTile+32*id;
+ }
++static SERFloor raEdge[2];
++static bool raEdgeWords(void*unused,int x,int y,uint16_t w[2]){
++ (void)unused;unsigned pal;const uint8_t*art=raArt(x,y,&pal);
++ if(!art)return false;w[0]=(art-raTile)/32;w[1]=pal;return true;
++}
++static bool raEdgeInk(void*unused,const uint16_t w[2],unsigned x,unsigned y){
++ (void)unused;return ((raTile[(size_t)w[0]*32+y*4+x/2]>>(4*(x&1)))&15)!=0;
++}
++static void raEdgePrepare(void){
++ int width=raW*16,height=raH*16;
++ if(raY+239-raOrigin<height-1)return;
++ if(raX<40)raEdge[0]=serFloor(NULL,raEdgeWords,raEdgeInk,width/8,height/8,0,0,height/8-1);
++ if(raX+280>width)raEdge[1]=serFloor(NULL,raEdgeWords,raEdgeInk,width/8,height/8,1,0,height/8-1);
++}
+ static bool raProof(struct GBA*g,int cx,int cy){
+  const uint8_t*v=(const uint8_t*)g->video.vram;
+  unsigned nonblank=0;
+@@ -148,7 +163,7 @@
+  return true;
+ }
+ static bool raPrepare(struct GBA*g){
+- raActive=raBgActive=false;raOrigin=40;
++ raActive=raBgActive=false;raOrigin=40;memset(raEdge,0,sizeof raEdge);
+  if(raOwner!=g||raRom!=(g?(const uint8_t*)g->memory.rom:NULL)){raReset();raOwner=g;raRom=g?(const uint8_t*)g->memory.rom:NULL;}
+  if(!g||!raRom||g->memory.romSize!=0x800000||g->romCrc32!=0x8aba5ab8u)return false;
+  const uint16_t*io=g->memory.io;
+@@ -177,6 +192,7 @@
+   if(raOrigin>80||raOrigin>raY){raBgActive=false;raOrigin=40;}
+   for(unsigned bg=1;bg<4;bg++)if(raOrigin>raBgY[bg]){raBgActive=false;raOrigin=40;}
+  }
++ raEdgePrepare();
+  return true;
+ }
+ static int raIndex(unsigned bg,int x,int y,int sx,int sy){
+@@ -191,7 +207,7 @@
+  }
+  if(((sx-raX)&511)||((sy-raY)&255))return -1;
+  if(x>=0&&x<240&&y>=0&&y<160)return -1;
+- int wx=raX+x,wy=raY+y;if(wx<0||wy<0)return 0;
++ int wx=raX+x,wy=raY+y;serRemap(raEdge,raW*16,&wx,wy);if(wx<0||wy<0)return 0;
+  unsigned p;const uint8_t*art=raArt(wx/8,wy/8,&p);if(!art)return 0;
+  unsigned n=(art[(wy&7)*4+(wx&7)/2]>>(4*(wx&1)))&15;
+  return n?p*16+n:0;
