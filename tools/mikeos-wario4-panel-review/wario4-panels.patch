@@ -1,6 +1,6 @@
 --- a/wario4-world.h
 +++ b/wario4-world.h
-@@ -193,8 +193,10 @@
+@@ -193,12 +193,15 @@
   }
   l->complete=false;l->valid=true;return true;
  }
@@ -11,7 +11,31 @@
   if(!azW4Family(g)||!g->memory.wram||!g->memory.iwram||!g->video.vram)return false;
   const uint8_t*i=(const uint8_t*)g->memory.iwram;
   const uint16_t*io=g->memory.io;
-@@ -223,6 +225,7 @@
+  if((io[0]&0x0087)!=0||!(io[0]&0x0200)||!(i[0x76]&0x10))return false;
++ bool retailRoom=g->memory.romSize==0x800000&&!memcmp((uint8_t*)g->memory.rom+0xac,"AWAE",4)&&azW416(i+0xc3a)==2;
+  unsigned table;
+  if(!azW4Ptr(azW432(i+0x31f4),0x08000000,g->memory.romSize,8,&table)||(table&1))return false;
+  for(unsigned bg=0;bg<4;bg++){
+@@ -211,9 +214,16 @@
+   l->bc=io[4+bg];l->complete=false;
+   /* 4bpp normal text planes only; no mosaic unless its actual
+    * hardware BG mosaic width/height is 1. */
+-  if((l->bc&0x80)||((l->bc&0x40)&&(io[0x4c/2]&0xff)))goto fail;
++  if((l->bc&0x80)||((l->bc&0x40)&&(io[0x4c/2]&0xff))){if(!retailRoom)goto fail;l->valid=l->empty=true;continue;}
+   bool stream=bg!=3&&(i[0x75+bg]&0x10);
+-  if(!(stream?azW4PrepareStream(g,l,bg,table):azW4PrepareComplete(g,l,bg)))goto fail;
++  if(!(stream?azW4PrepareStream(g,l,bg,table):azW4PrepareComplete(g,l,bg))){
++   if(!retailRoom)goto fail;
++   /* AWAE actual replay: one mutable plane can fail the room proof
++    * during scrolling. Keep independently proved planes, and never
++    * feed a rejected layer back into the raw VRAM ring.
++    */
++   l->empty=l->valid=true;
++  }
+  }
+  azW4Owner=g;return true;
+ fail:
+@@ -223,6 +233,7 @@
  int azWario4Index(unsigned bg,int x,int y,int sx,int sy){
   if(!azW4Owner||bg>=4||!azW4L[bg].valid)return -1;
   AZW4Layer*l=&azW4L[bg];struct GBA*g=azW4Owner;
@@ -19,3 +43,24 @@
   if(l->empty)return x>=0&&x<240&&y>=0&&y<160?-1:0;
   int wx,wy;unsigned word;
   if(l->complete){
+@@ -244,6 +255,20 @@
+   unsigned q=(unsigned)ty*AZW4_WORD_COLS+(unsigned)tx;
+   if(!l->inside[q])return 0;
+   word=l->words[q];
++  /* Retail Curious Factory: map16 cell 0x40 refers to four mirrored
++   * palette-zero marker tiles, 0058/0458/0858/0c58.
++   * They are hidden by the stock camera; expose only real scenery.
++   * Prove the live metatile ID and all four table words and never
++   * modify the native 240x160 result. Other room/table IDs unchanged.
++   */
++  if((x<0||x>=240||y<0||y>=160)&&l->table==0x5631bc&&
++     g->memory.romSize==0x800000&&!memcmp((uint8_t*)g->memory.rom+0xac,"AWAE",4)){
++   unsigned id=azW416((uint8_t*)g->memory.wram+l->map+2*((wy/16)*l->w+wx/16))&0x3fff;
++   if(id==0x40){
++    const uint8_t*p=(uint8_t*)g->memory.rom+l->table+id*8;
++    if(azW416(p)==0x58&&azW416(p+2)==0x458&&azW416(p+4)==0x858&&azW416(p+6)==0xc58)return 0;
++   }
++  }
+  }
+  unsigned ch=((l->bc>>2)&3)*0x4000,pos=ch+(word&1023)*32;
+  if(!azW4Bounds(0x10000,pos,32))return 0;
