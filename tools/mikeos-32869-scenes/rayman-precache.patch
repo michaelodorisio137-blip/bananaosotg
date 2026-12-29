@@ -1,0 +1,30 @@
+--- a/native-gb/rayman-scene.h
++++ b/native-gb/rayman-scene.h
+@@ -64,6 +64,7 @@
+   if(m->t[k]!=p->t||m->a[k]!=p->a)return false;}
+  return true;
+ }
++#include "rayman-precache.h"
+ struct ray_frame {bool valid,complete;unsigned map,lines;int x,y,nx,ny;unsigned sx,sy;
+  uint32_t pal[32],pixels[320*240];bool side_rows[128];};
+ static struct ray_frame ray_frame;
+@@ -102,7 +103,7 @@
+  }
+  if(!winners){
+   if(ray_retry){ray_retry--;return;}ray_retry=8;
+-  for(unsigned i=0;i<ray_catalog.n;i++){const struct ray_map*m=&ray_catalog.maps[i];
++  for(unsigned i=0;i<ray_catalog.n;i++){if(!ray_pc_may(i,&grid))continue;const struct ray_map*m=&ray_catalog.maps[i];
+    for(unsigned y=sy>>3;y+16<=m->h;y+=32)for(unsigned x=sx>>3;x+20<=m->w;x+=32)
+     if(ray_grade(m,&grid,x,y)){winners++;mi=i;tx=x;ty=y;if(winners>1)return;}
+   }
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -49,7 +49,7 @@
+ #endif
+     scene_fixed_panel=fixed_panel_gallery(g->rom,g->rom_size);
+     l1_pc_configure(land1_family(g)?g->rom:NULL,g->rom_size);
+-    ray_parse(g->rom,g->rom_size,&ray_catalog);ray_invalidate();
++    ray_parse(g->rom,g->rom_size,&ray_catalog);ray_pc_configure(g->rom,g->rom_size,&ray_catalog);ray_invalidate();
+     land2_color_identify(g);wl1_re_identify(g);
+ #ifdef AZGB_ROW_CACHE_LAND2
+     azgb_scene_span=land2_authored_colors?land2_span_used:NULL;
