@@ -2,6 +2,7 @@
 #include <iostream>
 using namespace banana::testpack;
 int main(int argc,char**argv){
+ if(argc==3&&std::string(argv[1])=="--token"){std::cout<<mountToken(argv[2])<<"\n";return 0;}
  if(argc<3||argc>5)return 2;
  Fd in(open(argv[1],O_RDONLY));std::vector<uint8_t>b;
  if(!in||!readBounded(in.n,b,PackBytes+1024))return 3;

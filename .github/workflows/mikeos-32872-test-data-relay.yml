@@ -104,7 +104,7 @@ jobs:
           test_pid=$!
           for i in $(seq 1 150); do [ -f /run/banana/receive-fixture-started ] && break; sleep .1; done
           test -f /run/banana/receive-fixture-started
-          sudo umount "$card"
+          sudo umount -l "$card"
           sudo mount --bind "$card" "$card"
           wait "$test_pid"
           grep -F 'files: test data pack: Receive cancelled; no pack installed.' evidence/receive-swap.log

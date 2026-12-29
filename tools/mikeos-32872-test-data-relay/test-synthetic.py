@@ -58,20 +58,23 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("GITHUB_WORKSPACE")) as t:
  if len(sys.argv)>3 and sys.argv[3]=='--mount-test':
   r=fresh('mount-replace')
   def token():
-   for l in Path('/proc/self/mountinfo').read_text().splitlines():
-    fields=l.split()
-    if fields[4]==str(r):return fields[0]
-   raise AssertionError('fixture not mounted')
+   q=subprocess.run([str(bin),'--token',str(r)],capture_output=True,text=True,check=True)
+   value=q.stdout.strip();assert value,'fixture not mounted';return value
   subprocess.run(['sudo','mount','--bind',str(r),str(r)],check=True)
+  anchor=os.open(r,os.O_DIRECTORY|os.O_RDONLY)
   try:
-   old=token();subprocess.run(['sudo','umount',str(r)],check=True)
+   old=token()
+   # Lazy detach simulates physical eject while the UI pins the old mount.
+   # The reference keeps legacy mount IDs alive on kernels without UNIQUE.
+   subprocess.run(['sudo','umount','-l',str(r)],check=True)
    subprocess.run(['sudo','mount','--bind',str(r),str(r)],check=True)
-   assert old!=token(),'mount id did not change'
+   assert old!=token(),'mount identity did not change'
    q=subprocess.run([str(bin),str(pack),str(r),'mount-id',old],capture_output=True,text=True)
    assert q.returncode!=0 and not (r/'banana').exists(),q.stdout
-   print('PASS different mount ID after remove/reinsert; no pack files written.')
+   print('PASS different mount identity after remove/reinsert; no pack files written.')
    q=subprocess.run([str(bin),str(pack),str(r),'mount-id',token()],capture_output=True,text=True)
    assert q.returncode==0,q.stdout+q.stderr;installed(r)
-   print('PASS current mount ID accepts same verified synthetic pack.')
-  finally:subprocess.run(['sudo','umount',str(r)],check=True)
+   print('PASS current mount identity accepts same verified synthetic pack.')
+  finally:
+   os.close(anchor);subprocess.run(['sudo','umount',str(r)],check=True)
  print('PASS synthetic exact manifest installer fixtures (no private data).')
