@@ -1,0 +1,51 @@
+--- a/dkc-catalog-world.h
++++ b/dkc-catalog-world.h
+@@ -79,7 +79,9 @@
+  *out=n;return d;
+ bad:free(d);return NULL;
+ }
+-static void dkCatalogClose(void){dkRejectClear();for(unsigned i=0;i<32;i++){free(dka[i].pixels);free(dka[i].raw);}for(unsigned i=0;i<256;i++)free(dkr[i].map);memset(dka,0,sizeof dka);memset(dkr,0,sizeof dkr);dkOwner=NULL;dkArcs=NULL;dkRooms=NULL;dkTitle=dkNArc=dkNRoom=dkWait=dkConfirm=dkWarm=0;dkHeap=0;dkActive=dkMotion=false;}
++static void dkpcReset(void);
++static void dkpcInit(void);
++static void dkCatalogClose(void){dkpcReset();dkRejectClear();for(unsigned i=0;i<32;i++){free(dka[i].pixels);free(dka[i].raw);}for(unsigned i=0;i<256;i++)free(dkr[i].map);memset(dka,0,sizeof dka);memset(dkr,0,sizeof dkr);dkOwner=NULL;dkArcs=NULL;dkRooms=NULL;dkTitle=dkNArc=dkNRoom=dkWait=dkConfirm=dkWarm=0;dkHeap=0;dkActive=dkMotion=false;}
+ static bool dkLoadRoom(unsigned i);
+ static void dkCatalogInit(struct GBA*g){dkCatalogClose();if(!g||!g->memory.rom||g->memory.romSize<0xc0)return;
+  const uint8_t*r=(const uint8_t*)g->memory.rom;
+@@ -102,6 +104,7 @@
+       * decompression are moved off the gameplay thread's active frames.
+       * The normal live tile/camera proof still gates every exterior pixel. */
+      for(unsigned j=0;j<dkNRoom;j++)dkLoadRoom(j);
++     dkpcInit();
+    }else dkCatalogClose();
+ }
+ static bool dkLoadArc(unsigned a){
+@@ -139,6 +142,7 @@
+  const uint8_t*v=(const uint8_t*)dkOwner->video.vram;unsigned qx=((unsigned)x&(p.sw-1))/8,qy=((unsigned)y&(p.sh-1))/8;
+  unsigned o=((p.bc>>8)&31)*2048+((qy/32)*(p.sw/256)+qx/32)*2048+2*((qy%32)*32+qx%32);return dk16(v+o);
+ }
++#include "dkc-precache.h"
+ static bool dkCompare(DKProof p,int x,int y,int sx,int sy,bool *nonzero){
+  const uint8_t*v=(const uint8_t*)dkOwner->video.vram;const DKDecodedArc*t=&dka[dkRooms[p.room].arc];unsigned tile,attr;
+  if(!dkMeta(p.room,p.x+x,p.y+y,&tile,&attr))return false;
+@@ -189,16 +193,19 @@
+   * register; cap work and decline ambiguity. */
+  if(dkRejectHit()){dkWait=59;return false;}
+  unsigned found=0;DKProof result={0};unsigned budget=30000;
++ uint32_t anchor[4][3];bool witnessed[4]={0};
++ for(unsigned bg=0;bg<4;bg++){DKProof p={0};int sx,sy;if(dkGeom(bg,&p,&sx,&sy))witnessed[bg]=dkpcAnchors(p,sx,sy,anchor[bg]);}
+  for(unsigned i=0;i<dkNRoom;i++){
+   if(!dkLoadRoom(i))continue;
+   for(unsigned bg=0;bg<4;bg++){DKProof p={.room=i};int sx,sy;if(!dkGeom(bg,&p,&sx,&sy))continue;
++   bool candidateRoom=!witnessed[bg]||dkpcRoomMay(i,anchor[bg]);
+    if(dkTitle==1){
+     if(bg!=0)continue;
+     p.x=(int32_t)dkOwner->memory.iwram[0x1a8/4]>>8;p.y=(int32_t)dkOwner->memory.iwram[0x1ac/4]>>8;
+     int dx=dkDelta(sx,p.x,p.sw),dy=dkDelta(sy,p.y,p.sh);if(abs(dx)>8||abs(dy)>8)continue;p.x+=dx;p.y+=dy;
+-    if(dkMatch(p,sx,sy)){result=p;if(++found>1)goto decline;}
++    if(candidateRoom&&dkMatch(p,sx,sy)){result=p;if(++found>1)goto decline;}
+    }else{
+-    const DKDecodedRoom*d=&dkr[i];for(p.y=sy;p.y+159<(int)d->h*24;p.y+=p.sh)for(p.x=sx;p.x+239<(int)d->w*24;p.x+=p.sw){if(!budget--)goto decline;if(dkMatch(p,sx,sy)){result=p;if(++found>1)goto decline;}}
++    const DKDecodedRoom*d=&dkr[i];for(p.y=sy;p.y+159<(int)d->h*24;p.y+=p.sh)for(p.x=sx;p.x+239<(int)d->w*24;p.x+=p.sw){if(!budget--)goto decline;if(candidateRoom&&dkMatch(p,sx,sy)){result=p;if(++found>1)goto decline;}}
+    }
+   }
+  }
