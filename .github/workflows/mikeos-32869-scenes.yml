@@ -90,10 +90,12 @@ jobs:
           done
           clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-scene-objects.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o test-scene-objects
           ./test-scene-objects
-          for t in test-land1-cache test-land1-panel test-wario-tile-bench test-gb-fallback-cache test-rayman; do
+          for t in test-land1-cache test-land1-panel test-wario-tile-bench test-rayman; do
             clang -O2 -fsanitize=undefined "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/$t.c $(pkg-config --cflags --libs sdl2) -lm -o "$t"
             "./$t"
           done
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-gb-fallback-cache.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o test-gb-fallback-cache
+          ./test-gb-fallback-cache
           clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o test-water
           font="$(find rootfs/usr/share/banana -name Anton-Regular.ttf -print -quit)"
           test -n "$font"
