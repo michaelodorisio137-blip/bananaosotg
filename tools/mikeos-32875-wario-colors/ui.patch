@@ -1,0 +1,97 @@
+--- a/src/test-data-manifest.h
++++ b/src/test-data-manifest.h
+@@ -2,8 +2,8 @@
+ // Pinned metadata only; no saves, cache payloads or URL embedded.
+ namespace banana { namespace testpack {
+ struct Member { const char* path; unsigned size; const char* sha; bool install; const char* prior; };
+-static constexpr unsigned PackBytes = 450165;
+-static constexpr char PackSHA[] = "4643b690f162076bc95f94f96c6a2429143d20b198576e8303b75b430fa68741";
++static constexpr unsigned PackBytes = 457144;
++static constexpr char PackSHA[] = "c24fcc726ae21788e75fb2ea8f50fa1abbb3a58fcf38c6f4ad8ee78cd6b22cc7";
+ static constexpr Member Members[] = {
+  {"banana/viewport-test/complete-saves/sml2-complete.sav",8192,"092fb9c598d050c35cf003dc3d4b28a29d680a9612b2f649d2ee270149b6aa8a",true,""},
+  {"banana/viewport-test/complete-saves/sml2dx-complete.sav",8192,"092fb9c598d050c35cf003dc3d4b28a29d680a9612b2f649d2ee270149b6aa8a",true,""},
+@@ -38,5 +38,8 @@
+  {"banana/scene-precache/gba/eef5120a58feaf194d3b47c67ba30e249217953e898cdcf5c3297f1c531ba24f.dkpc",259369,"687a5d40034a732bfdf074c3700a9a5b5e753c02c895599bdbf5aae910c1db4b",true,""},
+  {"PRECACHE-EXPANSION.txt",664,"0967f8f10063a2f1ca8de9a43707f588a180955b2ee19a037a2e899061679986",false,""},
+  {"banana/viewport-test/complete-saves/wl4-usa-europe-complete.sav",32768,"dd80f048338ecd30e39a86b83fe91264904b7108b95421e0c7b83a409cc08396",true,""},
++ {"banana/visual-packs/v1/gb/wl2-40f366ccd5bd6a9643dc317db63a286f9104f164f9fc46ff037e548d5e83ed52.wcp",1256,"0f251073a0315c23c120025d38a888ef4f0e6b42a9c29d25545b6bb111b130f4",true,""},
++ {"banana/visual-packs/v1/gb/wl3-b625ed03e7553cc29ebc4203d919838312fc9f9f85915f5d2eddfe14aec77406.wcp",4280,"2224dfa4e5c57d880ad7b69601498e3a41399a747df444b1002d9bd45998f4e1",true,""},
++ {"VISUAL-PACK-MANIFEST.json",773,"714063f4e2dce7e251c91f44948db99f06404ce5927b8137bafa29ca549f35ed",false,""},
+ };
+ }}
+--- a/src/test-data-pack.h
++++ b/src/test-data-pack.h
+@@ -96,13 +96,14 @@
+  return result==0&&code==200&&t.bytes.size()==PackBytes?"":"HTTPS download failed or did not match the expected size.";
+ }
+ inline bool installPath(const std::string&p){
+- const std::string seeds="banana/viewport-test/complete-saves/",gb="banana/scene-precache/gb/",gba="banana/scene-precache/gba/";
+- auto prefix=p.compare(0,seeds.size(),seeds)==0?seeds:p.compare(0,gb.size(),gb)==0?gb:p.compare(0,gba.size(),gba)==0?gba:"";
++ const std::string seeds="banana/viewport-test/complete-saves/",gb="banana/scene-precache/gb/",gba="banana/scene-precache/gba/",visual="banana/visual-packs/v1/gb/";
++ auto prefix=p.compare(0,seeds.size(),seeds)==0?seeds:p.compare(0,gb.size(),gb)==0?gb:p.compare(0,gba.size(),gba)==0?gba:p.compare(0,visual.size(),visual)==0?visual:"";
+  if(prefix.empty())return false;
+  auto n=p.substr(prefix.size());
+  if(n.empty()||n.size()>128||n[0]=='.'||n.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")!=std::string::npos)return false;
+  auto dot=n.rfind('.');auto ext=dot==std::string::npos?"":n.substr(dot);
+  if(prefix==seeds)return ext==".sav"||n=="manifest.tsv"||n=="provenance.json";
++ if(prefix==visual)return ext==".wcp";
+  return prefix==gb?ext==".l1pc"||ext==".raypc":ext==".mksc"||ext==".dkpc";
+ }
+ struct Verified{const Member*m;std::vector<uint8_t> data;};
+@@ -184,7 +185,7 @@
+  }
+  return stop.load()?"":sha.hash(v);
+ }
+-inline constexpr const char* PublicPackURL="https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/mikeos-test-data-20261229/MikeOS-28.70-test-data-pack.zip";
++inline constexpr const char* PublicPackURL="https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.75/MikeOS-28.75-test-data-pack.zip";
+ inline std::string uniqueMount(int fd,const char*path,int flags){
+ #ifdef SYS_statx
+  // Linux 6.8+ returns a lifetime-unique mount ID. Unlike the legacy
+@@ -311,14 +312,14 @@
+   if(existingHash(x.dir.n,x.name,sha,missing)!=x.v->m->sha||syncfs(base.n)!=0)return "Card did not verify the copied data; retry.";
+  }
+  if(!sameRoot(root,id)||(physical&&!expectedMount.empty()&&mountToken(root)!=expectedMount))return "Card removed during final verification.";
+- return selectedSave.empty()?"Verified and installed: 17 test saves, 8 precache files. Ordinary saves untouched.":"Verified and installed: selected test save. Play from Viewport Fix WIP. Ordinary saves untouched.";
++ return selectedSave.empty()?"Verified and installed: 17 test saves, 8 precache files, 2 visual profiles. Ordinary saves untouched.":"Verified and installed: selected test save. Play from Viewport Fix WIP. Ordinary saves untouched.";
+ }
+ inline std::string localPack(const std::string&root,dev_t dev,Transfer&t){
+  Fd d(open(root.c_str(),O_RDONLY|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW));
+  if(!d||!onMount(d.n,dev,true)||!mountedRoot(root))return "Selected card is not available.";
+- Fd f(openat(d.n,"MikeOS-28.70-test-data-pack.zip",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
++ Fd f(openat(d.n,"MikeOS-28.75-test-data-pack.zip",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
+  struct stat s;if(!f||fstat(f.n,&s)!=0||!S_ISREG(s.st_mode)||s.st_dev!=dev||s.st_size!=PackBytes||!readBounded(f.n,t.bytes,PackBytes)||t.bytes.size()!=PackBytes)
+- return "Place the exact MikeOS-28.70-test-data-pack.zip at this card's root.";
++ return "Place the exact MikeOS-28.75-test-data-pack.zip at this card's root.";
+  t.progress->store(t.bytes.size());return "";
+ }
+ inline std::string receivedPack(const std::string&path,Transfer&t){
+--- a/src/settings_files.cpp
++++ b/src/settings_files.cpp
+@@ -360,7 +360,7 @@
+                     std::string label=c.label;
+                     if(c.id!="data"||c.root!="/data")label+=" (stage only)";
+                     add("Download Test Data Pack",label,R_TESTPACK,(int)i);
+-                    if(files::exists(pathJoin(c.root,"MikeOS-28.70-test-data-pack.zip")))
++                    if(files::exists(pathJoin(c.root,"MikeOS-28.75-test-data-pack.zip")))
+                         add("Import local Test Data Pack",label,R_TESTPACK_LOCAL,(int)i);
+                 }
+                 for (size_t i = 0; i < servers.size(); i++) add(servers[i].title, servers[i].protocol, R_SERVER, (int)i)->glyph = 3;
+@@ -610,7 +610,7 @@
+                 if(row.kind==R_TESTPACK_LOCAL){beginPack("",true);return MOVED;}
+                 // The owner-approved, immutable data-only pack has a fixed public asset URL.
+                 // The original ZIP and per-member SHA256 checks remain mandatory.
+-                beginPack("https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/mikeos-test-data-20261229/MikeOS-28.70-test-data-pack.zip",false);
++                beginPack("https://github.com/michaelodorisio137-blip/bananaosotg/releases/download/v3.0.28.75/MikeOS-28.75-test-data-pack.zip",false);
+                 return MOVED;
+ 			// (the servers' pages: settings_servers.cpp's)
+ 			case R_JOB: message.clear(); ui->openFetchJob(); return MOVED;
+@@ -983,7 +983,7 @@
+ 				}
+ 				else if(kind==R_TESTPACK||kind==R_TESTPACK_LOCAL||kind==R_TESTPACK_RECEIVE){
+                     t.accent=cards[cur->index].label;
+-                    t.help=kind==R_TESTPACK_RECEIVE?"Receive the private pack with one chat approval. No URL, file selection or extraction. No screen or controller access is opened.":kind==R_TESTPACK?"Downloads and verifies the test saves and scene precaches on the selected card. No pairing or URL entry.":"Import the exact 28.70 ZIP already located at the selected card root.";
++                    t.help=kind==R_TESTPACK_RECEIVE?"Receive the private pack with one chat approval. No URL, file selection or extraction. No screen or controller access is opened.":kind==R_TESTPACK?"Downloads and verifies the test saves, scene precaches and visual profiles on the selected card. No pairing or URL entry.":"Import the exact 28.75 ZIP already located at the selected card root.";
+                     t.help+=" Ordinary saves and firmware are untouched.";
+                     if(cards[cur->index].id!="data"||cards[cur->index].root!="/data")t.help+=" This card is staging storage only; make it the active data partition before the emulator uses the pack.";
+                 }

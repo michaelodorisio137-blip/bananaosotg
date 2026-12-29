@@ -1,0 +1,121 @@
+--- a/SameBoy/Core/display.c
++++ b/SameBoy/Core/display.c
+@@ -1,5 +1,6 @@
+ /* AzeezOS read-only render observer */
+ #include "gb.h"
++#include "wario_color.h"
+ extern void azgb_capture_line(GB_gameboy_t *, unsigned);
+ extern unsigned azgb_hide_flags;
+ #include <stdbool.h>
+@@ -815,6 +816,8 @@
+         }
+         else {
+             *dest = gb->object_palettes_rgb[oam_fifo_item->palette * 4 + pixel];
++            if (gb==wc_game && gb->object_priority==GB_OBJECT_PRIORITY_INDEX)
++                *dest=wc_slow_pixel(gb,oam_fifo_item->priority,gb->lcd_x,gb->current_line,*dest);
+         }
+     }
+     
+@@ -1203,6 +1206,7 @@
+         unsigned priority:6; // Object priority – 0 in DMG, OAM index in CGB
+         unsigned palette:3; // Palette, 0 - 7 (CGB); 0-1 in DMG (or just 0 for BG)
+         bool bg_priority:1; // BG priority bit
++        unsigned wc_material_id:3;
+     } _object_buffer[160 + 16]; // allocate extra to avoid per pixel checks
+     static const uint8_t empty_object_buffer[sizeof(_object_buffer)];
+     const typeof(_object_buffer[0]) *object_buffer;
+@@ -1221,6 +1225,8 @@
+             uint16_t line_address = get_object_line_address(gb, object->y, object->tile, object->flags);
+             uint8_t data0 = gb->vram[line_address];
+             uint8_t data1 = gb->vram[line_address + 1];
++            const uint8_t *wc_mask=gb==wc_game?wc_object(gb,object_index):NULL;
++            unsigned wc_y=(line_address & 31)/2;
+             if (gb->n_visible_objs == 0) {
+                 gb->data_for_sel_glitch = data1;
+             }
+@@ -1248,6 +1254,7 @@
+                         p->palette = (object->flags & 0x10) >> 4;
+                     }
+                     p->bg_priority = object->flags & 0x80;
++                    p->wc_material_id=wc_material(wc_mask,(object->flags&0x20)?7-x:x,wc_y);
+                 }
+                 p++;
+             }
+@@ -1276,7 +1283,7 @@
+                 if (!gb->cgb_mode) {
+                     pixel = ((gb->io_registers[GB_IO_OBP0 + object_buffer_pointer->palette] >> (pixel << 1)) & 3);
+                 }
+-                *(p++) = gb->object_palettes_rgb[pixel + (object_buffer_pointer->palette & 7) * 4];
++                *(p++) = object_buffer_pointer->wc_material_id?wc_rgb(gb,object_buffer_pointer->wc_material_id,gb->object_palettes_rgb[pixel + (object_buffer_pointer->palette & 7) * 4]):gb->object_palettes_rgb[pixel + (object_buffer_pointer->palette & 7) * 4];
+             }
+             else {
+                 *(p++) = bg;
+@@ -1315,7 +1322,7 @@
+     if (!gb->cgb_mode) {\
+         pixel = ((gb->io_registers[GB_IO_OBP0 + object_buffer_pointer->palette] >> (pixel << 1)) & 3);\
+     }\
+-    *(p++) = gb->object_palettes_rgb[pixel + (object_buffer_pointer->palette & 7) * 4];\
++    *(p++) = object_buffer_pointer->wc_material_id?wc_rgb(gb,object_buffer_pointer->wc_material_id,gb->object_palettes_rgb[pixel + (object_buffer_pointer->palette & 7) * 4]):gb->object_palettes_rgb[pixel + (object_buffer_pointer->palette & 7) * 4];\
+ }\
+ else {\
+     if (!gb->cgb_mode) {\
+@@ -1881,6 +1888,7 @@
+             GB_SLEEP(gb, display, 32, 2);
+         mode_3_start:
+             azgb_capture_line(gb, gb->current_line);
++            if(gb==wc_game)wc_prepare_line();
+             gb->disable_window_pixel_insertion_glitch = false;
+ 
+             fifo_clear(&gb->bg_fifo);
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -7,9 +7,11 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "Core/gb.h"
++#include "Core/wario_color.h"
+ #include "water.h"
+ #include "session-tools.h"
+ #include "cheat-db.h"
++#define MIKEOS_WARIO_COLORS 1
+ #include "exterior.h"
+ #include "layer_profile.h"
+ #define MICHAELBOY_AUTO_RUNTIME 1
+@@ -414,6 +416,7 @@
+     scene_mode(&gb,mode);
+     scene_auto_mode(&gb,mode,layers);
+     GB_set_pixels_output(&gb,lcd); GB_set_rgb_encode_callback(&gb,rgb);
++    wc_attach(&gb);
+     GB_load_battery(&gb,save);
+     db_rom=getenv("MIKEOS_GB_ROM_NAME");if(!db_rom||!*db_rom)db_rom=argv[1];db_rev=gb.rom_size>0x14c?gb.rom[0x14c]:0;
+     struct mb_tools tools;bool tools_ok=mb_init(&tools,&gb,profile?layer_path:NULL);
+--- a/native-gb/exterior.h
++++ b/native-gb/exterior.h
+@@ -1,6 +1,7 @@
+ #ifndef GAMEMAN_EXTERIOR_H
+ #define GAMEMAN_EXTERIOR_H
+ #include "Core/gb.h"
++#include "Core/wario_color.h"
+ #include "layers.h"
+ #include "world-cache.h"
+ /* Render only exterior pixels from live PPU tile, window, and OAM data.
+@@ -238,6 +239,9 @@
+         unsigned tile=height==16?(o[2]&0xfe):o[2];
+         unsigned addr=16*tile+2*line+(GB_is_cgb(gb)&&(o[3]&8)?0x2000:0);
+         uint8_t lo=gb->vram[addr],hi=gb->vram[addr+1];
++#ifdef MIKEOS_WARIO_COLORS
++        const uint8_t *wc_mask=gb==wc_game?wc_object(gb,order[n]):NULL;
++#endif
+         for(unsigned i=0;i<8;i++){
+             int sx=x+(int)i,ix=sx+80;
+             if(ix<0||ix>=320||(native&&sx>=0&&sx<160)||occupied[ix])continue;
+@@ -248,6 +252,9 @@
+             unsigned pal=gb->cgb_mode?(o[3]&7):((o[3]&0x10)>>4);
+             unsigned color=gb->cgb_mode?p:(gb->io_registers[pal?GB_IO_OBP1:GB_IO_OBP0]>>(p*2))&3;
+             uint32_t rgb=gb->object_palettes_rgb[pal*4+color];
++#ifdef MIKEOS_WARIO_COLORS
++            if(wc_mask)rgb=wc_rgb(gb,wc_material(wc_mask,7-bit,line),rgb);
++#endif
+             if(native&&azgb_track_obj_winners)azgb_obj_winner_add(ix,rgb,!!(o[3]&0x80));
+             if(raw[ix]&&(ctrl&GB_LCDC_BG_EN)&&((o[3]&0x80)||priority[ix]))continue;
+             row[ix]=rgb;if(layers.layout)azgb_exterior_obj_mask[ix]=1;
