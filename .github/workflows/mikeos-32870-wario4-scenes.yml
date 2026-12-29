@@ -1,4 +1,4 @@
-name: MikeOS 28.70 Wario Land 4 four-wall pyramid and complete stairs
+name: MikeOS 28.70 Wario Land 4 final pyramid coping and unlit paving
 on:
   workflow_dispatch:
   push:
