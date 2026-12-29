@@ -1,0 +1,21 @@
+--- a/wario4-world.h
++++ b/wario4-world.h
+@@ -193,8 +193,10 @@
+  }
+  l->complete=false;l->valid=true;return true;
+ }
++#include "wario4-panel.h"
+ bool azWario4Prepare(struct GBA*g){
+  azWario4Reset();
++ if(azW4PanelPrepare(g)){for(unsigned bg=0;bg<4;bg++){azW4L[bg].valid=true;azW4L[bg].empty=true;}azW4Owner=g;return true;}
+  if(!azW4Family(g)||!g->memory.wram||!g->memory.iwram||!g->video.vram)return false;
+  const uint8_t*i=(const uint8_t*)g->memory.iwram;
+  const uint16_t*io=g->memory.io;
+@@ -223,6 +225,7 @@
+ int azWario4Index(unsigned bg,int x,int y,int sx,int sy){
+  if(!azW4Owner||bg>=4||!azW4L[bg].valid)return -1;
+  AZW4Layer*l=&azW4L[bg];struct GBA*g=azW4Owner;
++ if(azW4PanelKind)return azW4PanelPixel(g,bg,x,y,sx,sy);
+  if(l->empty)return x>=0&&x<240&&y>=0&&y<160?-1:0;
+  int wx,wy;unsigned word;
+  if(l->complete){
