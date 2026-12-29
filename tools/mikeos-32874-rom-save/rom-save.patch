@@ -304,3 +304,555 @@
  	{
  		if (!fm)
  		{
+--- a/src/library.cpp
++++ b/src/library.cpp
+@@ -1,4 +1,6 @@
+ #include "library.h"
++#include "viewport-test-playlist.h"
++#include "color-hack-playlist.h"
+ #include "az-cpad-catalog.h"
+ #include "zip.h"
+ #include <filesystem>
+@@ -960,6 +962,60 @@
+ 			}
+ 			if (!rec.games.empty()) shelves.push_back(rec);
+ 		}
++        // Viewport Testing: a read-only derived playlist, sorted in the
++        // requested QA order and pointing to each actual emulator/folder.
++        // Append after ordinary systems/collections: no existing indices move.
++        {
++            Shelf test;
++            test.favorites = test.viewportTest = true;
++            test.order = (1 << 21) + 1;
++            test.def.id = "viewport-testing";
++            test.def.name = "Viewport Fix WIP";
++            test.def.maker = "Collection";
++            struct Entry { unsigned order; int sys; size_t game; };
++            std::vector<Entry> queue;
++            for (int s = 0; s < (int)shelves.size(); ++s) {
++                if (shelves[s].favorites) continue;
++                for (size_t i = 0; i < shelves[s].games.size(); ++i) {
++                    const auto& g = shelves[s].games[i];
++                    auto m = viewportqa::match(shelves[s].def.id, g.title, std::filesystem::path(g.rel).stem().string());
++                    if (m.group != viewportqa::Group::None) queue.push_back({viewportqa::priority(m), s, i});
++                }
++            }
++            std::stable_sort(queue.begin(), queue.end(), [&](const Entry& a,const Entry& b) {
++                if (a.order != b.order) return a.order < b.order;
++                return regionLess(shelves[a.sys].games[a.game], shelves[b.sys].games[b.game], "title");
++            });
++            for (const auto& q : queue) {
++                test.games.push_back(shelves[q.sys].games[q.game]);
++                test.sysOf.push_back(q.sys);
++            }
++            // Keep the requested collection discoverable even on an empty card.
++            shelves.push_back(std::move(test));
++        }
++        {
++            Shelf colors;
++            colors.favorites = colors.colorHacks = true;
++            colors.order = (1 << 21) + 2;
++            colors.def.id = "color-hacks";
++            colors.def.name = "Color Hacks";
++            colors.def.maker = "Collection";
++            std::vector<std::pair<int,size_t>> rows;
++            for(int si=0;si<(int)shelves.size();++si) {
++                const auto& sh=shelves[si];
++                if(sh.favorites)continue;
++                for(size_t gi=0;gi<sh.games.size();++gi) {
++                    const auto& g=sh.games[gi];
++                    if(colorqa::match(sh.def.id,g.title,std::filesystem::path(g.rel).stem().string())!=colorqa::Kind::None) rows.push_back({si,gi});
++                }
++            }
++            std::stable_sort(rows.begin(),rows.end(),[&](auto a, auto b){
++                const auto& ga=shelves[a.first].games[a.second];const auto& gb=shelves[b.first].games[b.second];
++                return regionLess(ga,gb,"title");
++            });
++            for(auto [si,gi]:rows) {colors.games.push_back(shelves[si].games[gi]);colors.sysOf.push_back(si);}
++            shelves.push_back(std::move(colors));
++        }
+ 		// Search: first on the shelf while there is a query, the games of every system whose name (or file name) has each
+ 		// of its words, case aside
+ 		if (!query.empty())
+@@ -1156,7 +1212,7 @@
+ 		rnds::SysInfo r;
+ 		if (i < 0 || i >= (int)shelves.size()) return r;
+ 		const Shelf& s = shelves[i];
+-		Look look = lookOf(s.def.id);
++		Look look = lookOf((s.viewportTest||s.colorHacks)?"recently-played":s.def.id);
+ 		r.id = s.def.id;
+ 		r.name = s.def.name.empty() ? s.def.id : s.def.name;
+ 		if (i == lib && !genre.empty()) r.name += " / " + genre;
+@@ -1167,7 +1223,7 @@
+ 			auto mk = looks.find("@" + lower(r.maker));
+ 			if (mk != looks.end()) r.accent = mk->second.accent;
+ 		}
+-		r.icon = themedIcon(s.def.id, look.icon);	// a user theme's own icon for the system (theme.h)
++		r.icon = themedIcon((s.viewportTest||s.colorHacks)?"recently-played":s.def.id, look.icon);	// a user theme's own icon for the system (theme.h)
+ 		r.app = look.app;
+ 		r.games = (int)s.games.size();
+ 		long secs = 0;
+@@ -1211,7 +1267,17 @@
+ 		r.sub = !g.genre.empty() && !g.year.empty() ? g.genre + " · " + g.year : (!g.genre.empty() ? g.genre : (!g.year.empty() ? g.year : systemOf(i).name));
+ 		if (gameSort != "title" && gameSort != "genre") r.sub = (groupKey(g, gameSort).empty() ? "Unknown" : groupLabel(g, gameSort)) + " | " + r.sub;
+ 		if (gameSort == "genre" && groupKey(g, gameSort).empty()) r.sub = "Unknown | " + r.sub;
+-		r.plays = std::to_string(g.plays);
++        if(shelves[lib].viewportTest) {
++            auto m=viewportqa::match(systemOf(i).id,g.title,std::filesystem::path(g.rel).stem().string());
++            r.sub=std::string(viewportqa::status(m))+" | "+systemOf(i).name;
++        }
++        if(shelves[lib].colorHacks) {
++            const auto&sd=systemOf(i);auto stem=std::filesystem::path(g.rel).stem().string();
++            auto k=colorqa::match(sd.id,g.title,stem);
++            r.sub=std::string(colorqa::label(k))+" | "+sd.name;
++            if(k==colorqa::Kind::Installed)r.title=stem;
++        }
++        r.plays = std::to_string(g.plays);
+ 		if (!systemOf(i).exts.empty()) r.playedJewel = g.plays > 0 ? 2 : 1;
+ 		r.last = relDay(g.last);
+ 		r.time = fmtTime(g.seconds);
+@@ -1360,7 +1426,9 @@
+ 	{
+ 		if (dataFailed()) return "Can't read the card's games";
+ 		if (lib < (int)shelves.size() && shelves[lib].search) return "No games match";
+-		return lib < (int)shelves.size() && shelves[lib].favorites ? "Nothing here yet" : "No games yet";
++        if(lib<(int)shelves.size()&&shelves[lib].viewportTest)return "No viewport test ROMs found";
++        if(lib<(int)shelves.size()&&shelves[lib].colorHacks)return "No color hacks installed yet";
++        return lib < (int)shelves.size() && shelves[lib].favorites ? "Nothing here yet" : "No games yet";
+ 	}
+ 
+ 	// the bottom bar's hints for Banana's own buttons: SELECT searches (main.cpp), X on a DS game picks its emulator
+@@ -1382,6 +1450,8 @@
+ 		if (lib >= (int)shelves.size()) return "";
+ 		const Shelf& s = shelves[lib];
+ 		if (s.search) return "SELECT searches again";
++        if(s.viewportTest)return "Add matching ROMs to their console folders";
++        if(s.colorHacks)return "Color-patched GB / GBC / GBA games";
+ 		if (s.favorites) return "Y on a game adds it here";
+ 		std::string ext = s.def.exts.empty() ? "" : "." + s.def.exts[0] + " ";
+ 		return "Copy " + ext + "files to roms/" + s.def.folder;
+--- a/src/library.h
++++ b/src/library.h
+@@ -41,6 +41,7 @@
+ 	{
+ 		SystemDef def;
+ 		bool favorites = false;		// the Favorites collection
++		bool viewportTest = false, colorHacks = false; // derived cross-console playlists
+ 		bool recent = false;		// the Recently played collection (also favorites = true: copies, sysOf)
+ 		bool search = false;		// the Search collection (also favorites = true: a collection of copies, sysOf)
+ 		std::vector<Game> games;	// favourites: copies, with sysOf giving each one's own system
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -24,6 +24,8 @@
+ #include "mirror-lifetime.h"
+ #include "water-source.h"
+ #include "library.h"
++#include "viewport-test-playlist.h"
++#include "color-hack-sync.h"
+ #include "soft.h"
+ #include "splash.h"
+ #include "arrival.h"
+@@ -938,6 +940,24 @@
+ 		cs >> op;
+ 		ui.update(now);
+ 		if (op == "home") { int s = 0; cs >> s; ui.setHome(s); }
++        else if (op == "playlistcontract" && getenv("MIKEOS_VIEWPORT_PLAYLIST_TEST")){
++            int found=0;
++            for(int i=0;i<lib.systemCount();++i){
++                const auto& sh=lib.shelf(i);
++                if(!sh.viewportTest&&!sh.colorHacks)continue;
++                ++found;lib.openLibrary(i);ui.setLibrary(i,0);
++                logf("playlist: %s %d games",sh.def.name.c_str(),lib.gameCount());
++                for(int j=0;j<lib.gameCount();++j){
++                    auto engine=viewportqa::engine(lib.systemOf(j).id,true,"gpsp");
++                    auto cmd=viewportqa::collectionCommand(engine,sh.viewportTest,shellQuote(lib.gameAt(j).path));
++                    if(cmd.empty()||lib.gameKey(j).rfind(lib.systemOf(j).id+"/",0)!=0)return 82;
++                    if(sh.viewportTest!=(cmd.rfind("MIKEOS_VIEWPORT_TEST=1 ",0)==0))return 83;
++                    logf("playlist route: %s: %s",lib.gameAt(j).title.c_str(),cmd.c_str());
++                }
++            }
++            if(found!=2)return 84;
++            logf("PASS restored collection identities and exact native launch dispatch");
++        }
+ 		else if (op == "homeid")
+ 		{
+ 			// homeid <system id>: the shelf on that system's tile (one whose place depends on the card's games)
+@@ -2464,6 +2484,7 @@
+ 	nas::pauseRunner(fetch::Paths::fromEnv(o.data), false);
+ 	bool batteryDue = true;
+ 	RomWatch roms;
++    colorqa::Sync colorSync; colorSync.due=nowMs()+15000;
+ 	roms.watch(lib.watchDirs());
+ 	// the systems' "changed" commands once at the start, now that the folders are watched: what was copied while the
+ 	// menu wasn't running, and the second card when it was mounted before this (one mounted after is a change)
+@@ -3208,6 +3229,7 @@
+ 
+ 	auto runGame = [&](int game)
+ 	{
++        colorSync.stop();colorSync.due=nowMs()+20000;
+ 		const SystemDef& sd = lib.systemOf(game);
+ 		std::string rom = lib.gameAt(game).path;
+ 		unlink("/run/banana/azeez-cheat-session");
+@@ -3216,12 +3238,18 @@
+         magazinePending.clear(); magazineRom.clear();
+ 		gameSysId = sd.id;
+ 		std::string cmd = replaceAll(replaceAll(sd.run, "%ROM%", shellQuote(rom)), "%SYSTEM%", shellQuote(sd.id));
+-        const bool t2native = sd.id == "gba" &&
+-            getConfValue(o.data + "/settings.conf", "core.gba", "t2mgba") == "t2mgba";
+-        const bool vkGba = sd.id == "gba" &&
+-            getConfValue(o.data + "/settings.conf", "core.gba", "t2mgba") == "mgba_vulkan";
+-        if(t2native) cmd = "/usr/libexec/banana/run-t2mgba " + shellQuote(rom);
+-        if(vkGba) cmd = "/usr/libexec/banana/run-mgba-vulkan " + shellQuote(rom);
++        const auto& collection=lib.shelf(lib.currentShelf());
++        const bool viewportTest=collection.viewportTest,colorHacks=collection.colorHacks;
++        auto coreGba=getConfValue(o.data+"/settings.conf","core.gba","t2mgba");
++        const auto engine=viewportqa::engine(sd.id,viewportTest||colorHacks,coreGba);
++        const bool t2native=engine==viewportqa::Engine::MichaelBoyAdvance;
++        const bool vkGba=sd.id=="gba"&&!viewportTest&&!colorHacks&&coreGba=="mgba_vulkan";
++        if(t2native)cmd="/usr/libexec/banana/run-t2mgba "+shellQuote(rom);
++        if(vkGba)cmd="/usr/libexec/banana/run-mgba-vulkan "+shellQuote(rom);
++        if(viewportTest||colorHacks){
++            auto launch=viewportqa::collectionCommand(engine,viewportTest,shellQuote(rom));
++            if(!launch.empty())cmd=launch;
++        }
+ 
+ 		// MikeOS N64: use the established stock Mupen route, not the obsolete
+         // standalone preference which bypasses the shared DRM lease and HUD.
+@@ -3261,7 +3289,7 @@
+ 		bool ra = sd.run.find("run-retroarch") != std::string::npos || sd.run.find("run-ps1") != std::string::npos ||
+ 			sd.run.find("run-bananafront") != std::string::npos ||
+ 			(sd.run.find("run-pico8") != std::string::npos && access("/data/roms/pico-8/pico8_64", F_OK) != 0);
+-		if(t2native || vkGba) ra=false;
++		if(t2native || vkGba || viewportTest || colorHacks) ra=false;
+         if(n64Mupen) ra=true;
+         bool panel = ra && (n64Mupen || settings["retroarch_panel"] != "off") && disp.isOpen();
+ 		int gameScreen = 0, leaseFd = -1, cmdFd = -1, outFd = -1;
+@@ -3599,6 +3627,7 @@
+ 			if (c >= 0 && ms > 50 && (c - stormIrqs) * 1000 / ms > 20000) disp.stormCheck();	// (calm: ~120 a second)
+ 		}
+ 		gameEnded = nowMs();
++        colorSync.due=gameEnded+20000;
+ 		// Settings > Network > Home server > Auto sync: the saves to the server now the game has let go of them
+ 		// (banana-sync reads the setting too, and does nothing unpaired or while another sync runs)
+ 		if (settings["homesync_auto"] == "quit" || settings["homesync_auto"] == "both")
+@@ -3661,6 +3690,13 @@
+ 	bool wasTyping = false;
+ 	while (!quit)
+     {
++        if(colorSync.reap())colorSync.due=nowMs()+30*60*1000;
++        if(!colorSync.active()&&nowMs()>=colorSync.due){
++            bool atHome=false;{std::lock_guard<std::mutex> l(worker.uiLock);
++            atHome=(ui->view()==rnds::UI::HOME||(ui->view()==rnds::UI::LIBRARY&&lib.systemCount()&&lib.shelf(lib.currentShelf()).colorHacks))&&!settingsView.isOpen()&&lib.pendingLaunch()<0&&resumeLater.until<=0;}
++            if(atHome){colorSync.start(o.roms,o.data);colorSync.due=nowMs()+30*60*1000;}
++            else colorSync.due=nowMs()+20000;
++        }
+         if(modPhase==MOD_PHONE && phoneEntry.refresh()){
+             std::lock_guard<std::mutex> u(worker.uiLock);
+             if(phoneEntry.state==modnative::PhoneEntry::Saved){
+@@ -3847,7 +3883,8 @@
+             const auto dot=path.rfind('.');
+             std::string ext=dot==std::string::npos?"":path.substr(dot);
+             std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return std::tolower(c);});
+-            if(g!=modBypass || path!=modBypassRom){
++            if(lib.shelf(lib.currentShelf()).viewportTest||lib.shelf(lib.currentShelf()).colorHacks)modLaunch.clear();
++            else if(g!=modBypass || path!=modBypassRom){
+                 modLaunch.clear();
+                 const bool bf=settings["ra_frontend"]=="bananafront";
+                 const auto raCore=modnative::cartridgeCore(id,ext,lib.systemOf(g).run,
+@@ -3880,8 +3917,11 @@
+ 		if (roms.due > 0 && now >= roms.due && !settingsView.isOpen())
+ 		{
+ 			std::lock_guard<std::mutex> l(worker.uiLock);
+-			if (ui->view() == rnds::UI::HOME)
+-			{
++			const bool colorView=ui->view()==rnds::UI::LIBRARY&&lib.systemCount()&&lib.shelf(lib.currentShelf()).colorHacks;
++            if (ui->view() == rnds::UI::HOME || colorView)
++            {
++                std::string colorSelection;
++                if(colorView&&ui->gameIndex()>=0&&ui->gameIndex()<lib.gameCount())colorSelection=lib.gameAt(ui->gameIndex()).path;
+ 				roms.due = 0;
+ 				roms.logged = false;
+ 				std::string id = lib.systemCount() ? lib.shelf(ui->systemIndex()).def.id : "";
+@@ -3889,7 +3929,11 @@
+ 				int at = 0;
+ 				for (int i = 0; i < lib.systemCount(); i++) if (lib.shelf(i).def.id == id) at = i;
+ 				ui->dataChanged();
+-				ui->setHome(at);
++				if(colorView&&lib.shelf(at).colorHacks){
++                    lib.openLibrary(at);int chosen=0;
++                    for(int j=0;j<lib.gameCount();++j)if(lib.gameAt(j).path==colorSelection){chosen=j;break;}
++                    ui->setLibrary(at,chosen);
++                }else ui->setHome(at);
+ 				roms.watch(lib.watchDirs());
+ 				logf("the games on the card changed: %d systems", lib.systemCount());
+ 				// a system's "changed" command (systems.conf), for a change in its folder
+@@ -3994,7 +4038,7 @@
+ 		bool rescanCan;
+ 		{
+ 			std::lock_guard<std::mutex> l(worker.uiLock);
+-			rescanCan = roms.due > 0 && !settingsView.isOpen() && ui->view() == rnds::UI::HOME;	// else the next press brings it
++			rescanCan = roms.due > 0 && !settingsView.isOpen() && (ui->view() == rnds::UI::HOME || (ui->view()==rnds::UI::LIBRARY&&lib.systemCount()&&lib.shelf(lib.currentShelf()).colorHacks));	// else the next press brings it
+ 		}
+ 		if (rescanCan)
+ 		{
+@@ -4038,6 +4082,7 @@
+ 		for (int i = 0; i < ni; i++) fds[nf++] = { in[i], POLLIN, 0 };
+ 		if (mountsFd >= 0) fds[nf++] = { mountsFd, POLLPRI, 0 };
+ 		if ((modTask || modPhase==MOD_PHONE) && (timeout < 0 || timeout > 100)) timeout=100;
++        {int w=colorSync.active()?1000:std::max(1,(int)std::min(60000.0,colorSync.due-nowMs()));if(timeout<0||timeout>w)timeout=w;}
+ 		int n = poll(fds, nf, timeout);
+ 		if (n == 0 && !want) dirty = true;	// the engine's next step is due
+ 		if (n <= 0) continue;
+--- /dev/null
++++ b/src/viewport-test-playlist.h
+@@ -0,0 +1,153 @@
++#pragma once
++/* The dedicated MikeOS viewport QA collection. Match ROM names without
++ * opening files, modifying favorites, saves, artwork, or emulation options.
++ * The list is a testing queue, not a statement of game compatibility. */
++#include <string>
++#include <string_view>
++#include <cctype>
++
++namespace viewportqa {
++enum class Group : unsigned { None, Profile, Pending, Regression };
++struct Match { Group group = Group::None; unsigned order = 0; };
++inline std::string normalize(std::string_view s) {
++    std::string out; bool space = false;
++    for (unsigned char c : s) {
++        if (c == '\'') continue;
++        if (c < 128 && std::isalnum(c)) {
++            if (space && !out.empty()) out += ' ';
++            out += static_cast<char>(std::tolower(c)); space = false;
++        } else space = true;
++    }
++    return out;
++}
++inline bool prefix(std::string_view s, std::string_view p) {
++    return s.size() >= p.size() && s.substr(0,p.size()) == p &&
++           (s.size()==p.size() || s[p.size()]==' ');
++}
++struct Alias { bool gba; Group group; unsigned order; const char* text; };
++/* Specific title before family fallback is resolved by longest exact-word
++ * prefix. Roman numerals and regional names share priority. Some games
++ * are in the Pending group because no engine-specific runtime proof exists. */
++static constexpr Alias aliases[] = {
++    {true,Group::Profile,195,"rayman advance"},
++    {true,Group::Profile,196,"rayman 3"},
++    {true,Group::Profile,197,"rayman hoodlums revenge"},
++    {false,Group::Profile,198,"rayman"},
++    {true,Group::Profile,199,"mario kart super circuit"},
++    {false,Group::Profile,100,"wario land re"},
++    {true,Group::Profile,10,"wario land 4"}, {true,Group::Profile,10,"wario land advance"},
++    {true,Group::Profile,20,"super mario advance 2"}, {true,Group::Profile,20,"super mario world super mario advance 2"}, {true,Group::Profile,20,"super mario world advance 2"},
++    {true,Group::Profile,30,"super mario advance 3"}, {true,Group::Profile,30,"yoshis island super mario advance 3"}, {true,Group::Profile,30,"yoshis island advance 3"},
++    {true,Group::Profile,40,"super mario advance 4"}, {true,Group::Profile,40,"super mario bros 3 super mario advance 4"},
++    {true,Group::Profile,50,"sonic advance"}, {true,Group::Profile,50,"sonic advance 1"},
++    {true,Group::Profile,60,"sonic advance 2"}, {true,Group::Profile,70,"sonic advance 3"},
++    {false,Group::Profile,80,"super mario land"}, {false,Group::Profile,80,"super mario land 1"}, {false,Group::Profile,80,"super mario land dx"},
++    {false,Group::Profile,90,"super mario land 2"}, {false,Group::Profile,90,"super mario land ii"},
++    {false,Group::Profile,100,"wario land"}, {false,Group::Profile,100,"wario land 1"}, {false,Group::Profile,100,"super mario land 3"}, {false,Group::Profile,100,"wario land super mario land 3"},
++    {false,Group::Regression,110,"wario land 2"}, {false,Group::Regression,110,"wario land ii"},
++    {false,Group::Profile,120,"wario land 3"}, {false,Group::Profile,120,"wario land iii"},
++    {false,Group::Profile,130,"donkey kong land"}, {false,Group::Profile,130,"donkey kong land 1"}, {false,Group::Profile,130,"super donkey kong gb"},
++    {false,Group::Profile,140,"donkey kong land 2"}, {false,Group::Profile,140,"donkey kong land ii"},
++    {false,Group::Profile,150,"donkey kong land 3"}, {false,Group::Profile,150,"donkey kong land iii"}, {false,Group::Profile,150,"donkey kong gb dinky kong dixie kong"},
++    {true,Group::Profile,160,"donkey kong country"}, {true,Group::Profile,160,"donkey kong country 1"}, {true,Group::Profile,160,"super donkey kong"},
++    {true,Group::Profile,170,"donkey kong country 2"}, {true,Group::Profile,170,"super donkey kong 2"},
++    {true,Group::Profile,180,"donkey kong country 3"}, {true,Group::Profile,180,"super donkey kong 3"},
++    {false,Group::Profile,190,"metroid 2"}, {false,Group::Profile,190,"metroid ii"},
++    {false,Group::Profile,200,"kirbys dream land"}, {false,Group::Profile,200,"kirby dream land"}, {false,Group::Profile,200,"hoshi no kirby"},
++    {true,Group::Profile,210,"kirby nightmare in dream land"}, {true,Group::Profile,210,"kirbys nightmare in dream land"}, {true,Group::Profile,210,"hoshi no kirby yume no izumi deluxe"},
++    {true,Group::Profile,220,"klonoa empire of dreams"}, {true,Group::Profile,220,"kaze no klonoa yume miru teikoku"},
++    {true,Group::Profile,230,"banjo kazooie gruntys revenge"},
++    {true,Group::Regression,240,"crash bandicoot the huge adventure"}, {true,Group::Regression,240,"crash bandicoot xs"}, {true,Group::Regression,240,"crash bandicoot advance"},
++    {true,Group::Profile,250,"crash bandicoot 2 n tranced"}, {true,Group::Profile,250,"crash bandicoot n tranced"}, {true,Group::Profile,250,"crash bandicoot advance 2"},
++    {false,Group::Regression,260,"super mario bros deluxe"}, {false,Group::Regression,270,"donkey kong country"},
++    {true,Group::Pending,310,"super mario advance"}, {true,Group::Pending,310,"super mario advance 1"},
++    {true,Group::Pending,320,"sonic the hedgehog genesis"}, {true,Group::Pending,320,"sonic genesis"},
++    {false,Group::Pending,330,"kirbys dream land 2"}, {false,Group::Pending,330,"kirby dream land 2"}, {false,Group::Pending,330,"hoshi no kirby 2"},
++    {true,Group::Pending,340,"kirby the amazing mirror"}, {true,Group::Pending,340,"kirby and the amazing mirror"}, {true,Group::Pending,340,"kirbys amazing mirror"}, {true,Group::Pending,340,"hoshi no kirby kagami no daimeikyuu"},
++    {true,Group::Pending,350,"klonoa 2 dream champ tournament"}, {true,Group::Pending,350,"klonoa dream champ tournament"},
++    {true,Group::Pending,360,"crash bandicoot purple"}, {true,Group::Pending,360,"crash bandicoot fusion"}, {true,Group::Pending,360,"crash purple"},
++    {true,Group::Pending,370,"crash nitro kart"},
++    {true,Group::Pending,380,"spyro season of ice"},
++    {true,Group::Pending,390,"spyro season of flame"},
++    {true,Group::Pending,400,"spyro attack of the rhynocs"}, {true,Group::Pending,400,"spyro adventure"},
++    {true,Group::Pending,410,"spyro orange"}, {true,Group::Pending,410,"spyro fusion"},
++    {true,Group::Pending,420,"banjo pilot"},
++    {false,Group::Profile,430,"game watch gallery 2"}, {false,Group::Profile,430,"game and watch gallery 2"},
++    {false,Group::Profile,431,"game watch gallery 3"}, {false,Group::Profile,431,"game and watch gallery 3"},
++    {true,Group::Pending,440,"doom"}, {true,Group::Pending,441,"doom ii"}, {true,Group::Pending,441,"doom 2"},
++    {true,Group::Pending,450,"duke nukem advance"}, {true,Group::Pending,451,"super monkey ball jr"},
++    {true,Group::Pending,460,"driv3r"}, {true,Group::Pending,461,"stuntman"}, {true,Group::Pending,462,"v rally 3"},
++    {true,Group::Pending,463,"wing commander prophecy"}, {true,Group::Pending,464,"drome racers"},
++    {true,Group::Pending,465,"smashing drive"}, {true,Group::Pending,466,"monster truck madness"}, {true,Group::Pending,467,"top gear rally"},
++    {true,Group::Pending,468,"hot wheels stunt track challenge"},
++    {true,Group::Pending,469,"asterix obelix xxl"}, {true,Group::Pending,469,"asterix and obelix xxl"},
++};
++inline Match match(std::string_view system, std::string_view title, std::string_view filename) {
++    if(system=="nds") {
++        const auto t=normalize(title),f=normalize(filename);
++        if(prefix(t,"yoshis island ds")||prefix(f,"yoshis island ds")||prefix(t,"yoshi island ds")||prefix(f,"yoshi island ds"))return {Group::Profile,500};
++        if(prefix(t,"wario master of disguise")||prefix(f,"wario master of disguise"))return {Group::Pending,510};
++        return {};
++    }
++    const bool gba = system=="gba";
++    if (!gba && system!="gb" && system!="gbc") return {};
++    const std::string t=normalize(title), f=normalize(filename);
++    size_t best = 0; Match m;
++    for (const auto& a:aliases) {
++        if (a.gba!=gba) continue;
++        const std::string_view p=a.text;
++        if (p.size()>best&&(prefix(t,p)||prefix(f,p))) { best=p.size(); m={a.group,a.order}; }
++    }
++    return m;
++}
++// Reference means Michael confirmed a good-looking scene, not all revisions or levels.
++inline unsigned priority(Match m) {
++    if(m.order==260) return 0; // SMB Deluxe visual baseline
++    if(m.order==110) return 1; // Wario Land II visual baseline
++    if(m.order==90) return 2;  // Mario Land 2 DX unstable/slow
++    if(m.order==100||m.order==120||m.order==10) return 10+m.order;
++    if(m.order>=20&&m.order<=70) return 150+m.order;
++    if(m.order>=160&&m.order<=180) return 150+m.order;
++    if(m.order==500) return 350;
++    return (m.group==Group::Pending?2000:1000)+m.order;
++}
++inline const char* status(Match m) {
++    if(m.order==260||m.order==110) return "Reference scene";
++    if(m.order==90) return "Speed / stability WIP";
++    if(m.order==100||m.order==120||m.order==10) return "Viewport WIP";
++    if(m.order>=160&&m.order<=180) return "Speed / viewport WIP";
++    if(m.order==500) return "Practice stage verified";
++    switch(m.group) {
++      case Group::Profile:return "Candidate / test";
++      case Group::Regression:return "Regression check";
++      case Group::Pending:return "Research pending";
++      default:return "";
++    }
++}
++enum class Engine { None, MichaelBoy, MichaelBoyAdvance, MichaelDS };
++inline Engine engine(std::string_view system,bool testing,std::string_view gbaCore) {
++    if(testing && system=="nds")return Engine::MichaelDS;
++    if (system=="gba" && (testing || gbaCore=="t2mgba")) return Engine::MichaelBoyAdvance;
++    if (testing && (system=="gb" || system=="gbc")) return Engine::MichaelBoy;
++    return Engine::None;
++}
++// The exact selected ROM path is already shell-quoted by the caller.
++inline std::string collectionCommand(Engine e,bool testing,const std::string&quoted){
++    std::string cmd;
++    switch(e){
++    case Engine::MichaelBoy:cmd="/usr/libexec/banana/run-gameman gambatte "+quoted;break;
++    case Engine::MichaelBoyAdvance:cmd="/usr/libexec/banana/run-t2mgba "+quoted;break;
++    case Engine::MichaelDS:cmd="/usr/libexec/banana/run-bananads "+quoted;break;
++    default:return "";
++    }
++    return testing?"MIKEOS_VIEWPORT_TEST=1 "+cmd:cmd;
++}
++inline const char* label(Group g) {
++    switch(g) {
++      case Group::Profile: return "Profile test";
++      case Group::Pending: return "Research pending";
++      case Group::Regression: return "Regression check";
++      default: return "";
++    }
++}
++}
+--- /dev/null
++++ b/src/color-hack-playlist.h
+@@ -0,0 +1,31 @@
++#pragma once
++#include "viewport-test-playlist.h"
++namespace colorqa {
++enum class Kind { None, Installed, Named };
++inline bool word(const std::string& s,const std::string& key) {
++    auto p=(" "+s+" ").find(" "+key+" ");
++    return p!=std::string::npos;
++}
++inline Kind match(std::string_view system,std::string_view title,std::string_view filename) {
++    if(system!="gb"&&system!="gbc"&&system!="gba") return Kind::None;
++    // A managed patch copy has its own unique suffix. No bare original or
++    // official Game Boy Color re-release is called a hack just because it is DX.
++    auto f=viewportqa::normalize(filename),t=viewportqa::normalize(title);
++    if(word(f,"color hack")||word(f,"colour hack")) return Kind::Installed;
++    if(system!="gba"&&(viewportqa::prefix(f,"wario land re")||viewportqa::prefix(t,"wario land re")))return Kind::Named;
++    for(const auto& s:{f,t}) {
++        for(const char* term:{"color restoration","colour restoration","palette restoration","colorized","colourized","colorization","colourization","full color hack","new colors mode","color correction","colour correction","color enhancement","colour enhancement"}) {
++            if(word(s,term)) return Kind::Named;
++        }
++        if(system!="gba"&&(word(s,"dx")||word(s,"deluxe color"))) {
++            for(const char* name:{"super mario land","super mario land 1","super mario land 2","wario land","donkey kong land","donkey kong","mole mania","ninja gaiden shadow","kirbys dream land","metroid 2","metroid ii","mega man world","mega man","rockman world","final fantasy adventure","kid dracula","gargoyles quest","tetris attack","solar striker","nemesis","gradius","teenage mutant ninja turtles","battletoads","burger time deluxe","bionic commando","bubble bobble","adventures of lolo","quarth","puzzle bobble","batman","duck tales","ducktales","trip world","dr mario","spankys quest","faceball 2000","picross 2","marios picross","kid icarus","balloon kid","final fantasy legend","game boy gallery","castlevania the adventure","castlevania ii belmonts revenge"}) {
++                if(viewportqa::prefix(s,name)) return Kind::Named;
++            }
++        }
++    }
++    return Kind::None;
++}
++inline const char* label(Kind kind) {
++    return kind==Kind::Installed?"Installed color hack":"Color hack";
++}
++}
+--- /dev/null
++++ b/src/color-hack-sync.h
+@@ -0,0 +1,60 @@
++#pragma once
++#include <string>
++#include <fstream>
++#include <unistd.h>
++#include <signal.h>
++#include <sys/resource.h>
++#include <sys/wait.h>
++#include <sys/prctl.h>
++#include <fcntl.h>
++#include <cerrno>
++namespace colorqa {
++// Only the idle frontend starts the worker. No modem, network or patching
++// work persists into the emulator's critical path.
++class Sync {
++    pid_t pid=-1;
++public:
++    double due=0;
++    Sync()=default;
++    Sync(const Sync&)=delete;
++    Sync& operator=(const Sync&)=delete;
++    ~Sync(){stop();}
++    bool active()const{return pid>0;}
++    bool reap(){
++        if(pid<=0)return false;
++        int status=0;pid_t got=waitpid(pid,&status,WNOHANG);
++        if(got==pid||(got<0&&errno==ECHILD)){pid=-1;return true;}
++        return false;
++    }
++    void stop(){
++        if(pid<=0||reap())return;
++        // Set the process group in both parent and child; kill all subprocesses
++        // if a future archive decoder starts one.
++        kill(-pid,SIGTERM);kill(pid,SIGTERM);
++        for(int i=0;i<5;i++){if(reap())return;usleep(1000);}
++        kill(-pid,SIGKILL);kill(pid,SIGKILL);
++        int status=0;
++        while(waitpid(pid,&status,0)<0&&errno==EINTR){}
++        pid=-1;
++    }
++    bool start(const std::string& romroot,const std::string& data){
++        if(active()||access("/usr/libexec/banana/color_hacks.py",R_OK)||access("/usr/bin/python3",X_OK))return false;
++        const std::string state=data+"/color-hacks";
++        std::string second;std::ifstream f("/run/banana/sd2/roms");std::getline(f,second);
++        if(second==romroot||second.empty()||second[0]!='/')second.clear();
++        const pid_t parent=getpid();
++        pid=fork();
++        if(pid==0){
++            setpgid(0,0);prctl(PR_SET_PDEATHSIG,SIGTERM);if(getppid()!=parent)_exit(1);
++            setpriority(PRIO_PROCESS,0,19);
++            int fd=open("/dev/null",O_RDWR|O_CLOEXEC);if(fd>=0){dup2(fd,STDIN_FILENO);dup2(fd,STDOUT_FILENO);dup2(fd,STDERR_FILENO);if(fd>2)close(fd);}
++            const char* py="/usr/bin/python3",*script="/usr/libexec/banana/color_hacks.py",*catalog="/usr/share/banana/color-hacks.json";
++            if(second.empty())execl(py,py,script,"--catalog",catalog,"--rom-root",romroot.c_str(),"--state",state.c_str(),(char*)nullptr);
++            else execl(py,py,script,"--catalog",catalog,"--rom-root",romroot.c_str(),"--rom-root",second.c_str(),"--state",state.c_str(),(char*)nullptr);
++            _exit(127);
++        }
++        if(pid>0){setpgid(pid,pid);return true;}
++        return false;
++    }
++};
++}

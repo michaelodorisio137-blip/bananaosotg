@@ -1,4 +1,4 @@
-name: MikeOS 28.74 ROM-list Test Save downloader (candidate only)
+name: MikeOS 28.74 ROM-list saves and restored collections (candidate only)
 on:
   workflow_dispatch:
   push:
@@ -45,6 +45,15 @@ jobs:
           ui="$PWD/ui-src/source/ui"
           (cd "$ui"; patch -p1 < "$p/rom-save.patch")
           python3 "$p/test-synthetic.py" "$ui/src" "$p/test-installer.cpp" --mount-test | tee evidence/test-pack-synthetic.txt
+          cp "$p/playlist-test.cpp" "$ui/tests/restored-playlists-test.cpp"
+          g++ -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$ui/src" $(pkg-config --cflags freetype2) "$ui/tests/restored-playlists-test.cpp" "$ui/src/library.cpp" "$ui/src/theme.cpp" "$ui/src/zip.cpp" "$ui/src/zipdir.cpp" "$ui/rnds/RndsRaster.cpp" "$ui/rnds/RndsUI.cpp" $(pkg-config --libs freetype2 zlib) -lpthread -o test-collection
+          ./test-collection "$ui/assets/rnds" | tee evidence/playlist-test.log
+          test -x "$board/usr/libexec/banana/run-gameman"
+          test -x "$board/usr/libexec/banana/run-t2mgba"
+          test -x "$board/usr/libexec/banana/viewport-test-save"
+          grep -F MIKEOS_VIEWPORT_TEST "$board/usr/libexec/banana/run-gameman"
+          grep -F MIKEOS_VIEWPORT_TEST "$board/usr/libexec/banana/run-t2mgba"
+          ls -l "$board/usr/libexec/banana/color_hacks.py" "$board/usr/share/banana/color-hacks.json" || true
           links="$PWD/board-links"
           for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
             name=${pair%:*}; so=${pair#*:}
@@ -94,6 +103,16 @@ jobs:
           grep -F 'press x: game page for' evidence/rom-save-ui.log
           grep -F 'game page: requested verified completed test save' evidence/rom-save-ui.log
           grep -F 'No verified completed save for this ROM revision or archive format.' evidence/rom-save-ui.log
+          mkdir -p "$card/roms/gbc" "$card/roms/gb"
+          printf test > "$card/roms/gbc/Super Mario Land 2 DX.gbc"
+          printf test > "$card/roms/gb/Wario Land RE v1.2.gb"
+          printf test > "$card/roms/gba/Rayman Advance.gba"
+          printf test > "$card/roms/gba/Mario Kart - Super Circuit.gba"
+          MIKEOS_VIEWPORT_PLAYLIST_TEST=1 "$ui/banana-ui" --headless "$PWD/evidence/playlist-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$card/roms" --data "$card/banana" --script "playlistcontract; homeid viewport-testing; shot wip-tile; press a; shot wip; homeid color-hacks; shot colors-tile; press a; shot colors" 2> evidence/playlist-ui.log
+          cat evidence/playlist-ui.log
+          grep -F 'playlist: Viewport Fix WIP 4 games' evidence/playlist-ui.log
+          grep -F 'playlist: Color Hacks 2 games' evidence/playlist-ui.log
+          grep -F 'PASS restored collection identities and exact native launch dispatch' evidence/playlist-ui.log
           sudo umount "$card"
           trap - EXIT
           strip --strip-unneeded "$ui/banana-ui"
