@@ -225,7 +225,14 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
   else {
    int row=wy<0?0:wy>=160?19:wy/8;
    unsigned side=x>=240?1:x<0?0:x>=120;
-   litWord=azW4PauseRow[side][row][(unsigned)azW4Floor8(wx)&1];
+   unsigned phase=(unsigned)azW4Floor8(wx)&1;
+   /* Outside the original wall vertically, keep its dark edge
+    * palette but stagger successive 8-pixel brick courses by half
+    * a brick (8px). Anchor to native row 0 / row 19.
+    */
+   if(wy<0)phase^=(unsigned)azW4Floor8(wy)&1;
+   else if(wy>=160)phase^=(unsigned)(azW4Floor8(wy)-19)&1;
+   litWord=azW4PauseRow[side][row][phase];
    wx&=15;wy=120+(wy&7);
   }
  }
