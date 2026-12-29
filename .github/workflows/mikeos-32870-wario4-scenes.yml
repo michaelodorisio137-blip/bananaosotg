@@ -1,4 +1,4 @@
-name: MikeOS 28.70 Wario Land 4 retail Sound Room, passages and minigames
+name: MikeOS 28.70 Wario Land 4 extended scenes and stage validation
 on:
   workflow_dispatch:
   push:
@@ -173,8 +173,8 @@ jobs:
           cp "$p/dkc-precache.h" gba/mgba/
           (cd gba/mgba; patch -p1 < "$p/dkc-precache.patch")
           w4="$PWD/tools/mikeos-wario4-panel-review"
-          cp "$w4/wario4-panel.h" "$w4/wario4-shoes.h" gba/mgba/
-          (cd gba/mgba; patch -p1 < "$w4/wario4-panels.patch"; patch -p1 < "$w4/wario4-map-origin.patch"; patch -p1 < "$w4/wario4-shoes.patch")
+          cp "$w4/wario4-panel.h" "$w4/wario4-shoes.h" "$w4/wario4-boss.h" gba/mgba/
+          (cd gba/mgba; patch -p1 < "$w4/wario4-panels.patch"; patch -p1 < "$w4/wario4-map-origin.patch"; patch -p1 < "$w4/wario4-retail-world.patch"; patch -p1 < "$w4/wario4-shoes.patch")
           python3 "$p/test-gba-cadence.py" gba/mgba/t2mgba.c
           cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build gba/build --target t2mgba --parallel 4
