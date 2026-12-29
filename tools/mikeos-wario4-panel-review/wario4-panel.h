@@ -1,0 +1,169 @@
+#ifndef MIKEOS_WARIO4_PANEL_H
+#define MIKEOS_WARIO4_PANEL_H
+/* Presentation candidate, US/EU retail layout. No bundled game assets.
+ * Source anchors: lilDavid/warioland4 abb7800a8d8fa6d7f7f003627893e06bc2879329
+ * func_807AEF0 pyramid map, func_80846F4 passage map, file-select init.
+ * All admitted planes must exactly match the complete ROM-authored map
+ * loaded by the game; modified UI cells are not copied to the exterior.
+ * Native renderer retains all sprites, windows, effects and input.
+ */
+typedef struct { const uint8_t* data; const uint8_t* coverage; unsigned bc,w,h; bool valid; } AZW4PanelPlane;
+static AZW4PanelPlane azW4Panel[4];
+static unsigned azW4PanelKind;
+typedef struct {uint8_t left[64],right[64],top[64],bottom[64],corner[4];} AZW4PanelEdges;
+static AZW4PanelEdges azW4Edges[4];
+static uint16_t azW4PanelDecoded[3][AZW4_WORDS];
+static struct GBA* azW4PanelRomOwner;
+static const void* azW4PanelRomPtr;
+static unsigned azW4PanelDecodedWords[3];
+static unsigned azW4PanelWord(const AZW4PanelPlane*l,int tx,int ty){return azW416(l->data+2*azW4TileOffset(l->bc,tx,ty));}
+static bool azW4PanelAdmit(struct GBA*g,unsigned bg,unsigned bc,unsigned pos,unsigned count,const uint8_t* decoded){
+ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
+ if(!(g->memory.io[0]&(0x100<<bg))||g->memory.io[4+bg]!=bc||(bc&0xc0))return false;
+ unsigned w=azW4TileWidth(bc),h=azW4TileHeight(bc),base=((bc>>8)&31)*2048;
+ if(count!=w*h||!azW4Bounds(0x10000,base,count*2))return false;
+ if(!decoded&&!azW4Bounds(g->memory.romSize,pos,count*2))return false;
+ const uint8_t*d=decoded?decoded:r+pos;
+ if(memcmp(d,v+base,count*2))return false;
+ for(unsigned k=0;k<count;k++)if(!azW4GfxWord(bc,azW416(d+2*k)))return false;
+ azW4Panel[bg]=(AZW4PanelPlane){d,NULL,bc,w,h,true};return true;
+}
+static bool azW4PanelRLE(struct GBA*g,unsigned bg,unsigned bc,unsigned slot,unsigned pos){
+ if(azW4PanelRomOwner!=g||azW4PanelRomPtr!=g->memory.rom){
+  azW4PanelRomOwner=g;azW4PanelRomPtr=g->memory.rom;memset(azW4PanelDecodedWords,0,sizeof azW4PanelDecodedWords);
+ }
+ if(slot>=3)return false;
+ if(!azW4PanelDecodedWords[slot]&&!azW4RLEWords((const uint8_t*)g->memory.rom,g->memory.romSize,pos,azW4PanelDecoded[slot],AZW4_WORDS,&azW4PanelDecodedWords[slot]))return false;
+ return azW4PanelAdmit(g,bg,bc,0,azW4PanelDecodedWords[slot],(const uint8_t*)azW4PanelDecoded[slot]);
+}
+/* Title func_800B734 writes runs of consecutive/equal words to
+ * explicitly addressed cells in one 32x32 screen block. Preserve the
+ * write mask: omitted cells were not authored by this stream.
+ */
+static uint16_t azW4TitleWords[3][2048];
+static uint8_t azW4TitleCoverage[3][2048];
+static bool azW4TitleRun(const uint8_t*r,size_t n,unsigned pos,uint16_t*out,uint8_t*seen){
+ for(unsigned k=0;k<1025;k++){
+  if(!azW4Bounds(n,pos,2))return false;
+  unsigned cmd=azW416(r+pos);pos+=2;if(!cmd)return true;
+  unsigned start=(cmd>>5)&1023,count=(cmd&31)+1;
+  if(start+count>1024||!azW4Bounds(n,pos,2))return false;
+  unsigned value=azW416(r+pos);pos+=2;
+  for(unsigned j=0;j<count;j++){out[start+j]=(uint16_t)(value+((cmd&0x8000)?0:j));seen[start+j]=1;}
+ }
+ return false;
+}
+static bool azW4TitlePlane(struct GBA*g,unsigned bg,unsigned bc,unsigned p0,unsigned p1){
+ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
+ unsigned w=azW4TileWidth(bc),h=azW4TileHeight(bc),base=((bc>>8)&31)*2048,words=w*h;
+ if(!(g->memory.io[0]&(0x100<<bg))||g->memory.io[4+bg]!=bc||bg<1||bg>3||
+    words>2048||!azW4Bounds(0x10000,base,words*2))return false;
+ uint16_t*out=azW4TitleWords[bg-1];uint8_t*seen=azW4TitleCoverage[bg-1];
+ memset(seen,0,2048);memset(out,0,2048*sizeof(*out));
+ if(!azW4TitleRun(r,g->memory.romSize,p0,out,seen))return false;
+ if(words==2048&&!azW4TitleRun(r,g->memory.romSize,p1,out+1024,seen+1024))return false;
+ unsigned matched=0;
+ for(unsigned k=0;k<words;k++)if(seen[k]){
+   if(out[k]!=azW416(v+base+2*k)||!azW4GfxWord(bc,out[k]))return false;
+   matched++;
+ }
+ if(matched<64)return false;
+ azW4Panel[bg]=(AZW4PanelPlane){(const uint8_t*)out,seen,bc,w,h,true};return true;
+}
+static bool azW4PanelCovered(const AZW4PanelPlane*l,int x,int y){
+ return !l->coverage||l->coverage[azW4TileOffset(l->bc,x,y)];
+}
+static bool azW4PanelSame(const AZW4PanelPlane*l,int x,int y,unsigned word){
+ return azW4PanelCovered(l,x,y)&&azW4PanelWord(l,x,y)==word;
+}
+static void azW4PanelEdgesPrepare(unsigned bg){
+ AZW4PanelPlane*l=&azW4Panel[bg];AZW4PanelEdges*e=&azW4Edges[bg];
+ memset(e,0,sizeof(*e));if(!l->valid)return;
+ for(int side=0;side<2;side++){
+  int x=side?(int)l->w-1:0,dx=side?-1:1;
+  int y=side?(int)l->h-1:0,dy=side?-1:1;
+  for(int row=0;row<(int)l->h;row++){
+   unsigned word=azW4PanelWord(l,x,row);bool ok=true;
+   for(int k=0;k<4;k++)ok&=azW4PanelSame(l,x+k*dx,row,word);
+   (side?e->right:e->left)[row]=ok;
+  }
+  for(int col=0;col<(int)l->w;col++){
+   unsigned word=azW4PanelWord(l,col,y);bool ok=true;
+   for(int k=0;k<4;k++)ok&=azW4PanelSame(l,col,y+k*dy,word);
+   (side?e->bottom:e->top)[col]=ok;
+  }
+ }
+ for(int c=0;c<4;c++){
+  int x=(c&1)?(int)l->w-1:0,y=(c&2)?(int)l->h-1:0,dx=(c&1)?-1:1,dy=(c&2)?-1:1;
+  unsigned word=azW4PanelWord(l,x,y);bool ok=true;
+  for(int j=0;j<4;j++)for(int k=0;k<4;k++)ok&=azW4PanelSame(l,x+k*dx,y+j*dy,word);
+  e->corner[c]=ok;
+ }
+}
+static unsigned azW4PanelPrepare(struct GBA*g){
+ memset(azW4Panel,0,sizeof azW4Panel);azW4PanelKind=0;
+ if(!g||!g->memory.rom||g->memory.romSize!=0x800000||!g->memory.iwram||!g->video.vram)return 0;
+ const uint8_t*r=(const uint8_t*)g->memory.rom,*i=(const uint8_t*)g->memory.iwram;
+ const uint16_t*io=g->memory.io;
+ if(memcmp(r+0xac,"AWAE",4)||r[0xbc]||((io[0]&0x87)!=0))return 0;
+ unsigned mode=azW416(i+0xc3a),mask=0;
+ static const unsigned mbc[]={0x1801,0x1a02,0x1c03,0x1e00},mp[]={0x64a558,0x64ad58,0x64b558,0x64bf58};
+ static const unsigned pbc[]={0x1800,0x1a01,0x5c02,0x1e03};
+ if(mode==1){ /* actual register tuples, not a title alone */
+  bool map=true,pass=true;
+  for(unsigned b=0;b<4;b++){map&=io[4+b]==mbc[b];pass&=io[4+b]==pbc[b];}
+  if(map){for(unsigned b=0;b<4;b++)if(azW4PanelAdmit(g,b,mbc[b],mp[b],1024,NULL))mask|=1u<<b;azW4PanelKind=1;}
+  else if(pass&&i[2]<6){
+   for(unsigned b=0;b<4;b++){
+    unsigned a=azW432(r+0x63c434+i[2]*16+b*4),p;
+    if(azW4Ptr(a,0x08000000,g->memory.romSize,2,&p)&&azW4PanelAdmit(g,b,pbc[b],p,b==2?2048:1024,NULL))mask|=1u<<b;
+   }
+   azW4PanelKind=2;
+  }
+ }else if(mode==0&&io[4]==0x5000&&io[5]==0x1201&&io[6]==0x5402&&io[7]==0x5603){
+  /* func_8005CC0: BG0 carries changing title overlays. BG1..3
+   * are explicitly written sparse maps. Do not extend the logo
+   * overlay or sample unwritten cells.
+   */
+  if(azW4TitlePlane(g,1,0x1201,0x2955a6,0))mask|=2;
+  if(azW4TitlePlane(g,2,0x5402,0x295604,0x29571e))mask|=4;
+  if(azW4TitlePlane(g,3,0x5603,0x295864,0x2958f2))mask|=8;
+  azW4PanelKind=4;
+ }else if(mode==4&&io[4]==0x1800&&io[5]==0x1a01&&io[6]==0x1c02){
+  if(azW4PanelAdmit(g,0,0x1800,0x6dce38,1024,NULL)||azW4PanelAdmit(g,0,0x1800,0x6e29f8,1024,NULL))mask|=1;
+  if(azW4PanelAdmit(g,2,0x1c02,0x6de638,1024,NULL))mask|=4;
+  azW4PanelKind=5;
+ }else if(mode==9&&io[4]==0x7801&&io[5]==0x3a06&&io[6]==0x3c07){
+  if(azW4PanelRLE(g,1,0x3a06,0,0x7429ec))mask|=2;
+  unsigned style=i[0x15]!=0;
+  if(azW4PanelRLE(g,2,0x3c07,1+style,style?0x742e00:0x742b2c))mask|=4;
+  azW4PanelKind=3;
+ }
+ if(!mask)azW4PanelKind=0;else for(unsigned b=0;b<4;b++)azW4PanelEdgesPrepare(b);
+ return mask;
+}
+/* Respect physical map bounds. Only a locally repeated 4-tile strip
+ * permits edge continuation. This avoids wrapping the opposite edge,
+ * duplicating labels, or inventing new rooms. No non-native sprites. */
+static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
+ if(!azW4PanelKind||bg>=4||!g)return -1;
+ if(x>=0&&x<240&&y>=0&&y<160)return -1;
+ AZW4PanelPlane*l=&azW4Panel[bg];if(!l->valid)return 0;
+ if(g->memory.io[4+bg]!=l->bc)return 0;
+ int w=l->w*8,h=l->h*8,wx=(sx&(w-1))+x,wy=(sy&(h-1))+y;
+ int tx=azW4Floor8(wx),ty=azW4Floor8(wy),px=wx&7,py=wy&7;
+ int qx=tx<0?0:tx>=(int)l->w?(int)l->w-1:tx;
+ int qy=ty<0?0:ty>=(int)l->h?(int)l->h-1:ty;
+ if(!azW4PanelCovered(l,qx,qy))return 0;
+ unsigned word=azW4PanelWord(l,qx,qy);
+ AZW4PanelEdges*e=&azW4Edges[bg];
+ if(tx!=qx&&!(tx<0?e->left[qy]:e->right[qy]))return 0;
+ if(ty!=qy&&!(ty<0?e->top[qx]:e->bottom[qx]))return 0;
+ if(tx!=qx&&ty!=qy&&!e->corner[(tx>=0)+2*(ty>=0)])return 0;
+ unsigned ch=((l->bc>>2)&3)*0x4000,pos=ch+(word&1023)*32;
+ if(!azW4Bounds(0x10000,pos,32))return 0;
+ if(word&0x400)px^=7;if(word&0x800)py^=7;
+ unsigned n=(((const uint8_t*)g->video.vram)[pos+py*4+px/2]>>(4*(px&1)))&15;
+ return n?n+(word>>12)*16:0;
+}
+#endif
