@@ -8,11 +8,12 @@
  #include <mgba-util/vfs.h>
  #include <mgba/internal/gba/gba.h>
  #include <mgba/gba/core.h>
-@@ -1397,6 +1398,7 @@
+@@ -1397,6 +1398,8 @@
              mColor* scene=azGbaSoftwareScene();
              int nativeY=azSma4ViewportOrigin();
              for(int y=0;y<160;++y)memcpy(scene+(nativeY+y)*320+40,software_lcd+y*240,240*sizeof(mColor));
 +            azW4ShoePresent((struct GBA*)c->board,scene,320,40,nativeY);
++            azW4MiniFillWindow((struct GBA*)c->board,scene,320,40,nativeY);
              glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,tex);
              glPixelStorei(GL_UNPACK_ALIGNMENT,2);
              glTexSubImage2D(GL_TEXTURE_2D,0,0,0,320,240,GL_RGB,GL_UNSIGNED_SHORT_5_6_5,scene);
