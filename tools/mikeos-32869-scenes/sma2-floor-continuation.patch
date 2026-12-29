@@ -1,0 +1,62 @@
+--- a/mario-world.h
++++ b/mario-world.h
+@@ -19,7 +19,7 @@
+ static bool maValid[42*32];
+ static int maCamX,maCamY,maLeft,maTop;
+ static bool maMoved,maActive;
+-static bool maHudSma1,ma2Hud,ma2Reserve;
++static bool maHudSma1,ma2Hud,ma2Reserve,ma2FloorExtend;
+ static unsigned maPresentationMask=31;
+ static int ma2Origin=40,ma4Origin=40;static bool ma4Hud,ma4Map;
+ void azMarioPresentationMask(unsigned mask){maPresentationMask=mask;}
+@@ -27,7 +27,7 @@
+ static bool maSma1HudProof(void);
+ static unsigned ma16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+ static unsigned ma32(const uint8_t*p){return ma16(p)|(uint32_t)ma16(p+2)<<16;}
+-static void maReset(void){maOwner=NULL;maRom=NULL;maConfirm=0;maMoved=maActive=ma2Hud=ma2Reserve=maHudSma1=ma4Hud=ma4Map=false;ma2Origin=ma4Origin=40;maState=0;}
++static void maReset(void){maOwner=NULL;maRom=NULL;maConfirm=0;maMoved=maActive=ma2Hud=ma2Reserve=ma2FloorExtend=maHudSma1=ma4Hud=ma4Map=false;ma2Origin=ma4Origin=40;maState=0;}
+ static const uint8_t *maPtr(struct GBA*g,unsigned addr,unsigned count){
+  if(addr>=0x02000000&&addr<0x02040000&&count<=0x02040000-addr)return (const uint8_t*)g->memory.wram+addr-0x02000000;
+  if(addr>=0x03000000&&addr<0x03008000&&count<=0x03008000-addr)return (const uint8_t*)g->memory.iwram+addr-0x03000000;
+@@ -112,9 +112,23 @@
+  }
+  return occupied>=12&&groups>=4&&ma2ReserveProof(g,b);
+ }
++/* The Top Secret Area has a one-screen authored floor: continuous
++ * grass metatiles in row 24 and dirt metatiles in rows 25/26.  Prove
++ * every cell in all three rows before extending only their original
++ * horizontal repeat beyond room bounds.  No foreground objects, pits,
++ * sky or other levels are wrapped; no guest data is modified. */
++static bool ma2FloorProof(struct GBA*g,unsigned level,unsigned mode,unsigned count){
++ if(level!=3||mode||count!=1)return false;
++ const uint8_t*e=(const uint8_t*)g->memory.wram;
++ for(unsigned y=24;y<27;y++)for(unsigned x=0;x<16;x++){
++  unsigned k=y*16+x,id=e[0x2800+k]|(unsigned)e[0x6000+k]<<8;
++  if(id!=(y==24?0x100:0x03f))return false;
++ }
++ return true;
++}
+ static bool maPrepare2(struct GBA*g){
+  const uint8_t*r=g?(const uint8_t*)g->memory.rom:NULL;
+- if(maOwner!=g||maRom!=r){maReset();maOwner=g;maRom=r;}maActive=false;
++ if(maOwner!=g||maRom!=r){maReset();maOwner=g;maRom=r;}maActive=false;ma2FloorExtend=false;
+  if(!g||!r||g->memory.romSize<0xc0||memcmp(r+0xac,"AA2E",4)||r[0xbc]!=0)goto reject;
+  /* WIN0 appears in normal levels. The guest-native raster remains intact;
+   * only exact world tile proof is used for exterior sampling. */
+@@ -176,6 +190,7 @@
+   }
+  }
+  maMaxX=maScreenCount*256;maMaxY=432;maLayerMask=3;
++ ma2FloorExtend=ma2FloorProof(g,level,mode,count);
+  /* Real SMA2 HUD is screen-fixed BG3; no repeated HUD outside the LCD. */
+  ma2Hud=ma2HudProof(g);
+  if(g->memory.io[7]==0xdc44&&!g->memory.io[14]&&!g->memory.io[15])maLayerMask|=8;
+@@ -523,6 +538,8 @@
+  /* Native center remains owned by existing renderer. */
+  if(x>=0&&x<240&&y>=0&&y<160)return -1;
+  int wx=maCamX+x,wy=maCamY+y;
++ if(maFamily==2&&ma2FloorExtend&&wy>=384&&wy<432&&(wx<0||wx>=maMaxX))
++  wx=(int)((unsigned)wx&15u);
+  if(wx<0||wy<0||wx>=maMaxX||wy>=maMaxY)return 0;
+  int tx=wx/8-maLeft,ty=wy/8-maTop;
+  if(tx<0||ty<0||tx>=(int)maCols||ty>=(int)maRows)return -1;
