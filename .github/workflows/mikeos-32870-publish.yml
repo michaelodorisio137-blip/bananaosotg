@@ -1,0 +1,61 @@
+name: Publish verified MikeOS 28.70 Wario Land 4 OTA
+on:
+  push:
+    branches: [mikeos-wario4-panel-review]
+    paths: [".github/workflows/mikeos-32870-publish.yml"]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify exact build artifacts and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          run=52510347192
+          commit=70c4dd025c82b7220ae46661bf561f7f49954dcf
+          tag=v3.0.28.70
+          old=v3.0.28.67
+          gh api "repos/$repo/actions/runs/$run" > run.json
+          test "$(jq -r .head_sha run.json)" = "$commit"
+          test "$(jq -r .conclusion run.json)" = success
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$old"
+          mkdir ota evidence firmware sources
+          gh release download "$old" -R "$repo" -D ota
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          gh run download "$run" -R "$repo" -n mikeos-32870-firmware -D firmware
+          gh run download "$run" -R "$repo" -n mikeos-32870-sources -D sources
+          gh run download "$run" -R "$repo" -n mikeos-32870-evidence -D evidence
+          rm ota/banana-rgds-3.0.28.67.update.tar
+          cp firmware/* sources/* ota/
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 48
+          (cd ota; sha256sum -c ../evidence/32870-SHA256SUMS.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(stat -c %s ota/banana-rgds-3.0.28.70.update.tar)" -le 268435456
+          cat > release-notes.txt <<'EOF'
+          MikeOS 3 RG DS normal OTA. Includes the preceding tested GB/GBA viewport, precache, reflection, and scene improvements. Wario Land 4: expanded title, file select, pause, pyramid, passages, Sound Room, three minigames, opening cinematics, shop/results, and Ruby boss masonry and red floor; verified green shoes and warmer yellow presentation. All sixteen main stage entrances were reached in replay; later rooms, other boss decorations, and physical RG DS performance remain unverified. No private ROMs, BIOS, saves, images, or cache data are included. Wario: Master of Disguise work is not in this release.
+          EOF
+          if gh release view "$tag" -R "$repo" --json isDraft,targetCommitish > existing.json 2>/dev/null; then
+            test "$(jq -r .isDraft existing.json)" = true
+            test "$(jq -r .targetCommitish existing.json)" = "$commit"
+          else
+            gh release create "$tag" -R "$repo" --draft --target "$commit" --title "MikeOS 3.0.28.70" --notes-file release-notes.txt
+          fi
+          gh release upload "$tag" -R "$repo" ota/* --clobber
+          gh release view "$tag" -R "$repo" --json isDraft,assets > draft.json
+          test "$(jq -r .isDraft draft.json)" = true
+          test "$(jq '.assets | length' draft.json)" -eq 48
+          diff -u <(cd ota; printf '%s\n' * | LC_ALL=C sort) <(jq -r '.assets[].name' draft.json | LC_ALL=C sort)
+          mkdir verify
+          gh release download "$tag" -R "$repo" -D verify -p '*'
+          (cd verify; sha256sum -c ../evidence/32870-SHA256SUMS.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$old"
+          gh release edit "$tag" -R "$repo" --draft=false --prerelease=false --latest
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$tag"
+          gh api "repos/$repo/releases/latest" --jq '{tag_name,draft,prerelease,assets: (.assets|length),html_url}'
