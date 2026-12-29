@@ -10,7 +10,7 @@
 typedef struct { const uint8_t* data; const uint8_t* coverage; unsigned bc,w,h; bool valid; } AZW4PanelPlane;
 static AZW4PanelPlane azW4Panel[4];
 static unsigned azW4PanelKind;
-static bool azW4Wallpaper;
+static bool azW4Wallpaper,azW4PyramidWall;
 static uint16_t azW4PauseRow[2][20][2];
 typedef struct {uint8_t left[64],right[64],top[64],bottom[64],corner[4];} AZW4PanelEdges;
 static AZW4PanelEdges azW4Edges[4];
@@ -129,7 +129,7 @@ static bool azW4EntryPlane(struct GBA*g,unsigned bg,unsigned bc,unsigned passage
  return any;
 }
 static unsigned azW4PanelPrepare(struct GBA*g){
- memset(azW4Panel,0,sizeof azW4Panel);azW4PanelKind=0;azW4Wallpaper=false;
+ memset(azW4Panel,0,sizeof azW4Panel);azW4PanelKind=0;azW4Wallpaper=false;azW4PyramidWall=false;
  if(!g||!g->memory.rom||g->memory.romSize!=0x800000||!g->memory.iwram||!g->video.vram)return 0;
  const uint8_t*r=(const uint8_t*)g->memory.rom,*i=(const uint8_t*)g->memory.iwram;
  const uint16_t*io=g->memory.io;
@@ -172,6 +172,12 @@ static unsigned azW4PanelPrepare(struct GBA*g){
   azW4PanelKind=3;
  }
  if(!mask)azW4PanelKind=0;else for(unsigned b=0;b<4;b++)azW4PanelEdgesPrepare(b);
+ if(azW4PanelKind==1&&azW4Panel[2].valid){
+  AZW4PanelPlane*l=&azW4Panel[2];
+  azW4PyramidWall=azW4PanelWord(l,0,0)==0&&azW4PanelWord(l,29,0)==0x400&&
+   azW4PanelWord(l,0,4)==0x5d&&azW4PanelWord(l,29,4)==0x45d&&
+   azW4PanelWord(l,0,12)==0x124&&azW4PanelWord(l,29,12)==0x524;
+ }
  /* Verified decorative wallpaper strips in the actual AWAE menu maps.
   * Full map equality already proved above; validate the repeat phases
   * rather than replicating text, stats, icons or selection boxes.
@@ -199,6 +205,7 @@ static unsigned azW4PanelPrepare(struct GBA*g){
         with row 6 as the final highlighted brick before icons. */
      unsigned safe=y==5?6:2;word=azW4PanelWord(l,x,safe);
      for(unsigned k=0;k<sizeof first/sizeof *first;k++)if(word==first[k]||word==first[k]+1)pair=first[k];
+     if(pair)word=pair+((word-pair)^((y-safe)&1));
     }
     if(!pair){azW4Wallpaper=false;continue;}
     azW4PauseRow[side][y][x&1]=word;
@@ -218,6 +225,21 @@ static int azW4PanelPixel(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
  if(g->memory.io[4+bg]!=l->bc)return 0;
  int w=l->w*8,h=l->h*8,wx=(sx&(w-1))+x,wy=(sy&(h-1))+y;
  int litWord=-1;
+ /* Pyramid's upper wall edge is authored at x=0/239. Extend only
+  * its outer 8px strip along the isometric 2:1 wall direction.
+  * This is a decorative continuation, not additional map data.
+  * Do not clone doors, lamps, stairs, pyramid objects, or floor
+  * below the upper wall. Current full map proof is mandatory.
+  */
+ if(azW4PyramidWall&&(wx<0||wx>=240)){
+  if(bg!=2||wy<0||wy>=144)return 0;
+  int delta=wx<0?-wx:wx-239,block=(delta+7)/8;
+  int sampleY=wy-block*4;
+  if(sampleY<0)sampleY&=7;
+  if(sampleY>=104)return 0;
+  wx=wx<0?(wx&7):232+((wx-240)&7);
+  wy=sampleY;
+ }
 
  if(azW4Wallpaper&&(azW4PanelKind==3||azW4PanelKind==5)){
   if(bg!=2)return 0;
