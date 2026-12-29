@@ -1,0 +1,36 @@
+--- a/usr/libexec/banana/run-gameman
++++ b/usr/libexec/banana/run-gameman
+@@ -39,6 +39,22 @@
+ export SDL_VIDEODRIVER=kmsdrm
+ log=/data/banana/launch-logs/gameman.log
+ printf 'GameMan: %s mode=%s viewport_test=%s\n' "$original_rom" "$mode" "${MIKEOS_VIEWPORT_TEST:-0}" > "$log"
++# Test-save opt-in is limited to the Viewport Fix WIP launch context.
++if [ "${MIKEOS_VIEWPORT_TEST:-0}" = 1 ]; then
++    if [ -d /data/banana/viewport-test/complete-saves ] || [ -d /data/banana/viewport-test/scratch-battery ]; then
++        if digest=$(sha256sum "$rom"); then
++            rom_hash=${digest%% *}
++            if test_save=$(/usr/libexec/banana/viewport-test-save gb "$rom_hash" 2>>"$log"); then
++                save=$test_save
++            fi
++        else
++            printf 'Viewport test battery: ROM identity unavailable\n' >> "$log"
++        fi
++    else
++        printf 'Viewport test battery: no save pack installed; ordinary save route\n' >> "$log"
++    fi
++fi
++printf 'Save=%s\n' "$save" >> "$log"
+ # The dual-display worker must never run against stock KMSDRM SDL.
+ run_gameman_scoped() {
+     private_sdl=/usr/libexec/banana/dual-display-sdl
+--- a/usr/libexec/banana/run-t2mgba
++++ b/usr/libexec/banana/run-t2mgba
+@@ -115,6 +115,8 @@
+ save="/data/saves/gba/$name.srm"
+ if [ -n "$mod_save" ]; then
+     save="$mod_save/game.srm"
++elif [ "${MIKEOS_VIEWPORT_TEST:-0}" = 1 ] && test_save=$(/usr/libexec/banana/viewport-test-save gba "$rom_hash" 2>>"$log"); then
++    save=$test_save
+ elif [ ! -f "$save" ]; then
+     best=
+     for d in gpSP mGBA "VBA Next" "VBA-M" Meteor; do
