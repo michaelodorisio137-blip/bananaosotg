@@ -1,11 +1,11 @@
-name: MikeOS 28.80 handheld palette and stable camera (candidate only)
+name: MikeOS 28.80 handheld retail menus and encompassing stereo
 on:
   workflow_dispatch:
   push:
     branches: [mikeos-32880-palette-camera]
     paths: [".github/workflows/mikeos-32880-palette-camera.yml", "tools/mikeos-32880-palette-camera/**"]
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   package:
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build GB/GBA graphics from exact live 28.79
+      - name: Build complete approved RG DS OTA from exact live 28.79
         shell: bash
         run: |
           set -euxo pipefail
@@ -88,6 +88,12 @@ jobs:
            patch --fuzz=0 -p1 < "$p/sma1-camera-hud.patch"
            patch --fuzz=0 -p1 < "$p/sma4-camera-merged.patch"
           )
+          (cd "$p"; sha256sum -c post-build-source-patches.sha256)
+          (cd gba/mgba
+           while read -r hash file; do
+             case "$file" in stereo-*|*.md) continue;; *.patch) patch --batch --forward --fuzz=0 -p1 < "$p/$file";; esac
+           done < "$p/post-build-source-patches.sha256"
+          )
           cc -O2 "$p/test-prefs.c" -o test-prefs
           ./test-prefs | tee evidence/palette-prefs.log
           sh -n "$p/install-dkc-palette.sh"
@@ -116,6 +122,38 @@ jobs:
           "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" "$PWD/gba/build/t2mgba" --layers-selftest
           strip --strip-unneeded gba/build/t2mgba
           sudo cp gba/build/t2mgba rootfs/usr/bin/t2mgba
+          # Rebuild exact current UI and new stereo plugin; retain installed
+          # speaker-EQ/AirPlay implementation and all other helpers.
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          ui="$PWD/ui-src/source/ui"
+          (cd "$ui"; patch --batch --fuzz=0 -p1 < "$p/stereo-ui.patch")
+          sudo patch --batch --fuzz=0 -d "$board" -p1 < "$p/stereo-defaults.patch"
+          gcc -O2 "$ui/tests/stereo-width-test.c" -o test-stereo-width
+          ./test-stereo-width | tee evidence/stereo-width.log
+          links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            lib=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$lib"
+            real=$(realpath "$lib")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          make -C "$ui" libasound_module_pcm_mikeos_stereo_v2.so CC=gcc CFLAGS="-mcpu=cortex-a55" LDFLAGS="$flags"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          readelf -h "$ui/libasound_module_pcm_mikeos_stereo_v2.so" | grep AArch64
+          readelf -Ws "$ui/libasound_module_pcm_mikeos_stereo_v2.so" | grep '_snd_pcm_mikeos_stereo_v2_open'
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          g++ -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$ui/src" $(pkg-config --cflags freetype2) "$ui/tests/restored-playlists-test.cpp" "$ui/src/library.cpp" "$ui/src/theme.cpp" "$ui/src/zip.cpp" "$ui/src/zipdir.cpp" "$ui/rnds/RndsRaster.cpp" "$ui/rnds/RndsUI.cpp" $(pkg-config --libs freetype2 zlib) -lpthread -o test-collection
+          ./test-collection "$ui/assets/rnds" | tee evidence/playlist-test.log
+          strip --strip-unneeded "$ui/banana-ui" "$ui/libasound_module_pcm_mikeos_stereo_v2.so"
+          sudo cp "$ui/banana-ui" rootfs/usr/bin/banana-ui
+          sudo install -Dm755 "$ui/libasound_module_pcm_mikeos_stereo_v2.so" rootfs/usr/lib/alsa-lib/libasound_module_pcm_mikeos_stereo_v2.so
           test "$(cat rootfs/etc/banana/version)" = 3.0.28.79
           printf '%s\n' 3.0.28.80 | sudo tee rootfs/etc/banana/version >/dev/null
           printf '%s\n' 3.0.28.80 | sudo tee "$dir/VERSION" >/dev/null
@@ -138,11 +176,11 @@ jobs:
                   result[k]=(mode,s.st_uid,s.st_gid,value)
               return result
           a,b=tree('baseline-root'),tree('verified-root')
-          assert b.keys()-a.keys()=={"usr/libexec/banana/install-dkc-palette"} and not a.keys()-b.keys(),(b.keys()-a.keys(),a.keys()-b.keys())
+          assert b.keys()-a.keys()=={"usr/libexec/banana/install-dkc-palette","usr/lib/alsa-lib/libasound_module_pcm_mikeos_stereo_v2.so"} and not a.keys()-b.keys(),(b.keys()-a.keys(),a.keys()-b.keys())
           changed={k for k in a if a[k]!=b[k]}
-          assert changed=={'usr/bin/gameman','usr/bin/t2mgba','etc/banana/version'},changed
+          assert changed=={'usr/bin/gameman','usr/bin/t2mgba','usr/bin/banana-ui','etc/banana/version','etc/banana/settings.conf'},changed
           assert all(a[k][:3]==b[k][:3] for k in changed)
-          print('PASS exact overlay: GB/GBA, on-demand palette helper and version; launchers preserved')
+          print('PASS exact overlay: GB/GBA, UI/stereo plugin, palette helper and version; launchers and old EQ preserved')
           PY
           (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
           test "$(stat -c %s "$root")" -le 268435456
@@ -159,8 +197,12 @@ jobs:
           cp -a "$p/." gba/recipe/mikeos-32880-palette-camera/
           cp .github/workflows/mikeos-32880-palette-camera.yml gba/recipe/mikeos-32880-palette-camera/
           tar -czf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba recipe
+          mkdir -p ui-src/recipe/mikeos-32880-palette-camera
+          cp -a "$p/." ui-src/recipe/mikeos-32880-palette-camera/
+          cp .github/workflows/mikeos-32880-palette-camera.yml ui-src/recipe/mikeos-32880-palette-camera/
+          tar --exclude='banana-ui' --exclude='libasound_module_pcm_mikeos_stereo_v2.so' --exclude='rc-obj' --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src .
           test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 51
-          (cd ota; grep -vE '  (banana-rgds-3\.0\.28\.79\.update\.tar|SHA256SUMS-rgds\.txt|gameman-hidden-start-corresponding-source\.tar\.gz|mikeos-gba-overlay-recovery-corresponding-source\.tar\.gz)$' "$p/32879-SHA256SUMS.txt" | sha256sum -c -)
+          (cd ota; grep -vE '  (banana-rgds-3\.0\.28\.79\.update\.tar|SHA256SUMS-rgds\.txt|mikeos-ui-corresponding-source\.tar\.gz|gameman-hidden-start-corresponding-source\.tar\.gz|mikeos-gba-overlay-recovery-corresponding-source\.tar\.gz)$' "$p/32879-SHA256SUMS.txt" | sha256sum -c -)
           (cd ota; sha256sum * > ../evidence/32880-SHA256SUMS.txt; sha256sum -c ../evidence/32880-SHA256SUMS.txt)
           mkdir firmware-out sources-out
           cp "ota/$new" ota/SHA256SUMS-rgds.txt ota/MikeOS-28.75-test-data-pack.zip ota/MikeOS-28.77-test-data-pack.zip ota/MikeOS-28.78-test-data-pack.zip firmware-out/
@@ -184,3 +226,54 @@ jobs:
           name: mikeos-32880-evidence
           path: evidence/*
           if-no-files-found: error
+
+      - name: Stage and verify public OTA, then publish
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.79
+          (cd ota; sha256sum -c ../evidence/32880-SHA256SUMS.txt)
+          tag=v3.0.28.80
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Existing release/tag must be reviewed before replacing it"
+            exit 1
+          fi
+          cat >release-notes.md <<'NOTES'
+          MikeOS 3.0.28.80 for RG DS, normal OTA.
+
+          - All four Super Mario Advance title, game chooser and file-select scenes expanded with original graphics, including SMA2 centered options, Yoshi's Island affine shoreline repair, SMA4 theater, and stable SMA1/SMA4 camera/maps.
+          - Mario Kart Super Circuit road projection, minimap, position HUD, and menu improvements.
+          - DKC GBA menu/scenery work and optional original-console color restorations for compatible revisions.
+          - Super Mario Bros. Deluxe Mario palette correction.
+          - Settings > Display & sound > Stereo separation: Normal, Wide, Encompassing. Previous user choices retained; existing EQ/AirPlay implementation preserved.
+          - Existing data packs, saves, launchers, boot files and update mechanism retained.
+
+          ARM64 build, shader tests, source checks and firmware/asset checksum checks passed. Hardware full-speed and every individual level are not certified.
+          NOTES
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "MikeOS 3.0.28.80" --notes-file release-notes.md ota/*
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -r --arg tag "$tag" '.[] | select(.tag_name==$tag and .draft==true) | .id' > release-id
+          id=$(cat release-id)
+          test -n "$id"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" > draft-assets.json
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          expected={p.name:(p.stat().st_size,hashlib.file_digest(p.open('rb'),'sha256').hexdigest()) for p in pathlib.Path('ota').iterdir() if p.is_file()}
+          actual={a['name']:a for a in json.load(open('draft-assets.json'))}
+          assert len(expected)==51 and set(expected)==set(actual)
+          for name,(size,digest) in expected.items():
+              a=actual[name]
+              assert a['size']==size and a['state']=='uploaded',(name,a['size'],a['state'])
+              if a.get('digest'):
+                  assert a['digest']=='sha256:'+digest,(name,a['digest'])
+          print('Verified 51 names and sizes; any available server digests match.')
+          pathlib.Path('verify-by-download').write_text('yes' if any(not a.get('digest') for a in actual.values()) else 'no')
+          PY
+          if test "$(cat verify-by-download)" = yes; then
+            mkdir verify-release
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -D verify-release
+            (cd verify-release; sha256sum -c ../evidence/32880-SHA256SUMS.txt)
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.79
+          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '{tag_name,draft,prerelease,html_url,assets:(.assets|length)}'

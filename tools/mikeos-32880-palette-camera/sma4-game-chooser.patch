@@ -1,0 +1,121 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -32,7 +32,8 @@
+ #include "sma1-room.h"
+ #include "sma2-menu.h"
+ #include "sma3-menu.h"
+-static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride)||sma1RoomPresent(g,dst,stride)||sma2MenuPresent(g,dst,stride)||sma3MenuPresent(g,dst,stride);}
++#include "sma4-menu.h"
++static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride)||sma1RoomPresent(g,dst,stride)||sma2MenuPresent(g,dst,stride)||sma3MenuPresent(g,dst,stride)||sma4MenuPresent(g,dst,stride);}
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/gba/gba.h>
+ #include <mgba/gba/core.h>
+--- /dev/null
++++ b/sma4-menu.h
+@@ -0,0 +1,106 @@
++#ifndef MIKEOS_SMA4_MENU_H
++#define MIKEOS_SMA4_MENU_H
++/* Actual SMA4 chooser tile maps, one full outer frame, native cloud/parallax
++ * movement and brick material. Only verified chooser scenes, no guest writes. */
++#include "sma1-title.h"
++static bool sma4MenuReady(struct GBA*g){
++ if(!g||!g->memory.rom||g->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
++ const uint16_t*i=g->memory.io;
++ if(memcmp(r+0xac,"AX4E",4)||r[0xbc]!=1||i[0]!=0x1f00||i[4]!=0x1800||i[5]!=0x1a02||i[6]!=0x1c02||i[7]!=0x1e03||
++ i[8]||i[9]||i[11]||i[12]||i[13]||i[14]||i[15]||i[0x50/2])return false;
++ return sma1TitleWord(v,0xc000,256,0,0)==0x81d0&&
++ sma1TitleWord(v,0xc000,256,16,8)==0x81d6&&
++ sma1TitleWord(v,0xc000,256,24,32)==0x1df&&
++ sma1TitleWord(v,0xc000,256,16,152)==0x81d2&&
++ sma1TitleWord(v,0xd000,256,16,8)==5&&
++ sma1TitleWord(v,0xe000,256,16,80)==0x1007&&
++ sma1TitleWord(v,0xe000,256,128,88)==0x201e&&
++ sma1TitleWord(v,0xe000,256,16,152)==0x103a;
++}
++static int sma4MenuX(unsigned b){int x=b&511;return x>=256?x-512:x;}
++static int sma4MenuClamp(int n,int lo,int hi){return n<lo?lo:n>hi?hi:n;}
++static void sma4MenuSprite(const uint8_t*v,const mColor*pal,mColor*dst,unsigned stride,unsigned a,unsigned b,unsigned c,int x,int y,const uint8_t*frame,bool outer){
++ static const uint8_t sz[12][2]={{8,8},{16,16},{32,32},{64,64},{16,8},{32,8},{32,16},{64,32},{8,16},{8,32},{16,32},{32,64}};
++ unsigned shape=a>>14,size=b>>14;
++ if(shape>=3||(a&0x300)||((a>>10)&3)>1||(a&0x2000))return;
++ unsigned w=sz[shape*4+size][0],h=sz[shape*4+size][1];
++ for(unsigned sy=0;sy<h;sy++)for(unsigned sx=0;sx<w;sx++){
++  int dx=x+(int)sx,dy=y+(int)sy;
++  if(dx<0||dx>=320||dy<0||dy>=240||(!outer&&frame[dy*320+dx]))continue;
++  unsigned px=(b&0x1000)?w-1-sx:sx,py=(b&0x2000)?h-1-sy:sy;
++  unsigned tile=(c&1023)+32*(py/8)+px/8;
++  unsigned n=(v[0x10000+32*(tile&1023)+4*(py&7)+(px&7)/2]>>(4*(px&1)))&15;
++  if(n)dst[dy*stride+dx]=pal[256+16*(c>>12)+n];
++ }
++}
++static bool sma4MenuPresent(struct GBA*g,mColor*dst,unsigned stride){
++ if(!dst||stride<320||!sma4MenuReady(g))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;
++ const uint16_t*i=g->memory.io;
++ mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
++ static struct{bool valid;uint8_t witness[0x10000],frame[320*240],sky[120*256],brick[120*320];}cache;
++ if(!cache.valid||memcmp(cache.witness,v,0x10000)){
++  memcpy(cache.witness,v,0x10000);cache.valid=true;
++  /* Stretch only the lengths of the perspective checker runs, not the
++   * corner/inner bevel thickness, and never repeat an entire frame. */
++  for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++   unsigned sx=x<19?x:x>=301?x-80:19+(x-19)*202/282;
++   unsigned sy=y<17?y:y>=223?y-80:17+(y-17)*126/206;
++   cache.frame[y*320+x]=sma1TitlePixel(v,0xc000,0,256,sx,sy,false);
++  }
++  /* Cloud bank is the live original scroll layer. Preserve its shape
++   * at the upper edge and carry the dithered sky downward; keep the
++   * lower horizontal molding exact at the division between panels. */
++  for(unsigned y=0;y<120;y++){
++   unsigned sy=y<14?16:y<36?y+2:y>=113?y-40:38+((y-36)/4)*2+((y-36)&1);
++   if(y>=36&&y<113&&sy>72)sy=72;
++   for(unsigned x=0;x<256;x++)cache.sky[y*256+x]=sma1TitlePixel(v,0xd000,0,256,x,sy,false);
++  }
++  /* Actual brick rows use an alternating 16x16 phase. Insert matching
++   * courses beyond the upper/lower source, retaining valid row shading.
++   * Sample the genuine torch once, at the same native size and position
++   * relative to its associated original Mario Bros wordmark. */
++  for(unsigned y=120;y<240;y++){
++   unsigned sy=y<144?y-40:y<216?y-56:144+((y-216)&15);
++   for(unsigned x=0;x<320;x++){
++    int nx=(int)x-40;
++    bool torch=y>=144&&y<168&&nx>=104&&nx<136;
++    unsigned sx=torch?(unsigned)nx:32+((unsigned)(nx-32)&15);
++    cache.brick[(y-120)*320+x]=sma1TitlePixel(v,0xe000,0,256,sx,sy,false);
++   }
++  }
++ }
++ unsigned scroll=i[10]&255;
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  unsigned k=y*320+x,n=cache.frame[k];
++  if(!n)n=y<120?cache.sky[y*256+((x-40+scroll)&255)]:cache.brick[(y-120)*320+x];
++  dst[y*stride+x]=pal[n?n:0x7f];
++ }
++ /* Expand the hidden portions of character slides to the new left/right
++  * edges, leaving every sprite part locked to its original actor group. */
++ int at=26,ab=164;bool havet=false,haveb=false;
++ for(int k=0;k<128;k++){
++  unsigned a=sma1TitleRead(o+8*k),b=sma1TitleRead(o+8*k+2),c=sma1TitleRead(o+8*k+4),t=c&1023;int x=sma4MenuX(b);
++  if((a&0x300)||((c>>10)&3)!=1)continue;
++  if((c>>12)==5&&(t==0x14||t==0x16)){if(!havet||x<at)at=x;havet=true;}
++  if((c>>12)==6&&t==0x100){ab=x;haveb=true;}
++ }
++ int tx=havet?sma4MenuClamp(40+(at-26)*40/62,0,40):40;
++ int bx=haveb?sma4MenuClamp(40+(ab-164)*40/56,40,80):40;
++ for(int k=127;k>=0;k--){
++  unsigned a=sma1TitleRead(o+8*k),b=sma1TitleRead(o+8*k+2),c=sma1TitleRead(o+8*k+4),p=(c>>10)&3,t=c&1023;
++  int x=sma4MenuX(b),y=a&255;if(y>=160)y-=256;
++  if(p==0&&(c>>12)==13&&(t==0x3dc||t==0x3de)){
++   sma4MenuSprite(v,pal,dst,stride,a,b,c,x+(t==0x3de?80:0),y,cache.frame,true);continue;
++  }
++  if(p!=1||y<0||y>=152)continue;
++  int dx=40,dy=y<80?24:56;
++  if(y<80&&((c>>12)==5||(c>>12)==7))dx=tx;
++  if(y>=80&&((c>>12)==6||(c>>12)==8))dx=bx;
++  /* Keep the live source distances among all menu UI components. */
++  sma4MenuSprite(v,pal,dst,stride,a,b,c,x+dx,y+dy,cache.frame,false);
++ }
++ return true;
++}
++#endif

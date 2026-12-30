@@ -1,0 +1,101 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -30,7 +30,8 @@
+ #include "sma2-overworld.h"
+ #include "sma4-title-layout.h"
+ #include "sma1-room.h"
+-static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride)||sma1RoomPresent(g,dst,stride);}
++#include "sma2-menu.h"
++static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride)||sma1RoomPresent(g,dst,stride)||sma2MenuPresent(g,dst,stride);}
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/gba/gba.h>
+ #include <mgba/gba/core.h>
+--- /dev/null
++++ b/sma2-menu.h
+@@ -0,0 +1,86 @@
++#ifndef MIKEOS_SMA2_MENU_H
++#define MIKEOS_SMA2_MENU_H
++/* SMA2 live game chooser: original masonry tile repeat, corresponding
++ * rounded panel borders, authentic selected/inactive gradients, live OAM. */
++#include "sma1-title.h"
++static bool sma2MenuReady(struct GBA*g){
++ if(!g||!g->memory.rom||g->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;const uint16_t*i=g->memory.io;
++ return !memcmp(r+0xac,"AA2E",4)&&r[0xbc]==0&&i[0]==0x1700&&i[4]==0x1002&&i[5]==0x5101&&i[6]==0x5301&&
++ !i[8]&&!i[9]&&!i[11]&&!i[13]&&i[10]<=256&&i[12]<=256&&
++ sma1TitleWord(v,0x8000,256,0,0)==0x4009&&sma1TitleWord(v,0x8000,256,32,40)==0x4005&&
++ sma1TitleWord(v,0x8800,512,0,8)==0x840d&&sma1TitleWord(v,0x8800,512,232,88)==0x8018&&
++ sma1TitleWord(v,0x9800,512,264,104)==0x9029&&sma1TitleWord(v,0x9800,512,320,120)==0x7c31;
++}
++static unsigned sma2MenuBrick(const uint8_t*v,int x,int y){
++ /* 16px stagger repeats every 24 scanlines in the original masonry. */
++ return sma1TitlePixel(v,0x8000,0,256,(unsigned)((x+128)&31),(unsigned)((y+24)%48),false);
++}
++static unsigned sma2MenuPanel(const uint8_t*v,int x,int y,bool bottom){
++ /* 296x93; the true 25px upper corner is retained, and reflected
++  * across the other edge. Existing bottom bevel is copied at the
++  * lower corners where the original Mario Bros panel was clipped. */
++ int near=x<148?x:295-x, sx=236-near;if(sx<160)sx=160;
++ unsigned n=sma1TitlePixel(v,0x8800,0,512,sx,y+8,false);if(!n)return 0;
++ if(!bottom)return n;
++ if((n>>4)==8){
++  unsigned c=n&15;
++  if(c==7||c==8||c==9||c==10||c>=13)return 0x90+c;
++  if(c==12)return 0x8c; /* original golden lower trim */
++ }
++ /* Mario Bros uses a horizontal gradient, not SMW's vertical one.
++  * Continue its genuine interior from its authored center scanline. */
++ return sma1TitlePixel(v,0x9800,0,512,288+x*180/295,140,false);
++}
++static void sma2MenuObj(const uint8_t*v,const uint8_t*o,const mColor*pal,mColor*dst,unsigned stride,int k,int ox,int oy,unsigned ea,unsigned eb){
++ static const uint8_t sz[12][2]={{8,8},{16,16},{32,32},{64,64},{16,8},{32,8},{32,16},{64,32},{8,16},{8,32},{16,32},{32,64}};
++ unsigned a=sma1TitleRead(o+8*k),b=sma1TitleRead(o+8*k+2),c=sma1TitleRead(o+8*k+4),shape=a>>14,size=b>>14;
++ if(shape>=3||(a&0x300)||((a>>10)&3)>1||(a&0x2000)||((c>>10)&3)!=1)return;
++ int x=b&511,y=a&255,w=sz[shape*4+size][0],h=sz[shape*4+size][1];if(x>=256)x-=512;if(y>=160)y-=256;
++ for(int sy=0;sy<h;sy++)for(int sx=0;sx<w;sx++){
++  int dx=x+ox+sx,dy=y+oy+sy;if(dx<0||dx>=320||dy<0||dy>=240)continue;
++  int px=(b&0x1000)?w-1-sx:sx,py=(b&0x2000)?h-1-sy:sy;
++  unsigned tile=(c&1023)+32*(py>>3)+(px>>3);
++  unsigned n=(v[0x10000+32*(tile&1023)+4*(py&7)+(px&7)/2]>>(4*(px&1)))&15;
++  if(n){mColor*at=dst+dy*stride+dx,m=pal[256+16*(c>>12)+n];*at=(a&0x400)?mColorMix5Bit(ea,m,eb,*at):m;}
++ }
++}
++static bool sma2MenuPresent(struct GBA*g,mColor*dst,unsigned stride){
++ if(!dst||stride<320||!sma2MenuReady(g))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;const uint16_t*i=g->memory.io;
++ mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
++ unsigned ea=i[0x52/2]&31,eb=(i[0x52/2]>>8)&31;if(ea>16)ea=16;if(eb>16)eb=16;
++ static struct{bool valid;uint8_t witness[0xb000],brick[320*240],up[296*93],down[296*93];}cache;
++ if(!cache.valid||memcmp(cache.witness,v,0xb000)){
++  memcpy(cache.witness,v,0xb000);cache.valid=true;
++  for(int y=0;y<240;y++)for(int x=0;x<320;x++)cache.brick[y*320+x]=sma2MenuBrick(v,x,y);
++  for(int y=0;y<93;y++)for(int x=0;x<296;x++){cache.up[y*296+x]=sma2MenuPanel(v,x,y,false);cache.down[y*296+x]=sma2MenuPanel(v,x,y,true);}
++ }
++ for(int y=0;y<240;y++)for(int x=0;x<320;x++)dst[y*stride+x]=pal[cache.brick[y*320+x]];
++ for(int j=0;j<2;j++){
++  int ox=12+(j?256-(int)i[12]:-(int)i[10]),oy=j?137:38;const uint8_t*a=j?cache.down:cache.up;
++  /* Authored bevel and a shadow drawn into the same brick plane. */
++  for(int y=0;y<93;y++)for(int x=0;x<296;x++){int dx=ox+x+2,dy=oy+y+3;if(a[y*296+x]&&dx>=0&&dx<320&&dy<240){mColor*q=dst+dy*stride+dx;*q=mColorMix5Bit(11,*q,5,0);}}
++  for(int y=0;y<93;y++)for(int x=0;x<296;x++){int dx=ox+x,dy=oy+y;unsigned n=a[y*296+x];if(n&&dx>=0&&dx<320)dst[dy*stride+dx]=pal[n];}
++ }
++ /* Native sprites follow their original animated positions and palette
++  * state; no re-typed logo, score, labels or selector. */
++ for(int k=50;k>=0;k--)sma2MenuObj(v,o,pal,dst,stride,k,40,k>=24?50:30,ea,eb);
++ /* Original pipe shaft is cut off at row159. Continue the exact live
++  * vertical material from its last row, ending before the lower bevel. */
++ if(i[12]==256){for(int x=62;x<=114;x++)for(int y=210;y<225;y++)dst[y*stride+x]=dst[209*stride+x];}
++ /* Draw a complete rounded plaque, then only the original title
++  * lettering from its native OBJ interior (not the clipped old plate). */
++ for(int pass=0;pass<2;pass++)for(int y=3;y<34;y++)for(int x=100;x<220;x++){
++  int ex=x-100,ey=y-3,near=ex<60?ex:119-ex,sy=ey<16?ey*3/2:92-(30-ey);int sx=236-near*3/2;if(sx<160)sx=160;
++  unsigned n=sma1TitlePixel(v,0x8800,0,512,sx,sy+8,false);if(!n)continue;
++  if(!pass){mColor*q=dst+(y+2)*stride+x+2;*q=mColorMix5Bit(11,*q,5,0);}
++  else{unsigned c=n&15;bool trim=(n>>4)==8&&(c==7||c==8||c==9||c==10||c>=12);dst[y*stride+x]=trim?pal[n]:pal[0x41];}
++ }
++ static mColor header[320*240];
++ for(int y=0;y<32;y++)for(int x=0;x<110;x++)header[y*320+x]=pal[0x41];
++ for(int k=57;k>=51;k--)sma2MenuObj(v,o,pal,header,320,k,0,0,ea,eb);
++ for(int y=4;y<24;y++)for(int x=2;x<100;x++)dst[(y+5)*stride+x+109]=header[y*320+x];
++ return true;
++}
++#endif

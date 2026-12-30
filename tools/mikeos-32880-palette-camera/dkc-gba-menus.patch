@@ -1,0 +1,194 @@
+--- a/dkc1-panels.h
++++ b/dkc1-panels.h
+@@ -35,15 +35,15 @@
+  }
+  return true;
+ }
+-static bool dkpWallpaper(const uint8_t*v){
++static bool dkpWallpaper(const uint8_t*v,unsigned bg){
+  /* The live menu wallpaper is an authored 128x128 repeated panel.
+   * Require equality across the entire 256x256 tilemap including attrs. */
+- unsigned first=dkpWord(v,0,0,0);
++ unsigned first=dkpWord(v,bg,0,0);
+  if((first>>12)<12||(first>>12)>13)return false;
+  for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++){
+-  unsigned w=dkpWord(v,0,x*8,y*8);
++  unsigned w=dkpWord(v,bg,x*8,y*8);
+   if((w>>12)<12||(w>>12)>13||(w&1023)>243||
+-     w!=dkpWord(v,0,(x&15)*8,(y&15)*8))return false;
++     w!=dkpWord(v,bg,(x&15)*8,(y&15)*8))return false;
+  }
+  return true;
+ }
+@@ -163,12 +163,17 @@
+   dkpMode=3;dkpWindow=32;dkpG=g;return true;
+  }
+  if(dc==0x1340&&io[4]==0x1f02&&io[5]==0x1e0b&&
+-    io[8]>=23&&io[8]<=25&&io[9]>=23&&io[9]<=25&&dkpTitleProof(v)){
++    io[8]>=20&&io[8]<=28&&io[9]>=20&&io[9]<=28&&dkpTitleProof(v)){
+   dkpMode=1;dkpMask=3;dkpWindow=3|16|32;dkpG=g;return true;
+  }
+- if((dc==0x1940||dc==0x1140)&&io[4]==0x1f01&&dkpWallpaper(v)){
++ if((dc==0x1940||dc==0x1140)&&io[4]==0x1f01&&dkpWallpaper(v,0)){
+   dkpMode=2;dkpWindow=1|16|32;dkpG=g;return true;
+  }
++ /* Player mode overlays its text on the same animated leaves,
++  * moved to BG1. Never extend the text plane into the outer canvas. */
++ if(dc==0x1340&&io[4]==0x1f02&&io[5]==0x1e0b&&dkpWallpaper(v,1)){
++  dkpMode=5;dkpMask=2;dkpWindow=2|32;dkpG=g;return true;
++ }
+  /* Authored map (and its menu overlay) uses original camera and
+   * complete source metatiles, not the rolling hardware ring. */
+  if((dc==0x5740||dc==0x5f40||dc==0x1740||dc==0x0700)&&
+@@ -191,8 +196,11 @@
+  const uint8_t*v=(const uint8_t*)dkpG->video.vram;unsigned bc=dkpG->memory.io[4+bg];
+  sx&=511;sy&=511;if(sx>=256)sx-=512;if(sy>=256)sy-=512;
+  int wx=x+sx,wy=y+sy;
++ if(dkpMode==5)return bg==1?dkpSample(v,bg,bc,wx,wy):0;
+  if(dkpMode==1){
+-  if(bg==0)return wx>=24&&wx<264&&wy>=24&&wy<184?dkpSample(v,bg,bc,wx,wy):0;
++  if(bg==0){
++   return wx>=24&&wx<264&&wy>=24&&wy<184?dkpSample(v,bg,bc,wx,wy):0;
++  }
+   if(bg==1)return dkpSample(v,bg,bc,wx,wy<0?255:wy>255?255:wy);
+  }
+  return 0;
+--- a/dkc2-panel.h
++++ b/dkc2-panel.h
+@@ -115,10 +115,23 @@
+  if(a==0x1f01&&b==0x1e0b&&c==0&&d==0x1d08&&d2hash(v+0xf800,21*64)==0x9fddefebu&&d2hash(v+0xf000,24*64)==0x1ea63b01u&&d2hash(v+0xe800,21*64)==0x465f22b5u){d2kind=1;d2mask=11;}
+  else if(a==0x1f03&&b==0x1e0b&&c==0x1d0a&&d==0x1c09&&d2hash(v+0xf800,21*64)==0x9eef1672u&&d2hash(v+0xf000,24*64)==0x1ea63b01u&&d2hash(v+0xe800,21*64)==0x847f4c17u&&d2hash(v+0xe000,21*64)==0x2790623au){d2kind=2;d2mask=15;}
+  else if(a==0x1f02&&b==0x1e0b&&c==0x1d0a&&(d==0x1e08||d==0x1d0a)&&d2hash(v+0xf800,21*64)==0x4aa7ae08u&&g->video.palette[1]==0){d2g=g;for(int y=0;y<=159;y+=159)for(int x=0;x<=239;x+=239){int xx=x+(io[8]&255),yy=y+(io[9]&255);if(d2pixel(0,d2ringword(v,0xf800,xx,yy),xx,yy)!=1){d2reset();return false;}}d2kind=4;d2mask=1;}
++ /* Bonus Games list reuses the actual player-select parchment
++  * with an independent selection banner. Native black surround
++  * (palette 1) continues; never copy the treasure-map icon or text. */
++ else if(a==0x1f02&&b==0x1e09&&c==0x1d0a&&d==0x1d08&&
++         (dc&0x1f00)==0x1300&&io[8]==0&&io[9]==0&&
++         d2hash(v+0xf800,2048)==0x1dadc608u&&
++         d2hash(v+0xf000,2048)==0x89e5cfa3u&&g->video.palette[1]==0){d2kind=4;d2mask=1;}
++ /* Center the authenticated save parchment; its backdrop is black.
++  * Its edge scroll cells contain repeated buttons and text, not more
++  * parchment artwork. Never wrap those cells into the exterior. */
++ else if(a==0x1f01&&b==0x1e05&&c==0x1d08&&d==0x1c0b&&
++         (dc&0x1f00)==0x1100&&io[8]==0&&io[9]==0&&
++         d2hash(v+0xf800,2048)==0x853db91bu){d2kind=7;d2mask=0;}
+  else if(a==0x1f01&&b==0x1e08&&(c==0x1d0a||c==0x1d0b)&&d==0x1d0a&&d2u32(i+0x3720)==0&&d2hash(v,997*32)==0x45a50877u&&d2mapPrepare(g,0,0x3738,false,0x6ae9e80au,0x13f02cbau)&&d2mapPrepare(g,3,0x3834,true,0xc4cb1b02u,0x84b7bbebu)){d2kind=5;d2mask=9;}
+  else if(a==0x1f02&&b==0x1e05&&c==0x1d08&&d==0x1c0b&&d2overPrepare(g)){d2kind=6;d2mask=15;}
+  else return false;
+- d2g=g;d2win=d2mask|(d2kind>=5?48:0);
++ d2g=g;d2win=d2mask|((d2kind==5||d2kind==6)?48:0);
+  if(dc&0xe000)d2win&=io[0x4a/2]&63;
+  if(d2kind<=2){for(unsigned j=0;j<32;j++)if(v[0x8000+9*32+j]!=0xff){d2reset();return false;}memset(d2sky,0,sizeof d2sky);for(unsigned j=0;j<7*32;j++){unsigned z=d2u16(v+0xf000+j*2);if((z>>12)==15)d2sky[(z&1023)>>3]|=1u<<(z&7);}}
+  return true;
+--- a/dkc3-panels.h
++++ b/dkc3-panels.h
+@@ -9,7 +9,6 @@
+ static unsigned d3Panel;
+ static uint16_t d3TitleWords[3][32*32];
+ static unsigned d3TitleWidth[3],d3TitleHeight[3];
+-static unsigned d3MenuTop,d3MenuBottom,d3MenuLeft[160],d3MenuRight[160];
+ static bool d3MenuPrepare(struct GBA*g);
+ static unsigned d3U16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+ /* Live CPU writer 08010524 reads these three authored byte-map layouts
+@@ -50,12 +49,26 @@
+ static unsigned d3PanelPrepare(struct GBA*g){
+  if(!g||g->romCrc32!=0xfe03e5afu||g->memory.romSize!=0x1000000)return 0;
+  const uint16_t*i=g->memory.io;
++ /* Safety notice is authored text on a uniform paper background.
++  * Check the full map and the live solid paper tile. The notice must
++  * never repeat into any exterior row or column. */
++ if((i[0]&0x1f87)==0x1100&&i[4]==0x1f02&&!i[5]&&!i[6]&&!i[7]&&
++    !i[8]&&!i[9]&&d3PanelHash(g,0,32)==0xb893daacu){
++  const uint8_t*v=(const uint8_t*)g->video.vram;
++  bool solid=true;for(unsigned j=0;j<32;j++)solid&=v[18*32+j]==0x11;
++  if(solid)return 5;
++ }
++ /* Status menu: keep the single authored star panel intact. Blank
++  * background edges are not a second copy of the score and icons. */
++ if((i[0]&0x1f87)==0x1b00&&i[4]==0x1f02&&i[5]==0x1e09&&
++    i[6]==0x1d0a&&i[7]==0x1d08&&d3PanelHash(g,0,32)==0x25e409abu&&
++    d3PanelHash(g,1,32)==0xc2a79a65u)return 6;
+  if(i[0]==0x1940&&i[4]==0x1f02&&i[7]==0x1e08)return d3PanelHash(g,3,20)==0x46520796u?1:4;
+  if(i[0]==0x1740&&i[4]==0x1f02&&i[5]==0x1e08&&i[6]==0x1d09&&i[10]==0&&i[11]==0&&i[13]==40)return d3TitlePrepare(g)?2:4;
+  if(i[0]==0x1140&&i[4]==0x1f01&&i[5]==0x1e08&&i[6]==0x1d09&&i[8]==0&&i[9]==0)return d3MenuPrepare(g)?3:4;
+  return 0;
+ }
+-static unsigned d3PanelMask(void){return d3Panel==1?8u:d3Panel==2?7u:d3Panel==3?1u:0u;}
++static unsigned d3PanelMask(void){return d3Panel==1?8u:d3Panel==2?7u:(d3Panel==3||d3Panel==5)?1u:0u;}
+ static int d3PanelTile(struct GBA*g,unsigned bg,int x,int y){
+  if(x<0||x>=256||y<0||y>=256)return 0;
+  const uint16_t bc=g->memory.io[4+bg];
+@@ -71,18 +84,9 @@
+  unsigned n=(v[a]>>(4*(px&1)))&15;
+  return n?(int)((w>>12)*16+n):0;
+ }
+-/* Menu writer at 080108be..08010baa reads 10x7 metatiles and
+- * 70 packed entries. All 630 tile words are checked. The last row
+- * is authored blank. Exterior uses actual edge palette colours for
+- * the presentation mat, NOT recycled tiles or synthesized scenery. */
+-static unsigned d3MenuEdge(struct GBA*g,int x,int y,unsigned horizontal,unsigned count){
+- unsigned hist[256]={0},best=0,hit=0;
+- for(unsigned i=0;i<count;i++){
+-  unsigned n=d3PanelTile(g,0,x+(horizontal?(int)i:0),y+(horizontal?0:(int)i));
+-  if(n&&++hist[n]>hit){hit=hist[n];best=n;}
+- }
+- return best;
+-}
++/* Authored menu writer at 080108be..08010baa reads 10x7 metatiles
++ * and 70 packed entries. Prove all 630 tile words before continuing
++ * local native backdrop art. Never invent a gradient or repeat text. */
+ static bool d3MenuPrepare(struct GBA*g){
+  const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
+  if(!r||!v)return false;
+@@ -96,30 +100,10 @@
+   d3TitleWords[0][y*32+x]=(uint16_t)w;
+  }
+  d3TitleWidth[0]=30;d3TitleHeight[0]=21;
+- /* Native title art does not fill 320x240. A simple colour-matched
+-  * mat retains authored pixels and avoids pretending there are extra
+-  * coral graphics. Sample only actual background indices. */
+- const unsigned old=d3Panel;d3Panel=3;
+- d3MenuTop=d3MenuEdge(g,0,0,1,240);d3MenuBottom=d3MenuEdge(g,0,159,1,240);
+- /* A quiet, symmetric presentation mat matches the two actual
+-  * edge colours, choosing exclusively entries of the current BG
+-  * palette. It is deliberately not a fabricated extension of coral. */
+- unsigned top=g->video.palette[d3MenuTop],bottom=g->video.palette[d3MenuBottom];
+- for(unsigned by=0;by<160;by+=4){
+-  unsigned y=by+2,best=0,score=~0u;
+-  int rr=((top&31)*(159-y)+(bottom&31)*y+79)/159;
+-  int gg=(((top>>5)&31)*(159-y)+((bottom>>5)&31)*y+79)/159;
+-  int bb=(((top>>10)&31)*(159-y)+((bottom>>10)&31)*y+79)/159;
+-  for(unsigned j=1;j<256;j++){
+-   unsigned c=g->video.palette[j];int dr=(int)(c&31)-rr,dg=(int)((c>>5)&31)-gg,db=(int)((c>>10)&31)-bb;
+-   unsigned err=(unsigned)(dr*dr+dg*dg+db*db);
+-   if(err<score){score=err;best=j;}
+-  }
+-  for(unsigned j=by;j<by+4;j++)d3MenuLeft[j]=d3MenuRight[j]=best;
+- }
+- d3Panel=old;return true;
++ return true;
+ }
+ static int d3PanelIndex(struct GBA*g,unsigned bg,int x,int y,int sx,int sy){
++ if(d3Panel==5)return bg==0?1:0;
+  if(d3Panel==1){
+   /* Black surround comes from the actual goggles palette, never the
+    * repeated goggles tilemap. Black remains correct during animation. */
+@@ -138,11 +122,13 @@
+  }
+  if(d3Panel==3){
+   if(bg!=0)return 0;
+-  if(y<0)return d3MenuTop;
+-  if(y>=160)return d3MenuBottom;
+-  if(x<0)return d3MenuLeft[y];
+-  if(x>=240)return d3MenuRight[y];
+-  return d3PanelTile(g,0,x,y);
++  /* Continue the local coral texture instead of introducing synthetic
++   * gradient strips. Coordinates reflect at the source texture edge:
++   * only the noninteracting backdrop can be extended. The options and
++   * animated fish are OBJ and never sampled here. */
++  int tx=x<0?-1-x:x>=240?479-x:x;
++  int ty=y<0?-1-y:y>=160?319-y:y;
++  return d3PanelTile(g,0,tx,ty);
+  }
+  return 0;
+ }

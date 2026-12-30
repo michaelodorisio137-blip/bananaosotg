@@ -1,0 +1,187 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -108,6 +108,7 @@
+  * exterior source, palette, masks, priority and compositor. */
+ bool azKartHudReady(void){return kartHud;}
+ bool azKartHudRace(void){return kartRace;}
++bool azKartRoadActive(void){return kartRace||kartMenu==6;}
+ bool azKartMenuCinematic(void){return kartMenuTitleAffine();}
+ int azKartHudExterior(int x,int y,bool move){return kartExterior(x,y,move);}
+ bool azDkcWorldPrepare(void){
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -887,6 +887,8 @@
+ extern const uint8_t* azDkcWorldImage(void);
+ extern bool azTitleWorldActive(void);
+ extern bool azKartMenuCinematic(void);
++extern bool azKartRoadActive(void);
++#include "mksc-road.h"
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
+ extern unsigned azWario4TitleRowMask(void);
+ extern bool azTitleWorldRow(unsigned,int,int,int,uint8_t*);
+@@ -904,7 +906,7 @@
+ void azGbaSetRasterScale(int scale) { azRasterScale=scale==1?1:2; }
+ void azGbaSetDualPanels(int enabled) { azDualPanels=!!enabled; }
+ void azGbaSetPrimaryPanel(int panel) { azPrimaryPanel=azDualPanels&&panel?1:0; }
+-static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc,azPrimaryLoc,azRiseLoc;
++static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc,azPrimaryLoc,azRiseLoc,azKartRoadLoc;
+ extern int azGbaAffineFilter;
+ GLuint azGbaExteriorFramebuffer(void) { return azExtProgram ? azExtFbo : 0; }
+ GLuint azGbaExteriorTexture(void) { return azExtProgram ? azExtTex : 0; }
+@@ -977,6 +979,7 @@
+ "uniform ivec4 cfg[4]; // char base in bytes, map base in bytes, size, flags\n"
+ "uniform ivec4 extra[4]; // enabledAtY, dmx, dmy, mosaic\n"
+ "uniform ivec4 azAffineRise[4]; // 8-row delta: dx, dy, sx, sy\n"
++"uniform ivec3 azKartRoad; // center delta in 8.8, fit admitted\n"
+ "uniform ivec4 azOrder; // front-to-back eligible backgrounds\n"
+ "uniform ivec4 disp; // mode, frame select, forced blank, backdrop blend flags\n"
+ "uniform ivec4 blend; // effect, a, b, brightness\n"
+@@ -1062,6 +1065,12 @@
+ "    vec2 advance=(rise.z!=0.0 || rise.w!=0.0 || rise.x!=0.0 || rise.y!=0.0)\n"
+ "        ? rise.zw+max(0.0,beyond-40.0)*vec2(e.yz) : beyond*vec2(e.yz);\n"
+ "    vec2 uv=(vec2(l.zw)+pos.x*(vec2(l.xy)+rise.xy)+advance)/256.0;\n"
++"    if(azKartRoad.z!=0 && i==2 && y==159 && pos.y>=160.0 && e.w==0) {\n"
++"        float scale=93.0/(pos.y-66.0);\n"
++"        float ratio=(29.0/64.0)*(159.0-pos.y)/(pos.y-66.0);\n"
++"        vec2 center=vec2(l.zw)+120.0*vec2(l.xy)+vec2(azKartRoad.xy)*ratio;\n"
++"        uv=(center+(pos.x-120.0)*vec2(l.xy)*scale)/256.0;\n"
++"    }\n"
+ "    ivec2 q=ivec2(floor(uv));\n"
+ "    if(!azAffineTexel(b,mode,q,y,c))return false;\n"
+ "    if(azAffineFilter!=0 && e.w==0) {\n"
+@@ -1169,6 +1178,7 @@
+     azCfg=glGetUniformLocation(azExtProgram,"cfg[0]");
+     azExtra=glGetUniformLocation(azExtProgram,"extra[0]");
+     azRiseLoc=glGetUniformLocation(azExtProgram,"azAffineRise[0]");
++    azKartRoadLoc=glGetUniformLocation(azExtProgram,"azKartRoad");
+     azOrderLoc=glGetUniformLocation(azExtProgram,"azOrder");
+     azDisp=glGetUniformLocation(azExtProgram,"disp");
+     azBlend=glGetUniformLocation(azExtProgram,"blend");
+@@ -1271,6 +1281,12 @@
+     glTexSubImage2D(GL_TEXTURE_2D,0,0,first,4,last-first+1,GL_RGBA_INTEGER,GL_INT,rows[first]);
+     glUniform4iv(azCfg,4,&cfg[0][0]);glUniform4iv(azExtra,4,&extra[0][0]);
+     glUniform4iv(azRiseLoc,4,&rise[0][0]);
++    int roadDelta[2]={0,0};bool roadFit=false;
++    if(last==159&&mode==1&&azKartRoadActive()&&r->bg[2].enabledAtY<=95){
++        int samples[5][4];for(int i=0;i<5;i++)memcpy(samples[i],&r->bg[2].scanlineAffine[(95+16*i)*4],sizeof samples[0]);
++        roadFit=azKartRoadFit(samples,roadDelta);
++    }
++    glUniform3i(azKartRoadLoc,roadDelta[0],roadDelta[1],roadFit);
+     glUniform4iv(azOrderLoc,1,order);
+     glUniform4i(azDisp,mode,GBARegisterDISPCNTIsFrameSelect(r->dispcnt),GBARegisterDISPCNTIsForcedBlank(r->dispcnt),r->target1Bd|(r->target2Bd<<1));
+     glUniform4i(azBlend,r->blendEffect,r->blda,r->bldb,r->bldy);
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -1,3 +1,4 @@
++#include <math.h>
+ /* Copyright (c) 2013-2015 Jeffrey Pfau
+  *
+  * This Source Code Form is subject to the terms of the Mozilla Public
+@@ -577,6 +578,8 @@
+ extern bool azSma4TopHudAnchor(void);
+ extern bool azKartHudReady(void);
+ extern bool azKartHudRace(void);
++extern bool azKartRoadActive(void);
++#include "mksc-road.h"
+ static bool azKartRaceActive;
+ extern int azKartHudExterior(int,int,bool);
+ extern void azMarioPresentationMask(unsigned);
+@@ -738,6 +741,10 @@
+ extern int azTitleExteriorWindowMask(void);
+ static int azSwAffineHistory[4][2][4],azSwAffineRise[4][4];
+ static unsigned azSwAffineValid[4];
++static int azSwKartRoadSamples[5][4];
++static unsigned azSwKartRoadValid;
++static bool azSwKartRoadFitValid;
++static float azSwKartRoadRows[81][4];
+ /* Regular-text BG tile data is stable within this synchronous exterior row.
+  * Reuse the map word, flipped row address and palette bank for up to 8 pixels.
+  * Reset each composed row (including raster splits); never span guest writes. */
+@@ -775,6 +782,10 @@
+     int u=b->sx+x*b->dx+(y-live)*b->dmx;
+     int vcoord=b->sy+x*b->dy+(y-live)*b->dmy;
+     if(live==159 && y>=160 && !b->mosaic){
++        if(azSwKartRoadFitValid&&b->index==2&&y<=240){
++            const float* p=azSwKartRoadRows[y-160];
++            u=(int)floorf(p[2]+x*p[0]);vcoord=(int)floorf(p[3]+x*p[1]);
++        }else{
+         const int* rise=azSwAffineRise[b->index];
+         if(rise[0]||rise[1]||rise[2]||rise[3]){
+             int span=azMin(y-live,40);
+@@ -782,6 +793,7 @@
+                 ((rise[2]+x*rise[0])*span)/8;
+             vcoord=b->sy+x*b->dy+(y-live-span)*b->dmy+
+                 ((rise[3]+x*rise[1])*span)/8;
++        }
+         }
+     }
+     if(titleWorld){int n=azTitleAffineIndex(b->index,x,y,u,vcoord);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
+@@ -814,6 +826,7 @@
+         if(hud!=oldHud||azSwMario1HudOrigin!=mario1Origin){memset(((struct GBAVideoSoftwareRenderer*)r)->scanlineDirty,0xff,sizeof r->scanlineDirty);oldHud=hud;azSwMario1HudOrigin=mario1Origin;}
+         memset(azSwAffineValid,0,sizeof azSwAffineValid);
+         memset(azSwAffineRise,0,sizeof azSwAffineRise);
++        azSwKartRoadValid=0;azSwKartRoadFitValid=false;
+     }
+     const int titleWindow=azTitleExteriorWindowMask();
+     const unsigned exteriorMask=azDirectExteriorMask(azGbaExtendedLayers)&(titleWindow<0?31u:(unsigned)titleWindow);
+@@ -824,6 +837,20 @@
+         if(b->enabled!=ENABLED_MAX||r->d.disableBG[i]||!(exteriorMask&(1u<<i))||b->priority!=(unsigned)priority)continue;
+         if(mode>5||(mode==1&&i==3)||(mode==2&&i<2)||(mode>=3&&i!=2))continue;
+         order[count++]=b;
++        if(i==2&&mode==1&&azKartRoadActive()&&live>=95&&((live-95)%16)==0){
++            int n=(live-95)/16;
++            if(n<5){
++                int line[4]={b->dx,b->dy,b->sx,b->sy};
++                memcpy(azSwKartRoadSamples[n],line,sizeof line);
++                azSwKartRoadValid|=1u<<n;
++                if(n==4&&azSwKartRoadValid==31){
++                    int delta[2];azSwKartRoadFitValid=azKartRoadFit(azSwKartRoadSamples,delta);
++                    if(azSwKartRoadFitValid)for(int y=160;y<=240;y++)
++                        azKartRoadRow(line,delta,(float)y,azSwKartRoadRows[y-160]);
++                }
++            }
++        }
++
+         if((mode==1||mode==2)&&i>=2 && (live==151||live==155||live==159)){
+             int line[4]={b->dx,b->dy,b->sx,b->sy};
+             if(live<159){
+--- /dev/null
++++ b/mksc-road.h
+@@ -0,0 +1,37 @@
++#ifndef MIKEOS_MKSC_ROAD_H
++#define MIKEOS_MKSC_ROAD_H
++#include <stdint.h>
++#include <stdbool.h>
++/* Mario Kart's live affine raster is a planar projection with a vanishing
++ * row of 66 (the native track starts at y=74). Do not linearly extrapolate
++ * reciprocal scale: doing so bends a straight road in the exposed bottom.
++ * Only qualify a frame whose five independent live rows prove the formula.
++ * All quantities remain in the original guest 8.8 texture coordinate units. */
++static inline bool azKartRoadFit(const int r[5][4],int delta[2]){
++ const int ys[5]={95,111,127,143,159};
++ int center[5][2];
++ for(int j=0;j<5;j++)for(int k=0;k<2;k++){
++  if(r[j][k]<-4096||r[j][k]>4096||r[j][k+2]<-0x08000000||r[j][k+2]>=0x08000000)return false;
++  center[j][k]=r[j][k+2]+120*r[j][k];
++ }
++ if(r[4][0]*r[4][0]+r[4][1]*r[4][1]<16)return false;
++ for(int k=0;k<2;k++)delta[k]=center[0][k]-center[4][k];
++ if(delta[0]>131072||delta[0]<-131072||delta[1]>131072||delta[1]<-131072)return false;
++ for(int j=0;j<4;j++)for(int k=0;k<2;k++){
++  int denom=64*(ys[j]-66);
++  int64_t centerError=(int64_t)(center[j][k]-center[4][k])*denom-(int64_t)delta[k]*29*(159-ys[j]);
++  int scaleError=r[j][k]*(ys[j]-66)-r[4][k]*93;
++  if(centerError>64LL*denom||centerError< -64LL*denom||
++     scaleError>3*(ys[j]-66)||scaleError< -3*(ys[j]-66))return false;
++ }
++ return true;
++}
++static inline void azKartRoadRow(const int end[4],const int delta[2],float y,float out[4]){
++ const float scale=93.0f/(y-66.0f);
++ const float ratio=(29.0f/64.0f)*(159.0f-y)/(y-66.0f);
++ for(int k=0;k<2;k++){
++  out[k]=end[k]*scale;
++  out[k+2]=end[k+2]+120.0f*(end[k]-out[k])+delta[k]*ratio;
++ }
++}
++#endif

@@ -1,0 +1,80 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -28,8 +28,8 @@
+ #include "dkc-world.h"
+ #include "wario4-shoes.h"
+ #include "sma2-overworld.h"
+-#include "sma2-title.h"
+-static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride);}
++#include "sma3-title.h"
++static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride);}
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/gba/gba.h>
+ #include <mgba/gba/core.h>
+--- /dev/null
++++ b/sma3-title.h
+@@ -0,0 +1,64 @@
++#ifndef MIKEOS_SMA3_TITLE_H
++#define MIKEOS_SMA3_TITLE_H
++/* Original SMA3 title layers, not a screenshot. The game stores the
++ * 168-row pink/white fade as horizontal bands; carry those exact colors
++ * across the whole 320x240 title, without repeating the logo or tile ring. */
++#include "sma2-title.h"
++static bool sma3TitleReady(struct GBA*g){
++ if(!g||!g->memory.rom||g->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
++ const uint16_t*i=g->memory.io;
++ if(memcmp(r+0xac,"A3AE",4)||r[0xbc]||i[0]!=0x1300||i[4]!=0x1e81||i[5]!=0x1f0a||i[6]!=0x1d09||i[7]!=0x1f08||
++    !((!i[8]&&!i[9]&&!i[10]&&!i[11])||(i[8]==8&&i[9]==16&&i[10]==8&&i[11]==16))||
++    i[0x50/2]!=0xff||i[0x54/2]>16)return false;
++ if(sma1TitleWord(v,0xf000,256,0,0)!=0xff||
++    sma1TitleWord(v,0xf000,256,8,56)!=0x40||
++    sma1TitleWord(v,0xf000,256,16,64)!=0x10)return false;
++ for(unsigned ty=0;ty<21;ty++){
++  unsigned word=ty<=10?0x8000:ty==11?0x8001:0x8000+ty-11;
++  for(unsigned tx=0;tx<30;tx++)if(sma1TitleWord(v,0xf800,256,tx*8,ty*8)!=word)return false;
++ }
++ return true;
++}
++static bool sma3TitlePresent(struct GBA*g,mColor*dst,unsigned stride){
++ if(!dst||stride<320||!sma3TitleReady(g))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;
++ mColor pal[512];unsigned fade=g->memory.io[0x54/2];
++ for(unsigned q=0;q<512;q++){
++  unsigned c=g->video.palette[q],r=c&31,b=(c>>10)&31,gg=(c>>5)&31;
++  r-=r*fade/16;gg-=gg*fade/16;b-=b*fade/16;
++  pal[q]=mColorFrom555((uint16_t)(r|(gg<<5)|(b<<10)));
++ }
++ static struct { bool valid; uint8_t witness[0x10000],index[320*240],occlude[320*240]; } cache;
++ if(!cache.valid||memcmp(cache.witness,v,0x10000)){
++  memcpy(cache.witness,v,0x10000);cache.valid=true;
++  for(int y=0;y<240;y++){
++   unsigned sy=(unsigned)y*168/240;
++   unsigned n=sma1TitlePixel(v,0xf800,0x8000,256,120,sy,false);
++   for(int x=0;x<320;x++){
++    int lx=x-40,ly=y+5;unsigned k=y*320+x;
++    unsigned front=lx>=0&&lx<240&&ly<160?sma1TitlePixel(v,0xf000,0,256,(unsigned)lx,(unsigned)ly,true):0;
++    cache.index[k]=front?front:n;cache.occlude[k]=front!=0;
++   }
++  }
++ }
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++)dst[y*stride+x]=pal[cache.index[y*320+x]];
++ /* Both authored OAM copies of scrolling cloud clusters are live.
++  * Show the genuine extra clouds in the 40px side areas, behind logo. */
++ for(int k=127;k>=0;k--){
++  unsigned a=sma1TitleRead(o+8*k),b=sma1TitleRead(o+8*k+2),c=sma1TitleRead(o+8*k+4),t=c&1023;
++  int x=b&511,y=a&255;if(x>=472)x-=512;if(y>=224)y-=256;
++  if((c>>12)==4&&(c&0xc00)==0x800&&t>=0x380&&t<=0x3aa&&y>=-32&&y<100)
++   sma1TitleObj(v,pal,dst,stride,a,b,c,x+40,y+40,cache.occlude);
++ }
++ for(int k=127;k>=0;k--){
++  unsigned a=sma1TitleRead(o+8*k),b=sma1TitleRead(o+8*k+2),c=sma1TitleRead(o+8*k+4),t=c&1023;
++  int x=b&511,y=a&255;if(x>=256)x-=512;
++  if(y>=140&&y<=148&&x>=44&&x<=188&&(c>>12)==0&&t>=0x34c&&t<=0x376)
++   sma1TitleObj(v,pal,dst,stride,a,b,c,x+40,y+66,NULL);
++  else if(y<=41&&x>=6&&x<=103&&((c>>12)==0||(c>>12)==1||(c>>12)==3)&&t>=0x340&&t<=0x36a)
++   sma1TitleObj(v,pal,dst,stride,a,b,c,x+104,y+149,NULL);
++ }
++ return true;
++}
++#endif

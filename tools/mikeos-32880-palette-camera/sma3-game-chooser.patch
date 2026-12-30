@@ -1,0 +1,89 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -31,7 +31,8 @@
+ #include "sma4-title-layout.h"
+ #include "sma1-room.h"
+ #include "sma2-menu.h"
+-static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride)||sma1RoomPresent(g,dst,stride)||sma2MenuPresent(g,dst,stride);}
++#include "sma3-menu.h"
++static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride)||sma1RoomPresent(g,dst,stride)||sma2MenuPresent(g,dst,stride)||sma3MenuPresent(g,dst,stride);}
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/gba/gba.h>
+ #include <mgba/gba/core.h>
+--- /dev/null
++++ b/sma3-menu.h
+@@ -0,0 +1,74 @@
++#ifndef MIKEOS_SMA3_MENU_H
++#define MIKEOS_SMA3_MENU_H
++/* Yoshi's Island chooser: the real colored frame, with its corner
++ * sections kept 1:1. The adjoining glass segments are widened, not
++ * copied as another frame. Actual animated wallpaper and OAM stay live. */
++#include "sma1-title.h"
++static bool sma3MenuReady(struct GBA*g){
++ if(!g||!g->memory.rom||g->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;const uint16_t*i=g->memory.io;
++ return !memcmp(r+0xac,"A3AE",4)&&r[0xbc]==0&&i[0]==0x1700&&i[4]==0x1d01&&i[5]==0x1e02&&i[6]==0x1f03&&
++ !i[8]&&!i[9]&&!i[10]&&!i[11]&&
++ sma1TitleWord(v,0xe800,256,8,0)==1&&sma1TitleWord(v,0xe800,256,72,0)==0x1009&&
++ sma1TitleWord(v,0xe800,256,120,152)==0x44f&&sma1TitleWord(v,0xf000,256,8,64)==0x20a2&&
++ sma1TitleWord(v,0xf800,256,0,0)==0x20f4;
++}
++static int sma3MenuX(int x){
++ if(x<24)return x;if(x<112)return 24+(x-24)*48/88;if(x<208)return x-40;
++ if(x<296)return 168+(x-208)*48/88;return x-80;
++}
++static int sma3MenuY(int y){
++ if(y<24)return y;if(y<216)return 24+(y-24)*112/192;return y-80;
++}
++static void sma3MenuObj(const uint8_t*v,const uint8_t*o,const mColor*pal,mColor*dst,unsigned stride,int k,int oy){
++ static const uint8_t sz[12][2]={{8,8},{16,16},{32,32},{64,64},{16,8},{32,8},{32,16},{64,32},{8,16},{8,32},{16,32},{32,64}};
++ unsigned a=sma1TitleRead(o+k*8),b=sma1TitleRead(o+k*8+2),c=sma1TitleRead(o+k*8+4),shape=a>>14,size=b>>14;
++ if(shape>=3||((a>>10)&3)>1||(a&0x2000)||(!(a&0x100)&&(a&0x200)))return;
++ int x=b&511,y=a&255,w=sz[shape*4+size][0],h=sz[shape*4+size][1],dw=w,dh=h;bool aff=(a&0x100)!=0;
++ if(x>=256)x-=512;if(y>=160)y-=256;
++ int pa=256,pb=0,pc=0,pd=256;
++ if(aff){unsigned m=((b>>9)&31)*32;pa=(int16_t)sma1TitleRead(o+m+6);pb=(int16_t)sma1TitleRead(o+m+14);pc=(int16_t)sma1TitleRead(o+m+22);pd=(int16_t)sma1TitleRead(o+m+30);if(a&0x200){dw*=2;dh*=2;}}
++ for(int sy=0;sy<dh;sy++)for(int sx=0;sx<dw;sx++){
++  int dx=x+sx+40,dy=y+sy+oy;if(dx<0||dx>=320||dy<0||dy>=240)continue;
++  int px,py;
++  if(aff){px=((pa*(sx-dw/2)+pb*(sy-dh/2))>>8)+w/2;py=((pc*(sx-dw/2)+pd*(sy-dh/2))>>8)+h/2;}
++  else{px=(b&0x1000)?w-1-sx:sx;py=(a&0x100)?sy:((b&0x2000)?h-1-sy:sy);}
++  if(px<0||px>=w||py<0||py>=h)continue;
++  unsigned tile=(c&1023)+32*(py>>3)+(px>>3);
++  unsigned n=(v[0x10000+32*(tile&1023)+4*(py&7)+(px&7)/2]>>(4*(px&1)))&15;
++  if(n)dst[dy*stride+dx]=pal[256+16*(c>>12)+n];
++ }
++}
++static bool sma3MenuPresent(struct GBA*g,mColor*dst,unsigned stride){
++ if(!dst||stride<320||!sma3MenuReady(g))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;const uint16_t*i=g->memory.io;
++ mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
++ unsigned ea=i[0x52/2]&31,eb=(i[0x52/2]>>8)&31;if(ea>16)ea=16;if(eb>16)eb=16;
++ static struct{bool valid;uint8_t witness[0x10000],frame[320*240],shadow[320*240],paper[256*256];}cache;
++ if(!cache.valid||memcmp(cache.witness,v,0x10000)){
++  memcpy(cache.witness,v,0x10000);cache.valid=true;
++  for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++   int sx=sma3MenuX(x),sy=sma3MenuY(y),k=y*320+x;
++   cache.frame[k]=sma1TitlePixel(v,0xe800,0,256,sx,sy,false);
++   cache.shadow[k]=sma1TitlePixel(v,0xf000,0,256,sx,sy,false);
++  }
++  for(int y=0;y<256;y++)for(int x=0;x<256;x++)cache.paper[y*256+x]=sma1TitlePixel(v,0xf800,0,256,x,y,false);
++ }
++ for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++  int k=y*320+x;unsigned n=cache.paper[((y-40+i[13])&255)*256+((x-40+i[12])&255)],s=cache.shadow[k];
++  dst[y*stride+x]=s?mColorMix5Bit(ea,pal[s],eb,pal[n]):pal[n];
++ }
++ for(int k=22;k>=0;k--){
++  unsigned a=sma1TitleRead(o+k*8),c=sma1TitleRead(o+k*8+4);
++  if(((c>>10)&3)!=2)continue;
++  int oy=(k<=12||k==15||k==17||k==18||k==22)?58:28;
++  if(k==13)oy=(a&255)>=80?58:28;
++  if(k==14||k==15)oy=(c&1023)==0?28:58;
++  if(k==16)oy=43;
++  sma3MenuObj(v,o,pal,dst,stride,k,oy);
++ }
++ for(int y=0;y<240;y++)for(int x=0;x<320;x++){unsigned n=cache.frame[y*320+x];if(n)dst[y*stride+x]=pal[n];}
++ for(int k=25;k>=23;k--)sma3MenuObj(v,o,pal,dst,stride,k,0);
++ return true;
++}
++#endif

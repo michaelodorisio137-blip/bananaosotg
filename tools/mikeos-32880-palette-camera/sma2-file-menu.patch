@@ -1,0 +1,74 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -33,7 +33,8 @@
+ #include "sma2-menu.h"
+ #include "sma3-menu.h"
+ #include "sma4-menu.h"
+-static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride)||sma1RoomPresent(g,dst,stride)||sma2MenuPresent(g,dst,stride)||sma3MenuPresent(g,dst,stride)||sma4MenuPresent(g,dst,stride);}
++#include "sma2-file-menu.h"
++static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride)||sma1RoomPresent(g,dst,stride)||sma2MenuPresent(g,dst,stride)||sma3MenuPresent(g,dst,stride)||sma4MenuPresent(g,dst,stride)||sma2FilePresent(g,dst,stride);}
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/gba/gba.h>
+ #include <mgba/gba/core.h>
+--- /dev/null
++++ b/sma2-file-menu.h
+@@ -0,0 +1,59 @@
++#ifndef MIKEOS_SMA2_FILE_MENU_H
++#define MIKEOS_SMA2_FILE_MENU_H
++/* Original wood frame around expanded SMW file menu. Source tiles,
++ * corners and joints are kept native size; stale off-window scores
++ * are never exposed. Live text and authenticated scenery are separate. */
++#include "sma1-title.h"
++static bool sma2FileReady(struct GBA*g){
++ if(!g||!g->memory.rom||g->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;const uint16_t*i=g->memory.io;
++ return !memcmp(r+0xac,"AA2E",4)&&r[0xbc]==0&&i[0]==0x3f00&&i[4]==0xd041&&i[5]==0xd442&&i[6]==0xd843&&i[7]==0xdc44&&
++ !i[14]&&!i[15]&&
++ sma1TitleWord(v,0xe000,512,0,0)==0x58&&sma1TitleWord(v,0xe000,512,16,0)==0x55&&
++ sma1TitleWord(v,0xe000,512,224,0)==0x38&&sma1TitleWord(v,0xe000,512,224,16)==0x456&&
++ sma1TitleWord(v,0xe000,512,0,144)==0x867&&sma1TitleWord(v,0xe000,512,224,152)==0x859;
++}
++static unsigned sma2FileFrame(const uint8_t*v,int x,int y){
++ if(y<16||y>=224){
++  /* Insert a complete 80px run of the original rail and tenon join. */
++  int sx=x<136?x:x<216?x: x-80;
++  if(x>=136&&x<216)sx=x;
++  /* original 136..215 run is used twice; shoulder/corners stay exact */
++  int sy=y<16?y:y-80;
++  return sma1TitlePixel(v,0xe000,0x4000,512,sx,sy,false);
++ }
++ if(x<16||x>=304){
++  int sx=x<16?x:x-80;int sy=y<88?y:y<168?y-48:y-80;
++  return sma1TitlePixel(v,0xe000,0x4000,512,sx,sy,false);
++ }
++ int sx=x-40,sy=y-40;
++ if(sx>=16&&sx<224&&sy>=16&&sy<144)
++  return sma1TitlePixel(v,0xe000,0x4000,512,sx,sy,false);
++ return 0;
++}
++static bool sma2FilePresent(struct GBA*g,mColor*dst,unsigned stride){
++ if(!dst||stride<320||!sma2FileReady(g))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram;const uint16_t*i=g->memory.io;
++ mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
++ static struct{bool valid;uint8_t witness[0x10000],frame[320*240],back[320*240];uint16_t scroll[6];}cache;
++ if(!cache.valid||memcmp(cache.witness,v,0x10000)||memcmp(cache.scroll,i+8,sizeof(cache.scroll))){
++  memcpy(cache.witness,v,0x10000);memcpy(cache.scroll,i+8,sizeof(cache.scroll));cache.valid=true;
++  for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++   unsigned k=y*320+x;int sx=x-40,sy=y-80;
++   unsigned n=sma1TitlePixel(v,0xc000,0,512,(sx+i[12])&511,(sy+i[13])&511,false);
++   int wx=sx+i[10],wy=sy+i[11];
++   /* The ground runs right of the original viewport in the live map.
++    * Its left edge logically continues using the original grass/dirt
++    * tile sequence only; no duplicate structures or mountains. */
++   int gx=wx;if(wx<0&&wy>=368&&wy<432)gx=wx&31;
++   unsigned ground=sma1TitlePixel(v,0xa000,0,512,gx&511,wy&511,false);if(ground)n=ground;
++   unsigned fg=sma1TitlePixel(v,0x8000,0,512,(sx+i[8])&511,(sy+i[9])&511,false);if(fg)n=fg;
++   cache.back[k]=n;cache.frame[k]=sma2FileFrame(v,x,y);
++  }
++ }
++ for(int y=0;y<240;y++)for(int x=0;x<320;x++){int k=y*320+x;unsigned f=cache.frame[k];dst[y*stride+x]=pal[f?f:cache.back[k]];}
++ unsigned mode=(i[0x50/2]>>6)&3,d=i[0x54/2]&31;if(d>16)d=16;
++ if(mode>=2&&d)for(int y=0;y<240;y++)for(int x=0;x<320;x++){mColor*q=dst+y*stride+x;*q=mColorMix5Bit(16-d,*q,d,mode==2?M_COLOR_WHITE:0);}
++ return true;
++}
++#endif

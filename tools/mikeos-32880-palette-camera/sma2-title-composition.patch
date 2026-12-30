@@ -1,0 +1,84 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -28,7 +28,8 @@
+ #include "dkc-world.h"
+ #include "wario4-shoes.h"
+ #include "sma2-overworld.h"
+-#include "sma1-title.h"
++#include "sma2-title.h"
++static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride);}
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/gba/gba.h>
+ #include <mgba/gba/core.h>
+@@ -1391,11 +1392,11 @@
+             azW4MiniFillWindow((struct GBA*)c->board,scene,320,40,nativeY);
+             if(azAutoSceneEnabled()&&(azGbaExtendedLayers&30u)==30u&&!hidden_layers)
+                 azSma2MapPresent((struct GBA*)c->board,scene,software_lcd,320);
+-            if(sma1TitleEnabled)sma1TitlePresent((struct GBA*)c->board,scene,320);
++            if(sma1TitleEnabled)smaTitlePresent((struct GBA*)c->board,scene,320);
+             glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,tex);
+             glPixelStorei(GL_UNPACK_ALIGNMENT,2);
+             glTexSubImage2D(GL_TEXTURE_2D,0,0,0,320,240,GL_RGB,GL_UNSIGNED_SHORT_5_6_5,scene);
+-        }else if(sma1TitleEnabled&&sma1TitlePresent((struct GBA*)c->board,sma1TitleScene,320)){
++        }else if(sma1TitleEnabled&&smaTitlePresent((struct GBA*)c->board,sma1TitleScene,320)){
+             /* The 2D title remains a real 240p composition at 480p output;
+              * one upload only while its verified title state is active. */
+             glActiveTexture(GL_TEXTURE0);
+--- /dev/null
++++ b/sma2-title.h
+@@ -0,0 +1,55 @@
++#ifndef MIKEOS_SMA2_TITLE_H
++#define MIKEOS_SMA2_TITLE_H
++/* Actual SMA2 title composition. Full bleed is the original sepia
++ * illustration only (aspect-preserving 3:2 wallpaper cover). Foreground
++ * logo, mode selectors and copyright stay at their original pixel size.
++ * No reconstructed artwork, stale ring, ROM modifications or guest writes. */
++#include "sma1-title.h"
++static bool sma2TitleReady(struct GBA*g){
++ if(!g||!g->memory.rom||g->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
++ const uint16_t*i=g->memory.io;
++ if(memcmp(r+0xac,"AA2E",4)||r[0xbc]||i[0]!=0x1600||i[4]!=0x5c02||i[5]!=0x0e01||i[6]!=0x5c88||
++    i[8]!=264||i[9]!=8||i[10]||i[11]||i[12]||i[13]||i[0x50/2])return false;
++ if(sma1TitleWord(v,0x7000,256,0,0)!=0x8100||
++    sma1TitleWord(v,0x7000,256,128,0)!=0x8200||
++    sma1TitleWord(v,0x7000,256,0,152)!=0x8330||
++    sma1TitleWord(v,0x7000,256,0,160)!=0x022f)return false;
++ for(unsigned k=0;k<640;k++)if((sma1TitleRead(v+0x7000+2*k)>>12)!=8)return false;
++ return true;
++}
++static bool sma2TitlePresent(struct GBA*g,mColor*dst,unsigned stride){
++ if(!dst||stride<320||!sma2TitleReady(g))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;
++ mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
++ static struct { bool valid; uint8_t witness[0x10000],index[320*240],occlude[320*240]; } cache;
++ if(!cache.valid||memcmp(cache.witness,v,0x10000)){
++  memcpy(cache.witness,v,0x10000);cache.valid=true;
++  for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++   /* The authored wallpaper tilemap is 256x160, and rows 20..31
++    * are unrelated filler. Cover 320x240 with a centered 384x240
++    * aspect-correct nearest-neighbor image. Do not crop or stretch
++    * the actual logo, game elements or controls. */
++   unsigned sx=(unsigned)(x+32)*2/3,sy=(unsigned)y*2/3;
++   unsigned n=sma1TitlePixel(v,0x7000,0,256,sx,sy,false),k=y*320+x;
++   int lx=x-40,ly=y-40+33;
++   unsigned front=lx>=0&&lx<240&&ly>=0&&ly<160?sma1TitlePixel(v,0xe000,0x8000,512,(unsigned)lx,(unsigned)ly,true):0;
++   cache.index[k]=front?front:n;cache.occlude[k]=front!=0;
++  }
++ }
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++)dst[y*stride+x]=pal[cache.index[y*320+x]];
++ /* Retain the original logo accent sprites behind the logo plane, moving
++  * them with it. Input selection marks and both text palettes stay live. */
++ for(int k=127;k>=0;k--){
++  unsigned a=sma1TitleRead(o+8*k),b=sma1TitleRead(o+8*k+2),c=sma1TitleRead(o+8*k+4),t=c&1023;
++  int x=b&511,y=a&255;if(x>=256)x-=512;
++  if((c>>12)==5&&(c&0xc00)==0x400&&t>=0x300&&t<=0x334&&y<140)
++   sma1TitleObj(v,pal,dst,stride,a,b,c,x+40,y+7,cache.occlude);
++  else if(y>=140&&y<=148&&x>=44&&x<=188&&(c>>12)==0&&t>=0x34c&&t<=0x376)
++   sma1TitleObj(v,pal,dst,stride,a,b,c,x+40,y+66,NULL);
++  else if(y<=40&&x>=4&&x<=100&&((c>>12)==0||(c>>12)==3)&&t>=0x340&&t<=0x36a)
++   sma1TitleObj(v,pal,dst,stride,a,b,c,x+106,y+149,NULL);
++ }
++ return true;
++}
++#endif

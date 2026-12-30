@@ -1,0 +1,281 @@
+--- a/mario-world.h
++++ b/mario-world.h
+@@ -29,6 +29,12 @@
+  * stays locked to current live camera / panel during intro, pause, death,
+  * and palette fades. No previous scene pixels are retained. */
+ static bool ma4FrameOnly,ma4FrameMap,ma4FrameLevel;
++static bool ma4MapStatus,ma4Atlas;
++static unsigned ma4MapWorld,ma4MapPages;
++static int ma4MapX,ma4MapY,ma4MapLeft,ma4MapTop;
++static unsigned ma4MapCols,ma4MapRows;
++static uint16_t ma4MapWords[42*32];
++
+ static bool ma4LastLevelFrame;
+ static int ma4LastX,ma4LastY,ma4LastOrigin;
+ static MA_BG ma4LastBg;
+@@ -39,7 +45,7 @@
+ static bool maSma1HudProof(void);
+ static unsigned ma16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+ static unsigned ma32(const uint8_t*p){return ma16(p)|(uint32_t)ma16(p+2)<<16;}
+-static void maReset(void){maOwner=NULL;maRom=NULL;maConfirm=0;maMoved=maActive=ma2Hud=ma2Reserve=ma2FloorExtend=maHudSma1=ma4Hud=ma4Map=false;ma1Origin=ma2Origin=ma4Origin=40;ma1PlaneMask=0;ma1LastRoom=~0u;memset(ma1RoomVerified,0,sizeof ma1RoomVerified);maState=0;ma4FrameOnly=ma4FrameMap=ma4FrameLevel=ma4LastLevelFrame=false;}
++static void maReset(void){maOwner=NULL;maRom=NULL;maConfirm=0;maMoved=maActive=ma2Hud=ma2Reserve=ma2FloorExtend=maHudSma1=ma4Hud=ma4Map=false;ma1Origin=ma2Origin=ma4Origin=40;ma1PlaneMask=0;ma1LastRoom=~0u;memset(ma1RoomVerified,0,sizeof ma1RoomVerified);maState=0;ma4FrameOnly=ma4FrameMap=ma4FrameLevel=ma4LastLevelFrame=ma4MapStatus=ma4Atlas=false;}
+ static const uint8_t *maPtr(struct GBA*g,unsigned addr,unsigned count){
+  if(addr>=0x02000000&&addr<0x02040000&&count<=0x02040000-addr)return (const uint8_t*)g->memory.wram+addr-0x02000000;
+  if(addr>=0x03000000&&addr<0x03008000&&count<=0x03008000-addr)return (const uint8_t*)g->memory.iwram+addr-0x03000000;
+@@ -381,6 +387,90 @@
+ static bool maWord4(struct GBA*g,const uint8_t*s,unsigned count,int x,int y,uint16_t*out){
+  return maWord4Type(g,s[0x1609],count,x,y,out);
+ }
++/* Native overworld loader uses the same 16-column, 64-row metatile
++ * planes as ordinary levels, with map art at rows 16..27. All eight
++ * page counts were verified against loaded maps and visible words.
++ * World 8 has four pages; do not treat trailing WRAM graphics as maps. */
++static unsigned ma4MapCell(struct GBA*g,int tx,int ty){
++ unsigned k=(tx/32)*0x400+(ty/2)*16+(tx/2&15);
++ const uint8_t*e=(const uint8_t*)g->memory.wram;
++ return e[0x2e000+k]|(e[0x32000+k]?0x100:0);
++}
++/* Outside the authored world, only existing repeatable terrain materials
++ * may extend. Nodes, roads, items, special landmarks, castles and HUD
++ * cannot be copied. Retain straight coastline/river edge tiles solely
++ * along their parallel axis; do not replicate water corners. */
++static unsigned ma4OutsideCell(unsigned world,unsigned id,bool outsideX,bool outsideY){
++ switch(id){
++ case 0x42:case 0x43:case 0x8d:case 0xb4:case 0xea:case 0xd7:return id;
++ case 0xe2:return world==7?id:0x42;
++ case 0x49:return outsideX&&!outsideY?id:world==1?0x43:0x42;
++ case 0x8c:case 0x8e:case 0x9d:return outsideY&&!outsideX?id:0x8d;
++ case 0x85:case 0x95:return outsideX&&!outsideY?id:0x8d;
++ case 0x87:case 0x88:case 0xce:return 0x8d;
++ case 0xc4:return outsideX&&!outsideY?id:0xd7;
++ case 0xe9:return 0xd7;
++ default:return world==1?0x43:0x42;
++ }
++}
++static bool ma4MapPrepare(struct GBA*g,MA_BG b,int cx,int cy,unsigned world,unsigned count){
++ /* Exact native tile words, including off-grid scroll and light/fade.
++  * Words for the outer frame come from the same live guest planes, not
++  * stale 512px hardware-ring columns. */
++ for(int y=cy/8;y<=(cy+159)/8;y++)for(int x=cx/8;x<=(cx+239)/8;x++){
++  uint16_t w;if(!maWord4Type(g,0,count,x,y,&w)||w!=maHW(g,b,x,y)||!maTileValid(b,w))return false;
++ }
++ ma4MapLeft=(cx-40)>>3;ma4MapTop=(cy-ma4Origin)>>3;
++ ma4MapCols=((cx+279)>>3)-ma4MapLeft+1;
++ ma4MapRows=((cy+239-ma4Origin)>>3)-ma4MapTop+1;
++ if(ma4MapCols>42||ma4MapRows>32)return false;
++ const uint8_t*t=maPtr(g,0x08138510,0x800);if(!t)return false;
++ /* World 8's four isolated warp screens are physically adjacent in
++  * RAM but not one continuous environment. Expose only the current
++  * 256px authored page when the native LCD fits wholly inside it.
++  * During a genuine scrolling transition retain exact live map data. */
++ int left=0,right=count*32;
++ if(world==7&&cx/256==(cx+239)/256){left=(cx/256)*32;right=left+32;}
++ for(unsigned yy=0;yy<ma4MapRows;yy++)for(unsigned xx=0;xx<ma4MapCols;xx++){
++  int tx=ma4MapLeft+xx,ty=ma4MapTop+yy;
++  bool ox=tx<left||tx>=right,oy=ty<32||ty>=56;
++  uint16_t w;
++  if(!ox&&!oy){if(!maWord4Type(g,0,count,tx,ty,&w))return false;}
++  else{
++   int sx=tx<left?left:tx>=right?right-1:tx;
++   int sy=ty<32?32:ty>=56?55:ty;
++   unsigned id=ma4OutsideCell(world,ma4MapCell(g,sx,sy),ox,oy);
++   /* Keep the first row of boundary trees/snow hills intact. Further
++    * outside the authored edge, taper clusters by a stable world-cell
++    * hash (never by time or camera) so they do not form a pasted grid. */
++   if(id==0xb4||id==0xea){
++    int dx=abs((tx>>1)-(sx>>1)),dy=abs((ty>>1)-(sy>>1));
++    uint32_t h=(uint32_t)(tx>>1)*0x9e3779b1u^(uint32_t)(ty>>1)*0x85ebca6bu;h^=h>>16;h*=0x7feb352du;h^=h>>15;
++    if(dx+dy>=2&&(h&3)==0)id=0x42;
++   }
++   w=ma16(t+8*id+2*(2*(tx&1)+(ty&1)));
++  }
++  if(!maTileValid(b,w))return false;ma4MapWords[yy*42+xx]=w;
++ }
++ maBg[1]=b;ma4MapX=cx;ma4MapY=cy;ma4MapWorld=world;ma4MapPages=count;
++ return true;
++}
++static bool ma4StatusProof(struct GBA*g){
++ MA_BG b;if(!(maPresentationMask&1)||!(maPresentationMask&2)||g->memory.io[8]||g->memory.io[9]!=392||!maGeometry(g,0,&b))return false;
++ /* The complete status frame brackets, not just its artwork color. */
++ if(maHW(g,b,0,66)!=0x0280||maHW(g,b,23,66)!=0x028c||maHW(g,b,0,67)!=0x0283||maHW(g,b,23,67)!=0x028d||
++    maHW(g,b,0,68)!=0x02a2||maHW(g,b,23,68)!=0x028e)return false;
++ for(unsigned x=1;x<23;x++)if(maHW(g,b,x,66)!=0x0281||maHW(g,b,x,68)!=0x02a3)return false;
++ for(unsigned y=66;y<69;y++)for(unsigned x=0;x<30;x++)if(!maTileValid(b,maHW(g,b,x,y)))return false;
++ return true;
++}
++/* Main world-select artwork is framed natively. The four live ocean
++ * tiles form the original 16px wave pattern, without wrapping the atlas
++ * graphic, overwriting its frame, or exposing unrelated BG0 panel rows. */
++static bool ma4AtlasProof(struct GBA*g){
++ MA_BG b;if(!maGeometry(g,1,&b)||g->memory.io[10]||g->memory.io[11])return false;
++ return maHW(g,b,11,0)==0x4011&&maHW(g,b,12,0)==0x4010&&maHW(g,b,11,1)==0x401f&&maHW(g,b,12,1)==0x401e;
++}
+ /* Verify a fixed 27-metatile-row room from current guest page planes.
+  * This is presentation geometry, not authorization to draw unproven tiles. */
+ static bool ma4BottomProof(struct GBA*g,unsigned count){
+@@ -426,32 +516,25 @@
+ }
+ static bool maPrepare4(struct GBA*g){
+  const uint8_t*r=(const uint8_t*)g->memory.rom,*s=(const uint8_t*)g->memory.iwram+0x2240;
+- maActive=false;ma4Origin=40;ma4Hud=ma4Map=ma4FrameOnly=ma4FrameMap=ma4FrameLevel=false;
++ maActive=false;ma4Origin=40;ma4Hud=ma4Map=ma4FrameOnly=ma4FrameMap=ma4FrameLevel=ma4MapStatus=ma4Atlas=false;
+  if(r[0xbc]!=1)goto reject;
+  unsigned state=s[0x1534];
+- /* World 1 unscrolled 256x192 frame. Keep the authored page centered
+-  * even while its palette fades or a Start/exit panel is composited.
+-  * BG1 map proof is separately required before exposing exterior. */
++ /* The map screen loader uses 8 world IDs and an exact BG0/BG1
++  * geometry. Anchor its 192 authored rows at presentation y=24 even
++  * if status load/proof changes later. Native horizontal scroll is kept. */
++ if((state==0x0e||state==0x0f)&&!s[0x17ef]&&!s[0x1a73]&&
++    g->memory.io[4]==0xd600&&g->memory.io[5]==0xda01&&ma4AtlasProof(g)){
++  ma4Atlas=ma4FrameMap=maActive=true;ma4LastLevelFrame=false;maLayerMask=3;return true;
++ }
+  if((state==0x0b||state==0x0c||state==0x11||state==0x12||state==0x16)&&
+-    !s[0x17ef]&&!s[0x1a73]&&(g->memory.io[0]==0x1300||g->memory.io[0]==0x1b00)&&
+-    g->memory.io[4]==0xd600&&g->memory.io[5]==0xda03&&
+-    g->memory.io[10]==8&&g->memory.io[11]==265&&
+-    ma16(s+0x1510)==8&&ma16(s+0x1514)==265){
+-  ma4FrameMap=true;ma4LastLevelFrame=false;ma4Origin=(maPresentationMask&2)?33:40;
+-  /* The map page is stable before the status pane's scroll finishes. */
+-  if(g->memory.io[8]||g->memory.io[9]!=392)return ma4FrameFallback();
+-  MA_BG b;if(!maGeometry(g,1,&b))return ma4FrameFallback();
+-  const uint8_t*v=(const uint8_t*)g->video.vram;uint8_t inkState[1024]={0};
+-  for(int y=32;y<56;y++)for(int x=0;x<32;x++){
+-   unsigned w=maHW(g,b,x,y);if(!maTileValid(b,w))return ma4FrameFallback();
+-   unsigned tile=w&1023;
+-   if(!inkState[tile]){
+-    const uint8_t*t=v+b.ch+32*tile;bool ink=false;
+-    for(unsigned i=0;i<32&&!ink;i++)ink=t[i]!=0;
+-    inkState[tile]=ink?2:1;
+-   }
+-   if(inkState[tile]!=2)return ma4FrameFallback();
+-  }
++    !s[0x17ef]&&!s[0x1a73]&&g->memory.io[4]==0xd600&&g->memory.io[5]==0xda03&&
++    !(g->memory.io[0]&0x87)){
++  static const uint8_t pages[8]={1,2,3,2,2,3,2,4};
++  unsigned world=s[0x829];int cx=ma16(s+0x1510),cy=ma16(s+0x1514);
++  MA_BG b;if(world>=8||!maGeometry(g,1,&b)||!maLatch(g,1,b,&cx,&cy)||cx<0||cx+239>=pages[world]*256||cy<256||cy+159>=448)goto reject;
++  ma4FrameMap=true;ma4LastLevelFrame=false;ma4Origin=(maPresentationMask&2)?cy-232:40;
++  if(!ma4MapPrepare(g,b,cx,cy,world,pages[world]))return ma4FrameFallback();
++  ma4MapStatus=ma4StatusProof(g);
+   maConfirm=0;maMoved=false;ma4Map=true;maLayerMask=3;maActive=true;return true;
+  }
+  /* Ordinary level 0x1a; 0x19 intro and 0x1b death still use the same
+@@ -815,11 +898,30 @@
+   * cached tile rows are garbage. The two parallax planes have no authored
+   * horizontal canvas outside the proven 256px room. Keep their authentic
+   * in-room sampling, and show hardware backdrop beyond the real bounds. */
++ if(maFamily==4&&ma4Atlas){
++  if(x>=0&&x<240&&y>=0&&y<160)return -1;
++  if(bg!=1||sx||sy)return 0;
++  unsigned w=0x4010+((x>>3)&1)+(((y>>3)&1)?14:0),px=x&7,py=y&7;
++  const uint8_t*v=(const uint8_t*)maOwner->video.vram+32*(w&1023);
++  unsigned n=(v[py*4+px/2]>>(4*(px&1)))&15;return n?((w>>12)*16+n):0;
++ }
+  if(maFamily==4&&ma4Map){
++  if(bg==0){
++   if(ma4MapStatus&&x>=0&&x<240&&y+ma4Origin>=216&&y+ma4Origin<240){
++    unsigned hy=(y+ma4Origin-216)+528;MA_BG b;if(!maGeometry(maOwner,0,&b))return 0;
++    unsigned w=maHW(maOwner,b,x/8,hy/8),px=(x&7)^((w&0x400)?7:0),py=(hy&7)^((w&0x800)?7:0);
++    const uint8_t*v=(const uint8_t*)maOwner->video.vram+b.ch+32*(w&1023);
++    unsigned n=(v[py*4+px/2]>>(4*(px&1)))&15;return n?((w>>12)*16+n):0;
++   }
++   return x>=0&&x<240&&y>=0&&y<160?-1:0;
++  }
+   if(x>=0&&x<240&&y>=0&&y<160)return -1;
+-  if(bg==0)return 0;
+-  if(bg==1&&sx==8&&sy==265)return x>=-8&&x<248&&y>=-9&&y<183?-1:0;
+-  return 0;
++  if(bg!=1||((sx-ma4MapX)&511)||((sy-ma4MapY)&511))return 0;
++  int wx=x+ma4MapX,wy=y+ma4MapY,tx=(wx>>3)-ma4MapLeft,ty=(wy>>3)-ma4MapTop;
++  if(tx<0||ty<0||tx>=(int)ma4MapCols||ty>=(int)ma4MapRows)return 0;
++  unsigned w=ma4MapWords[ty*42+tx],px=(wx&7)^((w&0x400)?7:0),py=(wy&7)^((w&0x800)?7:0);
++  const uint8_t*v=(const uint8_t*)maOwner->video.vram+maBg[1].ch+32*(w&1023);
++  unsigned n=(v[py*4+px/2]>>(4*(px&1)))&15;return n?((w>>12)*16+n):0;
+  }
+  if(maFamily==2&&bg==3){
+   if(!ma2Hud)return x>=0&&x<240&&y>=0&&y<160?-1:0;
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -108,7 +108,6 @@
+  * exterior source, palette, masks, priority and compositor. */
+ bool azKartHudReady(void){return kartHud;}
+ bool azKartHudRace(void){return kartRace;}
+-bool azKartMenuCinematic(void){return kartMenuTitleAffine();}
+ int azKartHudExterior(int x,int y,bool move){return kartExterior(x,y,move);}
+ bool azDkcWorldPrepare(void){
+  kartPrepare(asG,azAutoSceneEnabled());
+@@ -168,10 +167,10 @@
+ int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
+ /* Called only for exterior samples of enabled text BG layers. */
+ int azSma4ViewportOrigin(void){if(azAutoSceneEnabled()&&dkl1Active)return dkl1OriginY();if(azAutoSceneEnabled()&&azEngineScene==33)return raOrigin;if(azAutoSceneEnabled()&&azEngineScene==2&&azW4PanelKind==1&&azW4Owner){int sy=azW4Owner->memory.io[13]&255;int y=sy-8;return y<0?0:y>80?80:y;}return azAutoSceneEnabled()&&azEngineScene==3?maNativeY():40;}
++bool azSma4MapStatusAnchor(void){return azEngineScene==3&&maActive&&maFamily==4&&ma4MapStatus;}
+ bool azSma4TopHudAnchor(void){return azEngineScene==3&&maTopHudAnchor();}
+ bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
+ unsigned azTitleWorldMask(void){
+- if(kartMenuTitleMask())return kartMenuTitleMask();
+  if(dkl1Active)return dkl1Mask;
+  if(dkpMode)return dkpMask;
+  if(d3Panel)return d3PanelMask();
+@@ -225,6 +224,7 @@
+   const uint8_t *iw=(const uint8_t*)asG->memory.iwram+0x2240;
+   const uint16_t *io=asG->memory.io;
+   unsigned state=iw[0x1534];
++  if(maActive&&maFamily==4&&ma4Atlas)return 2|32;
+   if(maActive&&maFamily==4&&ma4Map)return 19|32;
+   /* Geometry-only frame: never expose a stale foreground ring or
+    * unproven OAM. On a live level retain only the independent HUD and
+@@ -272,7 +272,6 @@
+  return io[0x4a/2]&63;
+ }
+ int azTitleWorldIndex(unsigned bg,int x,int y,int sx,int sy){
+- if(kartMenuTitleMask())return kartMenuTitleIndex(bg,x,y,sx,sy);
+  if(dkl1Active)return dkl1Index(bg,x,y,sx,sy);
+  if(dkpMode)return dkpIndex(bg,x,y,sx,sy);
+  if(d3Panel)return d3PanelIndex(asG,bg,x,y,sx,sy);
+@@ -293,11 +292,11 @@
+  if(azEngineScene==8)return bg==2&&kgaActive&&!((sx-kgaC.x)&(kgaC.geom.sw-1))&&!((sy-kgaC.y)&(kgaC.geom.sh-1))?kgaIndex(asG,x,y):-1;
+  return azAutoSceneEnabled()&&azAutoSceneActive()?wsExtraIndex(asG,bg,x,y,sx,sy):-1;
+ }
+-unsigned azWario4TitleRowMask(void){if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();return azAutoSceneEnabled()&&azEngineScene==2?azW4RowMask():0;}
+-unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();if(dkl1Active)return dkl1Mask&5u;if(azEngineScene==2)return azW4RowMask();return azEngineScene==32&&d3LevelActive?15u:0;}
+-bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(kartMenu==1||kartMenu==2)return kartMenuTitleRow(bg,y,sx,sy,dst);if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);if(azEngineScene==2)return azW4FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
+-bool azTitleAffineActive(void){return azAutoSceneEnabled()&&(kartMenuTitleAffine()||(azEngineScene==5&&azKlonoaActive()));}
+-int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){if(kartMenuTitleAffine())return kartMenuAffineIndex(bg,y);return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
++unsigned azWario4TitleRowMask(void){return azAutoSceneEnabled()&&azEngineScene==2?azW4RowMask():0;}
++unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(dkl1Active)return dkl1Mask&5u;if(azEngineScene==2)return azW4RowMask();return azEngineScene==32&&d3LevelActive?15u:0;}
++bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);if(azEngineScene==2)return azW4FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
++bool azTitleAffineActive(void){return azAutoSceneEnabled()&&azEngineScene==5&&azKlonoaActive();}
++int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
+ static unsigned azSceneProviderId(void){
+  if(!azAutoSceneEnabled())return 0;
+  if(czActive)return 1;
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -575,6 +575,7 @@
+ extern bool azMario1HudShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+ extern int azSma4ViewportOrigin(void);
+ extern bool azSma4TopHudAnchor(void);
++extern bool azSma4MapStatusAnchor(void);
+ extern bool azKartHudReady(void);
+ extern bool azKartHudRace(void);
+ static bool azKartRaceActive;
+@@ -806,7 +807,7 @@
+     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
+     if(live==0){
+         azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();azKartRaceActive=azKartHudRace();
+-        static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u)|(azMario3HudReady()?16u:0u)|((azGbaExtendedLayers&1)&&azKartHudReady()?32u:0u)|(azMario2ReserveReady()?64u:0u);
++        static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u)|(azMario3HudReady()?16u:0u)|((azGbaExtendedLayers&1)&&azKartHudReady()?32u:0u)|(azMario2ReserveReady()?64u:0u)|(azSma4MapStatusAnchor()?128u:0u);
+         /* The relocated HUD can cross the original LCD as camera Y changes.
+          * Force native redraw even when the OAM and status words are unchanged. */
+         int mario1Origin=azMario1HudOrigin();
+@@ -1034,7 +1035,7 @@
+ 			if (spriteLayers & (1 << priority)) {
+ 				GBAVideoSoftwareRendererPostprocessSprite(softwareRenderer, priority);
+ 			}
+-			if (TEST_LAYER_ENABLED(0) && !(azSwEnabled&&y<8&&(azGbaExtendedLayers&1)&&azSma4TopHudAnchor()) && GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) < 2) {
++			if (TEST_LAYER_ENABLED(0) && !(azSwEnabled&&y<8&&(azGbaExtendedLayers&1)&&azSma4TopHudAnchor()) && !(azSwEnabled&&y>=136&&(azGbaExtendedLayers&1)&&azSma4MapStatusAnchor()) && GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) < 2) {
+                 if(azSwEnabled&&(azGbaExtendedLayers&1)&&azKartHudReady()&&y<120){
+                     /* The proof guarantees this is one fixed HUD plane.
+                      * Draw only the unmoved portions of the native row. */

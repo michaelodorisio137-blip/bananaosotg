@@ -1,0 +1,342 @@
+--- a/kart-hud.h
++++ b/kart-hud.h
+@@ -4,10 +4,11 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ static struct GBA *kartOwner;
+-static bool kartRace,kartHud;
++static bool kartRace,kartHud,kartMap;
+ static unsigned kartMenu, kartIntroTop,kartIntroBottom;
+ static bool kartTitleRoad;
+ static void kartMenuPrepare(struct GBA*g);
++static bool kartMapProof(struct GBA*g);
+ static unsigned kartRead16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+ static bool kartGame(struct GBA*g){
+  const uint8_t*r=g?(const uint8_t*)g->memory.rom:0;
+@@ -33,7 +34,7 @@
+  return true;
+ }
+ static void kartPrepare(struct GBA*g,bool enabled){
+- kartOwner=g;kartRace=kartHud=false;kartMenu=kartIntroTop=kartIntroBottom=0;kartTitleRoad=false;if(!enabled||!kartGame(g))return;
++ kartOwner=g;kartRace=kartHud=kartMap=false;kartMenu=kartIntroTop=kartIntroBottom=0;kartTitleRoad=false;if(!enabled||!kartGame(g))return;
+  const uint16_t*io=g->memory.io;
+  /* At frame start the game draws a regular-text sky; HBlank
+   * switches to affine track rendering farther down. Recognize both
+@@ -41,7 +42,7 @@
+  kartRace=io[4]==0x0700&&io[7]==0x0c07&&!io[8]&&!io[9]&&!(io[0x50/2]&0x0101)&&
+    ((io[0]==0x1f40&&io[5]==0x0f07&&io[6]==0x4d07)||
+     (io[0]==0x1f41&&io[5]==0x0f05&&io[6]==0xf889));
+- if(kartRace)kartHud=kartProof((const uint8_t*)g->video.vram);
++ if(kartRace){kartHud=kartProof((const uint8_t*)g->video.vram);kartMap=kartHud&&kartMapProof(g);}
+  else kartMenuPrepare(g);
+ }
+ static int kartPixel(const uint8_t*v,unsigned x,unsigned y){
+@@ -49,12 +50,37 @@
+  unsigned n=(v[32*(w&1023)+4*py+px/2]>>(4*(px&1)))&15;
+  return n?(w>>12)*16+n:0;
+ }
++/* Every course uses the same 8x8 tile-address grid for its authentic
++ * 64x64 track outline. Do not move arbitrary race objects or infer dots
++ * from their rendered colors. The eight live slot identities prove them. */
++static bool kartMarker(unsigned i,uint16_t a,uint16_t b,uint16_t c){
++ return i<8&&!(a&0xff00)&&!(b&0xfe00)&&(c&0x0fff)==0x118&&
++  ((c>>12)==7||(i==0&&(c>>12)==5));
++}
++static bool kartMapProof(struct GBA*g){
++ const uint8_t*v=(const uint8_t*)g->video.vram;
++ for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++)
++  if(kartWord(v,22+x,12+y)!=0xb100+8*y+x)return false;
++ /* The game restores the map BG one frame before creating its first
++  * dots when resuming. Keep that frame anchored too. Every dot has its
++  * own exact identity/bounds proof below, including Time Trial. */
++ return true;
++}
++static bool kartMapMarker(unsigned i,uint16_t a,uint16_t b,uint16_t c,uint16_t*color){
++ if(!kartMap||!kartMarker(i,a,b,c))return false;
++ unsigned x=b&511,y=a&255;if(x<168||x>239||y<88||y>159)return false;
++ /* The native player alternates palette 5 (white) and 7 (red).
++  * Keep the real white palette steadily, the seven opponents unchanged. */
++ *color=i?c:(c&0x0fff)|0x5000;return true;
++}
+ /* Only exterior pixels; keep unrelocated native rank/minimap and their OBJ
+  * markers together. Move complete top group up 32 and portraits left 32. */
+-static int kartExterior(int x,int y,bool move){
++static int kartExterior(int x,int y,bool move,bool mapMove){
+  if(!kartRace)return -1;
+  if(!kartHud||!move)return 0;
+  const uint8_t*v=(const uint8_t*)kartOwner->video.vram;
++ if(kartMap&&mapMove&&y>=136&&y<200&&x>=216&&x<280)
++  return kartPixel(v,(unsigned)(x-40),(unsigned)(y-40));
+  if(x>=0&&x<240&&y>=-32&&y<0&&kartTopCell((unsigned)x/8,(unsigned)(y+32)/8))
+   return kartPixel(v,(unsigned)x,(unsigned)(y+32));
+  if(x>=-32&&x<0&&y>=16&&y<120)return kartPixel(v,(unsigned)(x+32),(unsigned)y);
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -129,7 +129,9 @@
+ bool azKartHudRace(void){return kartRace;}
+ bool azKartRoadActive(void){return kartRace||kartMenu==6;}
+ bool azKartMenuCinematic(void){return kartMenuTitleAffine();}
+-int azKartHudExterior(int x,int y,bool move){return kartExterior(x,y,move);}
++int azKartHudExterior(int x,int y,bool move,bool mapMove){return kartExterior(x,y,move,mapMove);}
++bool azKartMapReady(void){return kartMap;}
++bool azKartMapMarker(unsigned i,uint16_t a,uint16_t b,uint16_t c,uint16_t*palette){return kartMapMarker(i,a,b,c,palette);}
+ bool azDkcWorldPrepare(void){
+  kartPrepare(asG,azAutoSceneEnabled());
+  d3LevelActive=false;
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -581,8 +581,10 @@
+ extern bool azKartHudRace(void);
+ extern bool azKartRoadActive(void);
+ #include "mksc-road.h"
+-static bool azKartRaceActive;
+-extern int azKartHudExterior(int,int,bool);
++static bool azKartRaceActive,azSwKartMapActive;
++extern int azKartHudExterior(int,int,bool,bool);
++extern bool azKartMapReady(void);
++extern bool azKartMapMarker(unsigned,uint16_t,uint16_t,uint16_t,uint16_t*);
+ extern void azMarioPresentationMask(unsigned);
+ extern unsigned azGbaExtendedLayers;
+ extern bool azAutoSceneObjPosition(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+@@ -618,6 +620,8 @@
+         if(sy+bh>256)sy-=256;
+         bool genuineSide=offsetX==0&&offsetY==0&&azAutoSceneObjPosition((unsigned)i,o.a,o.b,o.c,&sx,&sy);
+         genuineSide |= azDkcWorldSideObj(affine,GBAObjAttributesCGetPriority(o.c),sx,sy,bw,bh);
++        uint16_t mapColor;
++        if(i<8&&azSwKartMapActive&&offsetX==0&&offsetY==0&&azKartMapMarker(i,o.a,o.b,o.c,&mapColor)){sx+=40;sy+=40;o.c=mapColor;genuineSide=true;}
+         int dx,dy;if(spreadHud&&offsetX==0&&offsetY==0&&(azDimpsHudShift(i,o.a,o.b,o.c,&dx,&dy)||azMario1HudShift(i,o.a,o.b,o.c,&dx,&dy)||azMario3HudShift(i,o.a,o.b,o.c,&dx,&dy)||azMario2ReserveShift(i,o.a,o.b,o.c,&dx,&dy))){sx+=dx;sy+=dy;genuineSide=true;}
+         if(!genuineSide&&(sx>=240||sx+bw<=0||sy>=160||sy+bh<=0))continue;
+         if(sx>=0&&sx+bw<=240&&sy>=0&&sy+bh<=160)continue;
+@@ -752,7 +756,7 @@
+ struct azTextRowCache { int tileX; unsigned offset; uint16_t word; };
+ static inline __attribute__((always_inline)) bool azSampleBg(const struct GBAVideoSoftwareRenderer* r,const struct GBAVideoSoftwareBackground* b,int mode,int x,int y,int live,mColor* color,struct azTextRowCache* cache,int providerLayer,unsigned hudMask,bool titleWorld){
+     const uint8_t* v=(const uint8_t*)r->d.vram;
+-    if(azKartRaceActive&&b->index==0){int n=azKartHudExterior(x,y,(azGbaExtendedLayers&1)!=0);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
++    if(azKartRaceActive&&b->index==0){int n=azKartHudExterior(x,y,(azGbaExtendedLayers&1)!=0,azSwKartMapActive);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
+     if(b->mosaic){
+         x=azFloorMultiple(x,GBAMosaicControlGetBgH(r->mosaic)+1);
+         y=azFloorMultiple(y,GBAMosaicControlGetBgV(r->mosaic)+1);
+@@ -819,8 +823,8 @@
+     if(!azSwEnabled)return;
+     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
+     if(live==0){
+-        azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();azKartRaceActive=azKartHudRace();
+-        static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u)|(azMario3HudReady()?16u:0u)|((azGbaExtendedLayers&1)&&azKartHudReady()?32u:0u)|(azMario2ReserveReady()?64u:0u)|(azSma4MapStatusAnchor()?128u:0u);
++        azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();azKartRaceActive=azKartHudRace();azSwKartMapActive=(azGbaExtendedLayers&17)==17&&azKartMapReady();
++        static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u)|(azMario3HudReady()?16u:0u)|((azGbaExtendedLayers&1)&&azKartHudReady()?32u:0u)|(azMario2ReserveReady()?64u:0u)|(azSma4MapStatusAnchor()?128u:0u)|(azSwKartMapActive?256u:0u);
+         /* The relocated HUD can cross the original LCD as camera Y changes.
+          * Force native redraw even when the OAM and status words are unchanged. */
+         int mario1Origin=azMario1HudOrigin();
+@@ -1079,6 +1083,22 @@
+ 				GBAVideoSoftwareRendererPostprocessSprite(softwareRenderer, priority);
+ 			}
+ 			if (TEST_LAYER_ENABLED(0) && !(azSwEnabled&&y<8&&(azGbaExtendedLayers&1)&&azSma4TopHudAnchor()) && !(azSwEnabled&&y>=136&&(azGbaExtendedLayers&1)&&azSma4MapStatusAnchor()) && GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) < 2) {
++                if(azSwEnabled&&azSwKartMapActive&&y>=96){
++                    int start=softwareRenderer->start,end=softwareRenderer->end;
++                    softwareRenderer->start=y<120&&start<32?32:start;
++                    softwareRenderer->end=end<176?end:176;
++                    if(softwareRenderer->start<softwareRenderer->end)
++                        GBAVideoSoftwareRendererDrawBackgroundMode0(softwareRenderer,&softwareRenderer->bg[0],y);
++                    if(y>=136){
++                        softwareRenderer->start=start<216?216:start;softwareRenderer->end=end;
++                        if(softwareRenderer->start<end){
++                            struct GBAVideoSoftwareBackground bg=softwareRenderer->bg[0];
++                            bg.offsetX+=40;
++                            GBAVideoSoftwareRendererDrawBackgroundMode0(softwareRenderer,&bg,y-40);
++                        }
++                    }
++                    softwareRenderer->start=start;softwareRenderer->end=end;
++                }else
+                 if(azSwEnabled&&(azGbaExtendedLayers&1)&&azKartHudReady()&&y<120){
+                     /* The proof guarantees this is one fixed HUD plane.
+                      * Draw only the unmoved portions of the native row. */
+@@ -1510,12 +1530,15 @@
+              * rows enter the original LCD must be rendered in that LCD.
+              * Sample their original source row, not a guessed image. */
+             bool mario1=spreadHud&&azSwMario1HudOrigin>=0&&azMario1HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY);
+-            if(mario1)localY=y-hudY;
++            uint16_t mapColor;
++            bool map=sprite->index<8&&azSwEnabled&&azSwKartMapActive&&azKartMapMarker(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&mapColor);
++            if(map)localY=y-40;
++            else if(mario1)localY=y-hudY;
+ 			if (localY < sprite->y || localY >= sprite->endY) {
+-                if(mario1&&y>=sprite->y&&y<sprite->endY)renderer->spriteCyclesRemaining-=sprite->cycles;
++                if((mario1||map)&&y>=sprite->y&&y<sprite->endY)renderer->spriteCyclesRemaining-=sprite->cycles;
+ 				continue;
+ 			}
+-			if (!mario1&&GBAObjAttributesAIsMosaic(sprite->obj.a) && mosaicV > 1) {
++			if (!mario1&&!map&&GBAObjAttributesAIsMosaic(sprite->obj.a) && mosaicV > 1) {
+ 				localY = mosaicY;
+ 				if (localY < sprite->y && sprite->y < GBA_VIDEO_VERTICAL_PIXELS) {
+ 					localY = sprite->y;
+@@ -1524,7 +1547,7 @@
+ 					localY = sprite->endY - 1;
+ 				}
+ 			}
+-			if(spreadHud&&!mario1&&(azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario3HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario2ReserveShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY))){renderer->spriteCyclesRemaining -= sprite->cycles;continue;}
++			if(spreadHud&&!mario1&&!map&&(azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario3HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario2ReserveShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY))){renderer->spriteCyclesRemaining -= sprite->cycles;continue;}
+ 			for (w = 0; w < renderer->nWindows; ++w) {
+ 				renderer->currentWindow = renderer->windows[w].control;
+ 				renderer->start = renderer->end;
+@@ -1534,7 +1557,12 @@
+ 					continue;
+ 				}
+ 
+-				int drawn = GBAVideoSoftwareRendererPreprocessSprite(renderer, &sprite->obj, sprite->index, localY);
++				int drawn=0;
++                if(map){
++                    unsigned x=(sprite->obj.b&511)+40;
++                    if(x<240){struct GBAObj obj=sprite->obj;obj.b=(obj.b&~511)|x;obj.c=mapColor;
++                        drawn=GBAVideoSoftwareRendererPreprocessSprite(renderer,&obj,sprite->index,localY);}
++                }else drawn=GBAVideoSoftwareRendererPreprocessSprite(renderer,&sprite->obj,sprite->index,localY);
+ 				spriteLayers |= drawn << GBAObjAttributesCGetPriority(sprite->obj.c);
+ 			}
+ 			if(!mario1||(y>=sprite->y&&y<sprite->endY))renderer->spriteCyclesRemaining -= sprite->cycles;
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -772,9 +772,11 @@
+ extern bool azMario2HudReady(void);
+ extern bool azMario2ReserveReady(void);
+ extern bool azMario2ReserveShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
++extern bool azKartMapMarker(unsigned,uint16_t,uint16_t,uint16_t,uint16_t*);
+ extern bool azMario1HudReady(void);
+ extern int azMario1HudOrigin(void);
+ static int azGlMario1HudOrigin=-1;
++static bool azGlKartMapActive;
+ extern bool azMario1HudShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+ extern int azSma4ViewportOrigin(void);
+ extern bool azSma4TopHudAnchor(void);
+@@ -813,6 +815,8 @@
+         if(sy+bh>256)sy-=256;
+         bool genuineSide=offsetX==0&&offsetY==0&&azAutoSceneObjPosition((unsigned)i,o.a,o.b,o.c,&sx,&sy);
+         genuineSide |= azDkcWorldSideObj(affine,GBAObjAttributesCGetPriority(o.c),sx,sy,bw,bh);
++        uint16_t mapColor;
++        if(i<8&&azGlKartMapActive&&offsetX==0&&offsetY==0&&azKartMapMarker(i,o.a,o.b,o.c,&mapColor)){sx+=40;sy+=40;o.c=mapColor;genuineSide=true;}
+         int dx,dy;if(spreadHud&&offsetX==0&&offsetY==0&&(azDimpsHudShift(i,o.a,o.b,o.c,&dx,&dy)||azMario1HudShift(i,o.a,o.b,o.c,&dx,&dy)||azMario2ReserveShift(i,o.a,o.b,o.c,&dx,&dy))){sx+=dx;sy+=dy;genuineSide=true;}
+         if(!genuineSide&&(sx>=240||sx+bw<=0||sy>=160||sy+bh<=0))continue;
+         if(sx>=0&&sx+bw<=240&&sy>=0&&sy+bh<=160)continue;
+@@ -888,6 +892,8 @@
+ extern bool azTitleWorldActive(void);
+ extern bool azKartMenuCinematic(void);
+ extern bool azKartRoadActive(void);
++extern bool azKartMapReady(void);
++extern bool azKartMapMarker(unsigned,uint16_t,uint16_t,uint16_t,uint16_t*);
+ #include "mksc-road.h"
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
+ extern unsigned azWario4TitleRowMask(void);
+@@ -906,7 +912,7 @@
+ void azGbaSetRasterScale(int scale) { azRasterScale=scale==1?1:2; }
+ void azGbaSetDualPanels(int enabled) { azDualPanels=!!enabled; }
+ void azGbaSetPrimaryPanel(int panel) { azPrimaryPanel=azDualPanels&&panel?1:0; }
+-static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc,azPrimaryLoc,azRiseLoc,azKartRoadLoc;
++static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc,azPrimaryLoc,azRiseLoc,azKartRoadLoc,azKartMapLoc;
+ extern int azGbaAffineFilter;
+ GLuint azGbaExteriorFramebuffer(void) { return azExtProgram ? azExtFbo : 0; }
+ GLuint azGbaExteriorTexture(void) { return azExtProgram ? azExtTex : 0; }
+@@ -980,6 +986,7 @@
+ "uniform ivec4 extra[4]; // enabledAtY, dmx, dmy, mosaic\n"
+ "uniform ivec4 azAffineRise[4]; // 8-row delta: dx, dy, sx, sy\n"
+ "uniform ivec3 azKartRoad; // center delta in 8.8, fit admitted\n"
++"uniform int azKartMap;\n"
+ "uniform ivec4 azOrder; // front-to-back eligible backgrounds\n"
+ "uniform ivec4 disp; // mode, frame select, forced blank, backdrop blend flags\n"
+ "uniform ivec4 blend; // effect, a, b, brightness\n"
+@@ -1042,6 +1049,10 @@
+ "    }\n"
+ "    if(text) {\n"
+ "        ivec2 q=ivec2(floor(pos))+ivec2(l.x&511,(l.x>>12)&511);\n"
++"        if(i==0 && azKartMap!=0){\n"
++"            if(pos.x>=216.0&&pos.x<280.0&&pos.y>=136.0&&pos.y<200.0)q=ivec2(floor(pos))-ivec2(40);\n"
++"            else return false;\n"
++"        }\n"
+ "        q &= ivec2((b.z&1)!=0?511:255,(b.z&2)!=0?511:255);\n"
+ "        int page=(q.x>>8)+(q.y>>8)*((b.z&1)!=0?2:1);\n"
+ "        int m=(b.y+page*2048+2*(((q.y&255)>>3)*32+((q.x&255)>>3)))&65535;\n"
+@@ -1179,6 +1190,7 @@
+     azExtra=glGetUniformLocation(azExtProgram,"extra[0]");
+     azRiseLoc=glGetUniformLocation(azExtProgram,"azAffineRise[0]");
+     azKartRoadLoc=glGetUniformLocation(azExtProgram,"azKartRoad");
++    azKartMapLoc=glGetUniformLocation(azExtProgram,"azKartMap");
+     azOrderLoc=glGetUniformLocation(azExtProgram,"azOrder");
+     azDisp=glGetUniformLocation(azExtProgram,"disp");
+     azBlend=glGetUniformLocation(azExtProgram,"blend");
+@@ -1287,6 +1299,7 @@
+         roadFit=azKartRoadFit(samples,roadDelta);
+     }
+     glUniform3i(azKartRoadLoc,roadDelta[0],roadDelta[1],roadFit);
++    glUniform1i(azKartMapLoc,azGlKartMapActive);
+     glUniform4iv(azOrderLoc,1,order);
+     glUniform4i(azDisp,mode,GBARegisterDISPCNTIsFrameSelect(r->dispcnt),GBARegisterDISPCNTIsForcedBlank(r->dispcnt),r->target1Bd|(r->target2Bd<<1));
+     glUniform4i(azBlend,r->blendEffect,r->blda,r->bldb,r->bldy);
+@@ -2079,7 +2092,7 @@
+ 
+ void _drawScanlines(struct GBAVideoGLRenderer* glRenderer, int y) {
+ 	if (glRenderer->firstY < 0 || y < glRenderer->firstY) return;
+-	if(glRenderer->firstY==0){azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();azGlMario1HudOrigin=azMario1HudOrigin();}
++	if(glRenderer->firstY==0){azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();azGlMario1HudOrigin=azMario1HudOrigin();azGlKartMapActive=(azGbaExtendedLayers&17)==17&&azKartMapReady();}
+ 	const bool spreadHud=(azGbaExtendedLayers&16)&&(azDimpsHudReady()||azMario1HudReady()||azMario2ReserveReady());
+ 	++azGbaBatches;
+ 	glEnable(GL_SCISSOR_TEST);
+@@ -2115,13 +2128,20 @@
+              * boundary. Draw its shifted coordinates into the native FBO
+              * as well as the independent exterior, clipping in each. */
+             bool mario1=spreadHud&&azGlMario1HudOrigin>=0&&azMario1HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY);
+-            if(mario1&&sprite->y+hudY<=y&&sprite->endY+hudY>glRenderer->firstY)
++            uint16_t mapColor;
++            bool map=sprite->index<8&&azGlKartMapActive&&azKartMapMarker(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&mapColor);
++            if(map&&sprite->y+40<=y&&sprite->endY+40>glRenderer->firstY){
++                unsigned x=(sprite->obj.b&511)+40;
++                if(x<240){struct GBAObj obj=sprite->obj;obj.b=(obj.b&~511)|x;obj.c=mapColor;
++                    GBAVideoGLRendererDrawSprite(glRenderer,&obj,y,sprite->y+40);}
++            }
++            if(!map&&mario1&&sprite->y+hudY<=y&&sprite->endY+hudY>glRenderer->firstY)
+                 GBAVideoGLRendererDrawSprite(glRenderer,&sprite->obj,y,sprite->y+hudY);
+ 			if ((y < sprite->y && (sprite->endY - 256 < 0 || glRenderer->firstY >= sprite->endY - 256)) || glRenderer->firstY >= sprite->endY) {
+ 				continue;
+ 			}
+ 
+-			if(!mario1&&(!spreadHud||!(azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario2ReserveShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY))))GBAVideoGLRendererDrawSprite(glRenderer, &sprite->obj, y, sprite->y);
++			if(!map&&!mario1&&(!spreadHud||!(azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario2ReserveShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY))))GBAVideoGLRendererDrawSprite(glRenderer, &sprite->obj, y, sprite->y);
+ 
+ 			int startY = sprite->y;
+ 			int endY = sprite->endY;
+@@ -2543,8 +2563,37 @@
+         glUniform2i(uniforms[GBA_GL_VS_LOC],hudLast-hudFirst+1,hudFirst);
+         glDrawArrays(GL_TRIANGLE_FAN,0,4);
+     }
+-    if(y>=firstY){
+-	glUniform1iv(uniforms[GBA_GL_BG_OFFSET], GBA_VIDEO_VERTICAL_PIXELS, background->scanlineOffset);
++    bool kartMap=background==&renderer->bg[0]&&azGlKartMapActive;
++    if(kartMap&&y>=firstY){
++        glUniform1iv(uniforms[GBA_GL_BG_OFFSET],GBA_VIDEO_VERTICAL_PIXELS,background->scanlineOffset);
++        // The original source box 176..239,96..159 is hidden once.
++        int top=y<95?y:95;
++        if(top>=firstY){
++            glScissor(0,firstY*renderer->scale,240*renderer->scale,(top-firstY+1)*renderer->scale);
++            glUniform2i(uniforms[GBA_GL_VS_LOC],top-firstY+1,firstY);
++            glDrawArrays(GL_TRIANGLE_FAN,0,4);
++        }
++        int lower=firstY>96?firstY:96;
++        if(y>=lower){
++            glScissor(0,lower*renderer->scale,176*renderer->scale,(y-lower+1)*renderer->scale);
++            glUniform2i(uniforms[GBA_GL_VS_LOC],y-lower+1,lower);
++            glDrawArrays(GL_TRIANGLE_FAN,0,4);
++        }
++        int mapFirst=firstY>136?firstY:136;
++        if(y>=mapFirst){
++            GLint mapOffsets[GBA_VIDEO_VERTICAL_PIXELS];
++            memcpy(mapOffsets,background->scanlineOffset,sizeof mapOffsets);
++            for(int j=mapFirst;j<=y;j++){
++                int old=mapOffsets[j];
++                mapOffsets[j]=(old&~(511|(511<<12)))|(((old&511)-40)&511)|((((old>>12)-40)&511)<<12);
++            }
++            glUniform1iv(uniforms[GBA_GL_BG_OFFSET],GBA_VIDEO_VERTICAL_PIXELS,mapOffsets);
++            glScissor(216*renderer->scale,mapFirst*renderer->scale,24*renderer->scale,(y-mapFirst+1)*renderer->scale);
++            glUniform2i(uniforms[GBA_GL_VS_LOC],y-mapFirst+1,mapFirst);
++            glDrawArrays(GL_TRIANGLE_FAN,0,4);
++        }
++    }else if(y>=firstY){
++	glUniform1iv(uniforms[GBA_GL_BG_OFFSET],GBA_VIDEO_VERTICAL_PIXELS, background->scanlineOffset);
+ 
+ 	glScissor(0, firstY * renderer->scale, GBA_VIDEO_HORIZONTAL_PIXELS * renderer->scale, (y - firstY + 1) * renderer->scale);
+ 	glUniform2i(uniforms[GBA_GL_VS_LOC], y - firstY + 1, firstY);

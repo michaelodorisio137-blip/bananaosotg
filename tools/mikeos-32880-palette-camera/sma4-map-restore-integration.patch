@@ -1,0 +1,46 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -188,6 +188,7 @@
+ int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
+ /* Called only for exterior samples of enabled text BG layers. */
+ int azSma4ViewportOrigin(void){if(azAutoSceneEnabled()&&dkl1Active)return dkl1OriginY();if(azAutoSceneEnabled()&&azEngineScene==33)return raOrigin;if(azAutoSceneEnabled()&&azEngineScene==2&&azW4PanelKind==1&&azW4Owner){int sy=azW4Owner->memory.io[13]&255;int y=sy-8;return y<0?0:y>80?80:y;}return azAutoSceneEnabled()&&azEngineScene==3?maNativeY():40;}
++bool azSma4MapStatusAnchor(void){return azEngineScene==3&&maActive&&maFamily==4&&ma4MapStatus;}
+ bool azSma4TopHudAnchor(void){return azEngineScene==3&&maTopHudAnchor();}
+ bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
+ unsigned azTitleWorldMask(void){
+@@ -245,6 +246,7 @@
+   const uint8_t *iw=(const uint8_t*)asG->memory.iwram+0x2240;
+   const uint16_t *io=asG->memory.io;
+   unsigned state=iw[0x1534];
++  if(maActive&&maFamily==4&&ma4Atlas)return 2|32;
+   if(maActive&&maFamily==4&&ma4Map)return 19|32;
+   /* Geometry-only frame: never expose a stale foreground ring or
+    * unproven OAM. On a live level retain only the independent HUD and
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -576,6 +576,7 @@
+ extern bool azMario1HudShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+ extern int azSma4ViewportOrigin(void);
+ extern bool azSma4TopHudAnchor(void);
++extern bool azSma4MapStatusAnchor(void);
+ extern bool azKartHudReady(void);
+ extern bool azKartHudRace(void);
+ extern bool azKartRoadActive(void);
+@@ -819,7 +820,7 @@
+     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
+     if(live==0){
+         azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();azKartRaceActive=azKartHudRace();
+-        static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u)|(azMario3HudReady()?16u:0u)|((azGbaExtendedLayers&1)&&azKartHudReady()?32u:0u)|(azMario2ReserveReady()?64u:0u);
++        static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u)|(azMario3HudReady()?16u:0u)|((azGbaExtendedLayers&1)&&azKartHudReady()?32u:0u)|(azMario2ReserveReady()?64u:0u)|(azSma4MapStatusAnchor()?128u:0u);
+         /* The relocated HUD can cross the original LCD as camera Y changes.
+          * Force native redraw even when the OAM and status words are unchanged. */
+         int mario1Origin=azMario1HudOrigin();
+@@ -1077,7 +1078,7 @@
+ 			if (spriteLayers & (1 << priority)) {
+ 				GBAVideoSoftwareRendererPostprocessSprite(softwareRenderer, priority);
+ 			}
+-			if (TEST_LAYER_ENABLED(0) && !(azSwEnabled&&y<8&&(azGbaExtendedLayers&1)&&azSma4TopHudAnchor()) && GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) < 2) {
++			if (TEST_LAYER_ENABLED(0) && !(azSwEnabled&&y<8&&(azGbaExtendedLayers&1)&&azSma4TopHudAnchor()) && !(azSwEnabled&&y>=136&&(azGbaExtendedLayers&1)&&azSma4MapStatusAnchor()) && GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt) < 2) {
+                 if(azSwEnabled&&(azGbaExtendedLayers&1)&&azKartHudReady()&&y<120){
+                     /* The proof guarantees this is one fixed HUD plane.
+                      * Draw only the unmoved portions of the native row. */

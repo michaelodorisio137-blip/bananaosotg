@@ -1,0 +1,36 @@
+--- a/sma1-title.h
++++ b/sma1-title.h
+@@ -20,6 +20,18 @@
+  return sma1TitleWord(v,0xf000,512,0,0)==0x4f&&sma1TitleWord(v,0xf000,512,0,208)==0x902a&&
+         sma1TitleWord(v,0xe000,256,24,160)==1&&sma1TitleWord(v,0xe000,256,16,192)==0x40&&
+         sma1TitleWord(v,0xd800,256,0,32)==0xc031&&sma1TitleWord(v,0xd800,256,0,160)==0xc04c;
++}
++/* The last 32 authored world pixels are a stepped hill ending
++ * at the original 512px map edge. Continue its silhouette with the
++ * opposite face, only after proving the actual cap and step tiles. */
++static bool sma1TitleHillReady(const uint8_t*v){
++ return sma1TitleWord(v,0xf000,512,496,112)==0x9026&&
++        sma1TitleWord(v,0xf000,512,504,112)==0x9028&&
++        sma1TitleWord(v,0xf000,512,480,144)==0x9026&&
++        sma1TitleWord(v,0xf000,512,488,144)==0x9028&&
++        sma1TitleWord(v,0xf000,512,496,144)==0x902a&&
++        sma1TitleWord(v,0xf000,512,480,200)==0x9027&&
++        sma1TitleWord(v,0xf000,512,488,200)==0x9029;
+ }
+ static unsigned sma1TitlePixel(const uint8_t*v,unsigned sc,unsigned ch,unsigned width,unsigned x,unsigned y,bool deep){
+  unsigned w=sma1TitleWord(v,sc,width,x,y);
+@@ -50,10 +62,13 @@
+  if(!cache.valid||memcmp(cache.witness,v,0x10000)){
+   memcpy(cache.witness,v,0x10000);cache.valid=true;
+   unsigned sky=sma1TitlePixel(v,0xd800,0,256,80,16,false);
++  bool hill=sma1TitleHillReady(v);
+   for(int y=0;y<240;y++)for(int x=0;x<320;x++){
+    int sy=y-40,terrain=sy+24,logo=sy+20;unsigned k=y*320+x;
+    unsigned n=sy<0?sky:sma1TitlePixel(v,0xd800,0,256,(unsigned)(x-40)&255,(unsigned)sy,false);
+-   unsigned front=(terrain>=0&&terrain<256)?sma1TitlePixel(v,0xf000,0,512,(unsigned)(x-40+272)&511,(unsigned)terrain,false):0;
++   unsigned wx=(unsigned)(x-40+272),sample=wx&511;
++   if(hill&&terrain>=112&&terrain<208&&wx>=512&&wx<544)sample=1023-wx;
++   unsigned front=(terrain>=0&&terrain<256)?sma1TitlePixel(v,0xf000,0,512,sample,(unsigned)terrain,false):0;
+    /* Restrict the logo to its sole authored 240x160 area. */
+    if(x>=40&&x<280&&logo>=0&&logo<160){
+     unsigned l=sma1TitlePixel(v,0xe000,0x4000,256,(unsigned)(x-40+510)&255,(unsigned)(logo+112)&511,true);

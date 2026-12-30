@@ -1,0 +1,44 @@
+--- a/sma2-file-menu.h
++++ b/sma2-file-menu.h
+@@ -13,7 +13,7 @@
+  sma1TitleWord(v,0xe000,512,224,0)==0x38&&sma1TitleWord(v,0xe000,512,224,16)==0x456&&
+  sma1TitleWord(v,0xe000,512,0,144)==0x867&&sma1TitleWord(v,0xe000,512,224,152)==0x859;
+ }
+-static unsigned sma2FileFrame(const uint8_t*v,int x,int y){
++static unsigned sma2FileFrame(const uint8_t*v,int x,int y,int bodyShift){
+  if(y<16||y>=224){
+   /* Insert a complete 80px run of the original rail and tenon join. */
+   int sx=x<136?x:x<216?x: x-80;
+@@ -27,6 +27,7 @@
+   return sma1TitlePixel(v,0xe000,0x4000,512,sx,sy,false);
+  }
+  int sx=x-40,sy=y-40;
++ if(sy>=48)sx-=bodyShift;
+  if(sx>=16&&sx<224&&sy>=16&&sy<144)
+   return sma1TitlePixel(v,0xe000,0x4000,512,sx,sy,false);
+  return 0;
+@@ -38,6 +39,15 @@
+  static struct{bool valid;uint8_t witness[0x10000],frame[320*240],back[320*240];uint16_t scroll[6];}cache;
+  if(!cache.valid||memcmp(cache.witness,v,0x10000)||memcmp(cache.scroll,i+8,sizeof(cache.scroll))){
+   memcpy(cache.witness,v,0x10000);memcpy(cache.scroll,i+8,sizeof(cache.scroll));cache.valid=true;
++  /* The original file body is left-aligned under a centered title.
++   * Measure actual nontransparent glyphs, including existing save data,
++   * and move the whole block as one unit; header/rails stay anchored. */
++  int minX=224,maxX=-1;
++  for(int y=48;y<144;y++)for(int x=16;x<224;x++)if(sma1TitlePixel(v,0xe000,0x4000,512,x,y,false)){
++   if(x<minX)minX=x;if(x>maxX)maxX=x;
++  }
++  int bodyShift=maxX<minX?0:(239-minX-maxX)/2;
++
+   for(int y=0;y<240;y++)for(int x=0;x<320;x++){
+    unsigned k=y*320+x;int sx=x-40,sy=y-80;
+    unsigned n=sma1TitlePixel(v,0xc000,0,512,(sx+i[12])&511,(sy+i[13])&511,false);
+@@ -48,7 +58,7 @@
+    int gx=wx;if(wx<0&&wy>=368&&wy<432)gx=wx&31;
+    unsigned ground=sma1TitlePixel(v,0xa000,0,512,gx&511,wy&511,false);if(ground)n=ground;
+    unsigned fg=sma1TitlePixel(v,0x8000,0,512,(sx+i[8])&511,(sy+i[9])&511,false);if(fg)n=fg;
+-   cache.back[k]=n;cache.frame[k]=sma2FileFrame(v,x,y);
++   cache.back[k]=n;cache.frame[k]=sma2FileFrame(v,x,y,bodyShift);
+   }
+  }
+  for(int y=0;y<240;y++)for(int x=0;x<320;x++){int k=y*320+x;unsigned f=cache.frame[k];dst[y*stride+x]=pal[f?f:cache.back[k]];}

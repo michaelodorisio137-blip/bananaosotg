@@ -1,0 +1,134 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -29,7 +29,8 @@
+ #include "wario4-shoes.h"
+ #include "sma2-overworld.h"
+ #include "sma4-title-layout.h"
+-static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride);}
++#include "sma1-room.h"
++static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride)||sma1RoomPresent(g,dst,stride);}
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/gba/gba.h>
+ #include <mgba/gba/core.h>
+--- /dev/null
++++ b/sma1-room.h
+@@ -0,0 +1,119 @@
++#ifndef MIKEOS_SMA1_ROOM_H
++#define MIKEOS_SMA1_ROOM_H
++/* Authentic SMA1 game/file chooser room. Extend perspective using the
++ * live scene's actual checkerboards, shaded masonry and column tiles.
++ * Original BG0/BG1 and full live normal/affine OBJ remain independent. */
++#include "sma1-title.h"
++static bool sma1RoomReady(const struct GBA*g){
++ if(!g||!g->memory.rom||g->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;const uint16_t*i=g->memory.io;
++ return !memcmp(r+0xac,"AMAE",4)&&r[0xbc]==0&&i[0]==0x1f00&&i[4]==0x1a00&&i[5]==0x5b01&&i[6]==0x3d02&&i[7]==0x3e03&&
++ i[8]==0&&i[9]==0&&i[11]==0&&i[12]==0&&i[13]==0&&i[14]==0&&i[15]==0&&
++ sma1TitleWord(v,0xe800,256,0,0)==0x50c0&&sma1TitleWord(v,0xe800,256,8,0)==0x50c1&&sma1TitleWord(v,0xe800,256,0,40)==0x50d0&&
++ sma1TitleWord(v,0xf000,256,128,40)==0x7080&&sma1TitleWord(v,0xf000,256,120,80)==0x7090;
++}
++static unsigned sma1RoomBg(const uint8_t*v,unsigned bg,unsigned x,unsigned y){
++ return sma1TitlePixel(v,bg==0?0xd000:bg==1?0xd800:bg==2?0xe800:0xf000,0,bg==1?512:256,x,y,false);
++}
++static unsigned sma1RoomPlane(const uint8_t*v,int x,int y){
++ int ny=y-40,nx=x-40;
++ if(ny>=0&&ny<160&&nx>=0&&nx<240){
++  unsigned n=sma1RoomBg(v,3,nx,ny);if(n)return n;
++ }
++ /* The back plane meets the two angled side walls. For exposed rays,
++  * continue the checker lattice using the authentic boundary scanlines. */
++ int dist=y<120?120-y:y-120;
++ int sy=y<120?0:159;
++ int sx=120+(x-160)*80/(dist?dist:1);
++ while(sx<8)sx+=116;while(sx>=232)sx-=116;
++ unsigned n=sma1RoomBg(v,3,sx,sy);
++ unsigned c=sma1RoomBg(v,3,120,sy),o=sma1RoomBg(v,3,160,sy);
++ if(y<18||y>=222)n=n==c?o:c;
++ return n?n:c;
++}
++static unsigned sma1RoomWall(const uint8_t*v,int x,int y,int edge){
++ if(edge>=64&&x>=40&&x<280&&y>=80&&y<160)return sma1RoomBg(v,3,x-40,y-40);
++ /* Texture coordinates converge into the existing 80px rear wall.
++  * Both surfaces use the actual staggered 16x16 masonry repeat. */
++ int top=edge*80/64,height=240-2*top;
++ int sy=40+(y-top)*80/height;
++ if(sy<40)sy=40;if(sy>119)sy=119;
++ unsigned sx=128+((x<160?x-64:255-x)&31);
++ return sma1RoomBg(v,3,sx,sy);
++}
++static unsigned sma1RoomColumn(const uint8_t*v,int x,int y){
++ /* Three progressively smaller pillars, spaced rather than the original
++  * overlapping cropped silhouettes. Reuse a genuine column cap/shaft/base. */
++ static const int starts[]={0,24,46}, widths[]={15,13,11}, tops[]={0,30,57};
++ int ex=x<160?x:319-x;
++ for(int k=0;k<3;k++){
++  int dx=ex-starts[k],w=widths[k],top=tops[k],h=240-2*top;
++  if(dx<0||dx>=w||y<top||y>=top+h)continue;
++  int rel=y-top,cap=(8*w+5)/12;
++  int sx=32+dx*12/w,sy;
++  if(rel<cap)sy=32+rel*8/cap;
++  else if(rel>=h-cap)sy=120+(rel-(h-cap))*8/cap;
++  else sy=42+((rel-cap)&3);
++  unsigned n=sma1RoomBg(v,2,sx,sy);if(n)return n;
++ }
++ return 0;
++}
++/* A complete 4bpp OAM compositor for this exact room, including the native
++ * affine title text and blinking selectable cursor. Clip offscreen OBJ
++ * to the original interface rectangle so hidden options never leak. */
++static void sma1RoomObj(const uint8_t*v,const uint8_t*o,const mColor*pal,mColor*dst,unsigned stride,int k,unsigned priority,unsigned ea,unsigned eb){
++ static const uint8_t sz[12][2]={{8,8},{16,16},{32,32},{64,64},{16,8},{32,8},{32,16},{64,32},{8,16},{8,32},{16,32},{32,64}};
++ unsigned a=sma1TitleRead(o+k*8),b=sma1TitleRead(o+k*8+2),c=sma1TitleRead(o+k*8+4),shape=a>>14,size=b>>14;
++ if(shape>=3||((c>>10)&3)!=priority||((a>>10)&3)>1||(a&0x2000)||(!(a&0x100)&&(a&0x200)))return;
++ int x=b&511,y=a&255,w=sz[shape*4+size][0],h=sz[shape*4+size][1],dw=w,dh=h;bool aff=(a&0x100)!=0;
++ if(x>=256)x-=512;if(y>=160)y-=256;
++ int pa=256,pb=0,pc=0,pd=256;
++ if(aff){unsigned m=((b>>9)&31)*32;pa=(int16_t)sma1TitleRead(o+m+6);pb=(int16_t)sma1TitleRead(o+m+14);pc=(int16_t)sma1TitleRead(o+m+22);pd=(int16_t)sma1TitleRead(o+m+30);if(a&0x200){dw*=2;dh*=2;}}
++ if(x>=240||y>=160||x+dw<=0||y+dh<=0)return;
++ for(int sy=0;sy<dh;sy++)for(int sx=0;sx<dw;sx++){
++  int dx=x+sx,dy=y+sy;if(dy<0||dy>=160||dx>=240||dx<((shape==2&&priority==0&&(c&1023)==4&&x==-8)?-8:0))continue;
++  int px,py;
++  if(aff){px=((pa*(sx-dw/2)+pb*(sy-dh/2))>>8)+w/2;py=((pc*(sx-dw/2)+pd*(sy-dh/2))>>8)+h/2;}
++  else{px=(b&0x1000)?w-1-sx:sx;py=(b&0x2000)?h-1-sy:sy;}
++  if(px<0||px>=w||py<0||py>=h)continue;
++  unsigned tile=(c&1023)+32*(py>>3)+(px>>3);
++  unsigned n=(v[0x10000+32*(tile&1023)+4*(py&7)+(px&7)/2]>>(4*(px&1)))&15;
++  if(n){mColor*at=dst+(dy+40)*stride+dx+40,m=pal[256+16*(c>>12)+n];*at=(a&0x400)?mColorMix5Bit(ea,m,eb,*at):m;}
++ }
++}
++static bool sma1RoomPresent(struct GBA*g,mColor*dst,unsigned stride){
++ if(!dst||stride<320||!sma1RoomReady(g))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;const uint16_t*i=g->memory.io;
++ mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
++ unsigned ea=i[0x52/2]&31,eb=(i[0x52/2]>>8)&31;if(ea>16)ea=16;if(eb>16)eb=16;
++ static struct {bool valid;uint8_t witness[0x2000],tiles[0x8000],back[320*240],column[320*240];}cache;
++ /* BG2/BG3 map and tile regions: exact witnesses, palette remains live. */
++ if(!cache.valid||memcmp(cache.witness,v+0xe000,0x2000)||memcmp(cache.tiles,v,0x8000)){
++  memcpy(cache.witness,v+0xe000,0x2000);memcpy(cache.tiles,v,0x8000);cache.valid=true;
++  for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++   int edge=x<160?x:319-x,top=edge<64?edge*80/64:80;
++   cache.back[y*320+x]=(y>=top&&y<240-top)?sma1RoomWall(v,x,y,edge):sma1RoomPlane(v,x,y);
++   cache.column[y*320+x]=sma1RoomColumn(v,x,y);
++  }
++ }
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  unsigned n=cache.back[y*320+x];dst[y*stride+x]=pal[n];
++ }
++ for(int k=127;k>=0;k--)sma1RoomObj(v,o,pal,dst,stride,k,3,ea,eb);
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  unsigned n=cache.column[y*320+x];if(n)dst[y*stride+x]=pal[n];
++ }
++ for(int k=127;k>=0;k--)sma1RoomObj(v,o,pal,dst,stride,k,2,ea,eb);
++ for(unsigned y=0;y<160;y++)for(unsigned x=0;x<240;x++){
++  unsigned n=sma1RoomBg(v,1,(x+i[10])&511,y);if(n)dst[(y+40)*stride+x+40]=pal[n];
++ }
++ for(int k=127;k>=0;k--)sma1RoomObj(v,o,pal,dst,stride,k,1,ea,eb);
++ for(unsigned y=0;y<160;y++)for(unsigned x=0;x<240;x++){
++  unsigned n=sma1RoomBg(v,0,x,y);if(n)dst[(y+40)*stride+x+40]=pal[n];
++ }
++ for(int k=127;k>=0;k--)sma1RoomObj(v,o,pal,dst,stride,k,0,ea,eb);
++ unsigned mode=(i[0x50/2]>>6)&3,fade=i[0x54/2]&31;if(fade>16)fade=16;
++ if(mode>=2&&fade)for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){mColor*q=dst+y*stride+x;*q=mColorMix5Bit(16-fade,*q,fade,mode==2?M_COLOR_WHITE:0);}
++ return true;
++}
++#endif

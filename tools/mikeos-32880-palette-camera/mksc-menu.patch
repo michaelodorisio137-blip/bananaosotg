@@ -1,0 +1,224 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -108,6 +108,7 @@
+  * exterior source, palette, masks, priority and compositor. */
+ bool azKartHudReady(void){return kartHud;}
+ bool azKartHudRace(void){return kartRace;}
++bool azKartMenuCinematic(void){return kartMenuTitleAffine();}
+ int azKartHudExterior(int x,int y,bool move){return kartExterior(x,y,move);}
+ bool azDkcWorldPrepare(void){
+  kartPrepare(asG,azAutoSceneEnabled());
+@@ -170,6 +171,7 @@
+ bool azSma4TopHudAnchor(void){return azEngineScene==3&&maTopHudAnchor();}
+ bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
+ unsigned azTitleWorldMask(void){
++ if(kartMenuTitleMask())return kartMenuTitleMask();
+  if(dkl1Active)return dkl1Mask;
+  if(dkpMode)return dkpMask;
+  if(d3Panel)return d3PanelMask();
+@@ -270,6 +272,7 @@
+  return io[0x4a/2]&63;
+ }
+ int azTitleWorldIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(kartMenuTitleMask())return kartMenuTitleIndex(bg,x,y,sx,sy);
+  if(dkl1Active)return dkl1Index(bg,x,y,sx,sy);
+  if(dkpMode)return dkpIndex(bg,x,y,sx,sy);
+  if(d3Panel)return d3PanelIndex(asG,bg,x,y,sx,sy);
+@@ -290,11 +293,11 @@
+  if(azEngineScene==8)return bg==2&&kgaActive&&!((sx-kgaC.x)&(kgaC.geom.sw-1))&&!((sy-kgaC.y)&(kgaC.geom.sh-1))?kgaIndex(asG,x,y):-1;
+  return azAutoSceneEnabled()&&azAutoSceneActive()?wsExtraIndex(asG,bg,x,y,sx,sy):-1;
+ }
+-unsigned azWario4TitleRowMask(void){return azAutoSceneEnabled()&&azEngineScene==2?azW4RowMask():0;}
+-unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(dkl1Active)return dkl1Mask&5u;if(azEngineScene==2)return azW4RowMask();return azEngineScene==32&&d3LevelActive?15u:0;}
+-bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);if(azEngineScene==2)return azW4FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
+-bool azTitleAffineActive(void){return azAutoSceneEnabled()&&azEngineScene==5&&azKlonoaActive();}
+-int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
++unsigned azWario4TitleRowMask(void){if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();return azAutoSceneEnabled()&&azEngineScene==2?azW4RowMask():0;}
++unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();if(dkl1Active)return dkl1Mask&5u;if(azEngineScene==2)return azW4RowMask();return azEngineScene==32&&d3LevelActive?15u:0;}
++bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(kartMenu==1||kartMenu==2)return kartMenuTitleRow(bg,y,sx,sy,dst);if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);if(azEngineScene==2)return azW4FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
++bool azTitleAffineActive(void){return azAutoSceneEnabled()&&(kartMenuTitleAffine()||(azEngineScene==5&&azKlonoaActive()));}
++int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){if(kartMenuTitleAffine())return kartMenuAffineIndex(bg,y);return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
+ static unsigned azSceneProviderId(void){
+  if(!azAutoSceneEnabled())return 0;
+  if(czActive)return 1;
+--- a/kart-hud.h
++++ b/kart-hud.h
+@@ -5,6 +5,9 @@
+ #include <stdint.h>
+ static struct GBA *kartOwner;
+ static bool kartRace,kartHud;
++static unsigned kartMenu, kartIntroTop,kartIntroBottom;
++static bool kartTitleRoad;
++static void kartMenuPrepare(struct GBA*g);
+ static unsigned kartRead16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+ static bool kartGame(struct GBA*g){
+  const uint8_t*r=g?(const uint8_t*)g->memory.rom:0;
+@@ -30,7 +33,7 @@
+  return true;
+ }
+ static void kartPrepare(struct GBA*g,bool enabled){
+- kartOwner=g;kartRace=kartHud=false;if(!enabled||!kartGame(g))return;
++ kartOwner=g;kartRace=kartHud=false;kartMenu=kartIntroTop=kartIntroBottom=0;kartTitleRoad=false;if(!enabled||!kartGame(g))return;
+  const uint16_t*io=g->memory.io;
+  /* At frame start the game draws a regular-text sky; HBlank
+   * switches to affine track rendering farther down. Recognize both
+@@ -39,6 +42,7 @@
+    ((io[0]==0x1f40&&io[5]==0x0f07&&io[6]==0x4d07)||
+     (io[0]==0x1f41&&io[5]==0x0f05&&io[6]==0xf889));
+  if(kartRace)kartHud=kartProof((const uint8_t*)g->video.vram);
++ else kartMenuPrepare(g);
+ }
+ static int kartPixel(const uint8_t*v,unsigned x,unsigned y){
+  unsigned w=kartWord(v,x/8,y/8),px=(x&7)^((w&1024)?7:0),py=(y&7)^((w&2048)?7:0);
+@@ -56,11 +60,130 @@
+  if(x>=-32&&x<0&&y>=16&&y<120)return kartPixel(v,(unsigned)(x+32),(unsigned)y);
+  return 0;
+ }
++
++/* Exact text-map sampler used solely by the qualified title. Coordinates
++ * refer to the live native map; 0 is hardware transparency. */
++static unsigned kartTextPixel(const uint8_t*v,unsigned bc,unsigned x,unsigned y){
++ unsigned wide=(bc&0x4000)?512:256,high=(bc&0x8000)?512:256;
++ x&=wide-1;y&=high-1;
++ unsigned sc=((bc>>8)&31)*2048,cc=((bc>>2)&3)*16384;
++ unsigned map=sc+((y>>8)*(wide>>8)+(x>>8))*2048+2*(((y&255)>>3)*32+((x&255)>>3));
++ if(map+1>=0x10000)return 0;
++ unsigned w=kartRead16(v+map);
++ unsigned px=(x&7)^((w&1024)?7:0),py=(y&7)^((w&2048)?7:0),deep=!!(bc&128);
++ unsigned at=cc+(w&1023)*(deep?64:32)+py*(deep?8:4)+(deep?px:px/2);
++ if(at>=0x10000)return 0;
++ unsigned n=v[at];if(!deep){n=(n>>((px&1)*4))&15;if(n)n+=(w>>12)*16;}return n;
++}
++static unsigned kartTitleSkyWord(const uint8_t*v,unsigned x,unsigned y){return kartRead16(v+0x3800+2*(y*32+x));}
++/* Title sky is one authored 30x30 tile image. The two unused columns
++ * and rows are transparent, not sky. Validate symmetric boundary words. */
++static bool kartSkyProof(const uint8_t*v){
++ return kartTitleSkyWord(v,0,0)==0x4001&&kartTitleSkyWord(v,1,0)==0x4002&&
++        kartTitleSkyWord(v,29,0)==0x4401&&kartTitleSkyWord(v,0,9)==0x4035&&
++        kartTitleSkyWord(v,29,9)==0x4435&&kartTitleSkyWord(v,0,15)==0x4091&&
++        kartTitleSkyWord(v,29,15)==0x4491&&kartTitleSkyWord(v,0,29)==0x4124&&
++        kartTitleSkyWord(v,29,29)==0x4124&&!kartTitleSkyWord(v,30,0)&&
++        !kartTitleSkyWord(v,0,30);
++}
++/* Road at both frame edges is the same unobstructed 2-pixel dither
++ * (starting at native row 145). Copy only this original material, never
++ * the kart character image, bottom copyright or SINGLE PLAYER UI. */
++static bool kartRoadProof(const uint8_t*v){
++ for(unsigned y=145;y<160;y++){
++  unsigned a=kartTextPixel(v,0x858a,0,y+96),b=kartTextPixel(v,0x858a,1,y+96);
++  if(!a||!b)return false;
++  for(unsigned x=0;x<8;x++){
++   if(kartTextPixel(v,0x858a,x,y+96)!=((x&1)?b:a)||
++      kartTextPixel(v,0x858a,232+x,y+96)!=((x&1)?b:a))return false;
++  }
++ }
++ /* At the bottom both corners contain the same solid pavement. */
++ return kartTextPixel(v,0x858a,0,255)==kartTextPixel(v,0x858a,1,255);
++}
++/* Menu roles: 1 opening clouds, 2 complete title, 3 blue mode/class/
++ * character, 4 cup/course, 5 race-intro window, 6 pause/results.
++ * No unrelated tile rings or offscreen menu widget sprites are exposed. */
++static void kartMenuPrepare(struct GBA*g){
++ const uint16_t*io=g->memory.io;const uint8_t*v=(const uint8_t*)g->video.vram;
++ if((io[0]==0x1c40||io[0]==0x7f40)&&io[4]==0x4204&&io[5]==0x0405&&
++    (io[6]&~0x80)==0x850a&&io[7]==0x070b&&kartSkyProof(v)){
++  kartMenu=io[0]==0x1c40?1:2;
++  kartTitleRoad=kartMenu==2&&io[12]==0&&io[13]==96&&kartRoadProof(v);return;
++ }
++ /* Quick Run settings moves the dialog into BG1 and swaps char
++  * banks. Its offscreen BG1 rows contain the unused green wallpaper.
++  * The live dimmed blue wallpaper and tire are independently valid. */
++ if(io[0]==0x1741&&io[4]==0x0007&&io[5]==0x0204&&io[6]==0x448e){kartMenu=7;return;}
++ if(io[0]==0x1741&&io[5]==0x020b&&io[6]==0x448e){
++  if(io[4]==0x000b){kartMenu=3;return;}
++  if(io[4]==0x4604||io[4]==0x4684){kartMenu=4;return;}
++ }
++ /* Pause/menu overlay is BG0 0600 rather than race HUD 0700.
++  * Its unused map rows are black/flags. The palette is already dimmed
++  * by the game, so keep just authentic live race scenery; no UI clones. */
++ if(io[4]==0x0600&&io[7]==0x0c07&&
++    ((io[0]==0x1f41&&io[5]==0x0f05&&io[6]==0xf889)||
++     (io[0]==0x1f40&&io[5]==0x0f07&&io[6]==0x4d07))){
++  kartMenu=6;return;
++ }
++ if(io[4]==0x4600&&io[7]==0x0c07&&((io[0]==0x3f41&&io[5]==0x0f05&&io[6]==0xf889)||(io[0]==0x3f40&&io[5]==0x0f07&&io[6]==0x4d07))&&
++    io[0x40/2]==0x00f0&&io[0x4a/2]<=0x0021){
++  const unsigned wy=io[0x44/2];unsigned t=wy>>8,b=wy&255;
++  /* Preserve the live letterbox opening animation. Title labels stay
++   * native, only BG1 sky/BG2 track scenery widens inside its window. */
++  if(t<b&&b<=160){kartMenu=5;kartIntroTop=t;kartIntroBottom=b;return;}
++ }
++}
++static unsigned kartMenuTitleMask(void){
++ if(kartMenu==1||kartMenu==2)return 12;
++ if(kartMenu==5)return 14;
++ return 0;
++}
++static bool kartMenuTitleAffine(void){return kartMenu==5;}
++static int kartMenuTitleIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(!kartOwner)return -1;
++ const uint8_t*v=(const uint8_t*)kartOwner->video.vram;
++ if(kartMenu==1||kartMenu==2){
++  if(bg==3){
++   /* Extend sky texture logically from the nearest matching source
++    * edge; the title's last rows are already its solid night sky. */
++   int wx=x+sx,wy=y+sy;
++   if(wx<0)wx=-wx-1;else if(wx>=240)wx=479-wx;
++   if(wx<0||wx>=240)return 0;
++   if(wy<0)wy=0;else if(wy>239)wy=239;
++   return kartTextPixel(v,0x070b,(unsigned)wx,(unsigned)wy);
++  }
++  if(bg==2&&kartMenu==1)return kartTextPixel(v,0x850a,(unsigned)(x+sx),(unsigned)(y+sy));
++  if(bg==2&&kartMenu==2){
++   if(!kartTitleRoad||y<145)return 0;
++   return kartTextPixel(v,0x858a,(unsigned)x&1,(unsigned)(y<160?y+96:255));
++  }
++  return 0;
++ }
++ if(kartMenu==5&&(bg==1||bg==2||bg==3))return y>=(int)kartIntroTop&&y<(int)kartIntroBottom?-1:0;
++ return -1;
++}
++static int kartMenuAffineIndex(unsigned bg,int y){return kartMenu==5&&bg==2&&(y<(int)kartIntroTop||y>=(int)kartIntroBottom)?0:-1;}
++static bool kartMenuTitleRow(unsigned bg,int y,int sx,int sy,uint8_t*out){
++ if(kartMenu!=1&&kartMenu!=2)return false;
++ if(!(kartMenuTitleMask()&(1u<<bg)))return false;
++ for(unsigned k=0;k<320;k++)out[k]=(uint8_t)kartMenuTitleIndex(bg,(int)k-40,y,sx,sy);
++ return true;
++}
+ static int kartMenuMask(struct GBA*g){
+- if(!kartGame(g))return -1;const uint16_t*io=g->memory.io;
++ if(!kartGame(g))return -1;
++ if(kartMenu==1||kartMenu==2)return 12|32;
++ if(kartMenu==3)return 1|2|4|32;
++ if(kartMenu==4)return 2|4|32;
++ if(kartMenu==5)return 2|4|8|32;
++ if(kartMenu==6)return 2|4|8|32;
++ if(kartMenu==7)return 1|4|32;
++ const uint16_t*io=g->memory.io;
++ /* If exact geometry qualified as the known title or race transition
++  * but no semantic proof passed, preserve the native center safely. */
+  if((io[0]==0x1c40||io[0]==0x7f40)&&io[4]==0x4204&&io[5]==0x0405&&
+     (io[6]&~0x80)==0x850a&&io[7]==0x070b)return 32;
+- if(io[0]==0x1741&&(io[4]==0x4604||io[4]==0x4684)&&io[5]==0x020b&&io[6]==0x448e)return 2|32;
+  if(io[4]==0x4600&&io[7]==0x0c07&&((io[0]==0x3f41&&io[5]==0x0f05&&io[6]==0xf889)||(io[0]==0x3f40&&io[5]==0x0f07&&io[6]==0x4d07)))return 32;
+  return -1;
+ }
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -886,6 +886,7 @@
+ extern unsigned azSceneHudMask(void);
+ extern const uint8_t* azDkcWorldImage(void);
+ extern bool azTitleWorldActive(void);
++extern bool azKartMenuCinematic(void);
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
+ extern unsigned azWario4TitleRowMask(void);
+ extern bool azTitleWorldRow(unsigned,int,int,int,uint8_t*);
+@@ -1323,7 +1324,7 @@
+                 const int bg=order[k];if(!(titleMask&(1u<<bg)))continue;const bool affine=mode==1&&bg>=2;
+                 if((affine&&(!titleAffine||bg!=2))||
+                    (extra[bg][3]&&(GBAMosaicControlGetBgH(r->mosaic)||GBAMosaicControlGetBgV(r->mosaic)))||vy<extra[bg][0])continue;
+-                if(affine && y>=160 && (rise[bg][0]||rise[bg][1]||rise[bg][2]||rise[bg][3]))continue;
++                if(affine && y>=160 && !azKartMenuCinematic() && (rise[bg][0]||rise[bg][1]||rise[bg][2]||rise[bg][3]))continue;
+                 const int sx=rows[vy][bg][0]&511,sy=(rows[vy][bg][0]>>12)&511;
+                 /* Wario4's authenticated text-layer spans are shared
+                  * with the 240p software path. Preserve 0xffff in the

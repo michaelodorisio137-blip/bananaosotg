@@ -1,0 +1,59 @@
+--- a/sma1-room.h
++++ b/sma1-room.h
+@@ -16,26 +16,23 @@
+  return sma1TitlePixel(v,bg==0?0xd000:bg==1?0xd800:bg==2?0xe800:0xf000,0,bg==1?512:256,x,y,false);
+ }
+ static unsigned sma1RoomPlane(const uint8_t*v,int x,int y){
+- int ny=y-40,nx=x-40;
+- if(ny>=0&&ny<160&&nx>=0&&nx<240){
+-  unsigned n=sma1RoomBg(v,3,nx,ny);if(n)return n;
+- }
+- /* The back plane meets the two angled side walls. For exposed rays,
+-  * continue the checker lattice using the authentic boundary scanlines. */
+- int dist=y<120?120-y:y-120;
+- int sy=y<120?0:159;
+- int sx=120+(x-160)*80/(dist?dist:1);
+- while(sx<8)sx+=116;while(sx>=232)sx-=116;
+- unsigned n=sma1RoomBg(v,3,sx,sy);
+- unsigned c=sma1RoomBg(v,3,120,sy),o=sma1RoomBg(v,3,160,sy);
+- if(y<18||y>=222)n=n==c?o:c;
+- return n?n:c;
++ /* Common vanishing point (160,120) for the checker rays and the
++  * two wall/floor joins. Retain authored color phase per scanline. */
++ int dist=y<120?120-y:y-120,sd=dist>80?80:dist;
++ if(sd<40)sd=40;
++ int sy=y<120?80-sd:79+sd;
++ unsigned c=sma1RoomBg(v,3,120,sy),o=sma1RoomBg(v,3,120+sd*68/100,sy);
++ if(dist>=100){unsigned z=c;c=o;o=z;}
++ if(dist>=125){unsigned z=c;c=o;o=z;}
++ int ray=abs(x-160)*40/(dist?dist:1);
++ unsigned band=ray<18?0:1+(ray-18)/21;
++ return (band&1)?o:c;
+ }
+ static unsigned sma1RoomWall(const uint8_t*v,int x,int y,int edge){
+  if(edge>=64&&x>=40&&x<280&&y>=80&&y<160)return sma1RoomBg(v,3,x-40,y-40);
+  /* Texture coordinates converge into the existing 80px rear wall.
+   * Both surfaces use the actual staggered 16x16 masonry repeat. */
+- int top=edge*80/64,height=240-2*top;
++ int top=53+edge*27/64,height=240-2*top;
+  int sy=40+(y-top)*80/height;
+  if(sy<40)sy=40;if(sy>119)sy=119;
+  unsigned sx=128+((x<160?x-64:255-x)&31);
+@@ -44,7 +41,7 @@
+ static unsigned sma1RoomColumn(const uint8_t*v,int x,int y){
+  /* Three progressively smaller pillars, spaced rather than the original
+   * overlapping cropped silhouettes. Reuse a genuine column cap/shaft/base. */
+- static const int starts[]={0,24,46}, widths[]={15,13,11}, tops[]={0,30,57};
++ static const int starts[]={0,24,46}, widths[]={15,13,11}, tops[]={53,63,73};
+  int ex=x<160?x:319-x;
+  for(int k=0;k<3;k++){
+   int dx=ex-starts[k],w=widths[k],top=tops[k],h=240-2*top;
+@@ -91,7 +88,7 @@
+  if(!cache.valid||memcmp(cache.witness,v+0xe000,0x2000)||memcmp(cache.tiles,v,0x8000)){
+   memcpy(cache.witness,v+0xe000,0x2000);memcpy(cache.tiles,v,0x8000);cache.valid=true;
+   for(int y=0;y<240;y++)for(int x=0;x<320;x++){
+-   int edge=x<160?x:319-x,top=edge<64?edge*80/64:80;
++   int edge=x<160?x:319-x,top=edge<64?53+edge*27/64:80;
+    cache.back[y*320+x]=(y>=top&&y<240-top)?sma1RoomWall(v,x,y,edge):sma1RoomPlane(v,x,y);
+    cache.column[y*320+x]=sma1RoomColumn(v,x,y);
+   }

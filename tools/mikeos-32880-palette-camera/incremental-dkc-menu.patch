@@ -1,0 +1,203 @@
+--- a/dkc1-panels.h
++++ b/dkc1-panels.h
+@@ -19,6 +19,44 @@
+  unsigned n=(v[a]>>(4*(px&1)))&15;
+  return n?(w>>12)*16+n:0;
+ }
++static unsigned dkpHash(const uint8_t*p,unsigned n){unsigned h=2166136261u;while(n--)h=(h^*p++)*16777619u;return h;}
++typedef struct {const uint8_t *map,*tab;unsigned w,h,n;} DKPDirect;
++static DKPDirect dkpDirect[2];
++static uint16_t dkpDirectWords[2][45*30];
++static unsigned dkpDirectWord(const DKPDirect*m,int x,int y){
++ if(x<0||y<0||x>=(int)m->w*24||y>=(int)m->h*24)return 0x10000;
++ unsigned id=dkp16(m->map+4+2*((unsigned)y/24*m->w+(unsigned)x/24));
++ if(id>=m->n)return 0x10000;
++ return dkp16(m->tab+2+18*id+2*((y/8%3)*3+x/8%3));
++}
++static bool dkpDirectPrepare(struct GBA*g,unsigned bg,unsigned rec,unsigned w,unsigned h,unsigned n,unsigned mh,unsigned th){
++ const uint8_t*i=(const uint8_t*)g->memory.iwram,*e=(const uint8_t*)g->memory.wram,*v=(const uint8_t*)g->video.vram;
++ unsigned mp=dkp16(i+rec)|(uint32_t)dkp16(i+rec+2)<<16,tp=dkp16(i+rec+4)|(uint32_t)dkp16(i+rec+6)<<16;
++ if(mp<0x02000000||tp<0x02000000||mp>0x02040000-4-2*w*h||tp>0x02040000-2-18*n)return false;
++ const uint8_t*m=e+mp-0x02000000,*t=e+tp-0x02000000;
++ if(dkp16(m)!=w||dkp16(m+2)!=h||dkp16(t)!=n||dkpHash(m,4+2*w*h)!=mh||dkpHash(t,2+18*n)!=th)return false;
++ unsigned ch=((g->memory.io[4+bg]>>2)&3)*0x4000;
++ for(unsigned k=0;k<w*h;k++)if(dkp16(m+4+2*k)>=n)return false;
++ for(unsigned k=0;k<n*9;k++)if(ch+(dkp16(t+2+2*k)&1023)*32+32>65536)return false;
++ DKPDirect z={m,t,w,h,n};
++ /* The minigame's native camera is fixed at x=y=0. Full hardware
++  * visible map proof, independent of the additional authored cells. */
++ for(int y=0;y<160;y+=8)for(int x=0;x<240;x+=8)if(dkpDirectWord(&z,x,y)!=dkpWord(v,bg,x,y))return false;
++ /* Predecode source metatile words once, not on every exterior pixel.
++  * The two validated layouts fit 45x30 tiles. */
++ if(w>15||h>10)return false;
++ for(unsigned y=0;y<h*3;y++)for(unsigned x=0;x<w*3;x++)
++  dkpDirectWords[bg][y*45+x]=(uint16_t)dkpDirectWord(&z,x*8,y*8);
++ dkpDirect[bg]=z;return true;
++}
++static int dkpDirectPixel(struct GBA*g,unsigned bg,int x,int y){
++ const DKPDirect*m=&dkpDirect[bg];
++ if(x<0||y<0||x>=(int)m->w*24||y>=(int)m->h*24)return 0;
++ unsigned w=dkpDirectWords[bg][(y>>3)*45+(x>>3)];
++ unsigned px=(x&7)^((w&1024)?7:0),py=(y&7)^((w&2048)?7:0),a=((g->memory.io[4+bg]>>2)&3)*0x4000+(w&1023)*32+py*4+px/2;
++ if(a>=65536)return 0;const uint8_t*v=(const uint8_t*)g->video.vram;
++ unsigned n=(v[a]>>(4*(px&1)))&15;return n?(w>>12)*16+n:0;
++}
+ static bool dkpROM(struct GBA*g){
+  return g&&g->memory.romSize==0x800000&&(azDkcSceneCrc(g)==0x12f7a968u||g->romCrc32==0xc05c1406u);
+ }
+@@ -162,13 +200,22 @@
+   /* Authored DK-shaped wipe: actual backdrop outside original window. */
+   dkpMode=3;dkpWindow=32;dkpG=g;return true;
+  }
+- if(dc==0x1340&&io[4]==0x1f02&&io[5]==0x1e0b&&
++ if((dc==0x1340||(dc==0x1740&&io[6]==0x1d08&&dkpHash(v+0xe800,2048)==0xc9eb303cu))&&io[4]==0x1f02&&io[5]==0x1e0b&&
+     io[8]>=20&&io[8]<=28&&io[9]>=20&&io[9]<=28&&dkpTitleProof(v)){
+   dkpMode=1;dkpMask=3;dkpWindow=3|16|32;dkpG=g;return true;
+  }
+  if((dc==0x1940||dc==0x1140)&&io[4]==0x1f01&&dkpWallpaper(v,0)){
+   dkpMode=2;dkpWindow=1|16|32;dkpG=g;return true;
+  }
++ /* Funky's fishing menu and minigame each have fixed 4bpp tilemaps.
++  * BG1 is a 64px horizontally repeated underwater texture, proven across
++  * 30 valid tile rows. BG0 has fixed authored landscape, not a 256-row
++  * looping world. Never expose stale underside tiles or copied score. */
++ if(dc==0x1340&&io[5]==0x1e0a&&io[6]==0x1d08&&io[7]==0&&
++    ((io[4]==0x1f00&&dkpHash(v+0xf800,2048)==0x8093bc2fu&&dkpHash(v+0xf000,2048)==0x7e609521u)||
++     (io[4]==0x1f01&&dkpDirectPrepare(g,0,0x40cc,15,7,105,0xe4e62795u,0xf61a0719u)&&dkpDirectPrepare(g,1,0x4120,11,10,110,0x262c002du,0x55a5eebbu)))){
++   dkpMode=io[4]==0x1f00?6:7;dkpMask=3;dkpWindow=3|32|(dkpMode==7?16:0);dkpG=g;return true;
++ }
+  /* Player mode overlays its text on the same animated leaves,
+   * moved to BG1. Never extend the text plane into the outer canvas. */
+  if(dc==0x1340&&io[4]==0x1f02&&io[5]==0x1e0b&&dkpWallpaper(v,1)){
+@@ -196,6 +243,39 @@
+  const uint8_t*v=(const uint8_t*)dkpG->video.vram;unsigned bc=dkpG->memory.io[4+bg];
+  sx&=511;sy&=511;if(sx>=256)sx-=512;if(sy>=256)sy-=512;
+  int wx=x+sx,wy=y+sy;
++ if(dkpMode==7){
++  /* The underlying minigame records actually contain 360x168
++   * foreground and 264x240 water: expose their real cells, not ring
++   * leftovers. 64px water repeat is verified on the native tilemap. */
++  if(bg==1){
++   /* Game's actual water/sand plane is opaque through row 223. Rows
++    * 224..239 and column 256+ are empty metatile padding. Continue the
++    * native fine-grained sand/water phase from the last real material. */
++   int yy=wy<0?(wy&7):wy>=224?192+((wy-192)&31):wy;
++   return dkpDirectPixel(dkpG,bg,wx&63,yy);
++  }
++  if(bg==0){
++   if(wy<0||wy>=168)return 0;
++   if(wy<56)return dkpDirectPixel(dkpG,bg,wx&255,wy);
++   if(wy>=152&&(wx<0||wx>=256))
++    return dkpDirectPixel(dkpG,bg,wx<0?(wx&7):248+(wx&7),wy);
++   return dkpDirectPixel(dkpG,bg,wx,wy);
++  }
++  return 0;
++ }
++ if(dkpMode==6){
++  if(bg==1){
++   /* Actual 64px cycle, and keep water/sand texture in bounds. */
++   int y=wy;
++   if(y<0)y=(y&7);
++   if(y>=240)y=232+(y&7);
++   return dkpSample(v,bg,bc,wx&63,y);
++  }
++  if(bg==0){
++   if(wx>=0&&wx<256&&wy>=0&&wy<168)return dkpSample(v,bg,bc,wx,wy);
++   return 0;
++  }return 0;
++ }
+  if(dkpMode==5)return bg==1?dkpSample(v,bg,bc,wx,wy):0;
+  if(dkpMode==1){
+   if(bg==0){
+--- a/dkc2-panel.h
++++ b/dkc2-panel.h
+@@ -8,7 +8,7 @@
+ static struct GBA*d2g;
+ static unsigned d2kind,d2mask,d2win;
+ static uint8_t d2sky[128];
+-typedef struct {const uint8_t *map,*tab;unsigned w,h,n,base,cb,sb;int x,y;bool wrap;} D2Map;
++typedef struct {const uint8_t *map,*tab;unsigned w,h,n,base,cb,sb;int x,y;bool wrap;unsigned xPeriod;} D2Map;
+ static D2Map d2map[4];
+ static DKC3Layer d2over[4];
+ typedef struct {int x,y;unsigned a;const uint8_t*p;bool valid;} D2Cache;
+@@ -35,7 +35,7 @@
+ static void d2reset(void){d2g=NULL;d2kind=d2mask=d2win=0;memset(d2cache,0,sizeof d2cache);}
+ static int d2mod(int x,int n){x%=n;return x<0?x+n:x;}
+ static int d2signed(unsigned x){x&=511;return x>=256?(int)x-512:(int)x;}
+-static unsigned d2word(const D2Map*m,int x,int y){if(m->wrap){x=d2mod(x,m->w*24);y=d2mod(y,m->h*24);}if(x<0||y<0||x>=(int)m->w*24||y>=(int)m->h*24)return 0x10000;unsigned i=m->map[4+(y/24)*m->w+x/24],word=d2u16(m->tab+2+18*i+2*((y/8%3)*3+x/8%3));return (word&0xfc00)|((word&1023)+m->base);}
++static unsigned d2word(const D2Map*m,int x,int y){if(m->wrap){x=d2mod(x,m->xPeriod?m->xPeriod:m->w*24);y=d2mod(y,m->h*24);}if(x<0||y<0||x>=(int)m->w*24||y>=(int)m->h*24)return 0x10000;unsigned i=m->map[4+(y/24)*m->w+x/24],word=d2u16(m->tab+2+18*i+2*((y/8%3)*3+x/8%3));return (word&0xfc00)|((word&1023)+m->base);}
+ static bool d2mapPrepare(struct GBA*g,unsigned bg,unsigned rec,bool wrap,unsigned mh,unsigned th){
+  const uint8_t*i=(const uint8_t*)g->memory.iwram,*e=(const uint8_t*)g->memory.wram,*v=(const uint8_t*)g->video.vram;const uint16_t*io=g->memory.io;
+  unsigned mp=d2u32(i+rec),tp=d2u32(i+rec+4);if(mp<0x02000000||mp>0x0203fffc||tp<0x02000000||tp>0x0203fffe)return false;mp-=0x02000000;tp-=0x02000000;
+@@ -46,7 +46,7 @@
+  for(unsigned k=0;k<n*9;k++){unsigned z=(d2u16(t+2+2*k)&1023)+base;if(z>=1024||cb+z*32+32>0x10000)return false;}
+  int x=(int32_t)d2u32(i+rec+0x40),y=(int32_t)d2u32(i+rec+0x44);if(x<0||y<0||x>65535||y>65535)return false;
+  int sx=io[8+bg*2]&255,sy=io[9+bg*2]&255,dx=(int8_t)(sx-x),dy=(int8_t)(sy-y);if(dx<-8||dx>8||dy<-8||dy>8)return false;x+=dx;y+=dy;
+- D2Map z={m,t,w,h,n,base,cb,sb,x,y,wrap};
++ D2Map z={m,t,w,h,n,base,cb,sb,x,y,wrap,(rec==0x4658||(rec==0x46ac&&mh==0x0c40d12bu))?256u:0u};
+  for(int yy=0;yy<160;yy+=8-((yy+sy)&7))for(int xx=0;xx<240;xx+=8-((xx+sx)&7)){
+  unsigned hw=d2u16(v+sb+2*((((yy+sy)&255)>>3)*32+(((xx+sx)&255)>>3)));if(d2word(&z,x+xx,y+yy)!=hw)return false;
+  }d2map[bg]=z;return true;
+@@ -115,6 +115,22 @@
+  if(a==0x1f01&&b==0x1e0b&&c==0&&d==0x1d08&&d2hash(v+0xf800,21*64)==0x9fddefebu&&d2hash(v+0xf000,24*64)==0x1ea63b01u&&d2hash(v+0xe800,21*64)==0x465f22b5u){d2kind=1;d2mask=11;}
+  else if(a==0x1f03&&b==0x1e0b&&c==0x1d0a&&d==0x1c09&&d2hash(v+0xf800,21*64)==0x9eef1672u&&d2hash(v+0xf000,24*64)==0x1ea63b01u&&d2hash(v+0xe800,21*64)==0x847f4c17u&&d2hash(v+0xe000,21*64)==0x2790623au){d2kind=2;d2mask=15;}
+  else if(a==0x1f02&&b==0x1e0b&&c==0x1d0a&&(d==0x1e08||d==0x1d0a)&&d2hash(v+0xf800,21*64)==0x4aa7ae08u&&g->video.palette[1]==0){d2g=g;for(int y=0;y<=159;y+=159)for(int x=0;x<=239;x+=239){int xx=x+(io[8]&255),yy=y+(io[9]&255);if(d2pixel(0,d2ringword(v,0xf800,xx,yy),xx,yy)!=1){d2reset();return false;}}d2kind=4;d2mask=1;}
++ /* Expresso Racing menus: two ROM-authenticated scrolling jungle
++  * records contain 264x168 foreground and 264x264 backdrop. The
++  * banner and affine text plane are fixed to native coordinates. */
++ else if(a==0x1f02&&b==0x1e0b&&d==0x1c08&&
++         (dc&0x1f00)==0x1f00&&
++         d2mapPrepare(g,0,0x4658,true,0x91e61ffcu,0x7258c637u)&&
++         d2mapPrepare(g,1,0x46ac,true,0x825551b1u,0x32635bfcu)){d2kind=8;d2mask=3;}
++ /* Funky's Flights menu/instructions: genuine 264x720 sky atlas
++  * scrolling with a 256px horizontal art period. Foreground
++  * character, banner and text remain only in their native layout. */
++ else if(a==0x1f01&&b==0x1e0b&&c==0x1d08&&d==0x1c08&&
++         (dc&0x1f00)==0x1f00&&d2mapPrepare(g,1,0x46ac,true,0x0c40d12bu,0x2031a3ffu)){d2kind=9;d2mask=2;}
++ /* Bag a Bug high-score: genuine full 264x240 forest backdrop.
++  * The toll booth, score and native artwork are not tiled outside. */
++ else if(a==0x1f01&&b==0x1e09&&c==0x1d0a&&d==0x1d08&&
++         (dc&0x1f00)==0x1b00&&d2mapPrepare(g,1,0x46ac,true,0x5c52e8c2u,0xf3ccd188u)){d2kind=10;d2mask=2;}
+  /* Bonus Games list reuses the actual player-select parchment
+   * with an independent selection banner. Native black surround
+   * (palette 1) continues; never copy the treasure-map icon or text. */
+@@ -122,10 +138,16 @@
+          (dc&0x1f00)==0x1300&&io[8]==0&&io[9]==0&&
+          d2hash(v+0xf800,2048)==0x1dadc608u&&
+          d2hash(v+0xf000,2048)==0x89e5cfa3u&&g->video.palette[1]==0){d2kind=4;d2mask=1;}
++ /* The same paper is used for the multiplayer cable prompt. Its
++  * icon and instruction text are separate: do not echo them. */
++ else if(a==0x1f02&&b==0x1e09&&c==0x1d0a&&d==0x1d08&&
++         (dc&0x1f00)==0x1b00&&io[8]==0&&io[9]==0&&
++         d2hash(v+0xf800,2048)==0x1dadc608u&&
++         d2hash(v+0xf000,2048)==0xb839f0c5u&&g->video.palette[1]==0){d2kind=4;d2mask=1;}
+  /* Center the authenticated save parchment; its backdrop is black.
+   * Its edge scroll cells contain repeated buttons and text, not more
+   * parchment artwork. Never wrap those cells into the exterior. */
+- else if(a==0x1f01&&b==0x1e05&&c==0x1d08&&d==0x1c0b&&
++ else if(a==0x1f01&&b==0x1e05&&((c==0x1d08&&d==0x1c0b)||(c==0x1d0a&&d==0x1d0b))&&
+          (dc&0x1f00)==0x1100&&io[8]==0&&io[9]==0&&
+          d2hash(v+0xf800,2048)==0x853db91bu){d2kind=7;d2mask=0;}
+  else if(a==0x1f01&&b==0x1e08&&(c==0x1d0a||c==0x1d0b)&&d==0x1d0a&&d2u32(i+0x3720)==0&&d2hash(v,997*32)==0x45a50877u&&d2mapPrepare(g,0,0x3738,false,0x6ae9e80au,0x13f02cbau)&&d2mapPrepare(g,3,0x3834,true,0xc4cb1b02u,0x84b7bbebu)){d2kind=5;d2mask=9;}
+@@ -141,6 +163,21 @@
+  if(d2kind==4)return 1;
+  if(d2kind==6)return d2overIndex(bg,x,y,sx,sy);
+  const uint8_t*v=(const uint8_t*)d2g->video.vram;
++ if(d2kind==9||d2kind==10){
++  D2Map*m=&d2map[bg];int wx=m->x+x,wy=m->y+y;
++  if(d2kind==10&&wy<0)wy=-1-wy; /* only the distant forest texture */
++  if(wy<0||wy>=(int)m->h*24)return 0;
++  unsigned w=d2word(m,wx,wy);return d2pixel(m->cb,w,wx,wy);
++ }
++ if(d2kind==8){
++  D2Map*m=&d2map[bg];int wx=m->x+x,wy=m->y+y;
++  /* No vertical ring wrap: background's extra authored rows are
++   * real scenery. Foreground stops at its actual boundary. */
++  if(bg==0&&(wy<0||wy>=(int)m->h*24))return 0;
++  if(bg==1&&wy<0){wx=0;wy=0;}
++  if(bg==1&&wy>=(int)m->h*24)wy=(int)m->h*24-8+(wy&7);
++  unsigned w=d2word(m,wx,wy);return d2pixel(m->cb,w,wx,wy);
++ }
+  if(d2kind==5){D2Map*m=&d2map[bg];int wx=m->x+x,wy=m->y+y;unsigned w=d2word(m,wx,wy);return d2pixel(m->cb,w,wx,wy);}
+  if(bg==1){int wy=(y+sy)&255,wx=(x+sx)&255;unsigned w=d2ringword(v,0xf000,wx,wy);if(y<0)return 255;if(wy>=192&&((w>>12)!=15||!(d2sky[(w&1023)>>3]&(1u<<(w&7)))))return 255;return d2pixel(0x8000,w,wx,wy);}
+  int wx=x+d2signed(sx),wy=y+d2signed(sy);if(wy<0||wy>=168||((wx<0||wx>=256)&&!(d2kind==2&&bg==3)))return 0;

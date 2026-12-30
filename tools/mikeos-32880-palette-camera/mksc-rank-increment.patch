@@ -1,0 +1,205 @@
+--- a/kart-hud.h
++++ b/kart-hud.h
+@@ -4,11 +4,12 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ static struct GBA *kartOwner;
+-static bool kartRace,kartHud,kartMap;
++static bool kartRace,kartHud,kartMap,kartRank;
+ static unsigned kartMenu, kartIntroTop,kartIntroBottom;
+ static bool kartTitleRoad;
+ static void kartMenuPrepare(struct GBA*g);
+ static bool kartMapProof(struct GBA*g);
++static bool kartRankProof(const uint8_t*v);
+ static unsigned kartRead16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+ static bool kartGame(struct GBA*g){
+  const uint8_t*r=g?(const uint8_t*)g->memory.rom:0;
+@@ -34,7 +35,7 @@
+  return true;
+ }
+ static void kartPrepare(struct GBA*g,bool enabled){
+- kartOwner=g;kartRace=kartHud=kartMap=false;kartMenu=kartIntroTop=kartIntroBottom=0;kartTitleRoad=false;if(!enabled||!kartGame(g))return;
++ kartOwner=g;kartRace=kartHud=kartMap=kartRank=false;kartMenu=kartIntroTop=kartIntroBottom=0;kartTitleRoad=false;if(!enabled||!kartGame(g))return;
+  const uint16_t*io=g->memory.io;
+  /* At frame start the game draws a regular-text sky; HBlank
+   * switches to affine track rendering farther down. Recognize both
+@@ -42,7 +43,7 @@
+  kartRace=io[4]==0x0700&&io[7]==0x0c07&&!io[8]&&!io[9]&&!(io[0x50/2]&0x0101)&&
+    ((io[0]==0x1f40&&io[5]==0x0f07&&io[6]==0x4d07)||
+     (io[0]==0x1f41&&io[5]==0x0f05&&io[6]==0xf889));
+- if(kartRace){kartHud=kartProof((const uint8_t*)g->video.vram);kartMap=kartHud&&kartMapProof(g);}
++ if(kartRace){kartHud=kartProof((const uint8_t*)g->video.vram);kartMap=kartHud&&kartMapProof(g);kartRank=kartHud&&kartRankProof((const uint8_t*)g->video.vram);}
+  else kartMenuPrepare(g);
+ }
+ static int kartPixel(const uint8_t*v,unsigned x,unsigned y){
+@@ -56,6 +57,15 @@
+ static bool kartMarker(unsigned i,uint16_t a,uint16_t b,uint16_t c){
+  return i<8&&!(a&0xff00)&&!(b&0xfe00)&&(c&0x0fff)==0x118&&
+   ((c>>12)==7||(i==0&&(c>>12)==5));
++}
++/* The live rank uses a fixed ten-tile display; red/white/ordinal
++ * updates modify its tile contents and palette, not its geometry. */
++static bool kartRankProof(const uint8_t*v){
++ for(unsigned y=16;y<=18;y++)for(unsigned x=0;x<6;x++){
++   unsigned expected=(x>=1 && x<=(y==18?5:3))?0xe0+3*(y-16)+x-1:0;
++   if((kartWord(v,x,y)&1023)!=expected)return false;
++ }
++ return true;
+ }
+ static bool kartMapProof(struct GBA*g){
+  const uint8_t*v=(const uint8_t*)g->video.vram;
+@@ -79,6 +89,8 @@
+  if(!kartRace)return -1;
+  if(!kartHud||!move)return 0;
+  const uint8_t*v=(const uint8_t*)kartOwner->video.vram;
++ if(kartRank&&x>=-32&&x<8&&y>=168&&y<192)
++  return kartPixel(v,(unsigned)(x+40),(unsigned)(y-40));
+  if(kartMap&&mapMove&&y>=136&&y<200&&x>=216&&x<280)
+   return kartPixel(v,(unsigned)(x-40),(unsigned)(y-40));
+  if(x>=0&&x<240&&y>=-32&&y<0&&kartTopCell((unsigned)x/8,(unsigned)(y+32)/8))
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -131,6 +131,7 @@
+ bool azKartMenuCinematic(void){return kartMenuTitleAffine();}
+ int azKartHudExterior(int x,int y,bool move,bool mapMove){return kartExterior(x,y,move,mapMove);}
+ bool azKartMapReady(void){return kartMap;}
++bool azKartRankReady(void){return kartRank;}
+ bool azKartMapMarker(unsigned i,uint16_t a,uint16_t b,uint16_t c,uint16_t*palette){return kartMapMarker(i,a,b,c,palette);}
+ bool azDkcWorldPrepare(void){
+  kartPrepare(asG,azAutoSceneEnabled());
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -584,6 +584,7 @@
+ static bool azKartRaceActive,azSwKartMapActive;
+ extern int azKartHudExterior(int,int,bool,bool);
+ extern bool azKartMapReady(void);
++extern bool azKartRankReady(void);
+ extern bool azKartMapMarker(unsigned,uint16_t,uint16_t,uint16_t,uint16_t*);
+ extern void azMarioPresentationMask(unsigned);
+ extern unsigned azGbaExtendedLayers;
+@@ -824,7 +825,7 @@
+     int mode=GBARegisterDISPCNTGetMode(r->dispcnt);
+     if(live==0){
+         azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();azKartRaceActive=azKartHudRace();azSwKartMapActive=(azGbaExtendedLayers&17)==17&&azKartMapReady();
+-        static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u)|(azMario3HudReady()?16u:0u)|((azGbaExtendedLayers&1)&&azKartHudReady()?32u:0u)|(azMario2ReserveReady()?64u:0u)|(azSma4MapStatusAnchor()?128u:0u)|(azSwKartMapActive?256u:0u);
++        static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u)|(azMario3HudReady()?16u:0u)|((azGbaExtendedLayers&1)&&azKartHudReady()?32u:0u)|(azMario2ReserveReady()?64u:0u)|(azSma4MapStatusAnchor()?128u:0u)|(azSwKartMapActive?256u:0u)|(((azGbaExtendedLayers&1)&&azKartRankReady())?512u:0u);
+         /* The relocated HUD can cross the original LCD as camera Y changes.
+          * Force native redraw even when the OAM and status words are unchanged. */
+         int mario1Origin=azMario1HudOrigin();
+@@ -1086,6 +1087,7 @@
+                 if(azSwEnabled&&azSwKartMapActive&&y>=96){
+                     int start=softwareRenderer->start,end=softwareRenderer->end;
+                     softwareRenderer->start=y<120&&start<32?32:start;
++                    if(y>=128&&y<152&&azKartRankReady()&&softwareRenderer->start<48)softwareRenderer->start=48;
+                     softwareRenderer->end=end<176?end:176;
+                     if(softwareRenderer->start<softwareRenderer->end)
+                         GBAVideoSoftwareRendererDrawBackgroundMode0(softwareRenderer,&softwareRenderer->bg[0],y);
+@@ -1098,6 +1100,12 @@
+                         }
+                     }
+                     softwareRenderer->start=start;softwareRenderer->end=end;
++                }else if(azSwEnabled&&(azGbaExtendedLayers&1)&&azKartRankReady()&&y>=128&&y<152){
++                    int start=softwareRenderer->start;
++                    if(softwareRenderer->start<48)softwareRenderer->start=48;
++                    if(softwareRenderer->start<softwareRenderer->end)
++                        GBAVideoSoftwareRendererDrawBackgroundMode0(softwareRenderer,&softwareRenderer->bg[0],y);
++                    softwareRenderer->start=start;
+                 }else
+                 if(azSwEnabled&&(azGbaExtendedLayers&1)&&azKartHudReady()&&y<120){
+                     /* The proof guarantees this is one fixed HUD plane.
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -893,6 +893,7 @@
+ extern bool azKartMenuCinematic(void);
+ extern bool azKartRoadActive(void);
+ extern bool azKartMapReady(void);
++extern bool azKartRankReady(void);
+ extern bool azKartMapMarker(unsigned,uint16_t,uint16_t,uint16_t,uint16_t*);
+ #include "mksc-road.h"
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
+@@ -912,7 +913,7 @@
+ void azGbaSetRasterScale(int scale) { azRasterScale=scale==1?1:2; }
+ void azGbaSetDualPanels(int enabled) { azDualPanels=!!enabled; }
+ void azGbaSetPrimaryPanel(int panel) { azPrimaryPanel=azDualPanels&&panel?1:0; }
+-static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc,azPrimaryLoc,azRiseLoc,azKartRoadLoc,azKartMapLoc;
++static GLint azCfg,azExtra,azDisp,azBlend,azBatch,azMosaic,azFilter,azOrderLoc,azPrimaryLoc,azRiseLoc,azKartRoadLoc,azKartMapLoc,azKartRankLoc;
+ extern int azGbaAffineFilter;
+ GLuint azGbaExteriorFramebuffer(void) { return azExtProgram ? azExtFbo : 0; }
+ GLuint azGbaExteriorTexture(void) { return azExtProgram ? azExtTex : 0; }
+@@ -987,6 +988,7 @@
+ "uniform ivec4 azAffineRise[4]; // 8-row delta: dx, dy, sx, sy\n"
+ "uniform ivec3 azKartRoad; // center delta in 8.8, fit admitted\n"
+ "uniform int azKartMap;\n"
++"uniform int azKartRank;\n"
+ "uniform ivec4 azOrder; // front-to-back eligible backgrounds\n"
+ "uniform ivec4 disp; // mode, frame select, forced blank, backdrop blend flags\n"
+ "uniform ivec4 blend; // effect, a, b, brightness\n"
+@@ -1049,7 +1051,8 @@
+ "    }\n"
+ "    if(text) {\n"
+ "        ivec2 q=ivec2(floor(pos))+ivec2(l.x&511,(l.x>>12)&511);\n"
+-"        if(i==0 && azKartMap!=0){\n"
++"        if(i==0 && azKartRank!=0 && pos.x>=-32.0&&pos.x<8.0&&pos.y>=168.0&&pos.y<192.0)q=ivec2(floor(pos))+ivec2(40,-40);\n"
++"        else if(i==0 && azKartMap!=0){\n"
+ "            if(pos.x>=216.0&&pos.x<280.0&&pos.y>=136.0&&pos.y<200.0)q=ivec2(floor(pos))-ivec2(40);\n"
+ "            else return false;\n"
+ "        }\n"
+@@ -1191,6 +1194,7 @@
+     azRiseLoc=glGetUniformLocation(azExtProgram,"azAffineRise[0]");
+     azKartRoadLoc=glGetUniformLocation(azExtProgram,"azKartRoad");
+     azKartMapLoc=glGetUniformLocation(azExtProgram,"azKartMap");
++    azKartRankLoc=glGetUniformLocation(azExtProgram,"azKartRank");
+     azOrderLoc=glGetUniformLocation(azExtProgram,"azOrder");
+     azDisp=glGetUniformLocation(azExtProgram,"disp");
+     azBlend=glGetUniformLocation(azExtProgram,"blend");
+@@ -1300,6 +1304,7 @@
+     }
+     glUniform3i(azKartRoadLoc,roadDelta[0],roadDelta[1],roadFit);
+     glUniform1i(azKartMapLoc,azGlKartMapActive);
++    glUniform1i(azKartRankLoc,(azGbaExtendedLayers&1)&&azKartRankReady());
+     glUniform4iv(azOrderLoc,1,order);
+     glUniform4i(azDisp,mode,GBARegisterDISPCNTIsFrameSelect(r->dispcnt),GBARegisterDISPCNTIsForcedBlank(r->dispcnt),r->target1Bd|(r->target2Bd<<1));
+     glUniform4i(azBlend,r->blendEffect,r->blda,r->bldb,r->bldy);
+@@ -2564,23 +2569,35 @@
+         glDrawArrays(GL_TRIANGLE_FAN,0,4);
+     }
+     bool kartMap=background==&renderer->bg[0]&&azGlKartMapActive;
+-    if(kartMap&&y>=firstY){
++    bool kartRank=background==&renderer->bg[0]&&(azGbaExtendedLayers&1)&&azKartRankReady();
++    if((kartMap||kartRank)&&y>=firstY){
+         glUniform1iv(uniforms[GBA_GL_BG_OFFSET],GBA_VIDEO_VERTICAL_PIXELS,background->scanlineOffset);
+         // The original source box 176..239,96..159 is hidden once.
+-        int top=y<95?y:95;
++        int topLimit=kartMap?95:127;
++        int top=y<topLimit?y:topLimit;
+         if(top>=firstY){
+             glScissor(0,firstY*renderer->scale,240*renderer->scale,(top-firstY+1)*renderer->scale);
+             glUniform2i(uniforms[GBA_GL_VS_LOC],top-firstY+1,firstY);
+             glDrawArrays(GL_TRIANGLE_FAN,0,4);
+         }
+-        int lower=firstY>96?firstY:96;
++        int lower=firstY>topLimit+1?firstY:topLimit+1;
++        int right=kartMap?176:240;
+         if(y>=lower){
+-            glScissor(0,lower*renderer->scale,176*renderer->scale,(y-lower+1)*renderer->scale);
+-            glUniform2i(uniforms[GBA_GL_VS_LOC],y-lower+1,lower);
+-            glDrawArrays(GL_TRIANGLE_FAN,0,4);
++            /* Split only at rank bounds; all other native BG0 remains live. */
++            for(int a=lower;a<=y;){
++                bool hide=kartRank&&a>=128&&a<152;
++                int b=y;
++                if(kartRank&&a<128&&b>=128)b=127;
++                if(hide&&b>=152)b=151;
++                int left=hide?48:0;
++                glScissor(left*renderer->scale,a*renderer->scale,(right-left)*renderer->scale,(b-a+1)*renderer->scale);
++                glUniform2i(uniforms[GBA_GL_VS_LOC],b-a+1,a);
++                glDrawArrays(GL_TRIANGLE_FAN,0,4);
++                a=b+1;
++            }
+         }
+         int mapFirst=firstY>136?firstY:136;
+-        if(y>=mapFirst){
++        if(kartMap&&y>=mapFirst){
+             GLint mapOffsets[GBA_VIDEO_VERTICAL_PIXELS];
+             memcpy(mapOffsets,background->scanlineOffset,sizeof mapOffsets);
+             for(int j=mapFirst;j<=y;j++){

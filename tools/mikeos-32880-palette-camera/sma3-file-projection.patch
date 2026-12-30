@@ -1,0 +1,157 @@
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -581,6 +581,8 @@
+ extern bool azKartHudRace(void);
+ extern bool azKartRoadActive(void);
+ #include "mksc-road.h"
++#include "sma3-island-affine.h"
++extern bool azSma3IslandActive(void);
+ static bool azKartRaceActive,azSwKartMapActive;
+ extern int azKartHudExterior(int,int,bool,bool);
+ extern bool azKartMapReady(void);
+@@ -749,7 +751,7 @@
+ static unsigned azSwAffineValid[4];
+ static int azSwKartRoadSamples[5][4];
+ static unsigned azSwKartRoadValid;
+-static bool azSwKartRoadFitValid;
++static bool azSwKartRoadFitValid,azSwSma3IslandFitValid;
+ static float azSwKartRoadRows[81][4];
+ /* Regular-text BG tile data is stable within this synchronous exterior row.
+  * Reuse the map word, flipped row address and palette bank for up to 8 pixels.
+@@ -804,7 +806,7 @@
+     }
+     if(titleWorld){int n=azTitleAffineIndex(b->index,x,y,u,vcoord);if(n>=0){if(!n)return false;*color=r->normalPalette[n];return true;}}
+     int qx=u>>8,qy=vcoord>>8;
+-    if(!azSampleAffine(r,b,mode,qx,qy,color))return false;
++    if(!azSampleAffine(r,b,mode,qx,qy,color)){if(azSwSma3IslandFitValid&&b->index==2&&y>=160){*color=r->normalPalette[12];return true;}return false;}
+     if(azGbaAffineFilter&&!b->mosaic){
+         mColor c10=*color,c01=*color,c11=*color;
+         azSampleAffine(r,b,mode,qx+1,qy,&c10);azSampleAffine(r,b,mode,qx,qy+1,&c01);azSampleAffine(r,b,mode,qx+1,qy+1,&c11);
+@@ -832,7 +834,7 @@
+         if(hud!=oldHud||azSwMario1HudOrigin!=mario1Origin){memset(((struct GBAVideoSoftwareRenderer*)r)->scanlineDirty,0xff,sizeof r->scanlineDirty);oldHud=hud;azSwMario1HudOrigin=mario1Origin;}
+         memset(azSwAffineValid,0,sizeof azSwAffineValid);
+         memset(azSwAffineRise,0,sizeof azSwAffineRise);
+-        azSwKartRoadValid=0;azSwKartRoadFitValid=false;
++        azSwKartRoadValid=0;azSwKartRoadFitValid=azSwSma3IslandFitValid=false;
+     }
+     const int titleWindow=azTitleExteriorWindowMask();
+     const unsigned exteriorMask=azDirectExteriorMask(azGbaExtendedLayers)&(titleWindow<0?31u:(unsigned)titleWindow);
+@@ -843,16 +845,19 @@
+         if(b->enabled!=ENABLED_MAX||r->d.disableBG[i]||!(exteriorMask&(1u<<i))||b->priority!=(unsigned)priority)continue;
+         if(mode>5||(mode==1&&i==3)||(mode==2&&i<2)||(mode>=3&&i!=2))continue;
+         order[count++]=b;
+-        if(i==2&&mode==1&&azKartRoadActive()&&live>=95&&((live-95)%16)==0){
++        if(i==2&&mode==1&&live>=95&&((live-95)%16)==0&&(azKartRoadActive()||azSma3IslandActive())){
+             int n=(live-95)/16;
+             if(n<5){
+                 int line[4]={b->dx,b->dy,b->sx,b->sy};
+                 memcpy(azSwKartRoadSamples[n],line,sizeof line);
+                 azSwKartRoadValid|=1u<<n;
+                 if(n==4&&azSwKartRoadValid==31){
+-                    int delta[2];azSwKartRoadFitValid=azKartRoadFit(azSwKartRoadSamples,delta);
+-                    if(azSwKartRoadFitValid)for(int y=160;y<=240;y++)
+-                        azKartRoadRow(line,delta,(float)y,azSwKartRoadRows[y-160]);
++                    int delta[2];azSwSma3IslandFitValid=azSma3IslandActive()&&azSma3IslandFit(azSwKartRoadSamples,delta);
++                    azSwKartRoadFitValid=azSwSma3IslandFitValid||(azKartRoadActive()&&azKartRoadFit(azSwKartRoadSamples,delta));
++                    if(azSwKartRoadFitValid)for(int y=160;y<=240;y++){
++                        if(azSwSma3IslandFitValid)azSma3IslandRow(line,delta,(float)y,azSwKartRoadRows[y-160]);
++                        else azKartRoadRow(line,delta,(float)y,azSwKartRoadRows[y-160]);
++                    }
+                 }
+             }
+         }
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -896,6 +896,8 @@
+ extern bool azKartRankReady(void);
+ extern bool azKartMapMarker(unsigned,uint16_t,uint16_t,uint16_t,uint16_t*);
+ #include "mksc-road.h"
++#include "sma3-island-affine.h"
++extern bool azSma3IslandActive(void);
+ extern int azTitleWorldIndex(unsigned,int,int,int,int);
+ extern unsigned azWario4TitleRowMask(void);
+ extern bool azTitleWorldRow(unsigned,int,int,int,uint8_t*);
+@@ -1080,13 +1082,14 @@
+ "        ? rise.zw+max(0.0,beyond-40.0)*vec2(e.yz) : beyond*vec2(e.yz);\n"
+ "    vec2 uv=(vec2(l.zw)+pos.x*(vec2(l.xy)+rise.xy)+advance)/256.0;\n"
+ "    if(azKartRoad.z!=0 && i==2 && y==159 && pos.y>=160.0 && e.w==0) {\n"
+-"        float scale=93.0/(pos.y-66.0);\n"
+-"        float ratio=(29.0/64.0)*(159.0-pos.y)/(pos.y-66.0);\n"
++"        float horizon=azKartRoad.z==2?-16.0:66.0;\n"
++"        float scale=(159.0-horizon)/(pos.y-horizon);\n"
++"        float ratio=((95.0-horizon)/64.0)*(159.0-pos.y)/(pos.y-horizon);\n"
+ "        vec2 center=vec2(l.zw)+120.0*vec2(l.xy)+vec2(azKartRoad.xy)*ratio;\n"
+ "        uv=(center+(pos.x-120.0)*vec2(l.xy)*scale)/256.0;\n"
+ "    }\n"
+ "    ivec2 q=ivec2(floor(uv));\n"
+-"    if(!azAffineTexel(b,mode,q,y,c))return false;\n"
++"    if(!azAffineTexel(b,mode,q,y,c)){if(azKartRoad.z==2 && i==2 && pos.y>=160.0){c=palette(12,y);return true;}return false;}\n"
+ "    if(azAffineFilter!=0 && e.w==0) {\n"
+ "        vec3 c10=c,c01=c,c11=c,t;\n"
+ "        if(azAffineTexel(b,mode,q+ivec2(1,0),y,t))c10=t;\n"
+@@ -1297,10 +1300,10 @@
+     glTexSubImage2D(GL_TEXTURE_2D,0,0,first,4,last-first+1,GL_RGBA_INTEGER,GL_INT,rows[first]);
+     glUniform4iv(azCfg,4,&cfg[0][0]);glUniform4iv(azExtra,4,&extra[0][0]);
+     glUniform4iv(azRiseLoc,4,&rise[0][0]);
+-    int roadDelta[2]={0,0};bool roadFit=false;
+-    if(last==159&&mode==1&&azKartRoadActive()&&r->bg[2].enabledAtY<=95){
++    int roadDelta[2]={0,0},roadFit=0;
++    if(last==159&&mode==1&&(azKartRoadActive()||azSma3IslandActive())&&r->bg[2].enabledAtY<=95){
+         int samples[5][4];for(int i=0;i<5;i++)memcpy(samples[i],&r->bg[2].scanlineAffine[(95+16*i)*4],sizeof samples[0]);
+-        roadFit=azKartRoadFit(samples,roadDelta);
++        roadFit=azSma3IslandActive()?(azSma3IslandFit(samples,roadDelta)?2:0):azKartRoadFit(samples,roadDelta);
+     }
+     glUniform3i(azKartRoadLoc,roadDelta[0],roadDelta[1],roadFit);
+     glUniform1i(azKartMapLoc,azGlKartMapActive);
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -230,6 +230,17 @@
+  * the native LCD. The game darkens backdrop only inside that window.
+  * WINOUT is the authentic mask for expanded scenery, not the LCD edge's
+  * cached window or an unconditional color-effect enable. */
++/* Only the exact live SMA3 file-select island may use the reciprocal
++ * exterior and ocean beyond the 256x256 atlas. Four corners prove sea. */
++bool azSma3IslandActive(void){
++ if(!azAutoSceneEnabled()||!asG||!asG->memory.rom||asG->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)asG->memory.rom,*v=(const uint8_t*)asG->video.vram;const uint16_t*i=asG->memory.io;
++ if(memcmp(r+0xac,"A3AE",4)||r[0xbc]||((const uint8_t*)asG->memory.iwram)[0x6b05]!=0x08||
++ i[0]!=0x3701||i[4]!=0x0308||i[5]!=0x0408||i[6]!=0x4005||i[7]!=0x4109)return false;
++ for(unsigned y=0;y<=255;y+=255)for(unsigned x=0;x<=255;x+=255)
++  if(v[0x4000+64*v[(y>>3)*32+(x>>3)]+8*(y&7)+(x&7)]!=12)return false;
++ return true;
++}
+ int azTitleExteriorWindowMask(void){
+  if(!azAutoSceneEnabled()||!asG||!asG->memory.rom||asG->memory.romSize<0xc0)return -1;
+  if(sma4TitleActive)return 6|32;
+--- /dev/null
++++ b/sma3-island-affine.h
+@@ -0,0 +1,29 @@
++#ifndef MIKEOS_SMA3_ISLAND_AFFINE_H
++#define MIKEOS_SMA3_ISLAND_AFFINE_H
++#include <stdbool.h>
++#include <stdint.h>
++/* Native scanline capture establishes reciprocal planar projection with
++ * vanishing row -16. Five actual rows must verify this fit. Native
++ * origins have up to one texel of quantization; anchor at row159. */
++static inline bool azSma3IslandFit(const int r[5][4],int delta[2]){
++ const int ys[5]={95,111,127,143,159};int center[5][2];
++ for(int j=0;j<5;j++)for(int k=0;k<2;k++){
++  if(r[j][k]<-4096||r[j][k]>4096||r[j][k+2]<-0x08000000||r[j][k+2]>=0x08000000)return false;
++  center[j][k]=r[j][k+2]+120*r[j][k];
++ }
++ if(r[4][0]*r[4][0]+r[4][1]*r[4][1]<16)return false;
++ for(int k=0;k<2;k++)delta[k]=center[0][k]-center[4][k];
++ if(delta[0]>131072||delta[0]<-131072||delta[1]>131072||delta[1]<-131072)return false;
++ for(int j=0;j<4;j++)for(int k=0;k<2;k++){
++  int denom=64*(ys[j]+16);
++  int64_t ce=(int64_t)(center[j][k]-center[4][k])*denom-(int64_t)delta[k]*111*(159-ys[j]);
++  int se=r[j][k]*(ys[j]+16)-r[4][k]*175;
++  if(ce>512LL*denom||ce< -512LL*denom||se>3*(ys[j]+16)||se< -3*(ys[j]+16))return false;
++ }
++ return true;
++}
++static inline void azSma3IslandRow(const int end[4],const int delta[2],float y,float out[4]){
++ float scale=175.0f/(y+16.0f),ratio=(111.0f/64.0f)*(159.0f-y)/(y+16.0f);
++ for(int k=0;k<2;k++){out[k]=end[k]*scale;out[k+2]=end[k+2]+120.0f*(end[k]-out[k])+delta[k]*ratio;}
++}
++#endif

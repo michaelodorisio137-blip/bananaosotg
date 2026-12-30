@@ -1,0 +1,63 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -28,8 +28,8 @@
+ #include "dkc-world.h"
+ #include "wario4-shoes.h"
+ #include "sma2-overworld.h"
+-#include "sma3-title.h"
+-static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride);}
++#include "sma4-title-layout.h"
++static bool smaTitlePresent(struct GBA*g,mColor*dst,unsigned stride){return sma1TitlePresent(g,dst,stride)||sma2TitlePresent(g,dst,stride)||sma3TitlePresent(g,dst,stride)||sma4TitlePresent(g,dst,stride);}
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/gba/gba.h>
+ #include <mgba/gba/core.h>
+--- /dev/null
++++ b/sma4-title-layout.h
+@@ -0,0 +1,47 @@
++#ifndef MIKEOS_SMA4_TITLE_LAYOUT_H
++#define MIKEOS_SMA4_TITLE_LAYOUT_H
++/* Keep the verified title environment, with the original live logo and
++ * option/copyright sprites relocated into a vertical 240p composition. */
++#include "sma3-title.h"
++#include "sma4-title-scenery.h"
++static bool sma4TitleCopyright(unsigned t){
++ switch(t){case 0x34c:case 0x34e:case 0x350:case 0x351:case 0x353:case 0x354:case 0x355:case 0x356:case 0x370:case 0x374:case 0x375:case 0x376:return true;default:return false;}
++}
++static bool sma4TitlePresent(struct GBA*g,mColor*dst,unsigned stride){
++ if(!dst||stride<320||!sma4TitleActive||sma4TitleOwner!=g)return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;
++ /* Guard the real title logo and its original source page. */
++ if(sma1TitleWord(v,0xb000,256,40,8)!=0x10||sma1TitleWord(v,0xb000,256,48,32)!=0x41)return false;
++ mColor pal[512],bright[256];unsigned d=g->memory.io[0x54/2];if(d>16)d=16;
++ for(unsigned q=0;q<512;q++){pal[q]=mColorFrom555(g->video.palette[q]);if(q<256)bright[q]=mColorMix5Bit(16-d,pal[q],d,M_COLOR_WHITE);}
++ bright[0]=pal[0];
++ static struct {bool valid;uint8_t witness[0x10000],index[320*240],logo[320*240];}cache;
++ if(!cache.valid||memcmp(cache.witness,v,0x10000)){
++  memcpy(cache.witness,v,0x10000);cache.valid=true;
++  for(int y=0;y<240;y++){
++   uint8_t front[320],back[320];sma4TitleRow(1,y-40,272,256,front);sma4TitleRow(2,y-40,136,0,back);
++   for(int x=0;x<320;x++){
++    unsigned k=y*320+x;int lx=x-40,ly=y-28;
++    cache.index[k]=front[x]?front[x]:back[x];
++    cache.logo[k]=(lx>=0&&lx<240&&ly>=0&&ly<160)?sma1TitlePixel(v,0xb000,0x4000,256,(unsigned)lx,(unsigned)ly,true):0;
++   }
++  }
++ }
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  unsigned k=y*320+x,l=cache.logo[k];dst[y*stride+x]=l?pal[l]:bright[cache.index[k]];
++ }
++ /* Actual text and selection arrow tiles. Use semantic identity, not
++  * fixed pixels, so left/right input and blinking/palette animation work. */
++ for(int k=127;k>=0;k--){
++  unsigned a=sma1TitleRead(o+8*k),b=sma1TitleRead(o+8*k+2),c=sma1TitleRead(o+8*k+4),t=c&1023;
++  int x=b&511,y=a&255;if(x>=256)x-=512;
++  if(y>=140&&y<=148&&x>=44&&x<=188&&(c>>12)==0&&sma4TitleCopyright(t))
++   sma1TitleObj(v,pal,dst,stride,a,b,c,x+40,y+68,NULL);
++  else if(y>=124&&y<=141&&x>=10&&x<=232&&((c>>12)==0||(c>>12)==1||(c>>12)==3)&&t>=0x340&&t<=0x36a){
++   if(x<122)sma1TitleObj(v,pal,dst,stride,a,b,c,x+95,y+36,NULL);
++   else sma1TitleObj(v,pal,dst,stride,a,b,c,x-16,y+56,NULL);
++  }
++ }
++ return true;
++}
++#endif

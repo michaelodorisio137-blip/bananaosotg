@@ -1,0 +1,159 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -13,6 +13,7 @@
+ #include "dimps-world.h"
+ #include "wario4-world.h"
+ #include "mario-world.h"
++#include "sma4-title-scenery.h"
+ #include "kart-hud.h"
+ #include "rayman-advance-world.h"
+ #include "dkc-catalog-world.h"
+@@ -135,6 +136,7 @@
+ bool azKartMapMarker(unsigned i,uint16_t a,uint16_t b,uint16_t c,uint16_t*palette){return kartMapMarker(i,a,b,c,palette);}
+ bool azDkcWorldPrepare(void){
+  kartPrepare(asG,azAutoSceneEnabled());
++ sma4TitlePrepare(asG,azAutoSceneEnabled());
+  d3LevelActive=false;
+  d3Panel=azAutoSceneEnabled()?d3PanelPrepare(asG):0;
+  unsigned previous=azEngineScene;azEngineScene=0;azSma2FrameActive=false;dkpReset();d2reset();rareReset();
+@@ -143,6 +145,7 @@
+   return false;
+  }
+  azEngineWasEnabled=true;raActive=false;
++ if(sma4TitleActive){azDkcActive=false;czActive=false;if(previous||asKnownObj||asActive||wsActive)asReset();return true;}
+  if(azW4Family(asG)&&asG->romCrc32==0xd6141609u&&asG->memory.romSize==0x800000){
+   azDkcActive=false;czActive=false;
+   if(azWario4Prepare(asG)){
+@@ -187,15 +190,16 @@
+  wsExtraPrepare(asG,(unsigned)azAutoSceneLayer(),azSceneHudMask());
+  return true;
+ }
+-bool azDkcWorldActive(void){return azAutoSceneEnabled()&&(azEngineScene||czActive||azKnownDkcActive()||azAutoSceneActive());}
+-int azDkcWorldLayer(void){return (czActive||azEngineScene)?-1:azDkcWorldActive()?(azKnownDkcActive()?0:azAutoSceneLayer()):-1;}
++bool azDkcWorldActive(void){return azAutoSceneEnabled()&&(sma4TitleActive||azEngineScene||czActive||azKnownDkcActive()||azAutoSceneActive());}
++int azDkcWorldLayer(void){return (sma4TitleActive||czActive||azEngineScene)?-1:azDkcWorldActive()?(azKnownDkcActive()?0:azAutoSceneLayer()):-1;}
+ int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
+ /* Called only for exterior samples of enabled text BG layers. */
+ int azSma4ViewportOrigin(void){if(azAutoSceneEnabled()&&dkl1Active)return dkl1OriginY();if(azAutoSceneEnabled()&&azEngineScene==33)return raOrigin;if(azAutoSceneEnabled()&&azEngineScene==2&&azW4PanelKind==1&&azW4Owner){int sy=azW4Owner->memory.io[13]&255;int y=sy-8;return y<0?0:y>80?80:y;}return azAutoSceneEnabled()&&azEngineScene==3?maNativeY():40;}
+ bool azSma4MapStatusAnchor(void){return azEngineScene==3&&maActive&&maFamily==4&&ma4MapStatus;}
+ bool azSma4TopHudAnchor(void){return azEngineScene==3&&maTopHudAnchor();}
+-bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
++bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(sma4TitleActive||czActive||azEngineScene);}
+ unsigned azTitleWorldMask(void){
++ if(sma4TitleActive)return 6;
+  if(kartMenuTitleMask())return kartMenuTitleMask();
+  if(dkl1Active)return dkl1Mask;
+  if(dkpMode)return dkpMask;
+@@ -228,6 +232,7 @@
+  * cached window or an unconditional color-effect enable. */
+ int azTitleExteriorWindowMask(void){
+  if(!azAutoSceneEnabled()||!asG||!asG->memory.rom||asG->memory.romSize<0xc0)return -1;
++ if(sma4TitleActive)return 6|32;
+  int kartMask=kartMenuMask(asG);if(kartMask>=0)return kartMask;
+  if(dkpMode)return dkpWindow;
+  if(d3Panel)return d3PanelMask()|32u;
+@@ -298,6 +303,7 @@
+  return io[0x4a/2]&63;
+ }
+ int azTitleWorldIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(sma4TitleActive)return sma4TitleIndex(bg,x,y,sx,sy);
+  if(kartMenuTitleMask())return kartMenuTitleIndex(bg,x,y,sx,sy);
+  if(dkl1Active)return dkl1Index(bg,x,y,sx,sy);
+  if(dkpMode)return dkpIndex(bg,x,y,sx,sy);
+@@ -319,13 +325,14 @@
+  if(azEngineScene==8)return bg==2&&kgaActive&&!((sx-kgaC.x)&(kgaC.geom.sw-1))&&!((sy-kgaC.y)&(kgaC.geom.sh-1))?kgaIndex(asG,x,y):-1;
+  return azAutoSceneEnabled()&&azAutoSceneActive()?wsExtraIndex(asG,bg,x,y,sx,sy):-1;
+ }
+-unsigned azWario4TitleRowMask(void){if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();return azAutoSceneEnabled()&&azEngineScene==2?azW4RowMask():0;}
+-unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();if(dkl1Active)return dkl1Mask&5u;if(azEngineScene==2)return azW4RowMask();return azEngineScene==32&&d3LevelActive?15u:0;}
+-bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(kartMenu==1||kartMenu==2)return kartMenuTitleRow(bg,y,sx,sy,dst);if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);if(azEngineScene==2)return azW4FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
++unsigned azWario4TitleRowMask(void){if(sma4TitleActive)return 6;if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();return azAutoSceneEnabled()&&azEngineScene==2?azW4RowMask():0;}
++unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(sma4TitleActive)return 6;if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();if(dkl1Active)return dkl1Mask&5u;if(azEngineScene==2)return azW4RowMask();return azEngineScene==32&&d3LevelActive?15u:0;}
++bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(sma4TitleActive)return sma4TitleRow(bg,y,sx,sy,dst);if(kartMenu==1||kartMenu==2)return kartMenuTitleRow(bg,y,sx,sy,dst);if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);if(azEngineScene==2)return azW4FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
+ bool azTitleAffineActive(void){return azAutoSceneEnabled()&&(kartMenuTitleAffine()||(azEngineScene==5&&azKlonoaActive()));}
+ int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){if(kartMenuTitleAffine())return kartMenuAffineIndex(bg,y);return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
+ static unsigned azSceneProviderId(void){
+  if(!azAutoSceneEnabled())return 0;
++ if(sma4TitleActive)return 20;
+  if(czActive)return 1;
+  if(azEngineScene==4)return 8;
+  if(azEngineScene==5)return 9;
+@@ -345,7 +352,7 @@
+  return 0;
+ }
+ static const char*azSceneProviderName(void){
+- static const char*const names[]={"Detect world","Chunk stream","Dimps stage","Wario4 room","Mario Advance","DKC map","Tilemap","Metatile","DKC room","Klonoa room","VV stage","Banjo room","Kirby room","DKC2 layers","DKC3 layers","DKC1 panels","DKC1 level layers","DKC3 level layers","Rayman Advance","DKC3 room panels"};
++ static const char*const names[]={"Detect world","Chunk stream","Dimps stage","Wario4 room","Mario Advance","DKC map","Tilemap","Metatile","DKC room","Klonoa room","VV stage","Banjo room","Kirby room","DKC2 layers","DKC3 layers","DKC1 panels","DKC1 level layers","DKC3 level layers","Rayman Advance","DKC3 room panels","SMA4 title scenery"};
+  return names[azSceneProviderId()];
+ }
+ const uint8_t* azDkcWorldImage(void){if(!azAutoSceneEnabled())return NULL;return azKnownDkcActive()?azKnownDkcImage():azAutoSceneImage();}
+--- /dev/null
++++ b/sma4-title-scenery.h
+@@ -0,0 +1,67 @@
++#ifndef MIKEOS_SMA4_TITLE_SCENERY_H
++#define MIKEOS_SMA4_TITLE_SCENERY_H
++/* Verified live SMA4 title background. Only the expanded margins change;
++ * original title logo, menu choices, copyright, and native composition
++ * continue through the ordinary renderer unchanged. */
++#include <mgba/internal/gba/gba.h>
++#include <stdint.h>
++#include <stdbool.h>
++static struct GBA*sma4TitleOwner;
++static bool sma4TitleActive;
++static unsigned sma4TitleWord(const uint8_t*v,unsigned sc,unsigned x,unsigned y){
++ unsigned tx=(x&511)>>3,ty=(y&511)>>3,at=sc+2048*((ty>>5)*2+(tx>>5))+2*((ty&31)*32+(tx&31));
++ return v[at]|((unsigned)v[at+1]<<8);
++}
++static bool sma4TitlePrepare(struct GBA*g,bool enabled){
++ sma4TitleOwner=g;sma4TitleActive=false;
++ if(!enabled||!g||!g->memory.rom||g->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
++ const uint16_t*i=g->memory.io;
++ if(memcmp(r+0xac,"AX4E",4)||r[0xbc]!=1||i[0]!=0x1e00||i[4]!=0x1500||i[5]!=0xd801||i[6]!=0xdc02||i[7]!=0x9684||
++    i[10]!=272||i[11]!=256||i[12]!=136||i[13]||i[14]||i[15]||i[0x50/2]!=0x0086)return false;
++ /* All 64 tiles on the real ground seam have identical material.
++  * Validate cap, both diagonal ground rows, and solid upper sky. */
++ for(unsigned x=0;x<512;x+=8)
++  if(sma4TitleWord(v,0xc000,x,392)!=0x4081||
++     (sma4TitleWord(v,0xc000,x,400)&0xfffe)!=0x40e0||
++     (sma4TitleWord(v,0xc000,x,408)&0xfffe)!=0x40e2||
++     sma4TitleWord(v,0xe000,x,0)!=0x1100)return false;
++ sma4TitleActive=true;return true;
++}
++static bool sma4TitleCoords(unsigned bg,int y,int sx,int sy,unsigned*sc,unsigned*wy){
++ if(bg==1&&sx==272&&sy==256){
++  if(y<0){*sc=0;return true;}
++  *sc=0xc000;*wy=(unsigned)(y>=160?400+(y-160)%16:y+256);return true;
++ }
++ if(bg==2&&sx==136&&!sy){
++  *sc=0xe000;*wy=(unsigned)(y<0?0:y);return true;
++ }
++ return false;
++}
++static unsigned sma4TitleTexel(const uint8_t*v,unsigned w,unsigned x,unsigned y){
++ unsigned px=(x&7)^((w&1024)?7:0),py=(y&7)^((w&2048)?7:0);
++ unsigned n=(v[(w&1023)*32+py*4+(px>>1)]>>(4*(px&1)))&15;
++ return n?((w>>12)*16+n):0;
++}
++static int sma4TitleIndex(unsigned bg,int x,int y,int sx,int sy){
++ unsigned sc,wy=0;
++ if(!sma4TitleActive||!sma4TitleCoords(bg,y,sx,sy,&sc,&wy))return -1;
++ if(!sc)return 0;
++ const uint8_t*v=(const uint8_t*)sma4TitleOwner->video.vram;
++ unsigned wx=(unsigned)(x+sx)&511,w=sma4TitleWord(v,sc,wx,wy);
++ return sma4TitleTexel(v,w,wx,wy);
++}
++static bool sma4TitleRow(unsigned bg,int y,int sx,int sy,uint8_t*out){
++ unsigned sc,wy=0;
++ if(!sma4TitleActive||!sma4TitleCoords(bg,y,sx,sy,&sc,&wy))return false;
++ if(!sc){memset(out,0,320);return true;}
++ const uint8_t*v=(const uint8_t*)sma4TitleOwner->video.vram;
++ unsigned wx=(unsigned)(sx-40)&511;
++ for(unsigned x=0;x<320;){
++  unsigned w=sma4TitleWord(v,sc,wx,wy),count=8-(wx&7);if(count>320-x)count=320-x;
++  for(unsigned k=0;k<count;k++)out[x+k]=sma4TitleTexel(v,w,wx+k,wy);
++  wx=(wx+count)&511;x+=count;
++ }
++ return true;
++}
++#endif

@@ -1,0 +1,43 @@
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -108,6 +108,7 @@
+  * exterior source, palette, masks, priority and compositor. */
+ bool azKartHudReady(void){return kartHud;}
+ bool azKartHudRace(void){return kartRace;}
++bool azKartMenuCinematic(void){return kartMenuTitleAffine();}
+ int azKartHudExterior(int x,int y,bool move){return kartExterior(x,y,move);}
+ bool azDkcWorldPrepare(void){
+  kartPrepare(asG,azAutoSceneEnabled());
+@@ -170,6 +171,7 @@
+ bool azSma4TopHudAnchor(void){return azEngineScene==3&&maTopHudAnchor();}
+ bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
+ unsigned azTitleWorldMask(void){
++ if(kartMenuTitleMask())return kartMenuTitleMask();
+  if(dkl1Active)return dkl1Mask;
+  if(dkpMode)return dkpMask;
+  if(d3Panel)return d3PanelMask();
+@@ -270,6 +272,7 @@
+  return io[0x4a/2]&63;
+ }
+ int azTitleWorldIndex(unsigned bg,int x,int y,int sx,int sy){
++ if(kartMenuTitleMask())return kartMenuTitleIndex(bg,x,y,sx,sy);
+  if(dkl1Active)return dkl1Index(bg,x,y,sx,sy);
+  if(dkpMode)return dkpIndex(bg,x,y,sx,sy);
+  if(d3Panel)return d3PanelIndex(asG,bg,x,y,sx,sy);
+@@ -290,11 +293,11 @@
+  if(azEngineScene==8)return bg==2&&kgaActive&&!((sx-kgaC.x)&(kgaC.geom.sw-1))&&!((sy-kgaC.y)&(kgaC.geom.sh-1))?kgaIndex(asG,x,y):-1;
+  return azAutoSceneEnabled()&&azAutoSceneActive()?wsExtraIndex(asG,bg,x,y,sx,sy):-1;
+ }
+-unsigned azWario4TitleRowMask(void){return azAutoSceneEnabled()&&azEngineScene==2?azW4RowMask():0;}
+-unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(dkl1Active)return dkl1Mask&5u;if(azEngineScene==2)return azW4RowMask();return azEngineScene==32&&d3LevelActive?15u:0;}
+-bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);if(azEngineScene==2)return azW4FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
+-bool azTitleAffineActive(void){return azAutoSceneEnabled()&&azEngineScene==5&&azKlonoaActive();}
+-int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
++unsigned azWario4TitleRowMask(void){if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();return azAutoSceneEnabled()&&azEngineScene==2?azW4RowMask():0;}
++unsigned azTitleWorldRowMask(void){if(!azAutoSceneEnabled())return 0;if(kartMenu==1||kartMenu==2)return kartMenuTitleMask();if(dkl1Active)return dkl1Mask&5u;if(azEngineScene==2)return azW4RowMask();return azEngineScene==32&&d3LevelActive?15u:0;}
++bool azTitleWorldRow(unsigned bg,int y,int sx,int sy,uint8_t*dst){if(!azAutoSceneEnabled())return false;if(kartMenu==1||kartMenu==2)return kartMenuTitleRow(bg,y,sx,sy,dst);if(dkl1Active)return dkl1FillRow(bg,y,sx,sy,dst);if(azEngineScene==2)return azW4FillRow(bg,y,sx,sy,dst);return azEngineScene==32&&d3LevelFillRow(bg,y,sx,sy,dst);}
++bool azTitleAffineActive(void){return azAutoSceneEnabled()&&(kartMenuTitleAffine()||(azEngineScene==5&&azKlonoaActive()));}
++int azTitleAffineIndex(unsigned bg,int x,int y,int u,int v){if(kartMenuTitleAffine())return kartMenuAffineIndex(bg,y);return bg==2&&azTitleAffineActive()?azKlonoaAffineIndex(x,y,u,v):-1;}
+ static unsigned azSceneProviderId(void){
+  if(!azAutoSceneEnabled())return 0;
+  if(czActive)return 1;

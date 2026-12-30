@@ -1,0 +1,13 @@
+--- a/etc/banana/settings.conf
++++ b/etc/banana/settings.conf
+@@ -15,8 +15,8 @@
+ # speaker_eq: the speakers' EQ (Display & sound > Speaker EQ), on or off. speaker_eq_profile: tuned (the one measured
+ # for this handheld), none, or a file in banana/speaker-eq. speaker_eq_bands: the page's sliders in dB, 250 Hz to 16 kHz
+ speaker_eq = on
+-# Optional 130% stereo side width; original output by default
+-stereo_width = off
++# Stereo separation: off = original, wide = 130%, encompassing = up to 200%. Old on = wide.
++stereo_width = encompassing
+ speaker_eq_profile = tuned
+ speaker_eq_bands = 0,0,0,0,0,0,0
+ # battery: on the top screen, icon or percent (icon and percentage)
