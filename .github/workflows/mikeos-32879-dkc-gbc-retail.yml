@@ -43,7 +43,7 @@ jobs:
           board="$PWD/rootfs"
           mkdir gb
           tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
-          cp "$p/dkc-menu.h" "$p/dkc-overworld.h" gb/native-gb/
+          cp "$p/dkc-menu.h" "$p/dkc-overworld.h" "$p/dkc-bonus.h" gb/native-gb/
           (cd gb; patch --fuzz=0 -p1 < "$p/gb.patch")
           clang -O2 -D_GNU_SOURCE -Igb/SameBoy -Igb/native-gb "$p/test-dkc-boundary.c" -o test-dkc-boundary
           ./test-dkc-boundary | tee evidence/dkc-boundary.log

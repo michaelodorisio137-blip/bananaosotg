@@ -8,13 +8,13 @@
  * explicitly selected character-free background strips. No ROM bytes or
  * copied assets are stored here. Native framebuffer/guest state never change.
  */
-enum dkcm_kind { DKCM_NONE, DKCM_LOGO, DKCM_LANGUAGE, DKCM_TITLE, DKCM_MAIN };
+enum dkcm_kind { DKCM_NONE, DKCM_LOGO, DKCM_LANGUAGE, DKCM_TITLE, DKCM_MAIN, DKCM_FISH, DKCM_SCORE, DKCM_CROSS_INFO, DKCM_CROSS };
 static enum dkcm_kind dkcm_route;
 static const uint8_t*dkcm_rom;
 static bool dkcm_verified,dkcm_complete;
 static unsigned dkcm_rows;
 static uint32_t dkcm_pixels[240][320];
-static uint32_t dkcm_title_sky,dkcm_title_floor;
+static uint32_t dkcm_title_sky,dkcm_title_floor,dkcm_fish_sky;
 static uint32_t dkcm_title_cache[288][320];
 static bool dkcm_title_known[288];
 static unsigned dkcm_title_scroll;
@@ -43,6 +43,29 @@ static enum dkcm_kind dkcm_identify(GB_gameboy_t*g){
     if(r[0x303]==0x87&&r[0x32e]==0xfb&&r[0x331]==0xda&&r[0x800]==0x58)return DKCM_LANGUAGE;
     if(r[0x303]==0x8b&&r[0x32e]==0&&r[0x331]==0x1d&&r[0x800]==1)return DKCM_TITLE;
     if(r[0x303]==0x8c&&r[0x32e]==0xba&&r[0x331]==0x47&&r[0x80d]==2)return DKCM_MAIN;
+    /* Funky Fishing has a dedicated scene script and fixed source planes.
+     * The water surface extends to x256 in live VRAM; other offscreen
+     * rows hold unrelated art and must NOT be drawn. */
+    if(r[0x303]==0x8c&&r[0x32e]==0xba&&r[0x331]==0xc0&&
+       !(g->io_registers[GB_IO_LCDC]&GB_LCDC_BG_MAP)&&
+       g->vram[0x18a0]==0x1e&&g->vram[0x18b0]==0x1e&&
+       g->vram[0x18c0]==0x22&&g->vram[0x18e0]==0x36&&
+       g->vram[0x18f4]==0xed&&g->vram[0x1900]==0&&
+       g->vram[0x1a20]==0xcc&&g->vram[0x1a33]==0xdf&&
+       (g->vram[0x38a0]&7)==3&&(g->vram[0x3a20]&7)==4)return DKCM_FISH;
+    if(r[0x303]==0x8c&&r[0x32e]==0xba&&r[0x331]==0xa5&&
+       g->vram[0x1801]==1&&g->vram[0x1833]==0x12&&
+       g->vram[0x1860]==0x37&&g->vram[0x18a0]==0x51&&
+       g->vram[0x1a20]==0x0b&&(g->vram[0x3801]&7)==3)return DKCM_SCORE;
+    if(r[0x303]==0xc1&&r[0x32e]==0xba&&r[0x331]==0x47){
+        if(g->vram[0x1800]==1&&g->vram[0x1801]==2&&
+           g->vram[0x1820]==0x14&&g->vram[0x1860]==0x2c&&
+           g->vram[0x1a20]==0x56&&g->vram[0x1a33]==0x69)return DKCM_CROSS_INFO;
+        if(g->vram[0x1800]==0&&g->vram[0x1801]==1&&
+           g->vram[0x1820]==0x10&&g->vram[0x1860]==0x33&&
+           g->vram[0x1940]==0xa5&&g->vram[0x1a20]==0xfe&&
+           g->vram[0x1a33]==0x0b)return DKCM_CROSS;
+    }
     return DKCM_NONE;
 }
 static bool dkcm_active(struct gb_layers layers){
@@ -77,6 +100,36 @@ static inline unsigned dkcm_attr(GB_gameboy_t*g,int x,int y){
     unsigned xx=(uint8_t)(x+g->io_registers[GB_IO_SCX]),yy=(uint8_t)(y+g->io_registers[GB_IO_SCY]);
     unsigned i=(g->io_registers[GB_IO_LCDC]&GB_LCDC_BG_MAP?0x3c00:0x3800)+(yy>>3)*32+(xx>>3);
     return g->vram[i]&7;
+}
+/* The temple wall uses real dark stone tiles, not repeated columns,
+ * windows, wood signs or targets. Coordinates were independently
+ * witnessed in the authored visible 20x18 map of this exact minigame. */
+static uint32_t dkcm_cross_wall(GB_gameboy_t*g,struct azgb_row_tile*cache,int x,int y){
+    static const uint8_t cells[][2]={{2,4},{3,4},{4,4},{7,4},{15,4},{16,4},{17,4},{5,5},{7,5},{16,5},{17,5},{16,6},{15,6},{10,6},{8,6}};
+    unsigned hash=(unsigned)(x>>3)*0x9e3779b1u^(unsigned)(y>>3)*0x85ebca77u;
+    hash^=hash>>16;hash*=0x7feb352du;hash^=hash>>15;
+    unsigned n=hash%(sizeof(cells)/sizeof(cells[0]));
+    int px=cells[n][0]*8+(x&7),py=cells[n][1]*8+(y&7);
+    return dkcm_attr(g,px,py)==0?dkcm_src(g,cache,px,py):g->background_palettes_rgb[1];
+}
+struct dkcm_floor_row{uint8_t tiles[8],n;};
+static void dkcm_cross_floor_prepare(GB_gameboy_t*g,struct dkcm_floor_row*m,int y,bool right){
+    m->n=0;
+    for(unsigned pass=0;pass<2;pass++){
+        unsigned base=(right^(pass!=0))?16:0;
+        for(unsigned i=0;i<4;i++){
+            unsigned t=base+i;
+            /* Original lives backdrop is a black tile box in row16/17
+             * (palette3 like floor). Do not repeat that UI backing. */
+            if(y>=128&&base==0&&i>0)t=i==1?4:i==2?5:6;
+            if(dkcm_attr(g,t*8,y)==3)m->tiles[m->n++]=t;
+        }
+    }
+}
+static uint32_t dkcm_cross_floor(GB_gameboy_t*g,struct azgb_row_tile*cache,const struct dkcm_floor_row*m,int x,int y){
+    if(!m->n)return g->background_palettes_rgb[15];
+    unsigned k=(unsigned)(x>>3)%m->n;
+    return dkcm_src(g,cache,m->tiles[k]*8+(x&7),y);
 }
 static void dkcm_record_art(GB_gameboy_t*g,struct azgb_row_tile*cache,int y,int wy){
     if(wy<224||wy>=288||!dkcm_title_daylight)return;
@@ -163,13 +216,22 @@ static bool dkcm_capture(GB_gameboy_t*g,unsigned y){
          * Never expose the duplicate Diddy from offscreen tilemap columns. */
         /* The changing menu labels are baked into BG rows 0..15.
          * They are not grass or trees and must never repeat outside LCD. */
-        if(y<16){
+        if(y<40){
+            /* The two tall foreground palms are part of Diddy's central
+             * sculpture, not wallpaper. Keep them unique by continuing
+             * unobstructed sunset sky until the low outer canopy begins. */
             uint32_t sky=dkcm_src(g,&cache,0,(int)y);
             for(int x=0;x<80;x++)row[x]=sky;
             for(int x=240;x<320;x++)row[x]=sky;
         }else{
-            for(int x=0;x<80;x++)row[x]=dkcm_src(g,&cache,x<40?x:120+x-40,(int)y);
-            for(int x=240;x<320;x++)row[x]=dkcm_src(g,&cache,x<280?x-240:120+x-280,(int)y);
+            for(int x=0;x<80;x++){
+                int p=y<96?(x<32?128+x:x<52?36+x-32:128+x-52):(x<40?x:120+x-40);
+                row[x]=dkcm_src(g,&cache,p,(int)y);
+            }
+            for(int x=240;x<320;x++){
+                int q=x-240,p=y<96?(q<32?128+q:q<52?36+q-32:128+q-52):(q<40?q:120+q-40);
+                row[x]=dkcm_src(g,&cache,p,(int)y);
+            }
         }
         if(y==0){
             uint32_t color=dkcm_src(g,&cache,0,0);
@@ -185,6 +247,139 @@ static bool dkcm_capture(GB_gameboy_t*g,unsigned y){
                 for(int x=0;x<320;x++){
                     int q=(x+((z-192)/8)*8)%80;
                     int p=q<40?q:120+q-40;
+                    dkcm_pixels[z][x]=dkcm_src(g,&ground,p,yy);
+                }
+            }
+        }
+    }else if(dkcm_route==DKCM_CROSS_INFO){
+        /* Instruction text is centered separately from the authored
+         * stone/leaf frame. Relocate its original corner groups to the
+         * 320x240 perimeter and continue only the central brick rows. */
+        if(y==0)for(int z=40;z<192;z++)for(int x=0;x<320;x++)
+            dkcm_pixels[z][x]=g->background_palettes_rgb[0];
+        if(y<40||y>=96){
+            unsigned z=y<40?y:y+96;
+            for(int x=0;x<320;x++){
+                int p=x<48?x:x>=272?x-160:48+(x-48)%64;
+                dkcm_pixels[z][x]=dkcm_src(g,&cache,p,(int)y);
+            }
+        }
+    }else if(dkcm_route==DKCM_CROSS){
+        /* Kremlings and Kongs is an authored fixed perspective room.
+         * Draw only its existing wall/wood material above and its
+         * stone-floor rows below. Palette1 is the window; palette4
+         * bananas and palette6/7 counter/sign are never extrapolated. */
+        struct dkcm_floor_row left={0},right={0};
+        int sy=y<80?80+(y&7):y>=128?112+(y&15):(int)y;
+        if(y>=72){
+            dkcm_cross_floor_prepare(g,&left,sy,false);
+            dkcm_cross_floor_prepare(g,&right,sy,true);
+        }
+        for(int x=0;x<80;x++){
+            if(y<72){
+                /* Complete the immediately cut column only once; the
+                 * remaining width is the room's existing dark stone. */
+                row[x]=x>=72?dkcm_src(g,&cache,79-x,(int)y):dkcm_cross_wall(g,&cache,x,(int)y+48);
+            }else row[x]=dkcm_cross_floor(g,&cache,&left,x,sy);
+        }
+        for(int x=240;x<320;x++){
+            if(y<72)row[x]=x<248?dkcm_src(g,&cache,159-(x-240),(int)y):dkcm_cross_wall(g,&cache,x,(int)y+48);
+            else row[x]=dkcm_cross_floor(g,&cache,&right,x,sy);
+        }
+        if(y==0){
+            for(int z=0;z<48;z++){
+                struct azgb_row_tile roof={0};
+                for(int x=0;x<320;x++)dkcm_pixels[z][x]=dkcm_cross_wall(g,&roof,x,z);
+            }
+        }
+        if(y==143){
+            for(int z=192;z<240;z++){
+                struct azgb_row_tile floor={0};
+                int yy=104+((z-192)&15);
+                dkcm_cross_floor_prepare(g,&left,yy,false);
+                dkcm_cross_floor_prepare(g,&right,yy,true);
+                for(int x=0;x<320;x++){
+                    int phase=x+((z-192)>>3)*8;
+                    dkcm_pixels[z][x]=dkcm_cross_floor(g,&floor,x>=160?&right:&left,phase,yy);
+                }
+            }
+        }
+    }else if(dkcm_route==DKCM_SCORE){
+        /* HI-SCORE's background is a hand-drawn wooden/rock panel with
+         * one large prop and a central score list. The live map beyond
+         * x160 contains unrelated tile data. Continue the actual
+         * character/text-free dark edge and ceiling/floor samples. */
+        const uint32_t dark=g->background_palettes_rgb[28],
+          green=g->background_palettes_rgb[30],bright=g->background_palettes_rgb[31];
+        for(int x=0;x<80;x++){
+            int p=(79-x)%24;
+            uint32_t c=dkcm_src(g,&cache,p,(int)y);
+            row[x]=y<84||c==dark||c==green||c==bright?c:green;
+        }
+        for(int x=240;x<320;x++){
+            int p=y<84?159-((x-240)%16):((x-240)%24);
+            uint32_t c=dkcm_src(g,&cache,p,(int)y);
+            /* Avoid repeated red berry and right-hand prop. In the
+             * top-right dark opening, continue dark instead of cloning
+             * the distinctive barrel/wood outline multiple times. */
+            if(y<36&&x>=256)c=dark;
+            row[x]=y<84||c==dark||c==green||c==bright?c:green;
+        }
+        if(y==0){
+            for(int z=0;z<48;z++){
+                struct azgb_row_tile top={0};
+                int yy=z&7;
+                for(int x=0;x<320;x++){
+                    int p=(x+((z>>3)*8))%48;
+                    dkcm_pixels[z][x]=x>=320-z*80/48?dark:dkcm_src(g,&top,p,yy);
+                }
+            }
+        }
+        if(y==143){
+            for(int z=192;z<240;z++){
+                struct azgb_row_tile floor={0};
+                int yy=136+((z-192)&7);
+                for(int x=0;x<320;x++){
+                    int p=(x+(((z-192)>>3)*8))%24;
+                    uint32_t c=dkcm_src(g,&floor,p,yy);
+                    dkcm_pixels[z][x]=c==dark||c==green||c==bright?c:green;
+                }
+            }
+        }
+    }else if(dkcm_route==DKCM_FISH){
+        /* This fixed fishing scene has its own live sky, moving wave surface,
+         * distant sea and reef. Do not duplicate boat, fish, labels or HUD.
+         * The genuine water strip occupies all 32 tile columns. Elsewhere
+         * only the native 20 columns belong to this scene. */
+        const uint32_t sky=g->background_palettes_rgb[31];
+        if(y==0){
+            dkcm_fish_sky=sky;
+            for(int z=0;z<48;z++)for(int x=0;x<320;x++)dkcm_pixels[z][x]=sky;
+        }
+        for(int x=0;x<80;x++){
+            uint32_t c=sky;
+            if(y>=40&&y<72)c=dkcm_src(g,&cache,x-80,(int)y);
+            else if(y>=72)c=dkcm_src(g,&cache,79-x,(int)y);
+            row[x]=c;
+        }
+        for(int x=240;x<320;x++){
+            uint32_t c=sky;
+            /* The island silhouette already terminates inside the native
+             * image (only its final shoreline pixel crosses x159). A mirror
+             * would create a second tower; continue unobstructed sky. */
+            if(y>=40&&y<72)c=dkcm_src(g,&cache,x-80,(int)y);
+            else if(y>=72)c=dkcm_src(g,&cache,159-(x-240),(int)y);
+            row[x]=c;
+        }
+        if(y==143){
+            /* Existing bottom row is genuine rock and algae, all palette4.
+             * Extend that material with its exact tile dimensions and
+             * source texture, varying phase per tile row to avoid streaks. */
+            for(int z=192;z<240;z++){
+                struct azgb_row_tile ground={0};
+                const int yy=136+((z-192)&7);
+                for(int x=0;x<320;x++){
+                    int p=(x+((z-192)>>3)*24+80)%160;
                     dkcm_pixels[z][x]=dkcm_src(g,&ground,p,yy);
                 }
             }
@@ -259,7 +454,21 @@ static bool dkcm_compose(GB_gameboy_t*g,struct gb_layers layers,const uint32_t*l
             }
         }
         else for(int x=0;x<320;x++)row[x]=g->background_palettes_rgb[0];
-        if(y>=48&&y<192)memcpy(row+80,lcd+(y-48)*160,160*sizeof(uint32_t));
+        if(y>=48&&y<192&&(dkcm_route!=DKCM_CROSS_INFO||!ok||(y>=88&&y<144)))
+            memcpy(row+80,lcd+(y-48)*160,160*sizeof(uint32_t));
+    }
+    if(ok&&dkcm_route==DKCM_FISH){
+        /* Keep the exact original live score, level, combo and timer.
+         * Move the 16-line top panel upward as a grouped unit. The
+         * original label background is the same sky palette. Do not
+         * move the island rocks which begin at x128 on row 8. */
+        for(int y=0;y<16;y++){
+            int limit=y<8?160:120;
+            for(int x=0;x<limit;x++){
+                out[(12+y)*320+80+x]=lcd[y*160+x];
+                out[(48+y)*320+80+x]=dkcm_fish_sky;
+            }
+        }
     }
     return true;
 }

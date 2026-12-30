@@ -30,6 +30,17 @@ int main(void){
  /* Partial final cell cannot supply a nonexistent pixel. */
  struct dkc_meta partial={0,0,0,125,125};
  assert(!dkc_boundary_material(&partial,m,127,128,&x,&y));
- puts("PASS source-backed repeat proof, world phase, edge/corner rejection.");
+ /* The second map bank is not contiguous with primary WRAM. */
+ static uint8_t both[16384],live[0x7000],rom[0x4000];
+ struct dkc_meta dual={0,0,0,128,2176,3,4096,256};
+ both[8192]=5;both[12288]=2;
+ memcpy(live,both,8192);memcpy(live+0x4000,both+8192,256);
+ memcpy(live+0x5000,both+12288,256);
+ assert(dkc_map_equal(&dual,both,live));live[0x4000]^=1;
+ assert(!dkc_map_equal(&dual,both,live));live[0x4000]^=1;
+ rom[0x205]=0x42;rom[0x206]=0x61;uint8_t t,a;
+ assert(dkc_tile(&dual,both,rom,sizeof rom,0,2048,&t,&a)&&t==0x42&&a==0x61);
+ assert(!dkc_tile(&dual,both,rom,sizeof rom,0,2176,&t,&a));
+ puts("PASS source-backed repeat proof, world phase, dual-map WRAM and edge/corner rejection.");
  return 0;
 }
