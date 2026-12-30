@@ -99,7 +99,7 @@ jobs:
           sh -n "$p/install-dkc-palette.sh"
           sudo install -Dm755 "$p/install-dkc-palette.sh" rootfs/usr/libexec/banana/install-dkc-palette
           python3 "$p/test-gba-cadence-current.py" gba/mgba/t2mgba.c
-          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$PWD/gba/mgba"
           cmake --build gba/build --target t2mgba --parallel 4
           defs_gba=$(sed -n 's/^C_DEFINES = //p' gba/build/CMakeFiles/mgba.dir/flags.make)
           for t in test-sma1-stable test-sma1-horizontal test-sma1-variant; do
