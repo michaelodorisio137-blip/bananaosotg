@@ -1,0 +1,18 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -30,6 +30,7 @@
+ #include <mgba-util/vfs.h>
+ #include <mgba/internal/gba/gba.h>
+ #include <mgba/gba/core.h>
++#include "sma-snes-colors.h"
+ 
+ extern GLuint azGbaExteriorTexture(void);
+ extern int azSma4ViewportOrigin(void);
+@@ -1307,6 +1308,7 @@
+     mCoreLoadForeignConfig(c,&c->config);
+     if(!mCoreLoadFile(c,argv[1]))goto done;
+     loaded=1;
++    if(!azSmaRestore(c))goto done;
+     unsigned sensors=motion_open("/sys/bus/iio/devices/iio:device*");
+     if((sensors&3)==3 || (sensors&4))c->setPeripheral(c,mPERIPH_ROTATION,&rotation);
+     fprintf(stderr,"T2mGBA motion: tilt=%s gyro=%s\n",(sensors&3)==3?"available":"unavailable",sensors&4?"available":"unavailable");

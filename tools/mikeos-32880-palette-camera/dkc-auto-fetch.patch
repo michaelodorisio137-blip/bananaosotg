@@ -1,0 +1,35 @@
+--- a/dkc-color-restore.h
++++ b/dkc-color-restore.h
+@@ -12,6 +12,10 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <spawn.h>
++#include <sys/wait.h>
++#include <errno.h>
++extern char **environ;
+ struct azDkcColorPatch {
+  uint32_t source, target; size_t targetSize, patchSize;
+  const char *sourceSha1,*patchSha1,*name;
+@@ -52,10 +56,20 @@
+         fprintf(stderr,"DKC palette restoration skipped: unknown ROM revision\n");return 1;
+     }
+     const char* dir=getenv("T2MGBA_DKC_PALETTE_DIR");
+-    if(!dir||!*dir)dir="/data/banana/palette-restoration";
++    bool defaultDir=!dir||!*dir;
++    if(defaultDir)dir="/data/banana/palette-restoration";
+     char path[4096];int n=snprintf(path,sizeof path,"%s/%s",dir,p->name);
+     if(n<0||(size_t)n>=sizeof path)return 1;
+     struct VFile* vf=VFileOpen(path,O_RDONLY);
++    /* One-time HTTPS provisioning on an exact, clean match; never invoke
++     * networking for already-restored inputs, Original mode or custom dirs. */
++    if(!vf&&defaultDir){
++        const char* install="/usr/libexec/banana/install-dkc-palette";
++        char* const av[]={(char*)install,"--one",(char*)p->name,NULL};
++        pid_t pid;int code=posix_spawn(&pid,install,NULL,NULL,av,environ);
++        if(!code){int status;while(waitpid(pid,&status,0)<0&&errno==EINTR){}}
++        vf=VFileOpen(path,O_RDONLY);
++    }
+     if(!vf){fprintf(stderr,"DKC palette restoration skipped: author patch not installed (%s)\n",p->name);return 1;}
+     uint8_t* bytes=malloc(p->patchSize);
+     bool good=bytes&&vf->size(vf)==(ssize_t)p->patchSize&&vf->read(vf,bytes,p->patchSize)==(ssize_t)p->patchSize&&azDkcColorSHA1(bytes,p->patchSize,p->patchSha1);

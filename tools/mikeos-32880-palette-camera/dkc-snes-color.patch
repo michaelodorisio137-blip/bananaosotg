@@ -1,0 +1,301 @@
+--- /dev/null
++++ b/dkc-color-restore.h
+@@ -0,0 +1,79 @@
++#ifndef MIKEOS_DKC_COLOR_RESTORE_H
++#define MIKEOS_DKC_COLOR_RESTORE_H
++/* Startup-only, exact revision and author-patch validation. Third-party
++ * BPS data are supplied separately by the player from the author website.
++ * No copyrighted ROM data or palette tables included here. */
++#include <mgba/core/core.h>
++#include <mgba/internal/gba/gba.h>
++#include <mgba-util/vfs.h>
++#include <mgba-util/sha1.h>
++#include "dkc-palette-id.h"
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++struct azDkcColorPatch {
++ uint32_t source, target; size_t targetSize, patchSize;
++ const char *sourceSha1,*patchSha1,*name;
++};
++static const struct azDkcColorPatch azDkcColorPatches[]={
++ {0x12f7a968,0xf406fd6b,0x800000,32990,"fcc62356a3b7157ca7dda1398c9bf1af1dd31265","1db0bd483c95a4c830118f528af5cdb512ef12c6","donkey_kong_country_gba_color_restoration_usa_v2.bps"},
++ {0x41d277fe,0x6b0b5b6d,0x800000,32990,"8995f0be99a9cff66474a8975b8499bd69fb4c45","71f501a52e3390fc89444595a6d22694f17a76d4","donkey_kong_country_gba_color_restoration_eur_v2.bps"},
++ {0x2206b04d,0x94e5ba4a,0x800000,32990,"fca4288a99046dfd7dd193ee9f4f8114e3758fcd","7cbb1ca4578ed36c19302ac3e161bbf3969220c1","donkey_kong_country_gba_color_restoration_jap_v2.bps"},
++ {0x11417fc1,0x221c766c,0x1000000,34492,"b0a4d59447c8d7c321bea4dc7253b0f581129ede","fdc0c4bf3220ff45f8e3daa219e34424244b3ea1","donkey_kong_country_2_gba_color_restoration_usa_v1.bps"},
++ {0xaef11223,0xbc773738,0x1000000,34493,"2243e9b8c299744e351bdd9e28bc2212f0840782","7db8e913ca7181370aef37a048542c8bd427a3b2","donkey_kong_country_2_gba_color_restoration_eur_v1.bps"},
++ {0x27a1cc75,0x9a4d0247,0x1000000,34493,"cd2a45c2af945d5861684060f087db44024dfe59","380a04a37a910f26606660646609523c39c3e200","donkey_kong_country_2_gba_color_restoration_jap_v1.bps"}
++};
++static int azDkcColorSHA1(const void* data,size_t size,const char* want) {
++    uint8_t hash[20]; char hex[41]; static const char alphabet[]="0123456789abcdef";
++    sha1Buffer(data,size,hash);
++    for(unsigned k=0;k<20;k++){hex[2*k]=alphabet[hash[k]>>4];hex[2*k+1]=alphabet[hash[k]&15];}
++    hex[40]=0;return !strcmp(hex,want);
++}
++/* Base cheat identity retained only for an actual verified automatic
++ * restoration; unrelated mods and user-selected patched files stay isolated. */
++static uint32_t azDkcColorOriginalIdentity;
++static int azDkcRestore(struct mCore* c) {
++    azDkcColorOriginalIdentity=0;
++    azDkcPaletteOwner=NULL;azDkcPaletteTarget=0;
++    const char* opt=getenv("T2MGBA_DKC_RESTORE");
++    const char* master=getenv("MIKEOS_SNES_COLORS");
++    if(master ? !strcmp(master,"0") : (opt&&!strcmp(opt,"off")))return 1;
++    struct GBA* g=(struct GBA*)c->board;
++    if(!g||!g->memory.rom||g->memory.romSize!=0x800000)return 1;
++    uint32_t crc=g->romCrc32;
++    const struct azDkcColorPatch* p=NULL;
++    for(unsigned i=0;i<sizeof azDkcColorPatches/sizeof *azDkcColorPatches;i++)
++        if(crc==azDkcColorPatches[i].source){p=&azDkcColorPatches[i];break;}
++    if(!p)return 1;
++    /* No source/title aliasing. Validate source bytes and exact downloaded
++     * patch before mGBA can allocate or mutate its memory-backed ROM. */
++    if(!azDkcColorSHA1(g->memory.rom,0x800000,p->sourceSha1)) {
++        fprintf(stderr,"DKC palette restoration skipped: unknown ROM revision\n");return 1;
++    }
++    const char* dir=getenv("T2MGBA_DKC_PALETTE_DIR");
++    if(!dir||!*dir)dir="/data/banana/palette-restoration";
++    char path[4096];int n=snprintf(path,sizeof path,"%s/%s",dir,p->name);
++    if(n<0||(size_t)n>=sizeof path)return 1;
++    struct VFile* vf=VFileOpen(path,O_RDONLY);
++    if(!vf){fprintf(stderr,"DKC palette restoration skipped: author patch not installed (%s)\n",p->name);return 1;}
++    uint8_t* bytes=malloc(p->patchSize);
++    bool good=bytes&&vf->size(vf)==(ssize_t)p->patchSize&&vf->read(vf,bytes,p->patchSize)==(ssize_t)p->patchSize&&azDkcColorSHA1(bytes,p->patchSize,p->patchSha1);
++    vf->close(vf);
++    if(!good){free(bytes);fprintf(stderr,"DKC palette restoration skipped: patch checksum mismatch\n");return 1;}
++    struct VFile* patch=VFileFromConstMemory(bytes,p->patchSize);
++    bool ok=patch&&c->loadPatch(c,patch);
++    if(patch)patch->close(patch);
++    free(bytes);
++    /* mGBA's loadPatch can return success even when apply refused.
++     * Verify target independently; if unchanged, keep original game. */
++    if(!ok||g->memory.romSize!=p->targetSize||g->romCrc32!=p->target) {
++        fprintf(stderr,"DKC palette restoration: patch application refused\n");
++        return g->memory.romSize==0x800000&&g->romCrc32==crc;
++    }
++    azDkcColorOriginalIdentity=crc;
++    azDkcPaletteOwner=g;azDkcPaletteTarget=p->target;
++    fprintf(stderr,"DKC palette restoration: %08x -> %08x, original cartridge and battery save untouched\n",crc,p->target);
++    return 1;
++}
++#endif
+--- /dev/null
++++ b/dkc-palette-id.h
+@@ -0,0 +1,20 @@
++#ifndef MIKEOS_DKC_PALETTE_ID_H
++#define MIKEOS_DKC_PALETTE_ID_H
++#include <mgba/internal/gba/gba.h>
++/* Only known, exact restored targets alias the source engine identity.
++ * The real game CRC is retained by mGBA for savestates. Runtime live
++ * map/tile/graphics proofs remain mandatory in all scene providers. */
++static const struct GBA* azDkcPaletteOwner;
++static uint32_t azDkcPaletteTarget;
++static inline uint32_t azDkcSceneCrc(const struct GBA* g) {
++    if (!g) return 0;
++    if (g==azDkcPaletteOwner&&g->romCrc32==azDkcPaletteTarget&&g->romCrc32==0xf406fd6bu && g->memory.romSize==0x800000u) return 0x12f7a968u;
++    if (g==azDkcPaletteOwner&&g->romCrc32==azDkcPaletteTarget&&g->romCrc32==0x221c766cu && g->memory.romSize==0x1000000u) return 0x11417fc1u;
++    return g->romCrc32;
++}
++static inline size_t azDkcSceneSize(const struct GBA* g) {
++    if (!g) return 0;
++    if (g==azDkcPaletteOwner&&g->romCrc32==azDkcPaletteTarget&&g->romCrc32==0x221c766cu && g->memory.romSize==0x1000000u) return 0x800000u;
++    return g->memory.romSize;
++}
++#endif
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -1,5 +1,6 @@
+ #ifndef MIKEOS_DKC_WORLD_H
+ #define MIKEOS_DKC_WORLD_H
++#include "dkc-palette-id.h"
+ /* DKC GBA game-owned scenery provider. Format references: STripper
+  * (Kingizor/STripper, MIT), src/dkc_gba.c and gba_misc.c.
+  * The user's own ROM is decoded at runtime; no game data is embedded. */
+@@ -81,7 +82,7 @@
+  if(flags&(128u>>i)){if(pos+2>size)goto fail;unsigned a=r[pos++],b=r[pos++],dist=((a&15)<<8|b)+1,count=(a>>4)+3;if(dist>n)goto fail;while(count--&&n<expected){d[n]=d[n-dist];n++;}}
+  else {if(pos>=size)goto fail;d[n++]=r[pos++];}}}return d;fail:free(d);return NULL;}
+ void azDkcWorldClose(void){raReset();dkl1Reset();d2lReset();dkpReset();d2proofReset();d2reset();d3Panel=0;d3LevelActive=false;rareReset();czReset();dmReset();azWario4Reset();azW4CompleteClear();maReset();azKlonoaReset();vvReset();bjReset();kgaReset();dkCatalogClose();azEngineScene=0;azSma2FrameActive=false;azEngineWasEnabled=false;free(azDkcTiles);free(azDkcRaw);free(azDkcLayout);azDkcTiles=azDkcRaw=azDkcLayout=NULL;azDkcG=NULL;azDkcActive=false;}
+-void azDkcWorldInit(struct GBA*g){azDkcWorldClose();dkCatalogInit(g);azW4CompleteInit(g);if(!g||g->romCrc32!=0x12f7a968u||g->memory.romSize!=0x800000)return;const uint8_t*r=(const uint8_t*)g->memory.rom;size_t z=g->memory.romSize;
++void azDkcWorldInit(struct GBA*g){azDkcWorldClose();dkCatalogInit(g);azW4CompleteInit(g);if(!g||azDkcSceneCrc(g)!=0x12f7a968u||g->memory.romSize!=0x800000)return;const uint8_t*r=(const uint8_t*)g->memory.rom;size_t z=g->memory.romSize;
+  azDkcTiles=azDkcLz(r,z,0x2d7cdc,0xe9e0);azDkcRaw=azDkcLz(r,z,0x4a57fc,0x5e4c);azDkcLayout=azDkcLz(r,z,0x4eaf90,0x1508);
+  if(!azDkcTiles||!azDkcRaw||!azDkcLayout)goto fail;azDkcN=azDkc16(azDkcRaw)&0x3fff;azDkcW=azDkc16(azDkcLayout);azDkcH=azDkc16(azDkcLayout+2);azDkcTileCount=0xe9e0/32;
+  if(azDkcN!=894||azDkcW!=168||azDkcH!=16||2+27*azDkcN!=0x5e4c||4+2*azDkcW*azDkcH>0x1508)goto fail;
+--- a/dkc1-panels.h
++++ b/dkc1-panels.h
+@@ -1,5 +1,6 @@
+ #ifndef MIKEOS_DKC1_PANELS_H
+ #define MIKEOS_DKC1_PANELS_H
++#include "dkc-palette-id.h"
+ /* DKC1 US/EU v0: title picture and moving sky, leaf menu and safe map
+  * exterior. These profiles never change guest state; map ring cells outside
+  * the currently uploaded 31x21 window are not world data. */
+@@ -19,7 +20,7 @@
+  return n?(w>>12)*16+n:0;
+ }
+ static bool dkpROM(struct GBA*g){
+- return g&&g->memory.romSize==0x800000&&(g->romCrc32==0x12f7a968u||g->romCrc32==0xc05c1406u);
++ return g&&g->memory.romSize==0x800000&&(azDkcSceneCrc(g)==0x12f7a968u||g->romCrc32==0xc05c1406u);
+ }
+ static void dkpReset(void){dkpMode=dkpMask=0;dkpWindow=-1;dkpG=NULL;}
+ static bool dkpTitleProof(const uint8_t*v){
+--- a/dkc2-level.h
++++ b/dkc2-level.h
+@@ -1,5 +1,6 @@
+ #ifndef MIKEOS_DKC2_LEVEL_H
+ #define MIKEOS_DKC2_LEVEL_H
++#include "dkc-palette-id.h"
+ /* Pirate Panic's actual four live layers. No authored asset bytes embedded.
+  * Prepared world tiles are read-only pointers into this frame's validated
+  * native engine data. They avoid repeated metatile divisions per pixel. */
+@@ -37,7 +38,7 @@
+  *out=d2lc[bg].tile[mid*9+(y/8%3)*3+x/8%3];return out->p!=NULL;
+ }
+ static bool d2lPrepare(struct GBA*g){
+- d2lActive=false;if(!g||g->romCrc32!=0x11417fc1u||g->memory.romSize!=0x800000)return false;
++ d2lActive=false;if(!g||azDkcSceneCrc(g)!=0x11417fc1u||azDkcSceneSize(g)!=0x800000)return false;
+  const uint16_t*io=g->memory.io;
+  if((io[0]&0x1f87)!=0x1f00||io[4]!=0x1f02||io[5]!=0x1e05||io[6]!=0x1d0b||io[7]!=0x1c08)return false;
+  const uint8_t*i=(const uint8_t*)g->memory.iwram,*e=(const uint8_t*)g->memory.wram,*v=(const uint8_t*)g->video.vram;
+--- a/dkc2-panel.h
++++ b/dkc2-panel.h
+@@ -1,5 +1,6 @@
+ #ifndef MIKEOS_DKC2_PANEL_H
+ #define MIKEOS_DKC2_PANEL_H
++#include "dkc-palette-id.h"
+ /* DKC2 US, source-proven opening and menu panels. No ROM data retained. */
+ #include <stdint.h>
+ #include <stdbool.h>
+@@ -107,7 +108,7 @@
+  if(!c->p)return 0;unsigned a=c->a,px=(wx&7)^((a&4)?7:0),py=(wy&7)^((a&8)?7:0),n=(c->p[py*4+px/2]>>(4*(px&1)))&15;return n?((a>>4)*16+n):0;
+ }
+ static bool d2prepare(struct GBA*g){
+- d2reset();if(!g||g->romCrc32!=0x11417fc1u||g->memory.romSize!=0x800000)return false;
++ d2reset();if(!g||azDkcSceneCrc(g)!=0x11417fc1u||azDkcSceneSize(g)!=0x800000)return false;
+  const uint16_t*io=g->memory.io;const uint8_t*v=(const uint8_t*)g->video.vram,*i=(const uint8_t*)g->memory.iwram;unsigned dc=io[0],a=io[4],b=io[5],c=io[6],d=io[7];if(dc&128)return false;
+  if((dc&7)==4&&(dc&0x1f00)==0x1400){d2kind=3;d2win=0;d2g=g;return true;}
+  if((dc&7)||a==0)return false;
+--- a/rare-direct-world.h
++++ b/rare-direct-world.h
+@@ -1,11 +1,12 @@
+ #ifndef MIKEOS_RARE_DIRECT_WORLD_H
+ #define MIKEOS_RARE_DIRECT_WORLD_H
++#include "dkc-palette-id.h"
+ /* DKC2 USA: use the engine's live world pointers and full camera coordinates
+  * rather than generic detection. These IWRAM offsets were observed while
+  * traversing the ship stage. Never trust a pointer until the visible
+  * metatiles agree with actual PPU tile bytes, attributes and scroll. */
+ static bool asDkc2Direct(struct GBA*g,unsigned sx,unsigned sy,unsigned sc,unsigned ch,ASC*out){
+- if(g->romCrc32!=0x11417fc1u)return false;
++ if(azDkcSceneCrc(g)!=0x11417fc1u)return false;
+  const uint8_t*i=(const uint8_t*)g->memory.iwram;
+  const uint8_t*e=(const uint8_t*)g->memory.wram;
+  unsigned map=as32(i+0x3738),tab=as32(i+0x373c),gfx=as32(i+0x3720);
+@@ -108,7 +109,7 @@
+  * Do not reinterpret the fixed sky tilemap as a scrolling world. */
+ static unsigned asDkc2ExtraPrepare(struct GBA*g){
+  asDkc2LayerMask=0;
+- if(!g||g->romCrc32!=0x11417fc1u||!rare2Active)return 0;
++ if(!g||azDkcSceneCrc(g)!=0x11417fc1u||!rare2Active)return 0;
+  const uint16_t*io=g->memory.io;
+  if(io[4]!=0x1f02||io[5]!=0x1e05||io[6]!=0x1d0b||io[7]!=0x1c08)return 0;
+  const uint8_t*i=(const uint8_t*)g->memory.iwram,*e=(const uint8_t*)g->memory.wram,*v=(const uint8_t*)g->video.vram;
+@@ -160,7 +161,7 @@
+ }
+ static void rareReset(void){rare2Active=asDkc3Active=false;asDkc2LayerMask=0;}
+ static bool rare2Prepare(struct GBA*g){
+- if(!g||g->romCrc32!=0x11417fc1u)return false;
++ if(!g||azDkcSceneCrc(g)!=0x11417fc1u)return false;
+  unsigned sx,sy,sc,ch;
+  if(!asGeometry(g,&sx,&sy,&sc,&ch)||!asDkc2Direct(g,sx,sy,sc,ch,&rarePrimary))return false;
+  rare2Active=true;asDkc2ExtraPrepare(g);return true;
+--- a/src/util/patch-ups.c
++++ b/src/util/patch-ups.c
+@@ -228,10 +228,12 @@
+ 			if (readTargetLocation < 0) {
+ 				return false;
+ 			}
+-			if (readTargetLocation > (ssize_t) inSize) {
+-				return false;
+-			}
+-			if (readTargetLocation + length > inSize) {
++			/* BPS TargetCopy references previously emitted TARGET bytes.
++			 * The target may extend beyond input size (e.g. DKC2 palette
++			 * restoration). Overlapping copies are valid, forward reads are not. */
++			if ((size_t) readTargetLocation >= writeLocation ||
++			    (size_t) readTargetLocation >= outSize ||
++			    length > outSize - (size_t) readTargetLocation) {
+ 				return false;
+ 			}
+ 			for (i = 0; i < length; ++i) {
+@@ -244,7 +246,7 @@
+ 			break;
+ 		}
+ 	}
+-	if (expectedOutChecksum != outputChecksum) {
++	if (writeLocation != outSize || expectedOutChecksum != outputChecksum) {
+ 		return false;
+ 	}
+ 	return true;
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -360,37 +360,7 @@
+     SDL_GL_SwapWindow(w);
+ }
+ 
+-/* Exact revision-gated SNES character palette delta; original file untouched.
+- * No color changes in any other game, no fullscreen color filter. */
+-static const struct {uint32_t offset;uint8_t before[30],after[30];} azDkcPalettes[]={
+- {0x9baee,{0x88,0x00,0xcc,0x00,0xf1,0x00,0x57,0x01,0xbb,0x01,0x5f,0x02,0xdf,0x22,0x1f,0x00,0x75,0x00,0x13,0x01,0x3f,0x42,0xbf,0x52,0x1f,0x63,0x9f,0x6f,0xff,0x7f},{0x43,0x00,0x88,0x00,0xcc,0x00,0x11,0x01,0x55,0x01,0x98,0x01,0xda,0x01,0x1f,0x00,0x10,0x00,0xd3,0x00,0x1f,0x3a,0x9f,0x4a,0x1f,0x5f,0x9f,0x6f,0xff,0x7f}},
+- {0x9c4ee,{0x6c,0x08,0xd2,0x0c,0x18,0x11,0x3e,0x15,0x5f,0x15,0xbd,0x31,0x1f,0x36,0x5f,0x3a,0xdf,0x46,0x5f,0x53,0x1d,0x00,0x1f,0x00,0xbf,0x35,0x31,0x46,0xff,0x7f},{0x66,0x04,0x8a,0x08,0xcd,0x0c,0x12,0x0d,0x56,0x11,0x52,0x1d,0xd9,0x2d,0x7f,0x3a,0xdf,0x46,0x5f,0x4f,0x55,0x04,0x7a,0x08,0xdf,0x10,0xef,0x3d,0xff,0x7f}},
+- {0x9c52e,{0x6c,0x08,0xd2,0x0c,0x18,0x11,0x3e,0x15,0x5f,0x15,0xbd,0x31,0x1f,0x36,0x5f,0x3a,0xdf,0x46,0x5f,0x53,0x39,0x01,0x7f,0x02,0x5f,0x03,0x31,0x46,0xff,0x7f},{0x66,0x04,0x8a,0x08,0xcd,0x0c,0x12,0x0d,0x56,0x11,0x52,0x1d,0xd9,0x2d,0x7f,0x3a,0xdf,0x46,0x5f,0x4f,0xd5,0x01,0xba,0x02,0x9f,0x03,0xef,0x3d,0xff,0x7f}}
+-};
+-static const uint8_t azDkcIps[]={0x50,0x41,0x54,0x43,0x48,0x09,0xba,0xee,0x00,0x1e,0x43,0x00,0x88,0x00,0xcc,0x00,0x11,0x01,0x55,0x01,0x98,0x01,0xda,0x01,0x1f,0x00,0x10,0x00,0xd3,0x00,0x1f,0x3a,0x9f,0x4a,0x1f,0x5f,0x9f,0x6f,0xff,0x7f,0x09,0xc4,0xee,0x00,0x1e,0x66,0x04,0x8a,0x08,0xcd,0x0c,0x12,0x0d,0x56,0x11,0x52,0x1d,0xd9,0x2d,0x7f,0x3a,0xdf,0x46,0x5f,0x4f,0x55,0x04,0x7a,0x08,0xdf,0x10,0xef,0x3d,0xff,0x7f,0x09,0xc5,0x2e,0x00,0x1e,0x66,0x04,0x8a,0x08,0xcd,0x0c,0x12,0x0d,0x56,0x11,0x52,0x1d,0xd9,0x2d,0x7f,0x3a,0xdf,0x46,0x5f,0x4f,0xd5,0x01,0xba,0x02,0x9f,0x03,0xef,0x3d,0xff,0x7f,0x45,0x4f,0x46};
+-static int azDkcRestore(struct mCore* c){
+-    const char* opt=getenv("T2MGBA_DKC_RESTORE");
+-    if(!opt||strcmp(opt,"on"))return 1;
+-    uint32_t crc=0;c->checksum(c,&crc,mCHECKSUM_CRC32);
+-    if(crc!=0x12f7a968u)return 1;
+-    for(unsigned i=0;i<sizeof azDkcPalettes/sizeof *azDkcPalettes;i++)
+-        for(unsigned j=0;j<30;j++)
+-            if((uint8_t)c->rawRead8(c,0x08000000u+azDkcPalettes[i].offset+j,-1)!=azDkcPalettes[i].before[j]){
+-                fprintf(stderr,"DKC restoration refused: source palette mismatch\n");return 0;
+-            }
+-    struct VFile* patch=VFileFromConstMemory(azDkcIps,sizeof azDkcIps);
+-    if(!patch)return 0;
+-    bool ok=c->loadPatch(c,patch);patch->close(patch);
+-    if(!ok)return 0;
+-    for(unsigned i=0;i<sizeof azDkcPalettes/sizeof *azDkcPalettes;i++)
+-        for(unsigned j=0;j<30;j++)
+-            if((uint8_t)c->rawRead8(c,0x08000000u+azDkcPalettes[i].offset+j,-1)!=azDkcPalettes[i].after[j]){
+-                fprintf(stderr,"DKC restoration failed: patched palette verification\n");return 0;
+-            }
+-    fprintf(stderr,"DKC SNES restoration: three character palette candidates applied, original ROM untouched\n");
+-    return 1;
+-}
+-
++#include "dkc-color-restore.h"
+ 
+ /* DKC reference capture: dump native decoded tile/map state, not an inferred ROM layout.
+  * Eight rolling snapshots every 120 emulated frames, opt-in, no guest state changes.
+@@ -623,6 +593,7 @@
+     unsigned char header[0xbd]={0};
+     for(unsigned i=0xa0;i<sizeof header;++i)header[i]=c->busRead8(c,0x08000000+i);
+     uint32_t crc=0;c->checksum(c,&crc,mCHECKSUM_CRC32);
++    if(azDkcColorOriginalIdentity)crc=azDkcColorOriginalIdentity;
+     char key[64];if(!gba_cheat_key(key,sizeof key,header,crc))return;
+     const int k=snprintf(cheat_identity_path,sizeof cheat_identity_path,"%s/%s.cht",dir,key);
+     if(k<0||(size_t)k>=sizeof cheat_identity_path)cheat_identity_path[0]=0;
+@@ -1314,11 +1285,11 @@
+     rumble.setRumble=gba_rumble;
+     c->setPeripheral(c,mPERIPH_RUMBLE,&rumble.d);
+     azDkcCaptureInit(c);
++    if(!azDkcRestore(c))goto done;
+     azDkcWorldInit((struct GBA*)c->board);
+     azAutoSceneInit((struct GBA*)c->board);
+     { const char*cacheDir=getenv("T2MGBA_SCENE_CACHE_DIR");
+       dmPrecacheInit((struct GBA*)c->board,cacheDir&&*cacheDir?cacheDir:"/data/banana/scene-precache/gba"); }
+-    if(!azDkcRestore(c))goto done;
+     if(!mCoreLoadSaveFile(c,argv[2],false)){fprintf(stderr,"Save open failed\n");goto done;}
+     glGenTextures(1,&tex);
+     if(raster_scale==1){

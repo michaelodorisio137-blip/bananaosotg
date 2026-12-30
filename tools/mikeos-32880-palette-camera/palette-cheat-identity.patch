@@ -1,0 +1,19 @@
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -600,6 +600,7 @@
+     for(unsigned i=0xa0;i<sizeof header;++i)header[i]=c->busRead8(c,0x08000000+i);
+     uint32_t crc=0;c->checksum(c,&crc,mCHECKSUM_CRC32);
+     if(azDkcColorOriginalIdentity)crc=azDkcColorOriginalIdentity;
++    else if(azSmaColorOriginalCRC)crc=azSmaColorOriginalCRC;
+     char key[64];if(!gba_cheat_key(key,sizeof key,header,crc))return;
+     const int k=snprintf(cheat_identity_path,sizeof cheat_identity_path,"%s/%s.cht",dir,key);
+     if(k<0||(size_t)k>=sizeof cheat_identity_path)cheat_identity_path[0]=0;
+@@ -637,6 +638,8 @@
+     if(seed&&*seed&&cheat_try(seed,1)>0)return;
+     uint32_t crc=0;
+     c->checksum(c,&crc,mCHECKSUM_CRC32);
++    if(azDkcColorOriginalIdentity)crc=azDkcColorOriginalIdentity;
++    else if(azSmaColorOriginalCRC)crc=azSmaColorOriginalCRC;
+     snprintf(path,sizeof path,"/usr/share/azeez-gba-cheats/%08X.cht",(unsigned)crc);
+     if(cheat_try(path,1)>0)return;
+     status("NO SUPPORTED CHEAT CODES");

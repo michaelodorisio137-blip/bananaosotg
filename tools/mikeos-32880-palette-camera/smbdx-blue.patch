@@ -1,0 +1,150 @@
+--- a/SameBoy/Core/display.c
++++ b/SameBoy/Core/display.c
+@@ -1,6 +1,7 @@
+ /* AzeezOS read-only render observer */
+ #include "gb.h"
+ #include "wario_color.h"
++#include "dx-blue.h"
+ extern void azgb_capture_line(GB_gameboy_t *, unsigned);
+ extern unsigned azgb_hide_flags;
+ #include <stdbool.h>
+@@ -479,6 +480,20 @@
+     return gb->rgb_encode_callback(gb, r, g, b);
+ }
+ 
++GB_gameboy_t *dx_blue_game;
++uint32_t dx_blue_rgb;
++void dx_blue_attach(GB_gameboy_t *g)
++{
++    dx_blue_game=NULL;
++    if(!g||!g->rom||g->rom_size!=0x100000||memcmp(g->rom+0x134,"MARIO DELUX",11))return;
++    /* Match the complete uploaded retail image before any viewport patch. */
++    uint64_t h=UINT64_C(14695981039346656037);
++    for(unsigned i=0;i<g->rom_size;i++)h=(h^g->rom[i])*UINT64_C(1099511628211);
++    if(h!=UINT64_C(0xcd37e9e9f66612e8))return;
++    dx_blue_game=g;
++    if(g->rgb_encode_callback)dx_blue_rgb=GB_convert_rgb15(g,0x4082,false);
++}
++
+ void GB_palette_changed(GB_gameboy_t *gb, bool background_palette, uint8_t index)
+ {
+     if (!gb->rgb_encode_callback || !GB_is_cgb(gb)) return;
+@@ -486,6 +501,7 @@
+     uint16_t color = palette_data[index & ~1] | (palette_data[index | 1] << 8);
+ 
+     (background_palette? gb->background_palettes_rgb : gb->object_palettes_rgb)[index / 2] = GB_convert_rgb15(gb, color, false);
++    if(gb==dx_blue_game&&!background_palette&&index/2==18)dx_blue_rgb=GB_convert_rgb15(gb,0x4082,false);
+ }
+ 
+ void GB_set_color_correction_mode(GB_gameboy_t *gb, GB_color_correction_mode_t mode)
+@@ -818,6 +834,8 @@
+             *dest = gb->object_palettes_rgb[oam_fifo_item->palette * 4 + pixel];
+             if (gb==wc_game && gb->object_priority==GB_OBJECT_PRIORITY_INDEX)
+                 *dest=wc_slow_pixel(gb,oam_fifo_item->priority,gb->lcd_x,gb->current_line,*dest);
++            else if(gb==dx_blue_game&&pixel==2&&oam_fifo_item->palette==4&&gb->object_priority==GB_OBJECT_PRIORITY_INDEX&&dx_blue_oam(gb,oam_fifo_item->priority))
++                *dest=dx_blue_rgb;
+         }
+     }
+     
+@@ -1226,6 +1244,7 @@
+             uint8_t data0 = gb->vram[line_address];
+             uint8_t data1 = gb->vram[line_address + 1];
+             const uint8_t *wc_mask=gb==wc_game?wc_object(gb,object_index):NULL;
++            bool dx_blue=dx_blue_match(gb,object->tile,object->flags);
+             unsigned wc_y=(line_address & 31)/2;
+             if (gb->n_visible_objs == 0) {
+                 gb->data_for_sel_glitch = data1;
+@@ -1254,7 +1273,7 @@
+                         p->palette = (object->flags & 0x10) >> 4;
+                     }
+                     p->bg_priority = object->flags & 0x80;
+-                    p->wc_material_id=wc_material(wc_mask,(object->flags&0x20)?7-x:x,wc_y);
++                    p->wc_material_id=dx_blue&&pixel==2?7:wc_material(wc_mask,(object->flags&0x20)?7-x:x,wc_y);
+                 }
+                 p++;
+             }
+--- a/SameBoy/Core/wario_color.c
++++ b/SameBoy/Core/wario_color.c
+@@ -1,4 +1,5 @@
+ #include "wario_color.h"
++#include "dx-blue.h"
+ #include "wario_color_catalog.h"
+ #include <string.h>
+ #include <stdio.h>
+@@ -128,6 +129,7 @@
+     cached_kind[index]=kind;cached_hash[index]=h;cached_mask[index]=m;return m;
+ }
+ uint32_t wc_rgb(GB_gameboy_t *g,unsigned material,uint32_t original){
++    if(g==dx_blue_game)return material==7?dx_blue_rgb:original;
+     if(!material||material==3||material>=8)return original;
+     if(!material_ready){
+         static const uint8_t c[8][3]={{0},{255,255,255},{246,175,132},{0},{148,74,187},{70,151,49},{255,209,35},{240,115,143}};
+--- /dev/null
++++ b/SameBoy/Core/dx-blue.h
+@@ -0,0 +1,19 @@
++#ifndef MIKEOS_DX_BLUE_H
++#define MIKEOS_DX_BLUE_H
++/* Presentation-only normal Mario palette correction. Player graphics
++ * use OBJ VRAM bank 1, tile slots 0..7, and palette 4; sprite tile slots
++ * stay fixed as animation data is uploaded. Do not recolor palette-sharing
++ * objects from bank 0, Luigi, Fire Mario, star/fade palettes, or BG pixels. */
++#include "gb.h"
++extern GB_gameboy_t *dx_blue_game;
++extern uint32_t dx_blue_rgb;
++void dx_blue_attach(GB_gameboy_t *g);
++static inline bool dx_blue_match(const GB_gameboy_t *g,unsigned tile,unsigned flags){
++ if(g!=dx_blue_game||!g->cgb_mode||g->sgb||tile>=8||(flags&15)!=12)return false;
++ const uint8_t *p=g->object_palettes_data+32;
++ return p[2]==0xdf&&p[3]==0x0a&&p[4]==0xae&&p[5]==0x01&&p[6]==0x1b&&p[7]==0x00;
++}
++static inline bool dx_blue_oam(const GB_gameboy_t *g,unsigned i){
++ return i<40&&dx_blue_match(g,g->oam[i*4+2],g->oam[i*4+3]);
++}
++#endif
+--- a/native-gb/exterior.h
++++ b/native-gb/exterior.h
+@@ -2,6 +2,7 @@
+ #define GAMEMAN_EXTERIOR_H
+ #include "Core/gb.h"
+ #include "Core/wario_color.h"
++#include "Core/dx-blue.h"
+ #include "layers.h"
+ #include "world-cache.h"
+ /* Render only exterior pixels from live PPU tile, window, and OAM data.
+@@ -243,6 +244,7 @@
+         bool wl1_cap_projected=gb==wl1_cap_game&&wl1_cap_row(gb,order[n],y,&lo,&hi);
+ #ifdef MIKEOS_WARIO_COLORS
+         const uint8_t *wc_mask=gb==wc_game?wc_object(gb,order[n]):NULL;
++        bool dx_blue=dx_blue_match(gb,o[2],o[3]);
+ #endif
+         for(unsigned i=0;i<8;i++){
+             int sx=x+(int)i,ix=sx+80;
+@@ -257,6 +259,7 @@
+             if(wl1_cap_projected)rgb=wl1_cap_rgb(gb,p,rgb);
+ #ifdef MIKEOS_WARIO_COLORS
+             if(wc_mask)rgb=wc_rgb(gb,wc_material(wc_mask,7-bit,line),rgb);
++            else if(dx_blue&&p==2)rgb=dx_blue_rgb;
+ #endif
+             if(native&&azgb_track_obj_winners)azgb_obj_winner_add(ix,rgb,!!(o[3]&0x80));
+             if(raw[ix]&&(ctrl&GB_LCDC_BG_EN)&&((o[3]&0x80)||priority[ix]))continue;
+--- a/native-gb/smbdx-open.h
++++ b/native-gb/smbdx-open.h
+@@ -161,7 +161,7 @@
+  dx_append(x,y,a[0],a[1]);if(n==4)dx_append(x+8,y,a[2],a[3]);}
+ static bool dx_patch_activation(GB_gameboy_t*g){const unsigned s[]={0x2ad1,0x2c8e,0x22067};const unsigned d[]={0x2834,0x28e1};for(unsigned i=0;i<3;i++)if(g->rom[s[i]]!=0xb0&&g->rom[s[i]]!=0xe0)return false;for(unsigned i=0;i<2;i++)if(g->rom[d[i]]!=0xb8&&g->rom[d[i]]!=0xf8)return false;for(unsigned i=0;i<3;i++)g->rom[s[i]]=0xf0;for(unsigned i=0;i<2;i++)g->rom[d[i]]=0xb8;unsigned sum=0;for(unsigned i=0;i<g->rom_size;i++)if(i!=0x14e&&i!=0x14f)sum+=g->rom[i];g->rom[0x14e]=sum>>8;g->rom[0x14f]=sum;return true;}
+ static uint8_t dx_occupied[320*240];
+-static void dx_draw_obj(GB_gameboy_t*g,uint32_t*out,struct dx_obj o,int cx,int cy,bool shadow){unsigned h=(g->io_registers[GB_IO_LCDC]&GB_LCDC_OBJ_SIZE)?16:8;unsigned t=h==16?(o.tile&0xfe):o.tile;for(unsigned j=0;j<h;j++){int y=o.y+j;if(y<-48||y>=192)continue;unsigned row=(o.attr&0x40)?h-1-j:j;unsigned addr=t*16+2*row+((o.attr&8)?0x2000:0);unsigned lo=g->vram[addr],hi=g->vram[addr+1];for(int i=0;i<8;i++){int x=o.x+i;if(x<-80||x>=240||(dx_layout_valid?sl_native_world(&dx_layout,x+80,y+48):(x>=0&&x<160&&y>=0&&y<144)))continue;unsigned bit=(o.attr&0x20)?i:7-i,p=((lo>>bit)&1)|(((hi>>bit)&1)<<1);unsigned k=(y+48)*320+x+80;if(!p||dx_occupied[k])continue;dx_occupied[k]=1;struct exterior_pixel bg=dx_bg(g,cx+x,cy+y);if(bg.raw&&(g->io_registers[GB_IO_LCDC]&GB_LCDC_BG_EN)&&((o.attr&0x80)||bg.priority))continue;out[k]=g->object_palettes_rgb[4*(o.attr&7)+p];if(shadow){dx_pixels++;if(x<-8)dx_left++;if(x>=208)dx_right++;}}}}
++static void dx_draw_obj(GB_gameboy_t*g,uint32_t*out,struct dx_obj o,int cx,int cy,bool shadow){unsigned h=(g->io_registers[GB_IO_LCDC]&GB_LCDC_OBJ_SIZE)?16:8;unsigned t=h==16?(o.tile&0xfe):o.tile;bool blue=dx_blue_match(g,o.tile,o.attr);for(unsigned j=0;j<h;j++){int y=o.y+j;if(y<-48||y>=192)continue;unsigned row=(o.attr&0x40)?h-1-j:j;unsigned addr=t*16+2*row+((o.attr&8)?0x2000:0);unsigned lo=g->vram[addr],hi=g->vram[addr+1];for(int i=0;i<8;i++){int x=o.x+i;if(x<-80||x>=240||(dx_layout_valid?sl_native_world(&dx_layout,x+80,y+48):(x>=0&&x<160&&y>=0&&y<144)))continue;unsigned bit=(o.attr&0x20)?i:7-i,p=((lo>>bit)&1)|(((hi>>bit)&1)<<1);unsigned k=(y+48)*320+x+80;if(!p||dx_occupied[k])continue;dx_occupied[k]=1;struct exterior_pixel bg=dx_bg(g,cx+x,cy+y);if(bg.raw&&(g->io_registers[GB_IO_LCDC]&GB_LCDC_BG_EN)&&((o.attr&0x80)||bg.priority))continue;out[k]=blue&&p==2?dx_blue_rgb:g->object_palettes_rgb[4*(o.attr&7)+p];if(shadow){dx_pixels++;if(x<-8)dx_left++;if(x>=208)dx_right++;}}}}
+ static unsigned dx_overlay_objects_legacy(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){if(l.state[LAYER_OBJ]!=LAYER_EXTEND||!(g->io_registers[GB_IO_LCDC]&GB_LCDC_OBJ_EN))return 0;int cx=dx_scanx(g,sx),cy=dx_scany(g,sy);memset(dx_occupied,0,sizeof dx_occupied);unsigned drawn=0;for(unsigned i=0;i<40;i++){const uint8_t*p=g->oam+4*i;if(!p[0]||!p[1])continue;dx_draw_obj(g,out,(struct dx_obj){(int)p[1]-8,(int)p[0]-16,p[2],p[3]},cx,cy,false);}for(unsigned i=0;i<dx_rn;i++){struct dx_obj o=dx_render[i];bool duplicate=false;for(unsigned j=0;j<40;j++){const uint8_t*p=g->oam+4*j;if(p[0]&&p[1]&&o.x==(int)p[1]-8&&o.y==(int)p[0]-16&&o.tile==p[2]&&o.attr==p[3]){duplicate=true;break;}}if(!duplicate){dx_draw_obj(g,out,o,cx,cy,true);drawn++;dx_emitted++;}}return drawn;}
+ static unsigned dx_overlay_objects(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
+     if(dx_panel_applied)return 0;
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -467,6 +467,7 @@
+     GB_init(&gb,(flag&0x80)?GB_MODEL_CGB_E:GB_MODEL_DMG_B);
+     GB_set_boot_rom_load_callback(&gb,boot);
+     if(GB_load_rom(&gb,argv[1])) {fprintf(stderr,"ROM load failed\n");return 1;}
++    dx_blue_attach(&gb);
+     GB_reset(&gb); if(boot_failed)return 1;
+     if(keyed)scene_detect(&gb,layer_key);
+     dkc_ow_prepare(&gb);

@@ -1,0 +1,370 @@
+--- a/mario-world.h
++++ b/mario-world.h
+@@ -21,6 +21,8 @@
+ static int maCamX,maCamY,maLeft,maTop;
+ static bool maMoved,maActive;
+ static bool maHudSma1,ma2Hud,ma2Reserve,ma2FloorExtend;
++static int ma1Origin=40;static unsigned ma1PlaneMask,ma1LastRoom;
++static bool ma1RoomVerified[3];
+ static unsigned maPresentationMask=31;
+ static int ma2Origin=40,ma4Origin=40;static bool ma4Hud,ma4Map;
+ void azMarioPresentationMask(unsigned mask){maPresentationMask=mask;}
+@@ -28,7 +30,7 @@
+ static bool maSma1HudProof(void);
+ static unsigned ma16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+ static unsigned ma32(const uint8_t*p){return ma16(p)|(uint32_t)ma16(p+2)<<16;}
+-static void maReset(void){maOwner=NULL;maRom=NULL;maConfirm=0;maMoved=maActive=ma2Hud=ma2Reserve=ma2FloorExtend=maHudSma1=ma4Hud=ma4Map=false;ma2Origin=ma4Origin=40;maState=0;}
++static void maReset(void){maOwner=NULL;maRom=NULL;maConfirm=0;maMoved=maActive=ma2Hud=ma2Reserve=ma2FloorExtend=maHudSma1=ma4Hud=ma4Map=false;ma1Origin=ma2Origin=ma4Origin=40;ma1PlaneMask=0;ma1LastRoom=~0u;memset(ma1RoomVerified,0,sizeof ma1RoomVerified);maState=0;}
+ static const uint8_t *maPtr(struct GBA*g,unsigned addr,unsigned count){
+  if(addr>=0x02000000&&addr<0x02040000&&count<=0x02040000-addr)return (const uint8_t*)g->memory.wram+addr-0x02000000;
+  if(addr>=0x03000000&&addr<0x03008000&&count<=0x03008000-addr)return (const uint8_t*)g->memory.iwram+addr-0x03000000;
+@@ -529,7 +531,9 @@
+ } MA1_ROOM_PLANE;
+ static MA1_ROOM_PLANE ma1Room[3];
+ static bool ma1Horizontal;
+-static unsigned ma1LastRoom;
++/* Preserve a previously authenticated identical source map across a bounded
++ * hardware streaming delay; never cache or expose an unverified new map. */
++static uint8_t ma1RoomSource[3][11*240*2];
+ static bool ma1RoomWord(struct GBA*g,unsigned bg,unsigned pages,int x,int y,uint16_t*out){
+  if(bg>=3||x<0||x>=(int)pages*32||y<0||y>=30)return false;
+  const uint8_t*e=(const uint8_t*)g->memory.wram;
+@@ -559,15 +563,23 @@
+  if(g->memory.io[4+layer]!=bc[layer]||!maGeometry(g,layer,&b)||b.sw!=512||b.sh!=256||b.deep||b.ch)return false;
+  int cx=(int16_t)ma16(i+0x1168+4*layer),cy=(int16_t)ma16(i+0x116a+4*layer);
+  if(!maLatch(g,layer,b,&cx,&cy)||cx<0||cy<0||cx+239>=pages*256||cy+159>=240)return false;
+- unsigned changes=0,previous=0xffff;
++ unsigned changes=0,previous=0xffff,matches=0,mismatches=0;
+  for(int y=cy/8;y<=(cy+159)/8;y++)for(int x=cx/8;x<=(cx+239)/8;x++){
+-  uint16_t w;if(!ma1RoomWord(g,layer,pages,x,y,&w)||!maTileValid(b,w)||maHW(g,b,x,y)!=w)return false;
+-  if(w!=previous)changes++;previous=w;
++  uint16_t w;if(!ma1RoomWord(g,layer,pages,x,y,&w)||!maTileValid(b,w))return false;
++  if(maHW(g,b,x,y)==w){matches++;if(w!=previous)changes++;previous=w;}else mismatches++;
+  }
+  if(changes<8)return false;
++ const uint8_t*source=(const uint8_t*)g->memory.wram+(layer==1?0x1600:layer==2?0x2100:0);
++ const unsigned bytes=pages*240*(layer?1:2);
++ /* Up to one late streamed row/column in a still-identical, previously
++  * proven source is harmless to its authored exterior. The live LCD
++  * always wins inside. A different source or substantial native-map
++  * mismatch fails this plane closed. */
++ if(mismatches&&(!ma1RoomVerified[layer]||mismatches>32||mismatches*16>matches||
++   memcmp(source,ma1RoomSource[layer],bytes)))return false;
+  /* A 240px-tall horizontal room can be shown frame-to-frame at
+   * authored vertical origin zero, not an arbitrary 40px LCD padding. */
+- int nativeY=layer?ma1Room[0].cy:cy;
++ int nativeY=ma1Origin;
+  if(nativeY<0||nativeY>80)return false;
+  int left=cx>=40?(cx-40)/8:0,top=cy>=nativeY?(cy-nativeY)/8:0;
+  int right=(cx+279)/8,bottom=(cy+239-nativeY)/8;
+@@ -578,13 +590,25 @@
+   p->words[(y-top)*42+x-left]=w;
+  }
+  p->bg=b;p->cx=cx;p->cy=cy;p->left=left;p->top=top;
+- p->cols=right-left+1;p->rows=bottom-top+1;p->pages=pages;return true;
++ p->cols=right-left+1;p->rows=bottom-top+1;p->pages=pages;
++ if(!mismatches){if(!ma1RoomVerified[layer]||memcmp(source,ma1RoomSource[layer],bytes))memcpy(ma1RoomSource[layer],source,bytes);ma1RoomVerified[layer]=true;}
++ return true;
+ }
+ static bool ma1RoomPrepare(struct GBA*g){
+- /* Bounds are from this room's resident page arrays; blank unused
+-  * background pages beyond these are not extrapolated. */
+- if(!ma1RoomPreparePlane(g,0,11)||!ma1RoomPreparePlane(g,1,6)||!ma1RoomPreparePlane(g,2,4))return false;
+- return true;
++ /* A plane's streamed-map admission cannot move the 240p viewport.
++  * The camera comes from the actual latched BG0 scroll, not its map
++  * match or another layer's parallax state. */
++ const uint8_t*i=(const uint8_t*)g->memory.iwram;MA_BG b;
++ if(g->memory.io[4]!=0x5e01||!maGeometry(g,0,&b)||b.sw!=512||b.sh!=256||b.deep||b.ch)return false;
++ /* Unlike unwrapped world X, this room's vertical camera is unique
++  * directly in the hardware register (0..80). Even a work-variable
++  * update far ahead of the displayed scroll cannot move the anchor. */
++ int cy=g->memory.io[9]&255;if(cy>80)return false;
++ ma1Origin=cy;maCamY=cy;maCamX=(int16_t)ma16(i+0x1168);
++ if(ma1RoomPreparePlane(g,0,11))ma1PlaneMask|=1;
++ if(ma1RoomPreparePlane(g,1,6))ma1PlaneMask|=2;
++ if(ma1RoomPreparePlane(g,2,4))ma1PlaneMask|=4;
++ return ma1PlaneMask||maHudSma1;
+ }
+ static int ma1RoomIndex(unsigned bg,int x,int y,int sx,int sy){
+  MA1_ROOM_PLANE*p=&ma1Room[bg];MA_BG b=p->bg;
+@@ -623,21 +647,25 @@
+     io[0x48/2]==0x3f10&&io[0x4a/2]==0x3f&&io[0x50/2]==0xe7&&io[0x54/2]==4;
+ }
+ static bool maPrepare1(struct GBA*g){
+- const uint8_t*r=(const uint8_t*)g->memory.rom,*i=(const uint8_t*)g->memory.iwram;maActive=false;ma1CloudActive=ma1Horizontal=ma1EmptyBg1=false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*i=(const uint8_t*)g->memory.iwram;maActive=false;ma1CloudActive=ma1Horizontal=ma1EmptyBg1=maHudSma1=false;ma1PlaneMask=0;ma1Origin=40;
+  bool paused=!memcmp(r+0xac,"AMAE",4)&&r[0xbc]==0&&ma1Paused(g);
+  if((g->memory.io[0]&0xe087)&&!paused)goto reject;
+  /* IWRAM 1160 is lives×256, not a room dimension. The old equality
+   * check incorrectly disabled the viewport after losing a life. */
+  unsigned room=ma16(i+0x19ec);
+- if(room!=ma1LastRoom){maConfirm=0;ma1LastRoom=room;}
++ if(room!=ma1LastRoom){maConfirm=0;ma1LastRoom=room;memset(ma1RoomVerified,0,sizeof ma1RoomVerified);}
+  if(room==1){
++  maHudSma1=!paused&&maSma1HudProof();
+   if(paused||!ma1RoomPrepare(g))goto reject;
+-  if(maConfirm<3)maConfirm++;if(maConfirm<3)return false;
+-  maCamX=ma1Room[0].cx;maCamY=ma1Room[0].cy;
+-  MA1_ROOM_PLANE*p=&ma1Room[0];
+-  MA_EDGE edge={{p->words,NULL},NULL,{p->bg,{0}},(const uint8_t*)g->video.vram,
+-    p->left,p->top,p->cols,p->rows,1};if(maPresentationMask&1)maEdgePrepare(&edge,p->pages*256,240,p->cx);
+-  maLayerMask=15;maActive=ma1Horizontal=true;maHudSma1=maSma1HudProof();return true;
++  /* Pointer/geometry/source proof is exact on each frame. A separate
++   * scene confirmation counter must not shift the native rectangle
++   * after loading a state, or restart it following one late plane. */
++  if((maPresentationMask&1)&&(ma1PlaneMask&1)){
++   MA1_ROOM_PLANE*p=&ma1Room[0];
++   MA_EDGE edge={{p->words,NULL},NULL,{p->bg,{0}},(const uint8_t*)g->video.vram,
++     p->left,p->top,p->cols,p->rows,1};maEdgePrepare(&edge,p->pages*256,240,p->cx);
++  }
++  maLayerMask=15;maActive=ma1Horizontal=true;return true;
+  }
+  if(room!=0)goto reject;
+  MA_BG b;if(!maGeometry(g,0,&b)||b.sc!=0xf000||b.sw!=512||b.sh!=256||b.deep)goto reject;
+@@ -659,14 +687,14 @@
+   unsigned k=yy*42+xx;uint16_t w;maValid[k]=maWord1(g,maLeft+xx,maTop+yy,&w)&&maTileValid(b,w);if(maValid[k])maWords[0][k]=w;
+  }
+  maMaxX=256;maMaxY=1280;maLayerMask=15;maEdgeCached(g,1);maActive=true;maHudSma1=!paused&&maSma1HudProof();ma1CloudActive=ma1CloudPrepare(g);ma1EmptyBg1=ma1Bg1EmptyProof(g);return true;
+-reject:maConfirm=0;maMoved=false;maActive=false;return false;
++reject:maConfirm=0;maMoved=false;maActive=maHudSma1=false;ma1Origin=40;ma1PlaneMask=0;memset(ma1RoomVerified,0,sizeof ma1RoomVerified);return false;
+ }
+ /* AMAE vertical room authentic status plane: exact live WORLD/SCORE
+  * label tile sequences, life icon, transparent native rows 2..19.
+  * This only qualifies the static BG3 group; health hearts use OBJ and
+  * must be relocated by the compositor alongside it, never guessed. */
+ static bool maSma1HudProof(void){
+- if(!maActive||maFamily!=1||!maOwner)return false;
++ if(maFamily!=1||!maOwner)return false;
+  struct GBA*g=maOwner;
+  if(g->memory.io[4+3]!=0x1900||g->memory.io[8+3*2]||g->memory.io[9+3*2])return false;
+  MA_BG b;if(!maGeometry(g,3,&b)||b.sc!=0xc800||b.ch||b.sw!=256||b.sh!=256||b.deep)return false;
+@@ -677,19 +705,16 @@
+  const uint8_t*v=(const uint8_t*)g->video.vram;
+  for(unsigned i=0;i<32;i++)if(v[0xbf*32+i])return false;
+  for(unsigned y=2;y<20;y++)for(unsigned x=0;x<30;x++)if(maHW(g,b,x,y)!=0xbf)return false;
+- /* Health icons occupy OAM slots 0/1 in this observed HUD layout.
+-  * Their 16px height fits entirely in the new top 40px after shift.
+-  * Other variants conservatively keep the whole native HUD in place. */
+- const uint16_t*o=(const uint16_t*)&g->video.oam;
+- if(o[0]!=0x0008||o[1]!=0x4000||(o[2]!=0x1082&&o[2]!=0x2080)||
+-    o[4]!=0x0018||o[5]!=0x4000||o[6]!=0x2080)return false;
++ /* The status tilemap is independent of OAM. A heart filling, flashing
++  * or being hidden cannot displace the verified WORLD/SCORE labels.
++  * The exact health-sprite pattern is checked separately on each draw. */
+  return true;
+ }
+ static bool maSma1HudReady(void){return maActive&&maFamily==1&&maHudSma1&&(maPresentationMask&24)==24;}
+ static bool maSma1HudShift(unsigned idx,uint16_t a,uint16_t b,uint16_t c,int*dx,int*dy){
+- if(!maSma1HudReady()||!dx||!dy||idx>1)return false;
+- if(a!=(idx?0x0018:0x0008)||b!=0x4000||(idx?c!=0x2080:(c!=0x1082&&c!=0x2080)))return false;
+- *dx=0;*dy=-(ma1Horizontal?ma1Room[0].cy:40);return true;
++ if(!maSma1HudReady()||!dx||!dy||idx>=4)return false;
++ if(a!=8+16*idx||b!=0x4000||(c!=0x1082&&c!=0x2080))return false;
++ *dx=0;*dy=-ma1Origin;return true;
+ }
+ static bool maPrepare(struct GBA*g){
+  memset(maEdge,0,sizeof maEdge);
+@@ -707,7 +732,7 @@
+  if(family==4)return maPrepare4(g);
+  return false;
+ }
+-static int maNativeY(void){return maActive?(maFamily==4?ma4Origin:maFamily==2?ma2Origin:maFamily==1&&ma1Horizontal?ma1Room[0].cy:40):40;}
++static int maNativeY(void){return maActive?(maFamily==4?ma4Origin:maFamily==2?ma2Origin:maFamily==1&&ma1Horizontal?ma1Origin:40):40;}
+ static bool maTopHudAnchor(void){return maFamily==4&&maNativeY()>40&&ma4Hud;}
+ bool azMario2ReserveReady(void){return azMario2HudReady()&&ma2Reserve&&(maPresentationMask&24)==24;}
+ bool azMario2ReserveShift(unsigned idx,uint16_t a,uint16_t b,uint16_t c,int*dx,int*dy){
+@@ -717,6 +742,7 @@
+  *dx=0;*dy=8-ma2Origin;return true;
+ }
+ bool azMario1HudReady(void){return maSma1HudReady();}
++int azMario1HudOrigin(void){return maSma1HudReady()?ma1Origin:-1;}
+ bool azMario1HudShift(unsigned idx,uint16_t a,uint16_t b,uint16_t c,int*dx,int*dy){return maSma1HudShift(idx,a,b,c,dx,dy);}
+ static int maIndex(unsigned bg,int x,int y,int sx,int sy){
+  if(!maActive||bg>=4||!(maLayerMask&(1u<<bg)))return -1;
+@@ -753,7 +779,7 @@
+   return x>=0&&x<240&&y>=0&&y<160?-1:0;
+  }
+  if(maFamily==1&&bg==3&&maSma1HudReady()){
+-  int origin=ma1Horizontal?ma1Room[0].cy:40;
++  int origin=ma1Origin;
+   if(sx||sy||x<0||x>=240||y<-origin||y>=-origin+16)return 0;
+   MA_BG b;if(!maGeometry(maOwner,3,&b))return 0;
+   unsigned hy=y+origin,w=maHW(maOwner,b,x/8,hy/8),px=(x&7)^((w&0x400)?7:0),py=(hy&7)^((w&0x800)?7:0);
+@@ -763,7 +789,7 @@
+  }
+  if(maFamily==1&&ma1Horizontal&&bg<3){
+   if(x>=0&&x<240&&y>=0&&y<160)return -1;
+-  return ma1RoomIndex(bg,x,y,sx,sy);
++  return (ma1PlaneMask&(1u<<bg))?ma1RoomIndex(bg,x,y,sx,sy):0;
+  }
+  if(maFamily==1&&bg>0){
+   if(x>=0&&x<240&&y>=0&&y<160)return -1;
+--- a/src/gba/renderers/video-software.c
++++ b/src/gba/renderers/video-software.c
+@@ -569,6 +569,7 @@
+ extern bool azMario2ReserveReady(void);
+ extern bool azMario2ReserveShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+ extern bool azMario1HudReady(void);
++extern int azMario1HudOrigin(void);
+ extern bool azMario3HudReady(void);
+ extern bool azMario3HudShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+ extern bool azMario1HudShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+@@ -679,7 +680,7 @@
+ }
+ 
+ static mColor azSwScene[320*480];
+-static int azSwEnabled,azSwDual,azSwPrimary,azSwLastFilter;
++static int azSwEnabled,azSwDual,azSwPrimary,azSwLastFilter,azSwMario1HudOrigin=-1;
+ extern int azGbaAffineFilter;
+ int azGbaSoftwareFilterActive(void) { return azSwEnabled && azGbaAffineFilter; }
+ extern int azGbaAffineFilter;
+@@ -806,7 +807,10 @@
+     if(live==0){
+         azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();azKartRaceActive=azKartHudRace();
+         static unsigned oldHud;unsigned hud=((azGbaExtendedLayers&16)&&azDimpsHudReady())|(((azGbaExtendedLayers&8)&&azMario2HudReady())?2u:0u)|(((azGbaExtendedLayers&1)&&azSma4TopHudAnchor())?4u:0u)|(azMario1HudReady()?8u:0u)|(azMario3HudReady()?16u:0u)|((azGbaExtendedLayers&1)&&azKartHudReady()?32u:0u)|(azMario2ReserveReady()?64u:0u);
+-        if(hud!=oldHud){memset(((struct GBAVideoSoftwareRenderer*)r)->scanlineDirty,0xff,sizeof r->scanlineDirty);oldHud=hud;}
++        /* The relocated HUD can cross the original LCD as camera Y changes.
++         * Force native redraw even when the OAM and status words are unchanged. */
++        int mario1Origin=azMario1HudOrigin();
++        if(hud!=oldHud||azSwMario1HudOrigin!=mario1Origin){memset(((struct GBAVideoSoftwareRenderer*)r)->scanlineDirty,0xff,sizeof r->scanlineDirty);oldHud=hud;azSwMario1HudOrigin=mario1Origin;}
+         memset(azSwAffineValid,0,sizeof azSwAffineValid);
+         memset(azSwAffineRise,0,sizeof azSwAffineRise);
+     }
+@@ -1074,9 +1078,15 @@
+ 					break;
+ 				}
+ 			}
+-			if (TEST_LAYER_ENABLED(3) && !(y<16&&(azGbaExtendedLayers&8)&&(azMario2HudReady()||azMario1HudReady()))) {
++			int mario1Origin=azSwEnabled?azSwMario1HudOrigin:-1;
++			if (TEST_LAYER_ENABLED(3) && !(y<16&&(azGbaExtendedLayers&8)&&azMario2HudReady())) {
+ 				switch (GBARegisterDISPCNTGetMode(softwareRenderer->dispcnt)) {
+ 				case 0:
++                    /* Source row y+origin belongs at this logical top row.
++                     * Any original HUD rows not covered here are suppressed. */
++                    if(mario1Origin>=0&&y<16){
++                        if(y+mario1Origin<16)GBAVideoSoftwareRendererDrawBackgroundMode0(softwareRenderer,&softwareRenderer->bg[3],y+mario1Origin);
++                    }else
+ 					GBAVideoSoftwareRendererDrawBackgroundMode0(softwareRenderer, &softwareRenderer->bg[3], y);
+ 					break;
+ 				case 2:
+@@ -1451,10 +1461,17 @@
+ 			if (renderer->spriteCyclesRemaining <= 0) {
+ 				break;
+ 			}
+-			if (y < sprite->y || y >= sprite->endY) {
++            int hudX,hudY;
++            /* Preserve native/exterior seam: shifted hearts whose lower
++             * rows enter the original LCD must be rendered in that LCD.
++             * Sample their original source row, not a guessed image. */
++            bool mario1=spreadHud&&azSwMario1HudOrigin>=0&&azMario1HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY);
++            if(mario1)localY=y-hudY;
++			if (localY < sprite->y || localY >= sprite->endY) {
++                if(mario1&&y>=sprite->y&&y<sprite->endY)renderer->spriteCyclesRemaining-=sprite->cycles;
+ 				continue;
+ 			}
+-			if (GBAObjAttributesAIsMosaic(sprite->obj.a) && mosaicV > 1) {
++			if (!mario1&&GBAObjAttributesAIsMosaic(sprite->obj.a) && mosaicV > 1) {
+ 				localY = mosaicY;
+ 				if (localY < sprite->y && sprite->y < GBA_VIDEO_VERTICAL_PIXELS) {
+ 					localY = sprite->y;
+@@ -1463,8 +1480,7 @@
+ 					localY = sprite->endY - 1;
+ 				}
+ 			}
+-			int hudX,hudY;
+-			if(spreadHud&&(azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario1HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario3HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario2ReserveShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY))){renderer->spriteCyclesRemaining -= sprite->cycles;continue;}
++			if(spreadHud&&!mario1&&(azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario3HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario2ReserveShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY))){renderer->spriteCyclesRemaining -= sprite->cycles;continue;}
+ 			for (w = 0; w < renderer->nWindows; ++w) {
+ 				renderer->currentWindow = renderer->windows[w].control;
+ 				renderer->start = renderer->end;
+@@ -1477,7 +1493,7 @@
+ 				int drawn = GBAVideoSoftwareRendererPreprocessSprite(renderer, &sprite->obj, sprite->index, localY);
+ 				spriteLayers |= drawn << GBAObjAttributesCGetPriority(sprite->obj.c);
+ 			}
+-			renderer->spriteCyclesRemaining -= sprite->cycles;
++			if(!mario1||(y>=sprite->y&&y<sprite->endY))renderer->spriteCyclesRemaining -= sprite->cycles;
+ 		}
+ 	}
+ 	return spriteLayers;
+--- a/src/gba/renderers/gl.c
++++ b/src/gba/renderers/gl.c
+@@ -773,6 +773,8 @@
+ extern bool azMario2ReserveReady(void);
+ extern bool azMario2ReserveShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+ extern bool azMario1HudReady(void);
++extern int azMario1HudOrigin(void);
++static int azGlMario1HudOrigin=-1;
+ extern bool azMario1HudShift(unsigned,uint16_t,uint16_t,uint16_t,int*,int*);
+ extern int azSma4ViewportOrigin(void);
+ extern bool azSma4TopHudAnchor(void);
+@@ -2060,7 +2062,7 @@
+ 
+ void _drawScanlines(struct GBAVideoGLRenderer* glRenderer, int y) {
+ 	if (glRenderer->firstY < 0 || y < glRenderer->firstY) return;
+-	if(glRenderer->firstY==0){azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();}
++	if(glRenderer->firstY==0){azObjCacheInvalidate();azMarioPresentationMask(azGbaExtendedLayers);azDkcWorldPrepare();azGlMario1HudOrigin=azMario1HudOrigin();}
+ 	const bool spreadHud=(azGbaExtendedLayers&16)&&(azDimpsHudReady()||azMario1HudReady()||azMario2ReserveReady());
+ 	++azGbaBatches;
+ 	glEnable(GL_SCISSOR_TEST);
+@@ -2091,12 +2093,18 @@
+ 		glDepthFunc(GL_LESS);
+ 		for (i = 0; i < glRenderer->oamMax; ++i) {
+ 			struct GBAVideoRendererSprite* sprite = &glRenderer->sprites[i];
++			int hudX,hudY;
++            /* A verified SMA1 health icon may straddle the exterior/native
++             * boundary. Draw its shifted coordinates into the native FBO
++             * as well as the independent exterior, clipping in each. */
++            bool mario1=spreadHud&&azGlMario1HudOrigin>=0&&azMario1HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY);
++            if(mario1&&sprite->y+hudY<=y&&sprite->endY+hudY>glRenderer->firstY)
++                GBAVideoGLRendererDrawSprite(glRenderer,&sprite->obj,y,sprite->y+hudY);
+ 			if ((y < sprite->y && (sprite->endY - 256 < 0 || glRenderer->firstY >= sprite->endY - 256)) || glRenderer->firstY >= sprite->endY) {
+ 				continue;
+ 			}
+ 
+-			int hudX,hudY;
+-			if(!spreadHud||!(azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario1HudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario2ReserveShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)))GBAVideoGLRendererDrawSprite(glRenderer, &sprite->obj, y, sprite->y);
++			if(!mario1&&(!spreadHud||!(azDimpsHudShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY)||azMario2ReserveShift(sprite->index,sprite->obj.a,sprite->obj.b,sprite->obj.c,&hudX,&hudY))))GBAVideoGLRendererDrawSprite(glRenderer, &sprite->obj, y, sprite->y);
+ 
+ 			int startY = sprite->y;
+ 			int endY = sprite->endY;
+@@ -2494,9 +2502,12 @@
+ 	if(background==&renderer->bg[0]&&(azGbaExtendedLayers&1)&&azSma4TopHudAnchor()){
+         if(firstY<8)firstY=8;if(y<firstY)return;
+     }
+-	if(background==&renderer->bg[3]&&(azGbaExtendedLayers&8)&&(azMario2HudReady()||azMario1HudReady())){
++    int mario1Origin=background==&renderer->bg[3]?azGlMario1HudOrigin:-1;
++    int hudFirst=firstY,hudLast=-1;
++	if(background==&renderer->bg[3]&&(azGbaExtendedLayers&8)&&(azMario2HudReady()||mario1Origin>=0)){
++        if(mario1Origin>=0)hudLast=y<15-mario1Origin?y:15-mario1Origin;
+ 		if(firstY<16)firstY=16;
+-		if(y<firstY)return;
++		if(y<firstY&&hudLast<hudFirst)return;
+ 	}
+ 	glUseProgram(shader->program);
+ 	glBindVertexArray(shader->vao);
+@@ -2504,11 +2515,24 @@
+ 	glUniform1i(uniforms[GBA_GL_BG_SCREENBASE], background->screenBase);
+ 	glUniform1i(uniforms[GBA_GL_BG_CHARBASE], background->charBase);
+ 	glUniform1i(uniforms[GBA_GL_BG_SIZE], background->size);
++    if(hudLast>=hudFirst){
++        /* Preserve the source scanline offsets for the exterior shader.
++         * Only the native FBO's overlapping HUD rows get their Y shifted. */
++        GLint hudOffset[GBA_VIDEO_VERTICAL_PIXELS];
++        memcpy(hudOffset,background->scanlineOffset,sizeof hudOffset);
++        for(int j=hudFirst;j<=hudLast;j++)hudOffset[j]=(hudOffset[j]&~(511<<12))|((((hudOffset[j]>>12)+mario1Origin)&511)<<12);
++        glUniform1iv(uniforms[GBA_GL_BG_OFFSET],GBA_VIDEO_VERTICAL_PIXELS,hudOffset);
++        glScissor(0,hudFirst*renderer->scale,GBA_VIDEO_HORIZONTAL_PIXELS*renderer->scale,(hudLast-hudFirst+1)*renderer->scale);
++        glUniform2i(uniforms[GBA_GL_VS_LOC],hudLast-hudFirst+1,hudFirst);
++        glDrawArrays(GL_TRIANGLE_FAN,0,4);
++    }
++    if(y>=firstY){
+ 	glUniform1iv(uniforms[GBA_GL_BG_OFFSET], GBA_VIDEO_VERTICAL_PIXELS, background->scanlineOffset);
+ 
+ 	glScissor(0, firstY * renderer->scale, GBA_VIDEO_HORIZONTAL_PIXELS * renderer->scale, (y - firstY + 1) * renderer->scale);
+ 	glUniform2i(uniforms[GBA_GL_VS_LOC], y - firstY + 1, firstY);
+ 	glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
++    }
+ 
+ 	glDrawBuffers(1, (GLenum[]) { GL_COLOR_ATTACHMENT0 });
+ }

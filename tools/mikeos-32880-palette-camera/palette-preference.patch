@@ -1,0 +1,71 @@
+--- t2mgba.c
++++ t2mgba.c
+@@ -53,12 +53,15 @@
+ static unsigned hidden_layers;
+ extern unsigned azGbaExtendedLayers;
+ static const char* prefs_path;
+-enum { PREF_AFFINE=1, PREF_FF=2, PREF_PRESET=4, PREF_LAYERS=8, PREF_SLOT=16, PREF_EXTEND=32, PREF_REWIND=64, PREF_AUTO_SCENE=128 };
++enum { PREF_AFFINE=1, PREF_FF=2, PREF_PRESET=4, PREF_LAYERS=8, PREF_SLOT=16, PREF_EXTEND=32, PREF_REWIND=64, PREF_AUTO_SCENE=128, PREF_SNES_COLORS=256 };
+ static unsigned prefs_flags;
++static unsigned snes_colors=1;
+ static int slot=1;
+ static void prefs_load(void){
+     /* On unless this ROM explicitly saved Scene Layout off. */
+     azAutoSceneEnable(true);
++    const char* palette_env=getenv("MIKEOS_SNES_COLORS");
++    snes_colors=!palette_env||strcmp(palette_env,"0");
+     prefs_path=getenv("T2MGBA_PREFS_FILE");
+     if(!prefs_path || !*prefs_path)return;
+     FILE* f=fopen(prefs_path,"r");
+@@ -79,6 +82,7 @@
+         else if(!strcmp(key,"slot")&&v>=1&&v<=9){slot=v;prefs_flags|=PREF_SLOT;}
+         else if(!strcmp(key,"rewind")&&v<=1){rewind_enabled=v;prefs_flags|=PREF_REWIND;}
+         else if(!strcmp(key,"auto_scene")&&v<=1){azAutoSceneEnable(v);prefs_flags|=PREF_AUTO_SCENE;}
++        else if(!strcmp(key,"snes_colors")&&v<=1){snes_colors=v;prefs_flags|=PREF_SNES_COLORS;}
+         else if(!strcmp(key,"extended_layers")&&v<=31){azGbaExtendedLayers=v;prefs_flags|=PREF_EXTEND;}
+         else if(!strcmp(key,"extend_sprites")&&v<=1)legacy_obj=(int)v;
+         else if(!strcmp(key,"resolution")&&(v==240||v==480))raster_scale=v==480?2:1;
+@@ -106,7 +110,7 @@
+         while((len=getline(&line,&cap,old))>=0){
+             char k[32], equal;
+             if(sscanf(line," %31[a-z_] %c",k,&equal)==2 && equal=='=' &&
+-               (!strcmp(k,"affine")||!strcmp(k,"fast_forward")||!strcmp(k,"control_preset")||!strcmp(k,"hidden_layers")||!strcmp(k,"slot")||!strcmp(k,"extend_sprites")||!strcmp(k,"extended_layers")||!strcmp(k,"rewind")||!strcmp(k,"auto_scene")))continue;
++               (!strcmp(k,"affine")||!strcmp(k,"fast_forward")||!strcmp(k,"control_preset")||!strcmp(k,"hidden_layers")||!strcmp(k,"slot")||!strcmp(k,"extend_sprites")||!strcmp(k,"extended_layers")||!strcmp(k,"rewind")||!strcmp(k,"auto_scene")||!strcmp(k,"snes_colors")))continue;
+             if(fwrite(line,1,(size_t)len,f)!=(size_t)len)ok=0;
+             if(len>0 && line[len-1]!='\n' && fputc('\n',f)==EOF)ok=0;
+         }
+@@ -122,6 +126,7 @@
+     if(flags&PREF_SLOT)ok &= fprintf(f,"slot = %d\n",slot)>=0;
+     if(flags&PREF_REWIND)ok &= fprintf(f,"rewind = %d\n",rewind_enabled)>=0;
+     if(flags&PREF_AUTO_SCENE)ok &= fprintf(f,"auto_scene = %u\n",(unsigned)azAutoSceneEnabled())>=0;
++    if(flags&PREF_SNES_COLORS)ok &= fprintf(f,"snes_colors = %u\n",snes_colors)>=0;
+     if(fflush(f)||fsync(fd))ok=0;
+     if(fclose(f))ok=0;
+     if(!ok||rename(tmp,prefs_path)){unlink(tmp);return 0;}
+@@ -704,7 +709,7 @@
+         tile(16,108,608,58,fast_forward?"Fast forward 2x on":"Fast forward off",fast_forward);
+         for(int i=0;i<3;++i)tile(16+i*206,178,196,58,control_names[i],control_preset==i);
+         tile(16,248,608,58,azGbaAffineFilter?"Affine bilinear":"Affine nearest",azGbaAffineFilter);
+-        label(16,336,2,screen_filter==1?"System style: LCD grid":screen_filter==2?"System style: scanlines":"System style: clean",0xdcecff);
++        tile(16,316,608,40,snes_colors?"Colors: SNES (next launch)":"Colors: Original (next launch)",snes_colors);
+     }else if(panel_tab==1){
+         for(int i=0;i<9;i++){snprintf(t,sizeof t,"Slot %d",i+1);tile(16+(i%3)*206,108+(i/3)*58,196,50,t,slot==i+1);}
+         tile(16,292,298,78,"Save state",0);tile(326,292,298,78,"Load state",0);
+@@ -990,7 +995,8 @@
+             if(offset%206>=196)return;
+             control_preset=offset/206;
+             status(prefs_save(PREF_PRESET)?control_names[control_preset]:"PRESET CHANGED - NOT SAVED");
+-        }else if(y>=248&&y<306){azGbaAffineFilter^=1;status(!prefs_save(PREF_AFFINE)?"AFFINE CHANGED - NOT SAVED":azGbaAffineFilter?"AFFINE BILINEAR":"AFFINE NEAREST");}
++        }else if(y>=316&&y<356){snes_colors^=1;status(!prefs_save(PREF_SNES_COLORS)?"Colors changed - not saved":snes_colors?"SNES colors on next launch":"Original colors on next launch");}
++        else if(y>=248&&y<306){azGbaAffineFilter^=1;status(!prefs_save(PREF_AFFINE)?"AFFINE CHANGED - NOT SAVED":azGbaAffineFilter?"AFFINE BILINEAR":"AFFINE NEAREST");}
+     }else if(panel_tab==1){
+         if(y>=108&&y<274){
+             const int rx=x-16, ry=y-108;
+@@ -1250,6 +1256,7 @@
+     screen_filter=read_display_shader();
+     const char* ff=getenv("T2MGBA_FF");if(ff)fast_forward=atoi(ff)==1;
+     prefs_load();
++    if(setenv("MIKEOS_SNES_COLORS",snes_colors?"1":"0",1))return 2;
+     azGbaSetRasterScale(raster_scale);
+     azGbaSoftwareEnable(raster_scale==1,0);
+     signal(SIGTERM,stop);signal(SIGINT,stop);signal(SIGHUP,stop);

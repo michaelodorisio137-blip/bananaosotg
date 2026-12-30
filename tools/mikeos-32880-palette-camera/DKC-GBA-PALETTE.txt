@@ -1,0 +1,46 @@
+DKC GBA SNES palette startup integration (unpublished)
+======================================================
+Base: MikeOS current standalone mGBA source, no baseline file modified.
+User-provided exact USA dumps:
+ DKC1 12f7a968 -> f406fd6b, 8MiB
+ DKC2 11417fc1 -> 221c766c, 8MiB -> 16MiB
+Source bytes and official author's patch SHA1 checked before applying.
+Independent BPS decode verified output targets and hashes.
+
+Source-only files: dkc-snes-color.patch, install-dkc-palette.sh.
+No ROM, BIOS, audio, or author patch payload in source patch.
+Installer explicitly downloads author-published graphics BPS archives.
+It verifies archive SHA256, member SHA256, then atomically moves fixed names.
+Original file and ordinary battery save untouched. Master flag:
+ MIKEOS_SNES_COLORS=0 bypasses; =1 enables, overrides legacy DKC flag.
+ Missing/tampered patch falls back to OG colors, safely.
+ Core SHA/CRC remains patched for savestate validation; only validated
+ automatic patch activation preserves original cheat and scene identity.
+ mGBA BPS TargetCopy bounds corrected for legitimate larger target ROMs.
+
+Author sources: Marc Robledo, Moltz, Mattrizzle for DKC1 v2,
+ Marc Robledo for DKC2 v1.
+ https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-color-restoration/
+ https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-2-color-restoration/
+ DKC3: author page says Coming soon! No released patch, and no verified
+ user-authorized DKC3 SNES ROM to derive exact authored palettes from.
+ https://www.marcrobledo.com/game-boy-advance/donkey-kong-country-3-color-restoration/
+ The user's DKC1 Europe upload is already color-restored v1.1 hash
+ 005b5571e169c45a0649fdb2cc52729f9d6b4116, canonical original required for
+ original-color toggle or author's v2 patch. USA original tested.
+ Canonical European and Japanese patch metadata present; no physical
+ test of those revisions. They are not advertised as tested.
+
+Real game replay through standalone software LCD + scene renderer:
+ DKC1: 7600 paired frames including Jungle Hijinxs,
+ DKC2: 16500 paired frames including Pirate Panic.
+ Exact scene-provider designation for every paired frame.
+ Actual preview: dkc-gameplay-palette-preview.png (same input/frame).
+ There is no per-frame color filter, all patch work at load before reset.
+ Timing on concurrently run host replays is not physical RG DS evidence;
+ do not claim full game traversal or handheld full speed.
+
+DKC1 source 8MiB and restored target bytes verified independently.
+DKC2 patch expands ROM with authored color data; no new audio content
+ described by author. User's ROM, original music and save files not
+ copied into release or deliverables. Screenshot previews silent.

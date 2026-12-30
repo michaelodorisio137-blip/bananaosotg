@@ -1,0 +1,270 @@
+--- a/mario-world.h
++++ b/mario-world.h
+@@ -25,12 +25,21 @@
+ static bool ma1RoomVerified[3];
+ static unsigned maPresentationMask=31;
+ static int ma2Origin=40,ma4Origin=40;static bool ma4Hud,ma4Map;
++/* Presentation geometry is independent of the exterior tile witness. It
++ * stays locked to current live camera / panel during intro, pause, death,
++ * and palette fades. No previous scene pixels are retained. */
++static bool ma4FrameOnly,ma4FrameMap,ma4FrameLevel;
++static bool ma4LastLevelFrame;
++static int ma4LastX,ma4LastY,ma4LastOrigin;
++static MA_BG ma4LastBg;
++static unsigned ma4LastCount,ma4LastType,ma4LastLevel;
++static bool ma4LastBottom;
+ void azMarioPresentationMask(unsigned mask){maPresentationMask=mask;}
+ bool azMario2HudReady(void){return maActive&&maFamily==2&&ma2Hud;}
+ static bool maSma1HudProof(void);
+ static unsigned ma16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+ static unsigned ma32(const uint8_t*p){return ma16(p)|(uint32_t)ma16(p+2)<<16;}
+-static void maReset(void){maOwner=NULL;maRom=NULL;maConfirm=0;maMoved=maActive=ma2Hud=ma2Reserve=ma2FloorExtend=maHudSma1=ma4Hud=ma4Map=false;ma1Origin=ma2Origin=ma4Origin=40;ma1PlaneMask=0;ma1LastRoom=~0u;memset(ma1RoomVerified,0,sizeof ma1RoomVerified);maState=0;}
++static void maReset(void){maOwner=NULL;maRom=NULL;maConfirm=0;maMoved=maActive=ma2Hud=ma2Reserve=ma2FloorExtend=maHudSma1=ma4Hud=ma4Map=false;ma1Origin=ma2Origin=ma4Origin=40;ma1PlaneMask=0;ma1LastRoom=~0u;memset(ma1RoomVerified,0,sizeof ma1RoomVerified);maState=0;ma4FrameOnly=ma4FrameMap=ma4FrameLevel=ma4LastLevelFrame=false;}
+ static const uint8_t *maPtr(struct GBA*g,unsigned addr,unsigned count){
+  if(addr>=0x02000000&&addr<0x02040000&&count<=0x02040000-addr)return (const uint8_t*)g->memory.wram+addr-0x02000000;
+  if(addr>=0x03000000&&addr<0x03008000&&count<=0x03008000-addr)return (const uint8_t*)g->memory.iwram+addr-0x03000000;
+@@ -357,9 +366,9 @@
+  * 0800092C camera register writes; 0800A180/08004BB8 tile streaming;
+  * 081250D0 live 0x400-byte screen planes and 08124C64 tileset table.
+  * Vertical rooms and world-e have separate formats and are not claimed. */
+-static bool maWord4(struct GBA*g,const uint8_t*s,unsigned count,int x,int y,uint16_t*out){
++static bool maWord4Type(struct GBA*g,unsigned tileset,unsigned count,int x,int y,uint16_t*out){
+  if(x<0||y<0||x>=(int)count*32||y>=128)return false;
+- unsigned page=(unsigned)x/32,cell=(unsigned)y/2*16+((unsigned)x/2&15),tileset=s[0x1609];
++ unsigned page=(unsigned)x/32,cell=(unsigned)y/2*16+((unsigned)x/2&15);
+  if(tileset>0x11)return false;
+  const uint8_t*p=maPtr(g,0x081250d0+page*4,4),*t=maPtr(g,0x08124c64+tileset*4,4);
+  if(!p||!t)return false;unsigned base=ma32(p);if(base!=0x0202e000+page*0x400)return false;
+@@ -369,85 +378,141 @@
+  if(table>0xfffff000u)return false;const uint8_t*w=maPtr(g,table+2*index,2);
+  if(!w)return false;*out=ma16(w);return true;
+ }
++static bool maWord4(struct GBA*g,const uint8_t*s,unsigned count,int x,int y,uint16_t*out){
++ return maWord4Type(g,s[0x1609],count,x,y,out);
++}
++/* Verify a fixed 27-metatile-row room from current guest page planes.
++ * This is presentation geometry, not authorization to draw unproven tiles. */
++static bool ma4BottomProof(struct GBA*g,unsigned count){
++ if(!count||count>15)return false;
++ for(unsigned page=0;page<count;page++){
++  const uint8_t *lo=maPtr(g,0x0202e000+page*0x400+27*16,37*16);
++  const uint8_t *hi=maPtr(g,0x02032000+page*0x400+27*16,37*16);
++  if(!lo||!hi)return false;
++  for(unsigned i=0;i<37*16;i++)if(lo[i]!=0x80||hi[i])return false;
++ }
++ return true;
++}
++/* The top score group is independent of level geometry. Revalidate live
++ * tile data once per tile ID; use it at full viewport y=0 for every
++ * admitted ordinary frame, including when the expanded camera moves up.
++ * Preserve actual window/fade behavior on transition frames. */
++static bool ma4TopProof(struct GBA*g){
++ MA_BG hud;
++ if(!(maPresentationMask&1)||g->memory.io[4]!=0x9400||g->memory.io[8]||g->memory.io[9]||
++    (g->memory.io[0]&0xe000)||g->memory.io[0x50/2]||!maGeometry(g,0,&hud))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram;uint8_t inkState[1024]={0};
++ unsigned occupied=0;
++ for(int y=0;y<20;y++)for(int x=0;x<30;x++){
++  unsigned w=maHW(g,hud,x,y);if(!maTileValid(hud,w))return false;
++  unsigned tile=w&1023;
++  if(!inkState[tile]){
++   const uint8_t*t=v+hud.ch+32*tile;bool ink=false;
++   for(unsigned i=0;i<32&&!ink;i++)ink=t[i]!=0;
++   inkState[tile]=ink?2:1;
++  }
++  bool ink=inkState[tile]==2;
++  if(ink&&y==0)occupied++;
++  if(ink&&y>0&&(y<18||x<6||x>13))return false;
++ }
++ return occupied>=10;
++}
++static bool ma4FrameFallback(void){
++ /* Keep native composition and fixed HUD only. No terrain/OBJ ring
++  * sampling when the source proof is missing. This avoids expensive
++  * generic world discovery for a known in-flight SMA4 scene. */
++ maConfirm=0;maMoved=false;ma4FrameOnly=maActive=true;
++ maLayerMask=ma4Hud?1u:0u;return true;
++}
+ static bool maPrepare4(struct GBA*g){
+- const uint8_t*r=(const uint8_t*)g->memory.rom,*s=(const uint8_t*)g->memory.iwram+0x2240;maActive=false;ma4Origin=40;ma4Hud=ma4Map=false;
+- /* World map, verified Rev1 World 1 unscrolled 256x192 canvas.
+-  * BG1 owns all 32x24 authored map tiles at hardware (0,256);
+-  * other screen pages contain a second status panel and no map.
+-  * Derive the actual bounds from the latched camera and verify that
+-  * all tiles in the map page have graphic data. Outside the page
+-  * the game supplies its own backdrop, not recycled VRAM. */
+- if(r[0xbc]==1&&(s[0x1534]==0x11||s[0x1534]==0x12)&&
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*s=(const uint8_t*)g->memory.iwram+0x2240;
++ maActive=false;ma4Origin=40;ma4Hud=ma4Map=ma4FrameOnly=ma4FrameMap=ma4FrameLevel=false;
++ if(r[0xbc]!=1)goto reject;
++ unsigned state=s[0x1534];
++ /* World 1 unscrolled 256x192 frame. Keep the authored page centered
++  * even while its palette fades or a Start/exit panel is composited.
++  * BG1 map proof is separately required before exposing exterior. */
++ if((state==0x0b||state==0x0c||state==0x11||state==0x12||state==0x16)&&
+     !s[0x17ef]&&!s[0x1a73]&&(g->memory.io[0]==0x1300||g->memory.io[0]==0x1b00)&&
+     g->memory.io[4]==0xd600&&g->memory.io[5]==0xda03&&
+-    g->memory.io[8]==0&&g->memory.io[9]==392&&
+     g->memory.io[10]==8&&g->memory.io[11]==265&&
+     ma16(s+0x1510)==8&&ma16(s+0x1514)==265){
+-  MA_BG b;if(!maGeometry(g,1,&b))goto reject;const uint8_t*v=(const uint8_t*)g->video.vram;
++  ma4FrameMap=true;ma4LastLevelFrame=false;ma4Origin=(maPresentationMask&2)?33:40;
++  /* The map page is stable before the status pane's scroll finishes. */
++  if(g->memory.io[8]||g->memory.io[9]!=392)return ma4FrameFallback();
++  MA_BG b;if(!maGeometry(g,1,&b))return ma4FrameFallback();
++  const uint8_t*v=(const uint8_t*)g->video.vram;uint8_t inkState[1024]={0};
+   for(int y=32;y<56;y++)for(int x=0;x<32;x++){
+-   unsigned w=maHW(g,b,x,y);if(!maTileValid(b,w))goto reject;
+-   const uint8_t*t=v+b.ch+32*(w&1023);bool ink=false;
+-   for(unsigned i=0;i<32;i++)ink|=t[i]!=0;
+-   if(!ink)goto reject;
++   unsigned w=maHW(g,b,x,y);if(!maTileValid(b,w))return ma4FrameFallback();
++   unsigned tile=w&1023;
++   if(!inkState[tile]){
++    const uint8_t*t=v+b.ch+32*tile;bool ink=false;
++    for(unsigned i=0;i<32&&!ink;i++)ink=t[i]!=0;
++    inkState[tile]=ink?2:1;
++   }
++   if(inkState[tile]!=2)return ma4FrameFallback();
+   }
+-  maConfirm=0;maMoved=false;ma4Map=true;ma4Origin=(maPresentationMask&2)?33:40;maLayerMask=3;maActive=true;return true;
++  maConfirm=0;maMoved=false;ma4Map=true;maLayerMask=3;maActive=true;return true;
+  }
+- if(r[0xbc]!=1||s[0x1534]!=0x1a||s[0x17ef]||s[0x1a73]||(g->memory.io[0]&0x87)!=0)goto reject;
+- unsigned count=s[0x18a6];if(!count||count>15)goto reject;
++ /* Ordinary level 0x1a; 0x19 intro and 0x1b death still use the same
++  * authoritative guest room, as does 0x1c until actual map load.
++  * The stage origin must not be reset solely by the guest state enum. */
++ if(state<0x19||state>0x1c||s[0x17ef]||s[0x1a73]||(g->memory.io[0]&0x87)!=0)goto reject;
++ MA_BG b;
++ if((state!=0x1a&&g->memory.io[4]!=0x9400)||!maGeometry(g,1,&b))goto reject;
++ bool sameBg=ma4LastLevelFrame&&b.sc==ma4LastBg.sc&&b.ch==ma4LastBg.ch&&
++    b.sw==ma4LastBg.sw&&b.sh==ma4LastBg.sh&&b.deep==ma4LastBg.deep;
++ bool priorScroll=sameBg&&!((g->memory.io[10]-ma4LastX)&(b.sw-1))&&
++    !((g->memory.io[11]-ma4LastY)&(b.sh-1));
++ bool outgoing=state==0x1c&&priorScroll;
++ bool liveGeometry=b.sc==((ma16(s+0xb66)>>8)&31)*0x800;
++ if(!liveGeometry&&!outgoing)goto reject;
++ ma4FrameLevel=true;
++ unsigned count=s[0x18a6],tileset=s[0x1609],level=ma16(s+0x18ca);
+  int cx=(int16_t)ma16(s+0x1510),cy=(int16_t)ma16(s+0x1514)+(int16_t)ma16(s+0x1528);
+- if(cx<0||cy<0||cx+239>=(int)count*256||cy+159>=1024)goto reject;
+- MA_BG b;if(!maGeometry(g,1,&b)||b.sc!=((ma16(s+0xb66)>>8)&31)*0x800)goto reject;
+- if(!maLatch(g,1,b,&cx,&cy)||cx<0||cy<0||cx+239>=(int)count*256||cy+159>=1024)goto reject;
+- if(((g->memory.io[10]-cx)&(b.sw-1))||((g->memory.io[11]-cy)&(b.sh-1)))goto reject;
++ bool camera=liveGeometry&&count&&count<=15&&cx>=0&&cy>=0&&cx+239<(int)count*256&&cy+159<1024&&
++             maLatch(g,1,b,&cx,&cy)&&cx>=0&&cy>=0&&cx+239<(int)count*256&&cy+159<1024;
++ /* 0x1c work RAM camera/tileset fields are reused for loading the
++  * next world map, before the LCD switches away from the level.
++  * The outgoing layout can use prior metadata solely as a hypothesis
++  * and only at exact identical live hardware scroll / BG geometry.
++  * Every tile is still read from current RAM/ROM and fully re-proved;
++  * failure admits the native frame at its same scene origin, not data. */
++ if(!camera&&outgoing){
++  cx=ma4LastX;cy=ma4LastY;count=ma4LastCount;tileset=ma4LastType;level=ma4LastLevel;camera=true;
++ }
++ if(!camera){ma4Hud=ma4TopProof(g);return ma4FrameFallback();}
++ bool room432=ma4BottomProof(g,count);
++ bool keepBottom=outgoing&&ma4LastBottom;
++ if((maPresentationMask&2)&&(room432||keepBottom)&&cy+160<=432&&cy+200>432)ma4Origin=cy+240-432;
++ if(ma4Origin>80)ma4Origin=80;
++ ma4LastLevelFrame=true;ma4LastBg=b;ma4LastX=cx;ma4LastY=cy;ma4LastOrigin=ma4Origin;
++ ma4LastCount=count;ma4LastType=tileset;ma4LastLevel=level;ma4LastBottom=room432||keepBottom;
++ ma4Hud=ma4TopProof(g);
++ /* The exact source witness remains strict. The first complete proof
++  * already establishes current tile identity, so do not arbitrarily
++  * wait two displayed frames before using the verified provider. */
+  unsigned unique=0,prior=0xffff;
+  for(int y=cy/8;y<=(cy+159)/8;y++)for(int x=cx/8;x<=(cx+239)/8;x++){
+-  uint16_t w;if(!maWord4(g,s,count,x,y,&w)||maHW(g,b,x,y)!=w||!maTileValid(b,w))goto reject;
++  uint16_t w;if(!maWord4Type(g,tileset,count,x,y,&w)||maHW(g,b,x,y)!=w||!maTileValid(b,w))return ma4FrameFallback();
+   if(prior!=w)unique++;prior=w;
+  }
+- if(unique<32)goto reject;
+- unsigned level=ma16(s+0x18ca);if(maLevel!=level||maMode!=s[0x1609]||maScreenCount!=count){maConfirm=0;maMoved=false;}
++ if(unique<32)return ma4FrameFallback();
++ if(maLevel!=level||maMode!=tileset||maScreenCount!=count){maConfirm=0;maMoved=false;}
+  if(maConfirm)maMoved|=maCamX!=cx||maCamY!=cy;
+- maLevel=level;maMode=s[0x1609];maScreenCount=count;maCamX=cx;maCamY=cy;maBg[1]=b;
+- if(maConfirm<3)maConfirm++;if(maConfirm<3)return false;
+- /* Rev1 SMB3 ordinary horizontal map: verify that all screen pages
+-  * below 27 metatile rows are actually blank before bottom-anchoring.
+-  * This changes only presentation, retaining every LCD pixel at 1:1.
+-  * Do not synthesize more terrain after the authored room ends. */
+- bool room432=true;
+- for(unsigned page=0;page<count&&room432;page++){
+-  const uint8_t *lo=maPtr(g,0x0202e000+page*0x400+27*16,37*16);
+-  const uint8_t *hi=maPtr(g,0x02032000+page*0x400+27*16,37*16);
+-  if(!lo||!hi){room432=false;break;}
+-  for(unsigned i=0;i<37*16;i++)if(lo[i]!=0x80||hi[i]){room432=false;break;}
+- }
+- if((maPresentationMask&2)&&room432&&cy+160<=432&&cy+200>432)ma4Origin=cy+240-432;
+- if(ma4Origin>80)ma4Origin=80;
+- /* A native 240x8 top HUD and 64x16 P-meter bottom HUD are
+-  * independent of the world camera. Validate top-only relocation. */
+- MA_BG hud;
+- if((maPresentationMask&1)&&ma4Origin>40&&g->memory.io[4]==0x9400&&!g->memory.io[8]&&!g->memory.io[9]&&
+-    !(g->memory.io[0]&0xe000)&&!g->memory.io[0x50/2]&&maGeometry(g,0,&hud)){
+-  const uint8_t *v=(const uint8_t*)g->video.vram;
+-  bool clean=true;unsigned occupied=0;
+-  for(int y=0;y<20&&clean;y++)for(int x=0;x<30;x++){
+-   unsigned w=maHW(g,hud,x,y);if(!maTileValid(hud,w)){clean=false;break;}
+-   const uint8_t*t=v+hud.ch+32*(w&1023);bool ink=false;
+-   for(unsigned i=0;i<32;i++)ink|=t[i]!=0;
+-   if(ink&&y==0)occupied++;
+-   if(ink&&y>0&&(y<18||x<6||x>13)){clean=false;break;}
+-  }
+-  ma4Hud=clean&&occupied>=10;
+- }
++ maLevel=level;maMode=tileset;maScreenCount=count;maCamX=cx;maCamY=cy;maBg[1]=b;maConfirm=3;
+  maLeft=cx>=40?(cx-40)/8:0;maTop=cy>=ma4Origin?(cy-ma4Origin)/8:0;
+- maCols=(cx+279)/8-maLeft+1;maRows=(cy+239-ma4Origin)/8-maTop+1;if(maCols>42||maRows>32)goto reject;
++ maCols=(cx+279)/8-maLeft+1;maRows=(cy+239-ma4Origin)/8-maTop+1;
++ if(maCols>42||maRows>32)return ma4FrameFallback();
+  for(unsigned yy=0;yy<maRows;yy++)for(unsigned xx=0;xx<maCols;xx++){
+-  unsigned k=yy*42+xx;uint16_t w;maValid[k]=maWord4(g,s,count,maLeft+xx,maTop+yy,&w)&&maTileValid(b,w);if(maValid[k])maWords[1][k]=w;
++  unsigned k=yy*42+xx;uint16_t w;maValid[k]=maWord4Type(g,tileset,count,maLeft+xx,maTop+yy,&w)&&maTileValid(b,w);
++  if(maValid[k])maWords[1][k]=w;
+  }
+  maMaxX=count*256;maMaxY=room432?432:1024;maLayerMask=2;
+  if(room432)maEdgeCached(g,2);
+- /* Observed Rev1 SMB3 status plane, not scenery. */
+- if(g->memory.io[4]==0x9400&&!g->memory.io[8]&&!g->memory.io[9])maLayerMask|=1;maActive=true;return true;
+-reject:maConfirm=0;maMoved=false;maActive=false;return false;
++ if(g->memory.io[4]==0x9400&&!g->memory.io[8]&&!g->memory.io[9])maLayerMask|=1;
++ maActive=true;return true;
++reject:maConfirm=0;maMoved=false;maActive=false;ma4LastLevelFrame=false;return false;
+ }
+ /* SMA1 (AMAE rev0), observed 16-column room-metatile plane at
+  * EWRAM 02000000 and ROM pointer table 083400E0. Actual vertical
+@@ -733,7 +798,7 @@
+  return false;
+ }
+ static int maNativeY(void){return maActive?(maFamily==4?ma4Origin:maFamily==2?ma2Origin:maFamily==1&&ma1Horizontal?ma1Origin:40):40;}
+-static bool maTopHudAnchor(void){return maFamily==4&&maNativeY()>40&&ma4Hud;}
++static bool maTopHudAnchor(void){return maActive&&maFamily==4&&ma4FrameLevel&&ma4Hud;}
+ bool azMario2ReserveReady(void){return azMario2HudReady()&&ma2Reserve&&(maPresentationMask&24)==24;}
+ bool azMario2ReserveShift(unsigned idx,uint16_t a,uint16_t b,uint16_t c,int*dx,int*dy){
+  if(!azMario2ReserveReady()||idx||!dx||!dy)return false;
+--- a/dkc-world.h
++++ b/dkc-world.h
+@@ -167,7 +167,7 @@
+ int azDkcWorldIndex(int x,int y){if(!azAutoSceneEnabled())return -1;return azKnownDkcActive()?azKnownDkcIndex(x,y):azAutoSceneIndex(x,y);}
+ /* Called only for exterior samples of enabled text BG layers. */
+ int azSma4ViewportOrigin(void){if(azAutoSceneEnabled()&&dkl1Active)return dkl1OriginY();if(azAutoSceneEnabled()&&azEngineScene==33)return raOrigin;if(azAutoSceneEnabled()&&azEngineScene==2&&azW4PanelKind==1&&azW4Owner){int sy=azW4Owner->memory.io[13]&255;int y=sy-8;return y<0?0:y>80?80:y;}return azAutoSceneEnabled()&&azEngineScene==3?maNativeY():40;}
+-bool azSma4TopHudAnchor(void){return azEngineScene==3&&azSma4ViewportOrigin()>40&&maTopHudAnchor();}
++bool azSma4TopHudAnchor(void){return azEngineScene==3&&maTopHudAnchor();}
+ bool azTitleWorldActive(void){return azAutoSceneEnabled()&&(czActive||azEngineScene);}
+ unsigned azTitleWorldMask(void){
+  if(dkl1Active)return dkl1Mask;
+@@ -224,6 +224,10 @@
+   const uint16_t *io=asG->memory.io;
+   unsigned state=iw[0x1534];
+   if(maActive&&maFamily==4&&ma4Map)return 19|32;
++  /* Geometry-only frame: never expose a stale foreground ring or
++   * unproven OAM. On a live level retain only the independent HUD and
++   * original background layers. No generic worker search is launched. */
++  if(maActive&&maFamily==4&&ma4FrameOnly)return ma4FrameLevel?(12|32|(ma4Hud?1u:0u)):32;
+   if(iw[0x17ef]||iw[0x1a73])return -1;
+   if(state==7&&io[0]==0x1f00&&io[4]==0x1800&&io[5]==0x1a02&&io[6]==0x1c02&&io[7]==0x1e03)return 32;
+   if((state==9||state==0x10)&&io[0]==0x1e00&&io[4]==0xd400&&io[5]==0xd801&&io[6]==0xdc02&&io[7]==0x0f03)return 32;
