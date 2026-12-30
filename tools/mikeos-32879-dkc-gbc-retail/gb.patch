@@ -1,0 +1,106 @@
+--- a/native-gb/dkc-world.h
++++ b/native-gb/dkc-world.h
+@@ -206,6 +206,41 @@
+  dkc_current=found;dkc_x=x;dkc_y=y;dkc_ctrl=g->io_registers[GB_IO_LCDC];
+  memcpy(dkc_vram,g->vram,sizeof dkc_vram);memcpy(dkc_palette,g->background_palettes_rgb,sizeof dkc_palette);dkc_valid=true;
+ }
++/* The native stage bounds need not include the extra display rows and
++ * columns. Continue only a source-verified repeating boundary material,
++ * never a whole copied scanline/ring. This keeps undergrowth, mine/cave
++ * ground, water and sky in their authentic world phase. A single unlike
++ * edge block (pit, obstacle, door, transition) is not proof. A corner
++ * requires proof for both outward axes. Presentation-only, 1:1 pixels. */
++static bool dkc_same_meta(const uint8_t*raw,unsigned a,unsigned b){
++ return raw[a]==raw[b]&&raw[4096+a]==raw[4096+b];
++}
++static bool dkc_boundary_material(const struct dkc_meta*m,const uint8_t*raw,int x,int y,int*tx,int*ty){
++ bool ox=x<0||x>=m->w,oy=y<0||y>=m->h;
++ if((!ox&&!oy)||x< -80||x>=m->w+80||y< -48||y>=m->h+48||m->h<32||m->w<32)return false;
++ unsigned cols=(m->w+31)/32,rows=(m->h+31)/32;
++ int col=x<0?0:x>=m->w?(int)cols-1:x/32;
++ int row=y<0?0:y>=m->h?(int)rows-1:y/32;
++ unsigned p=row*256+col;
++ /* Three contiguous identical cells, or a 2x2 witness, demonstrate
++  * a real repeating material rather than a newly invented object. */
++ unsigned hr=1,vr=1;
++ for(int c=col-1;c>=0&&hr<3;c--){if(!dkc_same_meta(raw,p,row*256+c))break;hr++;}
++ for(int c=col+1;c<(int)cols&&hr<3;c++){if(!dkc_same_meta(raw,p,row*256+c))break;hr++;}
++ for(int r=row-1;r>=0&&vr<3;r--){if(!dkc_same_meta(raw,p,r*256+col))break;vr++;}
++ for(int r=row+1;r<(int)rows&&vr<3;r++){if(!dkc_same_meta(raw,p,r*256+col))break;vr++;}
++ bool box=false;
++ if(hr>=2&&vr>=2)for(int dy=-1;dy<=1;dy+=2)for(int dx=-1;dx<=1;dx+=2){
++  int r=row+dy,c=col+dx;
++  if(r>=0&&r<(int)rows&&c>=0&&c<(int)cols&&dkc_same_meta(raw,p,r*256+col)&&dkc_same_meta(raw,p,row*256+c)&&dkc_same_meta(raw,p,r*256+c))box=true;
++ }
++ if((oy&&hr<3&&!box)||(ox&&vr<3&&!box))return false;
++ /* Phase is anchored to the absolute world, not the screen. */
++ int xp=x%32,yp=y%32;if(xp<0)xp+=32;if(yp<0)yp+=32;
++ *tx=col*32+xp;*ty=row*32+yp;
++ if(*tx>=m->w||*ty>=m->h)return false;
++ return true;
++}
+ static bool dkc_draw(GB_gameboy_t*g,uint32_t*out,const uint8_t mask[144][320],const bool valid[144]){
+  if(!dkc_valid||dkc_current<0)return false;const struct dkc_meta*m=&dkc_levels[dkc_current];
+  if(!dkc_map_equal(m,dkc_maps[dkc_current].raw,g->ram+0x1000))return false;
+@@ -218,9 +253,12 @@
+   for(int x=-80;x<240;){
+    if(y>=0&&y<144&&x>=0&&x<160){x=160;continue;}
+    int wx=dkc_x+x,wy=dkc_y+y;int span=8-(wx&7);int end=(y>=0&&y<144&&x<0)?0:240;if(span>end-x)span=end-x;
+-   uint8_t t,a;bool proven=dkc_tile(m,dkc_maps[dkc_current].raw,g->rom,g->rom_size,wx,wy,&t,&a);
++   int tx=wx,ty=wy;
++   uint8_t t,a;bool proven=dkc_tile(m,dkc_maps[dkc_current].raw,g->rom,g->rom_size,tx,ty,&t,&a);
++   if(!proven&&dkc_boundary_material(m,dkc_maps[dkc_current].raw,wx,wy,&tx,&ty))
++     proven=dkc_tile(m,dkc_maps[dkc_current].raw,g->rom,g->rom_size,tx,ty,&t,&a);
+    unsigned lo=0,hi=0;
+-   if(proven){unsigned v=((a&8)?8192:0)+4096+(int8_t)t*16+2*((wy&7)^((a&64)?7:0));lo=dkc_vram[v];hi=dkc_vram[v+1];}
++   if(proven){unsigned v=((a&8)?8192:0)+4096+(int8_t)t*16+2*((ty&7)^((a&64)?7:0));lo=dkc_vram[v];hi=dkc_vram[v+1];}
+    for(int k=0;k<span;k++){
+     int px=x+k+80;if(native&&(!valid[y]||(!azgb_obj_capture_valid[y]&&mask[y][px])))continue;
+     if(!proven){if(!native||!mask[y][px])out[(y+48)*320+px]=dkc_palette[0];continue;}
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -19,6 +19,8 @@
+ #include "scene-adapter.h"
+ #include "speed-probe.h"
+ #include "dkc-world.h"
++#include "dkc-menu.h"
++#include "dkc-overworld.h"
+ #include "land1-panel.h"
+ static struct speed_probe speed;
+ static bool capture_exterior=true;
+@@ -107,9 +109,16 @@
+     if(gb==wl1_cap_game)wl1_cap_capture(gb,y,!(azgb_hide_flags&4));
+     if(!capture_exterior)return;
+     double t=sp_stamp(&speed);
+-    if(y==0){dkc_valid=false;ad_authoritative_scene=false;azgb_world_objs.valid=false;memset(azgb_obj_capture_valid,0,sizeof azgb_obj_capture_valid);}
+-    if(y==32&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){dkc_observe(gb);ad_authoritative_scene=dkc_valid;}
++    if(y==0){dkcm_begin(gb,layers);dkc_valid=false;ad_authoritative_scene=false;azgb_world_objs.valid=false;memset(azgb_obj_capture_valid,0,sizeof azgb_obj_capture_valid);}
++    if(y==32&&dkcm_route==DKCM_NONE&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){dkc_observe(gb);ad_authoritative_scene=dkc_valid;}
+     if(y>=NH || !gb->vram || !(gb->io_registers[GB_IO_LCDC]&GB_LCDC_ENABLE)) { if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;return; }
++    if(dkcm_capture(gb,y)){
++        if(y==0){slg_clear();if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;top_valid=false;}
++        valid[y]=false;memset(exterior_objs[y],0,CW);
++        if(y==NH-1)bottom_valid=true;
++        if(speed.enabled)speed.exterior+=sp_stamp(&speed)-t;
++        return;
++    }
+     if(ray_catalog.target&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
+         ray_observe(gb,y);
+         if(y==0){slg_clear();if(clean_cache.active)wc_flush(&clean_cache);clean_ok=false;top_valid=false;}
+@@ -235,6 +244,8 @@
+     memset(valid,0,sizeof valid);top_valid=bottom_valid=clean_ok=false;
+ }
+ static void compose(GB_gameboy_t *gb) {
++    if(dkcm_compose(gb,layers,lcd,scene)){scene_layout_applied=dkcm_complete&&dkcm_rows==144;return;}
++    if(bottom_valid&&dkc_overworld_compose(gb,layers,scene,lcd)){scene_layout_applied=true;return;}
+     if(ray_catalog.target&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){
+         scene_layout_applied=bottom_valid&&ray_compose(layers,lcd,scene,&exterior[0][0],exterior_objs);
+         if(!scene_layout_applied)ray_fallback(lcd,scene,backdrop[0]);
+@@ -453,6 +464,7 @@
+     if(GB_load_rom(&gb,argv[1])) {fprintf(stderr,"ROM load failed\n");return 1;}
+     GB_reset(&gb); if(boot_failed)return 1;
+     if(keyed)scene_detect(&gb,layer_key);
++    dkc_ow_prepare(&gb);
+     dx_layout_requested=layers.layout!=0;
+     scene_mode(&gb,mode);
+     scene_auto_mode(&gb,mode,layers);
