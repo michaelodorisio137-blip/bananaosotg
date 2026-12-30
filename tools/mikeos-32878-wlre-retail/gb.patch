@@ -1,0 +1,925 @@
+--- a/native-gb/exterior.h
++++ b/native-gb/exterior.h
+@@ -49,6 +49,7 @@
+     return azgb_tile_sample(gb,x+gb->io_registers[GB_IO_SCX],y+gb->io_registers[GB_IO_SCY],
+         (gb->io_registers[GB_IO_LCDC]&GB_LCDC_BG_MAP)?0x1c00:0x1800);
+ }
++#include "wl1-cap.h"
+ /* A scanline has immutable VRAM and palette data while this presenter
+  * runs. Reuse one tile-row decode for adjacent pixels, never across lines. */
+ struct azgb_row_tile { unsigned key,lo,hi;const uint32_t*pal;uint8_t flip,priority;bool valid; };
+@@ -239,6 +240,7 @@
+         unsigned tile=height==16?(o[2]&0xfe):o[2];
+         unsigned addr=16*tile+2*line+(GB_is_cgb(gb)&&(o[3]&8)?0x2000:0);
+         uint8_t lo=gb->vram[addr],hi=gb->vram[addr+1];
++        bool wl1_cap_projected=gb==wl1_cap_game&&wl1_cap_row(gb,order[n],y,&lo,&hi);
+ #ifdef MIKEOS_WARIO_COLORS
+         const uint8_t *wc_mask=gb==wc_game?wc_object(gb,order[n]):NULL;
+ #endif
+@@ -252,6 +254,7 @@
+             unsigned pal=gb->cgb_mode?(o[3]&7):((o[3]&0x10)>>4);
+             unsigned color=gb->cgb_mode?p:(gb->io_registers[pal?GB_IO_OBP1:GB_IO_OBP0]>>(p*2))&3;
+             uint32_t rgb=gb->object_palettes_rgb[pal*4+color];
++            if(wl1_cap_projected)rgb=wl1_cap_rgb(gb,p,rgb);
+ #ifdef MIKEOS_WARIO_COLORS
+             if(wc_mask)rgb=wc_rgb(gb,wc_material(wc_mask,7-bit,line),rgb);
+ #endif
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -104,6 +104,7 @@
+ /* Boundary snapshot is read-only. The native LCD is always the core's
+  * exact framebuffer; extended rows are drawn solely from live VRAM/OAM. */
+ void azgb_capture_line(GB_gameboy_t *gb,unsigned y) {
++    if(gb==wl1_cap_game)wl1_cap_capture(gb,y,!(azgb_hide_flags&4));
+     if(!capture_exterior)return;
+     double t=sp_stamp(&speed);
+     if(y==0){dkc_valid=false;ad_authoritative_scene=false;azgb_world_objs.valid=false;memset(azgb_obj_capture_valid,0,sizeof azgb_obj_capture_valid);}
+@@ -255,6 +256,9 @@
+         }
+         scene_layout_applied=false;return;
+     }
++    if(w13_kind==1&&w13_enabled&&bottom_valid&&wl1_treasure_compose(layers,scene,lcd)){
++        scene_layout_applied=true;return;
++    }
+     if(w13_kind==1&&w13_enabled&&bottom_valid&&wl1_title_compose(layers,scene,lcd)){
+         scene_layout_applied=true;return;
+     }
+@@ -271,6 +275,9 @@
+     /* A complete WL3 frame already contains the actual expanded background.
+      * Composite real clipped OAM and native pixels directly; do not first
+      * build a second generic scene which will immediately be overwritten. */
++    if(w13_kind==1&&w13_enabled&&bottom_valid&&wl1_submap_compose(layers,scene,lcd)){
++        scene_layout_applied=true;return;
++    }
+     if(w13_kind==1&&w13_enabled&&bottom_valid&&wl1_overworld_compose_from(layers,scene,lcd,last_scx,last_scy)){
+         scene_layout_applied=true;return;
+     }
+@@ -551,7 +558,8 @@
+         dx_layout_requested=layers.layout!=0;
+         scene_mode(&gb,mode);
+         scene_auto_mode(&gb,mode,layers);
+-        GB_run_frame(&gb);
++        if(&gb==wl1_cap_game)wl1_cap_begin();GB_run_frame(&gb);
++        wl1_cap_apply(&gb,lcd);
+         scene_after_frame(&gb);
+         double sp1=sp_stamp(&speed);
+         if(audio&&nsamples) {
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -16,7 +16,9 @@
+ #include "wl2-frame.h"
+ #include "wl2-panel.h"
+ #include "wl1-overworld.h"
++#include "wl1-submap.h"
+ #include "wl1-title.h"
++#include "wl1-treasure.h"
+ #include "wl1-re-scene.h"
+ #include "land2-frame.h"
+ #include "land2-panel.h"
+@@ -52,7 +54,7 @@
+     scene_fixed_panel=fixed_panel_gallery(g->rom,g->rom_size);
+     l1_pc_configure(land1_family(g)?g->rom:NULL,g->rom_size);
+     ray_parse(g->rom,g->rom_size,&ray_catalog);ray_pc_configure(g->rom,g->rom_size,&ray_catalog);ray_invalidate();
+-    land2_color_identify(g);wl1_re_identify(g);wl1_vm_reset();
++    land2_color_identify(g);wl1_re_identify(g);wl1_cap_attach(g,wl1_re);wl1_vm_reset();wl1_submap.valid=wl1_submap.complete=false;wl1_submap.profile=NULL;
+ #ifdef AZGB_ROW_CACHE_LAND2
+     azgb_scene_span=land2_authored_colors?land2_span_used:NULL;
+ #endif
+@@ -92,7 +94,9 @@
+ static void scene_prepare_line(GB_gameboy_t*g,unsigned y){
+     if(scene_current==SCENE_SMBDX)dx_panel_observe(g,y,dx_enabled&&dx_layout_requested);
+     wl1_title_observe(g,y,w13_kind==1&&w13_enabled);
++    wl1_treasure_observe(g,y,w13_kind==1&&w13_enabled);
+     wl1_overworld_observe(g,y,w13_kind==1&&w13_enabled);
++    wl1_submap_observe(g,y,w13_kind==1&&w13_enabled);
+ #ifdef MICHAELBOY_AUTO_RUNTIME
+     if(y==0){w13_used=false;w13_frame.valid=false;if(w13_enabled){if(wl1_re)wl1_re_frame_build(g);else{w13_begin(g,&w13_current,w13_kind);w13_frame_build(g,&w13_current);}}else if(w13_kind)w13_reset(&w13_current);ad_used_exterior=false;ad_snapshot_valid=false;land2_used=false;land1_used=false;m2_used=false;k1_used=false;}
+ #endif
+@@ -195,7 +199,7 @@
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=w13_enabled?w13_or_auto:scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:scene_current==SCENE_LAND1?land1_or_auto:scene_current==SCENE_M2?m2_or_auto:scene_current==SCENE_K1?k1_or_auto:ad_enabled?ad_live_sample:NULL;
+ }
+-static void scene_invalidate(void){wl2_frame.valid=wl2_frame.complete=wl2_panel.valid=wl2_panel.complete=false;wl_reset();ray_invalidate();land2_panel.route=land2_panel.valid=land2_panel.complete=false;wl1_title.valid=wl1_title.complete=false;land2_frame.valid=false;wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
++static void scene_invalidate(void){wl1_submap.valid=wl1_submap.complete=false;wl1_submap.profile=NULL;wl2_frame.valid=wl2_frame.complete=wl2_panel.valid=wl2_panel.complete=false;wl_reset();ray_invalidate();land2_panel.route=land2_panel.valid=land2_panel.complete=false;wl1_title.valid=wl1_title.complete=false;wl1_treasure.valid=wl1_treasure.complete=false;land2_frame.valid=false;wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
+ static void scene_shutdown(void){ad_finish();}
+ #endif
+ static bool scene_compose(GB_gameboy_t*g,struct gb_layers l,uint32_t*out,uint8_t sx,uint8_t sy){
+--- a/native-gb/wario-scene-frame.h
++++ b/native-gb/wario-scene-frame.h
+@@ -6,7 +6,7 @@
+  * Reframe into true map bounds so the original 1:1 world moves as a unit.
+  * Retire the native bottom HUD band only when it is a verified Window. */
+ struct w13_frame_state {
+- bool valid,hud_seen,re; int x,y,nx,ny,hud,world_rows; uint8_t kind,sx,sy,ctrl,bgp;
++ bool valid,hud_seen,re; bool cloud_active,cloud_safe[24]; uint32_t cloud_old[24*160],cloud_new[24*160]; int x,y,nx,ny,hud,world_rows; uint8_t kind,sx,sy,ctrl,bgp;
+  uint32_t palette[32];
+  uint32_t pixels[320*240];
+  uint8_t wl3_palette_index[320*240];
+@@ -15,7 +15,7 @@
+ static struct w13_frame_state w13_frame;
+ static int w13_clamp(int n,int a,int b){return b<a?a:n<a?a:n>b?b:n;}
+ static void w13_frame_build(GB_gameboy_t*g,const struct w13_live*s){
+- w13_frame.valid=false;w13_frame.hud_seen=false;w13_frame.re=false;memset(w13_frame.hud_capture.overlap,0,sizeof w13_frame.hud_capture.overlap);
++ w13_frame.cloud_active=false;w13_frame.valid=false;w13_frame.hud_seen=false;w13_frame.re=false;memset(w13_frame.hud_capture.overlap,0,sizeof w13_frame.hud_capture.overlap);
+  if(!s->valid||!w13_memory(g,s->kind))return;
+  /* WL1 surface levels anchor their actual visible world at Y=240.
+   * The hidden upper sector contains a different, non-scene area.
+@@ -77,6 +77,7 @@
+  if(!w13_frame.valid)return;
+  unsigned ctrl=g->io_registers[GB_IO_LCDC];
+  if(y<(unsigned)w13_frame.world_rows){
++  if(w13_frame.re&&w13_frame.cloud_active&&y<24)w13_frame.cloud_safe[y]=!azgb_obj_native_overlap(g,y);
+   if(g->io_registers[GB_IO_SCX]!=w13_frame.sx||g->io_registers[GB_IO_SCY]!=w13_frame.sy||
+      ((ctrl^w13_frame.ctrl)&0x99)||(!g->cgb_mode&&g->io_registers[GB_IO_BGP]!=w13_frame.bgp))w13_frame.valid=false;
+   if(w13_frame.valid&&g->cgb_mode&&(w13_frame.kind==3||y%8==0)&&memcmp(w13_frame.palette,g->background_palettes_rgb,sizeof w13_frame.palette)){
+@@ -131,6 +132,13 @@
+  }
+  memcpy(out,w13_frame.pixels,sizeof w13_frame.pixels);
+  for(int y=0;y<rows;y++)memcpy(out+(ny+y)*320+nx,lcd+y*160,160*sizeof(uint32_t));
++ /* Cosmetic cloud whitening is confined to authenticated cloud BG
++  * material. A live object on that scanline or mismatched LCD pixel
++  * takes precedence over the presentation-only recolor. */
++ if(w13_frame.re&&w13_frame.cloud_active)for(int y=0;y<24&&y<rows;y++)if(w13_frame.cloud_safe[y])for(int x=0;x<160;x++){
++  unsigned i=y*160+x;uint32_t c=w13_frame.cloud_new[i];
++  if(c&&lcd[i]==w13_frame.cloud_old[i])out[(ny+y)*320+nx+x]=c;
++ }
+  /* Exact original status glyphs on the transparent top edge. The
+   * reclaimed native band remains real decoded terrain. */
+  if(hud&&l.state[LAYER_WIN]!=LAYER_OFF)top_hud_draw(&w13_frame.hud_capture,out,lcd+rows*160,rows,hud,nx,ny,1);
+--- a/native-gb/wl1-re-scene.h
++++ b/native-gb/wl1-re-scene.h
+@@ -49,9 +49,31 @@
+ }
+ static int wl1_re_left,wl1_re_right,wl1_re_top,wl1_re_bottom;
+ static bool wl1_re_rice;
++/* Scene art policy for the RE cartridge. The game's 160x144 camera
++ * never exposes the unused upper cells or beyond-room void. Source
++ * metatiles in those margins aren't necessarily authored imagery.
++ * Admit a material continuation only with a visible semantic witness. */
++static bool wl1_re_solid_tile(const GB_gameboy_t*g,unsigned ctrl,uint8_t t,uint8_t at,uint32_t*rgb){
++ unsigned addr=((ctrl&0x10)?t*16:0x1000+(int8_t)t*16)+((at&8)?0x2000:0);
++ if(addr+15>=g->vram_size)return false;
++ unsigned lo=g->vram[addr],hi=g->vram[addr+1];
++ if((lo!=0&&lo!=255)||(hi!=0&&hi!=255))return false;
++ for(unsigned i=2;i<16;i+=2)if(g->vram[addr+i]!=lo||g->vram[addr+i+1]!=hi)return false;
++ *rgb=g->background_palettes_rgb[4*(at&7)+(lo==255)+2*(hi==255)];return true;
++}
++static bool wl1_re_wood_tile(const GB_gameboy_t*g,int x,int y,bool shaded,uint8_t*t,uint8_t*a){
++ /* Real structural plank blocks 08,09,09,0A, arranged in the existing
++  * four-block long boards, half a board offset every 16-pixel row. */
++ unsigned phase=((unsigned)x+(((unsigned)y>>4)&1)*32)&63;
++ unsigned c=phase<16?8:phase>=48?10:9;
++ if(shaded)c+=4;
++ unsigned k=c*4+((y&8)?2:0)+((x&8)?1:0);
++ *t=g->mbc_ram[0xd00+k];*a=g->ram[0x7000+k];
++ return (*a&7)==2;
++}
+ static bool wl1_re_frame_build(GB_gameboy_t*g){
+  struct w13_frame_state *s=&w13_frame;
+- s->valid=s->hud_seen=false;s->re=true;memset(s->hud_capture.overlap,0,sizeof s->hud_capture.overlap);
++ s->valid=s->hud_seen=false;s->re=true;s->cloud_active=false;memset(s->hud_capture.overlap,0,sizeof s->hud_capture.overlap);
+  if(!wl1_re||!g->cgb_mode||!w13_memory(g,1)||g->ram_size<0x8000)return false;
+  const uint8_t *a=g->mbc_ram;
+  if(a[0x804]>=WL1_INTERNAL_COURSES)return false;
+@@ -80,40 +102,130 @@
+  int bx=w13_clamp(x-80,left,right-320),by=w13_clamp(y-72,top,bottom-240);
+  if(by>y)by=y;if(by<y-96)by=y-96;
+  int nx=x-bx,ny=y-by;if(nx<0||nx+160>320||ny<0||ny+144>240)return false;
+- /* Above this surface the authored metatiles $7E/$7F resolve
+-  * to tile $0D, palette 2, with sixteen zero bytes: truly blank
+-  * offscreen space. Extend only the real current sky color already
+-  * witnessed on native row zero (palette 0/raw 0), retaining all
+-  * nonblank tiles, including the authored wall and clouds. */
+- const uint32_t back=azgb_backdrop(g).rgb,sky=g->background_palettes_rgb[0];
+- unsigned sky_witness=0;bool open_sky=rice&&y==240;
+- if(open_sky)for(int xx=0;xx<160;xx++){
+-  unsigned p=w13_vp(ctrl,sx+xx,sy),t=g->vram[p],at=g->vram[0x2000+p];
++ /* Surface and room-roof proofs. The native sky material (not palette
++  * zero by assumption) must be present in a solid live tile below the
++  * original cloud line. A wood room must show native roof & wall blocks. */
++ const uint32_t back=azgb_backdrop(g).rgb;
++ uint32_t sky=back,sky_colors[12]={0};unsigned sky_votes[12]={0},sky_distinct=0,clouds=0,roof=0,boards=0,shaded_boards=0;
++ bool coast=g->hram[0x1a]==0x46,wood=g->hram[0x1a]==0x58;
++ if(coast||wood)for(int yy=0;yy<128;yy+=8)for(int xx=8;xx<152;xx+=8){
++  unsigned id=g->ram[((y+yy)>>4)*256+((x+xx)>>4)]&127;
++  if(coast){
++   if(yy<24&&(id==0x6e||id==0x6f))clouds++;
++   if(yy>=16&&yy<=64&&id==0x7e){
++    uint8_t t,at;uint32_t color;
++    if(wl1_re_source(g,rice,x+xx,y+yy,&t,&at)&&(at&7)==0&&wl1_re_solid_tile(g,ctrl,t,at,&color)){
++     unsigned i=0;while(i<sky_distinct&&sky_colors[i]!=color)i++;
++     if(i<12){if(i==sky_distinct)sky_colors[sky_distinct++]=color;sky_votes[i]++;}
++    }
++   }
++  }else{
++   if(yy<16&&id>=4&&id<=6)roof++;
++   if(id>=8&&id<=16)boards++;
++   if(id>=12&&id<=16)shaded_boards++;
++  }
++ }
++ unsigned best=0;for(unsigned i=0;i<sky_distinct;i++)if(sky_votes[i]>best){best=sky_votes[i];sky=sky_colors[i];}
++ bool open_sky=coast&&!rice&&clouds>=4&&best>=8;
++ unsigned original_witness=0;
++ if(rice&&y==240)for(int xx=0;xx<160;xx++){
++  unsigned p=w13_vp(ctrl,sx+xx,sy),t=g->vram[p],at=g->vram[p+0x2000];
+   unsigned addr=((ctrl&0x10)?t*16:0x1000+(int8_t)t*16)+((at&8)?0x2000:0)+2*((sy&7)^((at&0x40)?7:0));
+   unsigned bit=((sx+xx)&7)^((at&0x20)?0:7);
+-  if((at&7)==0&&addr+1<g->vram_size&&!(((g->vram[addr]|g->vram[addr+1])>>bit)&1))sky_witness++;
+- }
+- open_sky=open_sky&&sky_witness>=40;
+-
++  if((at&7)==0&&addr+1<g->vram_size&&!(((g->vram[addr]|g->vram[addr+1])>>bit)&1))original_witness++;
++ }
++ bool original_sky=original_witness>=40;
++ s->cloud_active=open_sky||(coast&&rice&&clouds>=4);
++ if(s->cloud_active){memset(s->cloud_new,0,sizeof s->cloud_new);memset(s->cloud_safe,0,sizeof s->cloud_safe);}
++ if(original_sky)sky=g->background_palettes_rgb[0];
++ bool wood_room=wood&&roof>=4&&boards>=4;
++ /* The outdoor forest top row is clipped by the handheld's camera.
++  * In these certified forest scenes the original canopy occupies a
++  * dark crown over authored leaf-edge cells. Complete the crown with
++  * the same leaf edge flipped vertically, preserving its own columns,
++  * palette, and silhouette rather than a wall of flat color. */
++ int canopy=(y==240||y==368)?y:-1;
++ if(g->hram[0x1a]!=0x40)canopy=-1;
++ unsigned canopy_cells=0;
++ if(canopy>=0)for(int q=8;q<152;q+=16){
++  unsigned id=g->ram[(canopy>>4)*256+((x+q)>>4)]&127;
++  unsigned lower=g->ram[((canopy+16)>>4)*256+((x+q)>>4)]&127;
++  if(id>=0x64&&id<=0x66&&lower>=0x6c&&lower<=0x6e)canopy_cells++;
++ }
++ if(canopy_cells<2)canopy=-1;
++ /* Cave/lava ceiling: the original camera starts precisely on the
++  * hanging rock/drip gradient. Its hidden 7F cells otherwise create
++  * a bright flat band above the dark roof. Resolve the roof's actual
++  * topmost color from the live material, not a generic palette index. */
++ bool ceiling=(g->hram[0x1a]==0x4a||g->hram[0x1a]==0x5a)&&(y==112||y==240||y==368);
++ uint32_t ceiling_colors[16]={0},ceiling_color=0;unsigned ceiling_votes[16]={0},ceiling_types=0,ceiling_best=0,ceiling_cells=0;
++ if(ceiling)for(int xx=8;xx<152;xx+=8){
++  unsigned id=g->ram[(y>>4)*256+((x+xx)>>4)]&127;
++  if(id<0x60||id>0x6f)continue;
++  uint8_t t,a;if(!wl1_re_source(g,rice,x+xx,y,&t,&a))continue;
++  unsigned addr=((ctrl&0x10)?t*16:0x1000+(int8_t)t*16)+((a&8)?0x2000:0)+2*((y&7)^((a&0x40)?7:0));
++  if(addr+1>=g->vram_size)continue;
++  ceiling_cells++;
++  for(unsigned q=0;q<8;q++){
++   unsigned bit=((x+xx+q)&7)^((a&0x20)?0:7),raw=((g->vram[addr]>>bit)&1)|(((g->vram[addr+1]>>bit)&1)<<1);
++   uint32_t c=g->background_palettes_rgb[4*(a&7)+raw];unsigned j=0;
++   while(j<ceiling_types&&ceiling_colors[j]!=c)j++;
++   if(j<16){if(j==ceiling_types)ceiling_colors[ceiling_types++]=c;ceiling_votes[j]++;}
++  }
++ }
++ for(unsigned j=0;j<ceiling_types;j++)if(ceiling_votes[j]>ceiling_best){ceiling_best=ceiling_votes[j];ceiling_color=ceiling_colors[j];}
++ ceiling=ceiling&&ceiling_cells>=6&&ceiling_best>=ceiling_cells*3;
++ if(wood_room)for(int q=0;q<64;q+=8)for(int r=0;r<32;r+=8){uint8_t t,a;if(!wl1_re_wood_tile(g,q,r,false,&t,&a))wood_room=false;}
+  for(int yy=0;yy<240;){
+   int wy2=by+yy;unsigned height=8-(wy2&7);if(height>(unsigned)(240-yy))height=240-yy;
+   for(int xx=0;xx<320;){
+    int wx=bx+xx;unsigned span=8-(wx&7);if(span>(unsigned)(320-xx))span=320-xx;
+-   if(wx<left||wx>=right||wy2<top||wy2>=bottom){
++   bool outside=wx<left||wx>=right||wy2<top||wy2>=bottom;
++   uint8_t t=0,at=0;unsigned id=0;
++   if(!outside){
++    if(!wl1_re_source(g,rice,wx,wy2,&t,&at))return false;
++    id=g->ram[(wy2>>4)*256+(wx>>4)]&127;
++   }
++   bool above=wy2<y;
++   if(!outside&&canopy>=0&&wy2<canopy&&wy2>=canopy-32&&id==0x7f){
++    unsigned col=(unsigned)wx>>4;
++    unsigned cap=g->ram[(canopy>>4)*256+col]&127;
++    unsigned leaf=g->ram[((canopy+16)>>4)*256+col]&127;
++    if(cap>=0x64&&cap<=0x66&&leaf>=0x6c&&leaf<=0x6e){
++     uint8_t ft,fa;if(wl1_re_source(g,false,wx,2*canopy-1-wy2,&ft,&fa)){t=ft;at=fa^0x40;}
++    }
++   }
++   bool fillwood=wood_room&&(outside||(above&&(id==0x7f||id==0x5c)));
++   if(fillwood){
++    bool shaded=outside&&!above&&shaded_boards>=4;
++    if(!wl1_re_wood_tile(g,wx,wy2,shaded,&t,&at)&&!wl1_re_wood_tile(g,wx,wy2,false,&t,&at))return false;
++    outside=false;
++   }
++   if(outside){
+     for(unsigned r=0;r<height;r++)for(unsigned q=0;q<span;q++)s->pixels[(yy+r)*320+xx+q]=back;
+    }else{
+-    uint8_t t,at;if(!wl1_re_source(g,rice,wx,wy2,&t,&at))return false;
+     unsigned addr=((ctrl&0x10)?t*16:0x1000+(int8_t)t*16)+((at&8)?0x2000:0);
+     if(addr+15>=g->vram_size)return false;
+     const uint32_t *pal=g->background_palettes_rgb+4*(at&7);
+-    bool blank=false;
+-    if(open_sky&&wy2<240&&t==0x0d&&at==2&&(g->ram[(wy2>>4)*256+(wx>>4)]&127)>=0x7e){
+-     blank=true;for(unsigned z=0;z<16;z++)if(g->vram[addr+z]){blank=false;break;}
+-    }
++    uint32_t ignored;
++    /* The 70/71 rows are the hidden decorative cloud repeat, not the
++     * visible 6E/6F cloud line. Preserve rock and all non-sky material. */
++    bool blank=open_sky&&above&&((id==0x70||id==0x71)||
++      ((id==0x7e||id==0x7f)&&wl1_re_solid_tile(g,ctrl,t,at,&ignored)));
++    if(original_sky&&above&&t==0x0d&&at==2&&id>=0x7e&&wl1_re_solid_tile(g,ctrl,t,at,&ignored))blank=true;
++    bool ceiling_blank=ceiling&&above&&(id==0x7e||id==0x7f)&&wl1_re_solid_tile(g,ctrl,t,at,&ignored);
+     for(unsigned r=0;r<height;r++){
+      uint32_t *dst=s->pixels+(yy+r)*320+xx;
+      unsigned row=addr+2*(((wy2+r)&7)^((at&0x40)?7:0)),lo=g->vram[row],hi=g->vram[row+1];
+-     for(unsigned q=0;q<span;q++){unsigned bit=((wx+q)&7)^((at&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);dst[q]=blank?sky:pal[raw];}
++     for(unsigned q=0;q<span;q++){unsigned bit=((wx+q)&7)^((at&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);uint32_t color=blank?sky:pal[raw];
++      if(ceiling_blank)color=ceiling_color;
++      if(s->cloud_active&&!blank&&(id==0x6e||id==0x6f)&&wy2+r>=y&&wy2+r<y+24){
++       unsigned cr=(color>>16)&255,cg=(color>>8)&255,cb=color&255;
++       uint32_t adjusted=color;
++       if(cr>=240&&cg>=224&&cb>=216)adjusted=0xffffffff;
++       else if(cr>=176&&cg>=208&&cb>=208)adjusted=0xffedf4fa;
++       if(adjusted!=color){int lx=wx+q-x,ly=wy2+r-y;if(lx>=0&&lx<160){unsigned i=ly*160+lx;s->cloud_old[i]=color;s->cloud_new[i]=adjusted;}color=adjusted;}
++      }dst[q]=color;}
+     }
+    }
+    xx+=span;
+--- /dev/null
++++ b/native-gb/wl1-cap.h
+@@ -0,0 +1,147 @@
++#ifndef MIKEOS_WL1_CAP_H
++#define MIKEOS_WL1_CAP_H
++#include <stdlib.h>
++#include <string.h>
++/* Wario Land RE 1.2 presentation-only opening-cap restoration.
++ * The user's exact local color revision supplies both the normal cap and
++ * the two original hat banks. Nothing is written to guest VRAM, OAM, CPU,
++ * PPU/FIFO state, ROM, RAM or saves. ROM identity is prevalidated by
++ * wl1_re_identify(). The opening's real three cap tiles were witnessed as
++ * VRAM 7A/7B/7C in the file-selector animation. */
++static const GB_gameboy_t *wl1_cap_game;
++enum { WL1_CAP_SOURCE=0x921a0, WL1_CAP_NORMAL=0x142f1, WL1_CAP_BULL=0x14ef1 };
++struct wl1_cap_changes { uint8_t n,x[24]; uint32_t before[24],after[24]; };
++static struct wl1_cap_changes wl1_cap_changes[144];
++static unsigned wl1_cap_applied,wl1_cap_qualified;
++static void wl1_cap_begin(void){
++ for(unsigned y=0;y<144;y++)wl1_cap_changes[y].n=0;
++ wl1_cap_applied=wl1_cap_qualified=0;
++}
++static void wl1_cap_attach(const GB_gameboy_t*g,bool exact){
++ wl1_cap_game=exact?g:NULL;wl1_cap_begin();
++}
++struct wl1_cap_group { unsigned ix[3]; int left,top; };
++static bool wl1_cap_group(const GB_gameboy_t*g,int y,struct wl1_cap_group*out){
++ if(g!=wl1_cap_game||!g->rom||!g->vram||g->rom_size!=0x400000||
++    g->vram_size<0x4000||!g->mbc_ram||g->mbc_ram_size<0x91e||
++    !g->cgb_mode||g->sgb||g->objects_disabled||
++    (g->io_registers[GB_IO_LCDC]&(GB_LCDC_ENABLE|GB_LCDC_OBJ_EN|GB_LCDC_OBJ_SIZE))!=(GB_LCDC_ENABLE|GB_LCDC_OBJ_EN))return false;
++ const uint8_t*s=g->mbc_ram;
++ if(s[0x8c3]!=3||s[0x8c4]!=0)return false;
++ unsigned p=s[0x80a];size_t off=p==1?WL1_CAP_NORMAL:p==3?WL1_CAP_BULL:0;
++ if(!off)return false;
++ /* The actual hat is drawn as a three-sprite row, 24 px wide, in
++  * palette zero/bank zero, adjacent to Wario's own relative position.
++  * Pose variants use tile 3 in place of the last tile. Hash-free exact
++  * comparison against the authenticated cartridge rejects other art. */
++ if(y+16<(int)s[0x91c]-44||y+16>(int)s[0x91c]-10||
++    memcmp(g->vram,g->rom+off,64))return false;
++ for(unsigned i=0;i<16;i++){
++  const uint8_t*m=g->oam+4*i;
++  if(m[2]!=1||(m[3]&0xdf)||!m[0]||y+16<m[0]||y+16>=m[0]+8||
++      abs((int)m[1]-s[0x91d])>16)continue;
++  unsigned found[3]={40,i,40};
++  int dx=(m[3]&0x20)?-8:8;
++  for(unsigned j=0;j<16;j++){
++   const uint8_t*o=g->oam+4*j;
++   if(o[0]!=m[0]||o[3]!=m[3])continue;
++   if(o[2]==0&&(int)o[1]==m[1]-dx)found[0]=j;
++   if((o[2]==2||o[2]==3)&&(int)o[1]==m[1]+dx)found[2]=j;
++  }
++  if(found[0]>=40||found[2]>=40)continue;
++  memcpy(out->ix,found,sizeof found);out->left=(int)m[1]-16;out->top=(int)m[0]-16;
++  return true;
++ }
++ return false;
++}
++static inline int wl1_cap_member(const struct wl1_cap_group*g,unsigned index){
++ for(int k=0;k<3;k++)if(g->ix[k]==index)return k;
++ return -1;
++}
++/* Actual opening palette and shape, preserving the gameplay palette and
++ * facing direction. For title/menu and jet/dragon/small Wario this is inert. */
++static inline bool wl1_cap_row(const GB_gameboy_t*g,unsigned index,int y,uint8_t*lo,uint8_t*hi){
++ struct wl1_cap_group group;
++ if(!wl1_cap_group(g,y,&group))return false;
++ int k=wl1_cap_member(&group,index);if(k<0)return false;
++ const uint8_t*p=g->rom+WL1_CAP_SOURCE+16*k+2*(y-group.top);
++ *lo=p[0];*hi=p[1];return true;
++}
++/* Keep the opening's outline exactly. The user requested a yellow cap,
++ * so replace only the two positive cap material shades with warmer golden
++ * yellow and a lighter yellow highlight, leaving the remaining sprite
++ * (including face and eyes) on the original live object palette. */
++static inline uint32_t wl1_cap_rgb(const GB_gameboy_t*g,unsigned raw,uint32_t original){
++ if(raw==2)return g->rgb_encode_callback((GB_gameboy_t*)g,255,208,49);
++ if(raw==3)return g->rgb_encode_callback((GB_gameboy_t*)g,255,239,105);
++ return original;
++}
++static uint32_t wl1_cap_pixel(GB_gameboy_t*g,int x,unsigned y,const struct wl1_cap_group*group,const unsigned*order,unsigned n,struct exterior_pixel bg,bool replacement){
++ unsigned ctrl=g->io_registers[GB_IO_LCDC];
++ for(unsigned k=0;k<n;k++){
++  unsigned i=order[k];const uint8_t*o=g->oam+4*i;
++  int ox=(int)o[1]-8,dx=x-ox;
++  if(!o[0]||!o[1]||dx<0||dx>=8)continue;
++  unsigned line=y+16-o[0];if(o[3]&0x40)line=7-line;
++  unsigned a=16*o[2]+2*line+((o[3]&8)?0x2000:0);
++  if(a+1>=g->vram_size)return bg.rgb;
++  unsigned lo=g->vram[a],hi=g->vram[a+1];
++  int member=replacement?wl1_cap_member(group,i):-1;
++  if(member>=0){
++   const uint8_t*p=g->rom+WL1_CAP_SOURCE+16*member+2*(y-group->top);
++   lo=p[0];hi=p[1];
++  }
++  unsigned bit=(o[3]&0x20)?dx:7-dx;
++  unsigned raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++  if(!raw)continue;
++  if(bg.raw&&(ctrl&GB_LCDC_BG_EN)&&(bg.priority||(o[3]&0x80)))return bg.rgb;
++  uint32_t rgb=g->object_palettes_rgb[4*(o[3]&7)+raw];
++  return member>=0?wl1_cap_rgb(g,raw,rgb):rgb;
++ }
++ return bg.rgb;
++}
++/* Capture only the hat's own 24-pixel span during the real native raster.
++ * The entire span must subsequently match the unmodified guest LCD before
++ * any pixels are replaced. A competing sprite or priority cell is rendered
++ * with the same OAM ordering twice; no broad color-key or rectangle erase. */
++static void wl1_cap_capture(GB_gameboy_t*g,unsigned y,bool visible){
++ if(g!=wl1_cap_game||y>=144)return;
++ if(y==0)wl1_cap_begin();
++ struct wl1_cap_changes*c=&wl1_cap_changes[y];c->n=0;
++ if(!visible||g->background_disabled)return;
++ unsigned ctrl=g->io_registers[GB_IO_LCDC];
++ if((ctrl&GB_LCDC_WIN_ENABLE)&&g->io_registers[GB_IO_WX]<=166&&
++    (g->wy_triggered||y>=g->io_registers[GB_IO_WY]))return;
++ struct wl1_cap_group group;if(!wl1_cap_group(g,y,&group))return;
++ unsigned order[10],n=0;for(unsigned i=0;i<40&&n<10;i++){
++  const uint8_t*o=g->oam+4*i;int yy=(int)o[0]-16;
++  if((int)y>=yy&&(int)y<yy+8)order[n++]=i;
++ }
++ if(g->object_priority==GB_OBJECT_PRIORITY_X)for(unsigned i=1;i<n;i++){
++  unsigned t=order[i],j=i;
++  while(j&&g->oam[4*order[j-1]+1]>g->oam[4*t+1]){order[j]=order[j-1];j--;}order[j]=t;
++ }
++ for(int x=group.left;x<group.left+24;x++){
++  if(x<0||x>=160)continue;
++  struct exterior_pixel bg=azgb_bg_sample(g,x,y);
++  unsigned k=c->n++;c->x[k]=x;
++  c->before[k]=wl1_cap_pixel(g,x,y,&group,order,n,bg,false);
++  c->after[k]=wl1_cap_pixel(g,x,y,&group,order,n,bg,true);
++ }
++ wl1_cap_qualified+=c->n!=0;
++}
++static unsigned wl1_cap_apply(const GB_gameboy_t*g,uint32_t*lcd){
++ if(g!=wl1_cap_game||!lcd)return 0;
++ unsigned changed=0;
++ for(unsigned y=0;y<144;y++){
++  struct wl1_cap_changes*c=&wl1_cap_changes[y];
++  if(!c->n)continue;bool exact=true;
++  for(unsigned k=0;k<c->n;k++)if(lcd[160*y+c->x[k]]!=c->before[k]){exact=false;break;}
++  if(exact)for(unsigned k=0;k<c->n;k++)if(c->before[k]!=c->after[k]){
++   lcd[160*y+c->x[k]]=c->after[k];changed++;
++  }
++  c->n=0;
++ }
++ wl1_cap_applied=changed;return changed;
++}
++#endif
+--- /dev/null
++++ b/native-gb/wl1-submap.h
+@@ -0,0 +1,177 @@
++#ifndef MIKEOS_WL1_SUBMAP_H
++#define MIKEOS_WL1_SUBMAP_H
++/* RE 1.2 submaps are authored 20x18 tiles, with one title row. Other
++ * VRAM is scratch/recycled (not world data). Extend verified decorative
++ * materials only, never terrain or game-state paths. All tile graphics,
++ * palettes, animated textures, ribbon and native sprites remain sourced
++ * from the current game, with no embedded copyrighted assets. */
++struct wl1_submap_profile {
++    uint8_t id,header_row,cap,blank,header_attr,body_y;
++    uint8_t tile[10],attr[10];  /* background materials, in map-specific order */
++};
++static const struct wl1_submap_profile wl1_submaps[]={
++    /* Rice Beach: a 3x2 water pattern witnessed at the open ocean edge. */
++    {4,17,0x56,0x56,6,56,{0xca,0xb9,0xcb,0xcb,0xc2,0xb9},{8,8,8,8,8,8}},
++    /* Mt. Teapot: sky, sea and authentic horizon. */
++    {6,17,0x56,0x50,15,56,{0xff,0xff,0x80,0x00},{1,2,2,2}},
++    /* Stove Canyon: cave and alternating lava material. */
++    {10,17,0x65,0x5e,15,56,{0x7e,0x4a,0x4b,0x5a,0x5b},{1,0,0,0,0}},
++    /* Syrup Castle: sky, sea and its two-cell horizon repeat. */
++    {12,17,0xa2,0xa9,15,56,{0x7e,0x66,0x7a,0x79},{9,10,2,2}},
++    /* Parsley Woods: real plain green terrain color, no new obstacles. */
++    {14,17,0x78,0x57,15,56,{0x7f},{0}},
++    /* SS Tea Cup: alternating live sea cells, cliff remains attached
++     * to the extended header rather than floating in invented sea. */
++    {16,0,0x65,0x00,15,8,{0xb5,0xb6},{0,0}},
++    /* Sherbet Land: sky, underwater tile and water-surface repeat. */
++    {18,0,0x00,0x01,15,56,{0x7f,0x7f,0x72,0x2b,0x2e,0x40,0x41,0x50,0x51},{0,6,9,9,14,3,3,11,11}},
++};
++static struct {
++    const struct wl1_submap_profile *profile;
++    bool valid,complete;
++    uint8_t ctrl;
++    uint32_t colors[32];
++    uint8_t vram[0x4000];
++} wl1_submap;
++static const struct wl1_submap_profile *wl1_submap_current(const GB_gameboy_t*g) {
++    if(!wl1_re||!g->cgb_mode||!g->mbc_ram||g->mbc_ram_size<0x8c5||
++       g->mbc_ram[0x8c3]!=1||g->mbc_ram[0x8c4]!=0)return NULL;
++    unsigned id=g->mbc_ram[0x79c];
++    /* Palette fades keep their own real palette and atlas. Fade-out is
++     * accepted only with the previously certified map and fresh proof. */
++    if(id==7)id=g->mbc_ram[0x7ee];
++    else if(id==8&&wl1_submap.valid&&wl1_submap.complete&&wl1_submap.profile)id=wl1_submap.profile->id;
++    for(unsigned i=0;i<sizeof wl1_submaps/sizeof wl1_submaps[0];i++)if(wl1_submaps[i].id==id)return &wl1_submaps[i];
++    return NULL;
++}
++static bool wl1_submap_scroll_ok(const GB_gameboy_t*g,const struct wl1_submap_profile*p){
++    /* Syrup Castle's original wave raster changes SCX by a few pixels.
++     * The exact native LCD still owns that warped body and title; only
++     * the projected decorative border is independent of this effect. */
++    int x=(int8_t)g->io_registers[GB_IO_SCX];
++    return !g->io_registers[GB_IO_SCY]&&(p->id==12?x>=-8&&x<=8:x==0);
++}
++static void wl1_submap_observe(GB_gameboy_t*g,unsigned y,bool enabled) {
++    if(!y){
++        const struct wl1_submap_profile*p=enabled?wl1_submap_current(g):NULL;
++        wl1_submap.valid=wl1_submap.complete=false;
++        if(!p||!g->vram||g->vram_size<0x4000)return;
++        unsigned ctrl=g->io_registers[GB_IO_LCDC];
++        if((ctrl&0xb9)!=0x81||!wl1_submap_scroll_ok(g,p))return;
++        unsigned h=0x1800+32*p->header_row;
++        /* Both ribbon caps, neutral-fill tile, and row attributes prove
++         * the authentic title strip rather than unrelated map data. */
++        if(g->vram[h]!=p->cap||g->vram[h+19]!=p->cap||
++           g->vram[h+1]!=p->blank)return;
++        for(unsigned x=0;x<20;x++)if(g->vram[h+x+0x2000]!=p->header_attr)return;
++        unsigned counts[10]={0};
++        unsigned n=p->id==4?6:p->id==10?5:p->id==18?9:(p->id==12||p->id==6)?4:p->id==16?2:1;
++        for(unsigned yy=0;yy<18;yy++)if(yy!=p->header_row)for(unsigned x=0;x<20;x++){
++            unsigned q=0x1800+32*yy+x;
++            for(unsigned i=0;i<n;i++)if(g->vram[q]==p->tile[i]&&g->vram[q+0x2000]==p->attr[i])counts[i]++;
++        }
++        /* Every repeated material must actually occur in the loaded
++         * atlas. Fail closed on a different edition or map load. */
++        for(unsigned i=0;i<n;i++)if(counts[i]<2)return;
++        /* Decoration-only repeated foliage blocks. The exact authored
++         * sample is checked on every map before any extrapolation. */
++        if(p->id==4){
++            const uint8_t expected[9]={0x00,0x01,0x02,0x15,0x16,0x17,0x28,0x29,0x2a};
++            for(unsigned yy=0;yy<3;yy++)for(unsigned x=0;x<3;x++){
++                unsigned q=0x1800+yy*32+x;
++                if(g->vram[q]!=expected[yy*3+x]||g->vram[q+0x2000]!=12)return;
++            }
++        }
++        if(p->id==14){
++            const uint8_t expected[12]={0xdb,0xdc,0xdd,0xde,0x06,0x18,0x19,0x16,0xbb,0x3d,0x3e,0x3f};
++            for(unsigned yy=0;yy<3;yy++)for(unsigned x=0;x<4;x++){
++                unsigned q=0x1800+yy*32+x;
++                if(g->vram[q]!=expected[yy*4+x]||g->vram[q+0x2000]!=8)return;
++            }
++        }
++        if(p->id==12){
++            const uint8_t expected[9]={0xc3,0xc0,0xc1,0xd3,0xd0,0x6c,0x69,0x77,0x78};
++            /* Tile IDs in the three-row woods patch independently
++             * corroborate the loaded castle scenery. */
++            for(unsigned yy=0;yy<3;yy++)for(unsigned x=0;x<3;x++){
++                unsigned q=0x1800+(13+yy)*32+x;
++                if(g->vram[q+0x2000]!=12)return;
++                if(g->vram[q]!=expected[yy*3+x])return;
++            }
++        }
++        memcpy(wl1_submap.vram,g->vram,0x4000);
++        memcpy(wl1_submap.colors,g->background_palettes_rgb,sizeof wl1_submap.colors);
++        wl1_submap.profile=p;wl1_submap.ctrl=ctrl;wl1_submap.valid=true;
++    }
++    if(!enabled||!wl1_submap.valid)return;
++    if(!wl1_submap_scroll_ok(g,wl1_submap.profile)||
++       ((wl1_submap.ctrl^g->io_registers[GB_IO_LCDC])&0xb9)||
++       (y%8==0&&memcmp(wl1_submap.colors,g->background_palettes_rgb,sizeof wl1_submap.colors))){
++        wl1_submap.valid=wl1_submap.complete=false;return;
++    }
++    if(y==143)wl1_submap.complete=true;
++}
++static void wl1_submap_draw_tile(uint32_t*dst,unsigned t,unsigned at,unsigned y) {
++    const uint8_t*v=wl1_submap.vram;
++    unsigned off=0x1000+(int8_t)t*16+((at&8)?0x2000:0)+2*((y&7)^((at&0x40)?7:0));
++    unsigned lo=v[off],hi=v[off+1];const uint32_t*pal=wl1_submap.colors+4*(at&7);
++    for(unsigned x=0;x<8;x++){
++        unsigned bit=x^((at&0x20)?0:7),raw=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
++        dst[x]=pal[raw];
++    }
++}
++static unsigned wl1_submap_material(const struct wl1_submap_profile*p,int x,int y) {
++    /* x,y in source body space. Negative values use a repeating phase
++     * through bitmask/modulo, not sampled off-map VRAM. */
++    unsigned tx=(unsigned)x>>3,ty=(unsigned)y>>3;
++    switch(p->id){
++    case 4:{int a=(x>=0?x/8:(x-7)/8)%3;if(a<0)a+=3;return ((ty&1)?0:3)+(unsigned)a;}
++    case 6:return y<40?0:y<48?2:y>=112?3:1;
++    case 10:return y<40?0:1+((ty&1)?2:0)+(tx&1);
++    case 12:return y<56?0:y<64?2+(tx&1):1;
++    case 16:return tx&1;
++    case 18:return y<56?0:y<64?2+(tx&1):y>=136?7+(tx&1):y>=128?5+(tx&1):((tx+2*ty)%5==0?4:1);
++    default:return 0;
++    }
++}
++static unsigned wl1_submap_mod(int n,unsigned d){int r=n%(int)d;return r<0?(unsigned)(r+(int)d):(unsigned)r;}
++static bool wl1_submap_foliage(const struct wl1_submap_profile*p,int x,int y,unsigned*t,unsigned*a){
++    unsigned w=0,h=3,off=0;
++    if(p->id==4&&(y<0||(x<0&&y<80)||(x>=160&&y<112)))w=3;
++    else if(p->id==14)w=4; /* full dense tree motif is decorative, no paths */
++    else if(p->id==12&&y>=104){w=3;off=13;}
++    else return false;
++    unsigned sx=wl1_submap_mod(x,w*8)>>3;
++    unsigned sy=wl1_submap_mod(y-(int)off*8,h*8)>>3;
++    unsigned q=0x1800+(off+sy)*32+sx;
++    *t=wl1_submap.vram[q];*a=wl1_submap.vram[q+0x2000];return true;
++}
++static bool wl1_submap_compose(struct gb_layers l,uint32_t*out,const uint32_t*lcd) {
++    const struct wl1_submap_profile*p=wl1_submap.profile;
++    if(!p||!wl1_submap.valid||!wl1_submap.complete||!lcd||!l.layout||l.state[LAYER_BG]<LAYER_EXTEND)return false;
++    const unsigned by=p->body_y,header=p->header_row*8,src_y=p->header_row==0?8:0;
++    for(unsigned y=0;y<240;y++){
++        uint32_t*row=out+320*y;
++        if(y<8){
++            /* Move exact cap pixels to the canvas edges. Keep original
++             * 144px text+inner ribbon pixel-for-pixel in the middle. */
++            for(unsigned x=0;x<320;x+=8)wl1_submap_draw_tile(row+x,p->blank,p->header_attr,y);
++            memcpy(row,lcd+(header+y)*160,8*4);
++            memcpy(row+312,lcd+(header+y)*160+152,8*4);
++            memcpy(row+88,lcd+(header+y)*160+8,144*4);
++            continue;
++        }
++        bool body=y>=by&&y<by+136;
++        int sy=(int)y-(int)by+(int)src_y;
++        for(unsigned x=0;x<320;x+=8){
++            if(body&&x>=80&&x<240)continue;
++            unsigned m=wl1_submap_material(p,(int)x-80,sy);
++            unsigned t=p->tile[m],a=p->attr[m];
++            wl1_submap_foliage(p,(int)x-80,sy,&t,&a);
++            wl1_submap_draw_tile(row+x,t,a,(unsigned)sy);
++        }
++        if(body)memcpy(row+80,lcd+sy*160,160*4);
++    }
++    return true;
++}
++#endif
+--- /dev/null
++++ b/native-gb/wl1-treasure.h
+@@ -0,0 +1,93 @@
++#ifndef MIKEOS_WL1_TREASURE_H
++#define MIKEOS_WL1_TREASURE_H
++/* RE 1.2 course-clear treasure tally. The native renderer owns the tally,
++ * artwork, collected-item states, and sprite animation. Its wallpaper is
++ * an authored staggered three-column/nine-row motif, not a flat backdrop.
++ * Continue the wallpaper at its true pixel scale and phase only after
++ * authenticating this display state, tile signatures, and native pixels.
++ * Read-only, no serialized graphics, no guest state changes. */
++struct wl1_treasure_state {
++ bool valid,complete;
++ uint8_t submode;
++ uint32_t colors[4];
++ uint8_t chars[5][16];
++ uint32_t motif[72][24];
++};
++static struct wl1_treasure_state wl1_treasure;
++static const uint8_t wl1_treasure_tiles[5]={0x2d,0x40,0x41,0x50,0x51};
++/* Native coordinates are origin (0,0), canvas origin is (-80,-48).
++ * Correct wrap for the alternating diagonal phase even left/up of zero. */
++static unsigned wl1_treasure_mod(int x,unsigned n){int r=x%(int)n;return r<0?r+n:r;}
++static uint8_t wl1_treasure_tile(unsigned col,unsigned row){
++ unsigned q=(col+(row%9)/3)%3;
++ if(row%3==2||q==2)return 0x2d;
++ return (row%3==0?0x40:0x50)+q;
++}
++static bool wl1_treasure_mode(const GB_gameboy_t*g){
++ return wl1_re&&g&&g->cgb_mode&&g->mbc_ram&&g->mbc_ram_size>=0x8c5&&
++        g->mbc_ram[0x8c3]==4&&(g->mbc_ram[0x8c4]==6||g->mbc_ram[0x8c4]==8)&&
++        g->io_registers[GB_IO_LCDC]==0x83&&g->io_registers[GB_IO_SCX]==0&&g->io_registers[GB_IO_SCY]==0&&
++        g->vram&&g->vram_size>=0x4000;
++}
++static void wl1_treasure_observe(GB_gameboy_t*g,unsigned y,bool enabled){
++ struct wl1_treasure_state*s=&wl1_treasure;
++ if(y==0){
++  s->valid=s->complete=false;
++  if(!enabled||!wl1_treasure_mode(g))return;
++  /* All unoccluded border cells are wallpaper, and the left/right ends
++   * of the header establish the correct treasure-panel tile layout. */
++  for(unsigned x=0;x<20;x++){
++   unsigned p=0x1800+x,q=0x1800+17*32+x;
++   if(g->vram[p]!=wl1_treasure_tile(x,0)||g->vram[q]!=wl1_treasure_tile(x,17)||
++      g->vram[p+0x2000]!=8||g->vram[q+0x2000]!=8)return;
++  }
++  static const uint8_t cells[][3]={{1,1,0x60},{9,1,0x68},{12,1,0x4a},{18,1,0x4c},
++    {2,4,0x27},{17,4,0x29},{7,8,0x4d},{18,8,0x4f},{7,15,0x6d},{18,15,0x6f}};
++  for(unsigned i=0;i<sizeof cells/sizeof cells[0];i++){
++   unsigned p=0x1800+cells[i][0]+32*cells[i][1];
++   if(g->vram[p]!=cells[i][2]||g->vram[p+0x2000]!=9)return;
++  }
++  s->submode=g->mbc_ram[0x8c4];
++  memcpy(s->colors,g->background_palettes_rgb,sizeof s->colors);
++  for(unsigned i=0;i<5;i++)memcpy(s->chars[i],g->vram+0x3000+wl1_treasure_tiles[i]*16,16);
++  for(unsigned r=0;r<72;r++)for(unsigned x=0;x<24;x++){
++   uint8_t t=wl1_treasure_tile(x/8,r/8);
++   unsigned i=0;while(i<4&&wl1_treasure_tiles[i]!=t)i++;
++   unsigned addr=(r&7)*2,bit=7-(x&7),raw=((s->chars[i][addr]>>bit)&1)|(((s->chars[i][addr+1]>>bit)&1)<<1);
++   s->motif[r][x]=s->colors[raw];
++  }
++  s->valid=true;
++ }
++ if(!s->valid)return;
++ if(!enabled||!wl1_treasure_mode(g)||g->mbc_ram[0x8c4]!=s->submode||
++    ((y%8==0||y==143)&&memcmp(s->colors,g->background_palettes_rgb,sizeof s->colors))){
++  s->valid=false;s->complete=false;return;
++ }
++ if(y==143){
++  for(unsigned i=0;i<5;i++)if(memcmp(s->chars[i],g->vram+0x3000+wl1_treasure_tiles[i]*16,16)){s->valid=false;return;}
++  s->complete=true;
++ }
++}
++static bool wl1_treasure_compose(struct gb_layers l,uint32_t*out,const uint32_t*lcd){
++ const struct wl1_treasure_state*s=&wl1_treasure;
++ if(!s->valid||!s->complete||!l.layout||l.state[LAYER_BG]<LAYER_EXTEND||!lcd||!out)return false;
++ /* Rendered scanline witness: exact top wallpaper and most bottom
++  * wallpaper. The latter can be partially occluded by Wario's sprite. */
++ unsigned lower=0;
++ for(unsigned y=0;y<8;y++)for(unsigned x=0;x<160;x++){
++  if(lcd[y*160+x]!=s->motif[y][x%24])return false;
++  lower+=lcd[(136+y)*160+x]==s->motif[(136+y)%72][x%24];
++ }
++ if(lower<1000)return false;
++ for(int y=0;y<240;y++){
++  uint32_t*row=out+y*320;
++  unsigned my=wl1_treasure_mod(y-48,72);
++  const uint32_t*pattern=s->motif[my];
++  /* -80 mod 24 = 16: eight pixels finish the initial motif. */
++  memcpy(row,pattern+16,8*sizeof(uint32_t));
++  for(int x=8;x<320;x+=24)memcpy(row+x,pattern,24*sizeof(uint32_t));
++  if(y>=48&&y<192)memcpy(row+80,lcd+(y-48)*160,160*sizeof(uint32_t));
++ }
++ return true;
++}
++#endif
+--- /dev/null
++++ b/native-gb/test-wl1-re-art.c
+@@ -0,0 +1,34 @@
++#define main old_wl1_re_fixture
++#include "test-wl1-re.c"
++#undef main
++int main(void){
++ init();
++ /* Use fixtures with independent, distinguishable tile/palette indices. */
++ for(unsigned c=8;c<=14;c++)for(unsigned s=0;s<4;s++){
++   sram[0xd00+c*4+s]=c*4+s;ram[0x7000+c*4+s]=10;
++ }
++ uint8_t t,a;uint32_t color;
++ assert(wl1_re_wood_tile(&g,0,0,false,&t,&a)&&t==32&&a==10);
++ assert(wl1_re_wood_tile(&g,16,0,false,&t,&a)&&t==36);
++ assert(wl1_re_wood_tile(&g,48,0,false,&t,&a)&&t==40);
++ assert(wl1_re_wood_tile(&g,0,16,false,&t,&a)&&t==36);
++ assert(wl1_re_wood_tile(&g,0,0,true,&t,&a)&&t==48);
++ ram[0x7000+48]=0;assert(!wl1_re_wood_tile(&g,0,0,true,&t,&a));
++ memset(vram+0x1000,0,16);
++ assert(wl1_re_solid_tile(&g,0x80,0,2,&color)&&color==g.background_palettes_rgb[8]);
++ vram[0x1003]=1; assert(!wl1_re_solid_tile(&g,0x80,0,2,&color));
++ /* Recolor only an exact live, non-object native pixel. */
++ init(); assert(wl1_re_frame_build(&g));
++ for(unsigned y=0;y<144;y++)w13_frame_observe(&g,y);
++ w13_frame.cloud_active=true;w13_frame.cloud_safe[0]=true;
++ w13_frame.cloud_old[0]=lcd[0];w13_frame.cloud_new[0]=0xffffffff;
++ w13_frame.cloud_old[1]=lcd[1]^1;w13_frame.cloud_new[1]=0xffffffff;
++ struct gb_layers l=layers_auto_default();l.layout=1;
++ assert(w13_frame_compose_from(l,out,out,lcd,mask,valid));
++ assert(out[72*320+80]==0xffffffff&&out[72*320+81]==lcd[1]);
++ w13_frame.cloud_safe[0]=false;
++ assert(w13_frame_compose_from(l,out,out,lcd,mask,valid));
++ assert(out[72*320+80]==lcd[0]);
++ puts("PASS genuine material tile mapping, stagger, uniform sky proof, guarded cloud recolor");
++ return 0;
++}
+--- /dev/null
++++ b/native-gb/test-wl1-submap.c
+@@ -0,0 +1,58 @@
++#define GB_INTERNAL
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include "Core/gb.h"
++#include "layers.h"
++static bool wl1_re=true;
++#include "wl1-submap.h"
++static GB_gameboy_t g;
++static uint8_t vram[0x4000],sram[0x2000];
++static uint32_t out[320*240],lcd[160*144];
++static uint32_t expected(unsigned t,unsigned a,int x,int y){
++    unsigned off=0x1000+(int8_t)t*16+(a&8?0x2000:0)+2*((y&7)^(a&64?7:0));
++    unsigned bit=(x&7)^(a&32?0:7),raw=((vram[off]>>bit)&1)|(((vram[off+1]>>bit)&1)<<1);
++    return g.background_palettes_rgb[(a&7)*4+raw];
++}
++static void capture(void){for(unsigned y=0;y<144;y++)wl1_submap_observe(&g,y,true);}
++int main(void){
++    memset(&g,0,sizeof g); g.vram=vram;g.vram_size=sizeof vram;g.mbc_ram=sram;g.mbc_ram_size=sizeof sram;g.cgb_mode=true;g.io_registers[GB_IO_LCDC]=0xc3;
++    sram[0x8c3]=1;sram[0x79c]=16;
++    for(unsigned i=0;i<32;i++)g.background_palettes_rgb[i]=0xff000000|i*0x500705;
++    for(unsigned i=0;i<0x1800;i++){vram[i]=i*73+29;vram[i+0x2000]=i*33+89;}
++    for(unsigned y=0;y<18;y++)for(unsigned x=0;x<20;x++){
++        unsigned q=0x1800+y*32+x;
++        vram[q]=y?0xb5+(x&1):(x==0||x==19?0x65:0);
++        vram[q+0x2000]=y?0:15;
++    }
++    for(unsigned i=0;i<160*144;i++)lcd[i]=0x99000000|i;
++    struct gb_layers l=layers_auto_default();l.layout=1;
++    unsigned checked=0;
++    for(unsigned frame=0;frame<3;frame++){
++        capture();assert(wl1_submap.valid&&wl1_submap.complete);
++        assert(wl1_submap_compose(l,out,lcd));
++        for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++            uint32_t want;
++            if(y<8){
++                if(x<8)want=lcd[y*160+x];
++                else if(x>=312)want=lcd[y*160+x-160];
++                else if(x>=88&&x<232)want=lcd[y*160+x-80];
++                else want=expected(0,15,x,y);
++            }else if(y<144&&x>=80&&x<240)want=lcd[y*160+x-80];
++            else want=expected(0xb5+(((x-80)&8)!=0),0,x-80,y);
++            assert(out[y*320+x]==want);checked++;
++        }
++        /* Live animation changes the source, but not its owner, atlas or
++         * native layer: each new certificate must use the current bytes. */
++        vram[0xb50+0x1000-0x1000]^=0x7f; /* $8B50 */
++        vram[0xb60]^=0x2a;
++    }
++    l.layout=0;assert(!wl1_submap_compose(l,out,lcd));l.layout=1;
++    l.state[LAYER_BG]=LAYER_ON;assert(!wl1_submap_compose(l,out,lcd));l.state[LAYER_BG]=LAYER_EXTEND;
++    sram[0x79c]=8;capture();assert(wl1_submap.valid&&wl1_submap.complete);
++    sram[0x79c]=16;g.io_registers[GB_IO_SCX]=1;capture();assert(!wl1_submap.valid);g.io_registers[GB_IO_SCX]=0;
++    vram[0x1801]^=1;capture();assert(!wl1_submap.valid);vram[0x1801]^=1;
++    sram[0x79c]=2;capture();assert(!wl1_submap.valid);sram[0x79c]=16;
++    wl1_re=false;capture();assert(!wl1_submap.valid);
++    printf("WL1 RE SS sea/ribbon/native composition: %u oracle pixels; animation, opt-out, fade and wrong atlas/scroll/title rejection PASS\n",checked);
++}
+--- /dev/null
++++ b/native-gb/test-wl1-treasure.c
+@@ -0,0 +1,64 @@
++#define GB_INTERNAL
++#include "Core/gb.h"
++#include "layers.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++static bool wl1_re;
++#include "wl1-treasure.h"
++/* Synthetic bytes, no game art. Independent phase oracle. */
++static GB_gameboy_t g;
++static uint8_t vram[0x4000],sram[0x2000];
++static uint32_t lcd[160*144],out[320*240];
++static unsigned wrap(int n,unsigned m){while(n<0)n+=m;return n%m;}
++static uint8_t tile(int x,int y){
++ static const uint8_t p[9][3]={{0x40,0x41,0x2d},{0x50,0x51,0x2d},{0x2d,0x2d,0x2d},
++ {0x41,0x2d,0x40},{0x51,0x2d,0x50},{0x2d,0x2d,0x2d},
++ {0x2d,0x40,0x41},{0x2d,0x50,0x51},{0x2d,0x2d,0x2d}};
++ return p[wrap(y,9)][wrap(x,3)];
++}
++static uint32_t pixel(int x,int y){
++ unsigned xx=wrap(x,24),yy=wrap(y,72),t=tile(xx/8,yy/8);
++ unsigned a=0x3000+t*16+2*(yy%8),b=7-(xx%8);
++ return g.background_palettes_rgb[((vram[a]>>b)&1)|(((vram[a+1]>>b)&1)<<1)];
++}
++static void init(void){
++ memset(&g,0,sizeof g);memset(vram,0,sizeof vram);memset(sram,0,sizeof sram);
++ g.cgb_mode=true;g.vram=vram;g.vram_size=sizeof vram;g.mbc_ram=sram;g.mbc_ram_size=sizeof sram;
++ wl1_re=true;sram[0x8c3]=4;sram[0x8c4]=6;g.io_registers[GB_IO_LCDC]=0x83;
++ for(unsigned i=0;i<32;i++)g.background_palettes_rgb[i]=0xffab1200|i;
++ for(unsigned i=0;i<5;i++)for(unsigned j=0;j<16;j++)vram[0x3000+wl1_treasure_tiles[i]*16+j]=i*83+j*7;
++ for(unsigned x=0;x<20;x++)for(unsigned y=0;y<18;y++){unsigned p=0x1800+y*32+x;vram[p]=tile(x,y);vram[p+0x2000]=8;}
++ static const uint8_t v[][3]={{1,1,0x60},{9,1,0x68},{12,1,0x4a},{18,1,0x4c},
++ {2,4,0x27},{17,4,0x29},{7,8,0x4d},{18,8,0x4f},{7,15,0x6d},{18,15,0x6f}};
++ for(unsigned i=0;i<sizeof v/sizeof v[0];i++){unsigned p=0x1800+v[i][1]*32+v[i][0];vram[p]=v[i][2];vram[p+0x2000]=9;}
++ for(unsigned x=0;x<160;x++)for(unsigned y=0;y<144;y++)lcd[y*160+x]=pixel(x,y);
++ /* Arbitrary panel and sprite pixels are deliberately not wallpaper. */
++ for(unsigned x=20;x<144;x++)for(unsigned y=8;y<136;y++)lcd[y*160+x]=0xffad3200|y;
++ for(unsigned x=20;x<40;x++)for(unsigned y=136;y<144;y++)lcd[y*160+x]=0xff456789;
++}
++static void frame(bool enabled){for(unsigned y=0;y<144;y++)wl1_treasure_observe(&g,y,enabled);}
++int main(void){
++ struct gb_layers l=layers_auto_default();l.layout=1;
++ init();frame(true);assert(wl1_treasure.valid&&wl1_treasure.complete);
++ assert(wl1_treasure_compose(l,out,lcd));
++ unsigned n=0,e=0;
++ for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++  if(x>=80&&x<240&&y>=48&&y<192){assert(out[y*320+x]==lcd[(y-48)*160+x-80]);n++;}
++  else{assert(out[y*320+x]==pixel(x-80,y-48));e++;}
++ }
++ assert(n==160*144&&e==320*240-n);
++ sram[0x8c4]=8;frame(true);assert(wl1_treasure_compose(l,out,lcd));
++ l.layout=0;assert(!wl1_treasure_compose(l,out,lcd));l.layout=1;
++ frame(false);assert(!wl1_treasure_compose(l,out,lcd));
++ wl1_re=false;frame(true);assert(!wl1_treasure.valid);wl1_re=true;
++ vram[0x1800]^=1;frame(true);assert(!wl1_treasure.valid);vram[0x1800]^=1;
++ vram[0x3800+33]^=1;frame(true);assert(!wl1_treasure.valid);vram[0x3800+33]^=1;
++ frame(true);lcd[0]^=1;assert(!wl1_treasure_compose(l,out,lcd));lcd[0]^=1;
++ wl1_treasure_observe(&g,0,true);sram[0x8c4]=9;wl1_treasure_observe(&g,1,true);assert(!wl1_treasure.valid);sram[0x8c4]=8;
++ wl1_treasure_observe(&g,0,true);g.io_registers[GB_IO_SCX]=1;wl1_treasure_observe(&g,1,true);assert(!wl1_treasure.valid);g.io_registers[GB_IO_SCX]=0;
++ wl1_treasure_observe(&g,0,true);g.background_palettes_rgb[0]^=1;wl1_treasure_observe(&g,8,true);assert(!wl1_treasure.valid);g.background_palettes_rgb[0]^=1;
++ wl1_treasure_observe(&g,0,true);vram[0x3000+0x40*16]^=1;wl1_treasure_observe(&g,143,true);assert(!wl1_treasure.valid);
++ printf("WL1 treasure: %u native pixels, %u exterior source motif pixels exact; malformed and transition guards PASS\n",n,e);
++ return 0;
++}
