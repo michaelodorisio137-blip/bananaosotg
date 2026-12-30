@@ -341,12 +341,12 @@
 +#include <string.h>
 +/* Wario Land RE 1.2 presentation-only opening-cap restoration.
 + * The user's exact local color revision supplies both the normal cap and
-+ * the two original hat banks. Nothing is written to guest VRAM, OAM, CPU,
++ * the original base hard-hat bank. Nothing is written to guest VRAM, OAM, CPU,
 + * PPU/FIFO state, ROM, RAM or saves. ROM identity is prevalidated by
 + * wl1_re_identify(). The opening's real three cap tiles were witnessed as
 + * VRAM 7A/7B/7C in the file-selector animation. */
 +static const GB_gameboy_t *wl1_cap_game;
-+enum { WL1_CAP_SOURCE=0x921a0, WL1_CAP_NORMAL=0x142f1, WL1_CAP_BULL=0x14ef1 };
++enum { WL1_CAP_SOURCE=0x921a0, WL1_CAP_NORMAL=0x142f1 };
 +struct wl1_cap_changes { uint8_t n,x[24]; uint32_t before[24],after[24]; };
 +static struct wl1_cap_changes wl1_cap_changes[144];
 +static unsigned wl1_cap_applied,wl1_cap_qualified;
@@ -365,7 +365,7 @@
 +    (g->io_registers[GB_IO_LCDC]&(GB_LCDC_ENABLE|GB_LCDC_OBJ_EN|GB_LCDC_OBJ_SIZE))!=(GB_LCDC_ENABLE|GB_LCDC_OBJ_EN))return false;
 + const uint8_t*s=g->mbc_ram;
 + if(s[0x8c3]!=3||s[0x8c4]!=0)return false;
-+ unsigned p=s[0x80a];size_t off=p==1?WL1_CAP_NORMAL:p==3?WL1_CAP_BULL:0;
++ unsigned p=s[0x80a];size_t off=p==1?WL1_CAP_NORMAL:0;
 + if(!off)return false;
 + /* The actual hat is drawn as a three-sprite row, 24 px wide, in
 +  * palette zero/bank zero, adjacent to Wario's own relative position.
@@ -396,7 +396,7 @@
 + return -1;
 +}
 +/* Actual opening palette and shape, preserving the gameplay palette and
-+ * facing direction. For title/menu and jet/dragon/small Wario this is inert. */
++ * facing direction. For title/menu and every non-base form this is inert. */
 +static inline bool wl1_cap_row(const GB_gameboy_t*g,unsigned index,int y,uint8_t*lo,uint8_t*hi){
 + struct wl1_cap_group group;
 + if(!wl1_cap_group(g,y,&group))return false;
