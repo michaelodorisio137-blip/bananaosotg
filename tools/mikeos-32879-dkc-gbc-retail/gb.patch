@@ -9,7 +9,7 @@
  static const struct dkc_meta dkc_levels[]={
   {0x126DD,0x20C000,0x9C,4192,416},
   {0x12992,0x21DF70,0xB7,672,160},
-@@ -113,43 +113,177 @@
+@@ -113,66 +113,281 @@
   {0x12C62,0x225E10,0xC3,160,160},
   {0x12CAD,0x229FF0,0xBA,160,160},
   {0x126B9,0x208000,0x96,512,352},
@@ -191,10 +191,64 @@
 + int x=wx+80,y=wy+48;if(x<0||y<0||x>=(int)dkcbq_width[id]||y>=DKBQ_H)return false;
 + *idx=dkcbq[id][y][x];return true;
 +}
++/* A real lower boundary often uses multiple tile IDs for the same
++ * continuous dirt/brick/rock material. The exact-metatile rule alone
++ * leaves backdrop strips there. Precache locally corroborated 8px
++ * material columns from the actual bottom two texture rows. */
++static int16_t dkc_bottom_cols[DKC_COUNT][1024];
++static bool dkc_bottom_texture_tile(GB_gameboy_t*g,const struct dkc_meta*m,const uint8_t*r,int x,int y,unsigned*pal){
++ uint8_t t,a;if(!dkc_tile(m,r,g->rom,g->rom_size,x,y,&t,&a))return false;
++ size_t q=m->art+((a&8)?4096:0)+t*16u;if(q+16>g->rom_size)return false;
++ unsigned seen=0,nonzero=0;
++ for(unsigned j=0;j<8;j++){unsigned lo=g->rom[q+2*j],hi=g->rom[q+2*j+1];for(unsigned k=0;k<8;k++){
++  unsigned v=((lo>>k)&1)|(((hi>>k)&1)<<1);seen|=1u<<v;nonzero+=v!=0;
++ }}
++ *pal=a&7;
++ return (seen&(seen-1))&&nonzero>=5; /* texture, never a flat pit/sky */
++}
++static void dkc_bottom_prepare(GB_gameboy_t*g,unsigned id){
++ const struct dkc_meta*m=&dkc_levels[id];const uint8_t*r=dkc_maps[id].raw;
++ if(m->mode&2||m->h<16||m->w<32||m->w>8192)return;
++ int cols=m->w/8;int8_t material[1024];
++ for(int i=0;i<cols;i++){
++  unsigned a,b;material[i]=dkc_bottom_texture_tile(g,m,r,i*8,m->h-8,&a)&&dkc_bottom_texture_tile(g,m,r,i*8,m->h-16,&b)&&a==b?(int8_t)a:-1;
++ }
++ for(int c=0;c<cols;c++){
++  /* Don't turn an existing flat boundary tile into material; it
++   * may genuinely be a hole. Require a textured local witness. */
++  if(material[c]<0)continue;
++  unsigned hist[8]={0};for(int k=c-4;k<=c+4;k++)if(k>=0&&k<cols&&material[k]>=0)hist[(unsigned)material[k]]++;
++  int pal=0;for(int k=1;k<8;k++)if(hist[k]>hist[pal])pal=k;
++  if(hist[pal]<5)continue;
++  int chosen=-1;
++  for(int d=0;d<=4&&chosen<0;d++){
++   if(c-d>=0&&material[c-d]==pal)chosen=c-d;
++   else if(c+d<cols&&material[c+d]==pal)chosen=c+d;
++  }
++  if(chosen>=0)dkc_bottom_cols[id][c]=chosen;
++ }
++ /* A one- or two-tile interruption between two already-proven
++  * textured columns of the same palette is a material seam, not
++  * grounds for painting a broad pit. Close only those tiny holes. */
++ for(int c=1;c<cols-1;){
++  if(dkc_bottom_cols[id][c]>=0){c++;continue;}
++  int first=c;while(c<cols&&dkc_bottom_cols[id][c]<0)c++;
++  if(c>=cols||c-first>2)continue;
++  int l=dkc_bottom_cols[id][first-1],r=dkc_bottom_cols[id][c];
++  if(l>=0&&r>=0&&material[l]>=0&&material[l]==material[r])
++   for(int x=first;x<c;x++)dkc_bottom_cols[id][x]=(x-first)<(c-x)?l:r;
++ }
++}
++static bool dkc_bottom_continue(const struct dkc_meta*m,unsigned id,int wx,int wy,int*tx,int*ty){
++ if(wx<0||wx>=m->w||wy<m->h||wy>=m->h+48||m->mode&2)return false;
++ unsigned c=(unsigned)wx/8;int col=dkc_bottom_cols[id][c];if(col<0)return false;
++ *tx=col*8+(wx&7);*ty=m->h-16+((wy-m->h)&15);return true;
++}
  static void dkc_init(GB_gameboy_t*g){
-  dkc_initialized=true;dkc_current=-1;dkc_valid=false;
+- dkc_initialized=true;dkc_current=-1;dkc_valid=false;
++ dkc_initialized=true;dkc_current=-1;dkc_valid=false;memset(dkc_bottom_cols,0xff,sizeof dkc_bottom_cols);
   for(unsigned i=0;i<DKC_COUNT;i++){
-@@ -157,22 +291,50 @@
+   const struct dkc_meta*m=&dkc_levels[i];size_t p=m->ptr;
    if(p+5>g->rom_size||m->art+8192>g->rom_size)continue;
    bool ok=true;for(unsigned j=0;j<2;j++){
     size_t addr=(g->rom[p]<<14)|((g->rom[p+2+2*j]&63)<<8)|g->rom[p+1+2*j];
@@ -209,7 +263,7 @@
 +   }
    }
    dkc_maps[i].decoded=ok;
-+  if(ok)dkcbq_prepare(g,i);
++  if(ok){dkcbq_prepare(g,i);dkc_bottom_prepare(g,i);}
 + }
 +}
 +static bool dkc_waterfall_overhang(GB_gameboy_t*g,const struct dkc_meta*m,int yy){
@@ -254,7 +308,7 @@
   }
   return found==1;
  }
-@@ -186,8 +348,8 @@
+@@ -186,8 +401,8 @@
    for(unsigned i=start;i<end&&i<DKC_COUNT;i++){
     if(pass&&i==(unsigned)dkc_current)continue;
     const struct dkc_meta*m=&dkc_levels[i];
@@ -265,7 +319,7 @@
     /* Verify all live tile graphics independently against cartridge art. */
     bool ok=true;
     /* Signed tile indices rotate the contiguous 4KiB atlas by 2KiB.
-@@ -197,7 +359,16 @@
+@@ -197,7 +412,16 @@
      ok=!memcmp(v+4096,art,2048)&&!memcmp(v+2048,art+2048,2048);
     }
     if(!ok)continue;
@@ -283,7 +337,7 @@
     found=i;x=cx;y=cy;
    }
    if(found>=0)break;
-@@ -206,6 +377,76 @@
+@@ -206,6 +430,76 @@
   dkc_current=found;dkc_x=x;dkc_y=y;dkc_ctrl=g->io_registers[GB_IO_LCDC];
   memcpy(dkc_vram,g->vram,sizeof dkc_vram);memcpy(dkc_palette,g->background_palettes_rgb,sizeof dkc_palette);dkc_valid=true;
  }
@@ -360,7 +414,7 @@
  static bool dkc_draw(GB_gameboy_t*g,uint32_t*out,const uint8_t mask[144][320],const bool valid[144]){
   if(!dkc_valid||dkc_current<0)return false;const struct dkc_meta*m=&dkc_levels[dkc_current];
   if(!dkc_map_equal(m,dkc_maps[dkc_current].raw,g->ram+0x1000))return false;
-@@ -213,19 +454,37 @@
+@@ -213,19 +507,39 @@
   for(int y=-48;y<192;y++){
    struct azgb_world_obj_row objrow;
    bool native=y>=0&&y<144;
@@ -383,6 +437,8 @@
 +   bool boss=dkc_boss_material(m,wx,wy,&tx,&ty);
 +   uint8_t t,a;bool proven=dkc_tile(m,dkc_maps[dkc_current].raw,g->rom,g->rom_size,tx,ty,&t,&a);
 +   if(!proven&&!boss&&dkc_boundary_material(m,dkc_maps[dkc_current].raw,wx,wy,&tx,&ty))
++     proven=dkc_tile(m,dkc_maps[dkc_current].raw,g->rom,g->rom_size,tx,ty,&t,&a);
++   if(!proven&&!boss&&dkc_bottom_continue(m,dkc_current,wx,wy,&tx,&ty))
 +     proven=dkc_tile(m,dkc_maps[dkc_current].raw,g->rom,g->rom_size,tx,ty,&t,&a);
     unsigned lo=0,hi=0;
 -   if(proven){unsigned v=((a&8)?8192:0)+4096+(int8_t)t*16+2*((wy&7)^((a&64)?7:0));lo=dkc_vram[v];hi=dkc_vram[v+1];}
