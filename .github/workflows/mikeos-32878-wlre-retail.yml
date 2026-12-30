@@ -1,4 +1,4 @@
-name: MikeOS 28.78 Wario Land RE retail composition (candidate only)
+name: MikeOS 28.78 Wario Land retail and color coverage (candidate only)
 on:
   workflow_dispatch:
   push:
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build Wario Land RE retail scenes from exact live 28.77
+      - name: Build retail scenes and color coverage from exact live 28.77
         shell: bash
         run: |
           set -euxo pipefail
@@ -44,6 +44,26 @@ jobs:
           mkdir gb
           tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
           (cd gb; patch --fuzz=0 -p1 < "$p/gb.patch")
+          (cd gb; patch --fuzz=0 -p1 < "$p/profile-guard.patch")
+          (cd gb; patch --fuzz=0 -p1 < "$p/wl3-gate.patch")
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          ui="$PWD/ui-src/source/ui"
+          python3 "$p/make-color-pack.py" ota/MikeOS-28.77-test-data-pack.zip "$p"/wl2-*.wcp "$p"/wl3-*.wcp 28.78 ota/MikeOS-28.78-test-data-pack.zip "$ui" gb/SameBoy/Core/wario_color_catalog.h | tee evidence/color-pack.log
+          mkdir -p old75 old77 profiles
+          python3 - <<'PY2'
+          import zipfile
+          from pathlib import Path
+          for tag,target in ((75,'old75'),(77,'old77'),(78,'profiles')):
+              with zipfile.ZipFile('ota/MikeOS-28.%d-test-data-pack.zip'%tag) as z:
+                  for p in z.namelist():
+                      if p.endswith('.wcp'):
+                          (Path(target)/Path(p).name).write_bytes(z.read(p))
+          PY2
+          clang -O2 -D_GNU_SOURCE -DGB_INTERNAL -Igb/SameBoy/Core "$p/test-profile-coverage.c" -o test-profile-coverage
+          ./test-profile-coverage "$PWD/profiles" "$PWD/old75" "$PWD/old77" | tee evidence/profile-coverage.log
+          g++ -std=c++17 -O2 -I"$ui/src" "$p/test-upgrade.cpp" "$ui/src/zipdir.cpp" "$ui/src/zip.cpp" -ldl -lz -pthread -o test-pack
+          ./test-pack "$PWD/ota/MikeOS-28.78-test-data-pack.zip" "$PWD/test-card" "$PWD/old75" "$PWD/old77" | tee evidence/test-pack.log
+
           defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
           clang -O2 -std=c11 -D_GNU_SOURCE -DGB_INTERNAL -Igb/native-gb -Igb/SameBoy "$PWD/gb/recipe/mikeos-32876-variant-tools/test-palette-chord.c" -o test-palette-chord
           ./test-palette-chord | tee evidence/wario-palette.log
@@ -67,6 +87,25 @@ jobs:
           test -x "$board/usr/libexec/banana/run-gameman"
           grep -F MIKEOS_VIEWPORT_TEST "$board/usr/libexec/banana/run-gameman"
           ./test-cheat-db "$board/usr/share/libretro/cheats" "mikeos-variant-9322bb17319fdd8df713557fac4ba560caf4048b45aef76f81ee6aef805571ab.gb" 0 | tee evidence/variant-cheat-db.log
+
+          links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            lib=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$lib"
+            real=$(realpath "$lib")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d rootfs/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          strip --strip-unneeded "$ui/banana-ui"
+          sudo cp "$ui/banana-ui" rootfs/usr/bin/banana-ui
           test "$(cat rootfs/etc/banana/version)" = 3.0.28.77
           printf '%s\n' 3.0.28.78 | sudo tee rootfs/etc/banana/version >/dev/null
           printf '%s\n' 3.0.28.78 | sudo tee "$dir/VERSION" >/dev/null
@@ -91,9 +130,9 @@ jobs:
           a,b=tree('baseline-root'),tree('verified-root')
           assert a.keys()==b.keys(),(b.keys()-a.keys(),a.keys()-b.keys())
           changed={k for k in a if a[k]!=b[k]}
-          assert changed=={'usr/bin/gameman','etc/banana/version'},changed
+          assert changed=={'usr/bin/gameman','usr/bin/banana-ui','etc/banana/version'},changed
           assert all(a[k][:3]==b[k][:3] for k in changed)
-          print('PASS exact overlay: native GB and version only; launchers preserved')
+          print('PASS exact overlay: native GB, UI and version only; launchers preserved')
           PY
           (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot-sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
           test "$(stat -c %s "$root")" -le 268435456
@@ -106,11 +145,15 @@ jobs:
           cp -a "$p/." gb/recipe/mikeos-32878-wlre-retail/
           cp .github/workflows/mikeos-32878-wlre-retail.yml gb/recipe/mikeos-32878-wlre-retail/
           tar --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb .
-          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 50
-          (cd ota; grep -vE '  (banana-rgds-3\.0\.28\.77\.update\.tar|SHA256SUMS-rgds\.txt|gameman-hidden-start-corresponding-source\.tar\.gz)$' "$p/32877-SHA256SUMS.txt" | sha256sum -c -)
+          mkdir -p ui-src/recipe/mikeos-32878-wlre-retail
+          cp -a "$p/." ui-src/recipe/mikeos-32878-wlre-retail/
+          cp .github/workflows/mikeos-32878-wlre-retail.yml ui-src/recipe/mikeos-32878-wlre-retail/
+          tar --exclude='banana-ui' --exclude='rc-obj' --exclude='*.o' --exclude='*.a' --exclude='.git' -czf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src .
+          test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 51
+          (cd ota; grep -vE '  (banana-rgds-3\.0\.28\.77\.update\.tar|SHA256SUMS-rgds\.txt|gameman-hidden-start-corresponding-source\.tar\.gz|mikeos-ui-corresponding-source\.tar\.gz)$' "$p/32877-SHA256SUMS.txt" | sha256sum -c -)
           (cd ota; sha256sum * > ../evidence/32878-SHA256SUMS.txt; sha256sum -c ../evidence/32878-SHA256SUMS.txt)
           mkdir firmware-out sources-out
-          cp "ota/$new" ota/SHA256SUMS-rgds.txt ota/MikeOS-28.75-test-data-pack.zip ota/MikeOS-28.77-test-data-pack.zip firmware-out/
+          cp "ota/$new" ota/SHA256SUMS-rgds.txt ota/MikeOS-28.75-test-data-pack.zip ota/MikeOS-28.77-test-data-pack.zip ota/MikeOS-28.78-test-data-pack.zip firmware-out/
           cp ota/*.tar.gz sources-out/
           echo "Rootfs bytes: $(stat -c %s "$root")"
           echo "OTA bytes: $(stat -c %s "ota/$new")"

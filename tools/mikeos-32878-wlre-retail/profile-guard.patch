@@ -1,0 +1,24 @@
+--- a/SameBoy/Core/wario_color.c
++++ b/SameBoy/Core/wario_color.c
+@@ -46,6 +46,21 @@
+         for(unsigned j=0;j<64;j++){uint8_t v=buf[i*72+8+j];if((v&15)>7||(v>>4)>7)goto closefile;}
+         loaded_profile[i].hash=key;memcpy(loaded_profile[i].material,buf+i*72+8,64);
+     }
++    /* Legacy packs must not replace a newer embedded catalog. A valid
++     * checksum alone proves integrity, not coverage. Require every built-in
++     * tile and material position before choosing a whole external profile.
++     * New packs may add tiles or revise existing nonzero semantic labels. */
++    const struct wc_tile *base=k==2?wc_tiles2:wc_tiles3;
++    const size_t base_count=k==2?sizeof wc_tiles2/sizeof wc_tiles2[0]:sizeof wc_tiles3/sizeof wc_tiles3[0];
++    if(n<base_count)goto closefile;
++    for(size_t i=0,j=0;i<base_count;i++){
++        while(j<n&&loaded_profile[j].hash<base[i].hash)j++;
++        if(j==n||loaded_profile[j].hash!=base[i].hash)goto closefile;
++        for(unsigned x=0;x<64;x++){
++            unsigned b=base[i].material[x],e=loaded_profile[j].material[x];
++            if(((b&15)&&!(e&15))||((b>>4)&&!(e>>4)))goto closefile;
++        }
++    }
+     loaded_count=n;
+ closefile: fclose(f);return;
+ done: close(fd);

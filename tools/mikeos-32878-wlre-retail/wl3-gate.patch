@@ -1,0 +1,29 @@
+--- a/SameBoy/Core/wario_color.c
++++ b/SameBoy/Core/wario_color.c
+@@ -80,7 +80,25 @@
+     else {
+         if(o[2]>=128||!g->ram||g->ram_size<=0xa88)return NULL;
+         unsigned st=g->ram[0xa83];
+-        if(st>=0x52||g->ram[0xa79]!=0x48||g->ram[0xa7a]!=0)return NULL;
++        if(g->ram[0xa79]!=0x48||g->ram[0xa7a]!=0)return NULL;
++        if(st>=0x52){
++            /* The cartridge's fat and puffy poses retain ordinary clothes.
++             * Dizzy recovery and blind poses use the same normal wardrobe.
++             * Admit only the exact authored DMA bank + live tile; the
++             * normal palette guard above preserves non-default effects,
++             * flames, zombie, vampire, bubble and other transformations. */
++            unsigned ptr=(unsigned)g->ram[0xa7c]*256+g->ram[0xa7d];
++            if(ptr<0x4000||ptr>=0x8000)return NULL;
++            unsigned src=(unsigned)g->ram[0xa7b]*0x4000+ptr-0x4000;
++            bool proof=(st>=0x65&&st<=0x6f&&src==0x25000)||
++                       ((st==0x74||st==0x75||st==0x98)&&src==0x11000)||
++                       (st>=0x76&&st<=0x7e&&src==0x26000)||
++                       (st>=0x83&&st<=0x86&&src==0x27000)||
++                       (st==0x97&&src==0x10000)||
++                       (st>=0xdc&&st<=0xdf&&(src==0x10000||src==0x10800||src==0x13800));
++            unsigned tile=(o[2]&254)*16;
++            if(!proof||src+tile+32>g->rom_size||memcmp(g->rom+src+tile,g->vram+tile,32))return NULL;
++        }
+         int y=g->ram[0xa87],x=g->ram[0xa88];
+         if((int)o[0]<y-45||(int)o[0]>y+6||(int)o[1]<x-25||(int)o[1]>x+25)return NULL;
+     }
