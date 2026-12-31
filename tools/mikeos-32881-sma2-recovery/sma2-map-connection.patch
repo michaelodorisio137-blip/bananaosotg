@@ -1,0 +1,153 @@
+--- a/mgba/sma2-overworld.h
++++ b/mgba/sma2-overworld.h
+@@ -8,7 +8,7 @@
+ #include <stdint.h>
+ #include <stdbool.h>
+ #include <string.h>
+-typedef struct { int x,y,w,h,ox,oy,cx,cy; unsigned region; } AZSma2Map;
++typedef struct { int x,y,w,h,ox,oy,cx,cy; unsigned region; bool shutter; } AZSma2Map;
+ static inline uint16_t azSM2MapWord(const uint8_t*v,unsigned base,int x,int y){
+  unsigned tx=((unsigned)x&511)>>3,ty=((unsigned)y&511)>>3;
+  return (uint16_t)(v[base+((ty>>5)*2+(tx>>5))*0x800+2*((ty&31)*32+(tx&31))] |
+@@ -26,7 +26,15 @@
+  const uint16_t*io=g->memory.io;
+  if(memcmp(r+0xac,"AA2E",4)||r[0xbc]||i[0x2bc6]<0x1d||i[0x2bc6]>0x20||io[0]!=0x3e00||
+     io[4]!=0xd041||io[5]!=0xd442||io[6]!=0xd843||io[7]!=0xdc44||
+-    io[14]||io[15]||io[0x40/2]!=0xfeff||io[0x50/2]!=0x00e0)return false;
++    io[14]||io[15]||io[0x50/2]!=0x00e0)return false;
++ /* The normal map after an actual region traversal leaves WIN0H at
++  * 0x00ef rather than the title/file-load 0xfeff sentinel. It is
++  * safe when both sides have exactly the same visible layer mask.
++  * The exact differing-mask doorway has a separate native shutter. */
++ bool shutter=io[0x40/2]==0x00ff&&io[0x44/2]==0x00ff&&
++    io[0x48/2]==0x001f&&io[0x4a/2]==0x0028;
++ if(!shutter&&io[0x40/2]!=0xfeff&&!(io[0x40/2]==0x00ef&&
++    io[0x48/2]==0x001f&&io[0x4a/2]==0x001f))return false;
+  if(io[10]!=io[12]||io[11]!=io[13])return false;
+  /* Exact frame outline and transparent window. Refuse pop-ups, dialogs,
+   * palette effects or variants with altered frame geometry. */
+@@ -56,6 +64,10 @@
+   if(cx<bx||cx+223>=bx+bw||cy<by||cy+127>=by+168)return false;
+   *m=(AZSma2Map){bx,by,bw,168,bx+(bw-320)/2,by-36,cx,cy,region};
+  }
++ /* The original shutter may have a different or still-loading atlas.
++  * Its native composed aperture is authoritative, not the live tiles. */
++ m->shutter=shutter;
++ if(shutter)return true;
+  /* Native terrain and overlay tile IDs must reference 4bpp art in
+   * the live 32KiB CHR space, not the tilemap blocks. */
+  for(int y=m->y;y<m->y+m->h;y+=8)for(int x=m->x;x<m->x+m->w;x+=8)
+@@ -67,6 +79,71 @@
+  static const uint16_t tree[3][4]={{0x7085,0x7086,0x7486,0x7485},{0x7095,0x7096,0x7496,0x7495},{0x7087,0x7088,0x7488,0x7487}};
+  return tree[y][x];
+ }
++/* Yoshi's Island uses a separate, larger-scale atlas. Its original
++ * northern ladders end at row zero, not in the ocean: the left ladder
++ * leads to the Yellow Switch mountain, the right one to Donut Plains.
++ * Continue the authored cliff/ladder/soil motifs at their exact tile
++ * phase. No adjacent atlas, level node or switch icon is cloned. The
++ * Donut exit is extended only after the genuine ladder has appeared.
++ * Refuse altered atlas variants instead of applying guessed scenery. */
++static bool azSM2YoshiNorth(const uint8_t*v){
++ return azSM2MapWord(v,0xc000,32,0)==0x4420 &&
++ azSM2MapWord(v,0xc000,56,0)==0x40b8 &&
++ azSM2MapWord(v,0xc000,64,0)==0x40b9 &&
++ azSM2MapWord(v,0xc000,72,0)==0x44b9 &&
++ azSM2MapWord(v,0xc000,80,0)==0x44b8 &&
++ azSM2MapWord(v,0xc000,104,0)==0x4020;
++}
++static bool azSM2YoshiDonut(const uint8_t*v){
++ return azSM2MapWord(v,0xa000,144,0)==0x41a6 &&
++ azSM2MapWord(v,0xa000,152,0)==0x41a7 &&
++ azSM2MapWord(v,0xa000,144,8)==0x41b6 &&
++ azSM2MapWord(v,0xa000,152,8)==0x41b7;
++}
++static uint16_t azSM2YoshiExterior(const uint8_t*v,int x,int y,bool overlay,bool donut){
++ /* Floor division to preserve 8-pixel phase above atlas origin. */
++ int tx=x/8-(x<0&&x%8!=0),ty=y/8-(y<0&&y%8!=0);
++ if(overlay){
++  /* The original Donut ladder alternates its two native rows. */
++  if(donut&&tx>=18&&tx<=19&&ty>=-3&&ty<0)
++   return (uint16_t)(0x41a6+tx-18+((ty&1)?0x10:0));
++  return 0;
++ }
++ if(ty<0){
++  if(tx>=4&&tx<=13){
++   if(ty>=-2)return azSM2MapWord(v,0xc000,x,0);
++   if(ty==-3){
++    if(tx==4)return 0x4400;if(tx==13)return 0x4000;
++    if(tx>=7&&tx<=10)return azSM2MapWord(v,0xc000,x,0);
++    return 0x4843;
++   }
++   if(tx==4)return 0x4411;if(tx==13)return 0x4011;
++   return tx==8?0x406a:tx==9?0x446a:0x4071;
++  }
++  if(donut&&tx>=16&&tx<=28){
++   if(ty==-1)return tx==16?0x5411:tx==28?0x5011:tx&1?0x5043:0x5044;
++   if(ty==-2)return tx==16?0x4420:tx==28?0x4020:0x4069;
++   if(ty==-3)return tx==16?0x4400:tx==28?0x4000:0x4843;
++   if(tx==16)return 0x4411;if(tx==28)return 0x4011;
++   return tx==18?0x406a:tx==19?0x446a:0x4071;
++  }
++ }
++ /* The southern cliff also ends mid-face at the atlas boundary.
++  * Complete its existing foot with the island's own shoreline tiles. */
++ if(ty>=21&&ty<=23&&tx>=5&&tx<=21&&
++    azSM2MapWord(v,0xc000,40,160)==0x4420&&
++    azSM2MapWord(v,0xc000,48,160)==0x4420&&
++    azSM2MapWord(v,0xc000,56,160)==0x4069&&
++    azSM2MapWord(v,0xc000,160,160)==0x4020&&
++    azSM2MapWord(v,0xc000,168,160)==0x4020){
++  if(ty<23)return azSM2MapWord(v,0xc000,x,160);
++  if(tx==5)return 0x5411;if(tx==6)return 0x5442;
++  if(tx==7)return 0x5441;if(tx==19)return 0x5041;
++  if(tx==20)return 0x5042;if(tx==21)return 0x5011;
++  return tx&1?0x5043:0x5044;
++ }
++ return 0x7075;
++}
+ static uint16_t azSM2ExteriorWord(const uint8_t*v,const AZSma2Map*m,int x,int y){
+  static const uint16_t ground[]={0,0x7075,0x4071,0x4071,0x403f,0x4071,0x70bb};
+  int bx=m->x,by=m->y,bw=m->w,bh=m->h;
+@@ -152,6 +229,14 @@
+  AZSma2Map m;if(stride<320||!dst||!native||!azSM2MapProof(g,&m))return false;
+  const uint8_t*v=(const uint8_t*)g->video.vram;mColor pal[256];
+  for(unsigned n=0;n<256;n++)pal[n]=mColorFrom555(g->video.palette[n]);
++ bool yoshi=m.region==1&&azSM2YoshiNorth(v);
++ bool donut=yoshi&&azSM2YoshiDonut(v);
++ if(m.shutter){
++  /* Keep the actual window animation and its native black matte.
++   * There is deliberately no surrounding frame, guessed scenery,
++   * stale atlas, or gameplay advance during the 37-frame transition. */
++  for(int y=0;y<240;y++)for(int x=0;x<320;x++)dst[y*stride+x]=mColorFrom555(0);
++ }else{
+  /* Row/tile batching: one map word fetch per eight pixels, no search,
+   * allocation, texture reads, or copied source image across frames. */
+  for(int y=0;y<240;y++){
+@@ -164,8 +249,8 @@
+    int wx=m.ox+x,run=8-(wx&7);if(run>320-x)run=320-x;
+    if(copy&&x<copy0&&x+run>copy0)run=copy0-x;
+    bool in=wx>=m.x&&wx<m.x+m.w&&wy>=m.y&&wy<m.y+m.h;
+-   unsigned b=in?azSM2MapWord(v,0xc000,wx,wy):azSM2ExteriorWord(v,&m,wx,wy);
+-   unsigned a=in?azSM2MapWord(v,0xa000,wx,wy):0;
++   unsigned b=in?azSM2MapWord(v,0xc000,wx,wy):yoshi?azSM2YoshiExterior(v,wx,wy,false,donut):azSM2ExteriorWord(v,&m,wx,wy);
++   unsigned a=in?azSM2MapWord(v,0xa000,wx,wy):yoshi?azSM2YoshiExterior(v,wx,wy,true,donut):0;
+    for(int k=0;k<run;k++){
+     unsigned n=a?azSM2Tex(v,0,a,wx+k,wy):0;
+     if(!n)n=azSM2Tex(v,0,b,wx+k,wy);
+@@ -174,13 +259,14 @@
+    x+=run;
+   }
+  }
++ }
+  /* The transparent portion of the guest frame contains its real sprites,
+   * animations, popup icons, effects and composed map. Preserve those
+   * native pixels byte-for-byte at the translated camera location. */
+  for(int y=24;y<152;y++)for(int x=8;x<232;x++){
+   int tx=m.cx+x-8-m.ox,ty=m.cy+y-24-m.oy;
+   if((unsigned)tx>=320||(unsigned)ty>=240)continue;
+-  if(x>=16&&x<224&&y>=32&&y<144&&m.cx+8-m.ox>=0&&m.cx+216-m.ox<=320)continue;
++  if(!m.shutter&&x>=16&&x<224&&y>=32&&y<144&&m.cx+8-m.ox>=0&&m.cx+216-m.ox<=320)continue;
+   if(!azSM2Tex(v,0x4000,azSM2MapWord(v,0xe000,x,y),x,y))dst[ty*stride+tx]=native[y*240+x];
+  }
+  /* Original life icon and text, rendered transparently at canvas top.
