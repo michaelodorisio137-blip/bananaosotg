@@ -1,0 +1,217 @@
+--- a/sma2-title.h
++++ b/sma2-title.h
+@@ -10,7 +10,7 @@
+  const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram;
+  const uint16_t*i=g->memory.io;
+  if(memcmp(r+0xac,"AA2E",4)||r[0xbc]||i[0]!=0x1600||i[4]!=0x5c02||i[5]!=0x0e01||i[6]!=0x5c88||
+-    i[8]!=264||i[9]!=8||i[10]||i[11]||i[12]||i[13]||i[0x50/2])return false;
++    ((i[8]!=264||i[9]!=8)&&(i[8]||i[9]))||i[10]||i[11]||i[12]||i[13]||(i[0x50/2]&&i[0x50/2]!=0x1244))return false;
+  if(sma1TitleWord(v,0x7000,256,0,0)!=0x8100||
+     sma1TitleWord(v,0x7000,256,128,0)!=0x8200||
+     sma1TitleWord(v,0x7000,256,0,152)!=0x8330||
+@@ -22,7 +22,7 @@
+  if(!dst||stride<320||!sma2TitleReady(g))return false;
+  const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;
+  mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
+- static struct { bool valid; uint8_t witness[0x10000],index[320*240],occlude[320*240]; } cache;
++ static struct { bool valid; uint8_t witness[0x10000],index[320*240],back[320*240],occlude[320*240]; } cache;
+  if(!cache.valid||memcmp(cache.witness,v,0x10000)){
+   memcpy(cache.witness,v,0x10000);cache.valid=true;
+   for(int y=0;y<240;y++)for(int x=0;x<320;x++){
+@@ -34,10 +34,18 @@
+    unsigned n=sma1TitlePixel(v,0x7000,0,256,sx,sy,false),k=y*320+x;
+    int lx=x-40,ly=y-40+33;
+    unsigned front=lx>=0&&lx<240&&ly>=0&&ly<160?sma1TitlePixel(v,0xe000,0x8000,512,(unsigned)lx,(unsigned)ly,true):0;
+-   cache.index[k]=front?front:n;cache.occlude[k]=front!=0;
++   cache.back[k]=n;cache.index[k]=front?front:n;cache.occlude[k]=front!=0;
+   }
+  }
+- for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++)dst[y*stride+x]=pal[cache.index[y*320+x]];
++ 
++ unsigned a=g->memory.io[0x52/2]&31,b=(g->memory.io[0x52/2]>>8)&31;
++ bool fading=g->memory.io[0x50/2]==0x1244;
++ if(a>16)a=16;if(b>16)b=16;
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  unsigned k=y*320+x;
++  dst[y*stride+x]=pal[cache.index[k]];
++ }
++
+  /* Retain the original logo accent sprites behind the logo plane, moving
+   * them with it. Input selection marks and both text palettes stay live. */
+  for(int k=127;k>=0;k--){
+@@ -50,6 +58,10 @@
+   else if(y<=40&&x>=4&&x<=100&&((c>>12)==0||(c>>12)==3)&&t>=0x340&&t<=0x36a)
+    sma1TitleObj(v,pal,dst,stride,a,b,c,x+106,y+149,NULL);
+  }
++ if(fading)for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  mColor *pixel=dst+y*stride+x; mColor back=pal[cache.back[y*320+x]];
++  if(*pixel!=back)*pixel=mColorMix5Bit(a,*pixel,b,back);
++ }
+  return true;
+ }
+ #endif
+--- a/sma2-file-menu.h
++++ b/sma2-file-menu.h
+@@ -54,7 +54,7 @@
+  unsigned h=azSma2TitleWindowRows[wy],a=h>>8,b=h&255;
+  return a<=b?(unsigned)wx>=a&&(unsigned)wx<b:(unsigned)wx>=a||(unsigned)wx<b;
+ }
+-static void sma2DemoObjects(const uint8_t*v,const uint8_t*o,const mColor*pal,mColor*dst,unsigned stride,const uint8_t*prio,const uint8_t*vis,int margin,int origin,unsigned mosaic){
++static void sma2DemoObjects(const uint8_t*v,const uint8_t*o,const mColor*pal,mColor*dst,unsigned stride,const uint8_t*prio,const uint8_t*vis,int margin,int origin,int originX,unsigned mosaic,bool requireIntersection){
+  static const uint8_t sizes[12][2]={{8,8},{16,16},{32,32},{64,64},{16,8},{32,8},{32,16},{64,32},{8,16},{8,32},{16,32},{32,64}};
+  /* Reverse OAM order within each priority. Lower numeric priority is drawn last. */
+  for(int priority=3;priority>=0;--priority)for(int k=127;k>=0;--k){
+@@ -65,10 +65,11 @@
+   if(x>=256)x-=512;
+   bool affine=a&0x100,deep=a&0x2000;if(affine&&(a&0x200)){rw*=2;rh*=2;}
+   if(y+rh>256)y-=256;
++  if(requireIntersection&&(x+rw<=0||x>=240||y+rh<=0||y>=160))continue;
+   int pa=256,pb=0,pc=0,pd=256;
+   if(affine){unsigned mat=(b>>9)&31;pa=(int16_t)sma1TitleRead(o+mat*32+6);pb=(int16_t)sma1TitleRead(o+mat*32+14);pc=(int16_t)sma1TitleRead(o+mat*32+22);pd=(int16_t)sma1TitleRead(o+mat*32+30);}
+   for(int sy=0;sy<rh;sy++)for(int sx=0;sx<rw;sx++){
+-   int dx=x+40+sx,dy=y+origin+sy;
++   int dx=x+originX+sx,dy=y+origin+sy;
+    if(dx<margin||dx>=320-margin||dy<margin||dy>=240-margin||!vis[dy*320+dx]||prio[dy*320+dx]<priority)continue;
+    int px,py,ux=sx,uy=sy;
+    if(a&0x1000){int mx=((mosaic>>8)&15)+1,my=((mosaic>>12)&15)+1;ux-=ux%mx;uy-=uy%my;}
+@@ -99,7 +100,7 @@
+   }
+   dst[y*stride+x]=inside?pal[n]:0;
+  }
+- sma2DemoObjects(v,o,pal,dst,stride,prio,vis,16,80,i[0x4c/2]);
++ sma2DemoObjects(v,o,pal,dst,stride,prio,vis,16,80,40,i[0x4c/2],false);
+  /* Original BG3 logo is fixed at the top, copyright stays over the ground.
+   * Both are live source tiles separate from the frame. */
+  for(int y=0;y<240;y++)for(int x=0;x<320;x++){
+@@ -164,7 +165,7 @@
+   }
+  }
+  for(int y=0;y<240;y++)for(int x=0;x<320;x++)dst[y*stride+x]=pal[cache.index[y*320+x]];
+- sma2DemoObjects(v,o,pal,dst,stride,cache.prio,cache.vis,0,80,mosaic);
++ sma2DemoObjects(v,o,pal,dst,stride,cache.prio,cache.vis,0,80,40,mosaic,false);
+  /* The dialog uses WIN0 with BG3 & backdrop darkening, not a black
+   * horizontal strip. Original pixels stay centered without scaling. */
+  unsigned win=i[0x48/2]&63,d=i[0x54/2]&31;if(d>16)d=16;
+@@ -180,8 +181,10 @@
+  }
+  return true;
+ }
++#include "sma2-story.h"
+ static bool sma2FilePresent(struct GBA*g,mColor*dst,unsigned stride){
+  if(!dst||stride<320)return false;
++ if(sma2StoryPresent(g,dst,stride))return true;
+  if(sma2OpeningPresent(g,dst,stride))return true;
+  if(!sma2FileReady(g))return false;
+  if(sma2DemoReady(g))return sma2DemoPresent(g,dst,stride);
+--- /dev/null
++++ b/sma2-story.h
+@@ -0,0 +1,99 @@
++#ifndef MIKEOS_SMA2_STORY_H
++#define MIKEOS_SMA2_STORY_H
++/* Cold-start story: independently authenticate the aerial intro, running
++ * film scene, and its natural dissolve to the title. Live tile / palette /
++ * OAM data only. Preserve guest frame timing and existing native pixels. */
++static int sma2StoryKind(struct GBA*g){
++ if(!g||!g->memory.rom||!g->video.vram||!g->memory.iwram||g->memory.romSize<0xc0)return 0;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram,*iw=(const uint8_t*)g->memory.iwram;
++ const uint16_t*i=g->memory.io;
++ if(memcmp(r+0xac,"AA2E",4)||r[0xbc]||(iw[0x2bc6]!=5&&iw[0x2bc6]!=6))return 0;
++ if(i[0]==0x3300&&i[4]==0x5c02&&i[5]==0x5e01&&i[6]==0x5c88&&i[8]==i[10]&&i[9]==i[11]&&
++   sma1TitleWord(v,0xe000,512,0,0)==0xf075&&sma1TitleWord(v,0xe000,512,344,24)==0xc021&&
++   sma1TitleWord(v,0xe000,512,360,40)==0xc843)return 1;
++ if(i[0]==0x3f00&&i[4]==0xd041&&i[5]==0xd442&&i[6]==0xd843&&i[7]==0xdc44&&i[9]==240&&i[11]==240&&i[13]==224&&i[15]==104&&
++   sma1TitleWord(v,0xe000,512,0,256)==0x117d&&sma1TitleWord(v,0xe000,512,8,256)==0x117e&&
++   sma1TitleWord(v,0xe000,512,0,264)==0x118e&&sma1TitleWord(v,0xc000,512,128,152)==0x106)return 2;
++ if(i[0]==0x1300&&i[4]==0x5c02&&(i[5]==0x0e00||i[5]==0x0e01)&&i[0x50/2]==0x1142&&
++   sma1TitleWord(v,0x7000,256,0,0)==0x8100&&sma1TitleWord(v,0x7000,256,128,0)==0x8200&&sma1TitleWord(v,0x7000,256,0,152)==0x8330)return 3;
++ return 0;
++}
++static int sma2StoryClamp(int x,int a,int b){return x<a?a:x>b?b:x;}
++static unsigned sma2StoryText(const uint8_t*v,unsigned ctl,int x,int y){
++ unsigned w=(ctl&0x4000)?512:256,h=(ctl&0x8000)?512:256;
++ return sma1TitlePixel(v,((ctl>>8)&31)*2048,((ctl>>2)&3)*0x4000,w,(unsigned)x&(w-1),(unsigned)y&(h-1),(ctl&128)!=0);
++}
++static const mColor *sma2StoryNative;
++static bool sma2StoryPresent(struct GBA*g,mColor*dst,unsigned stride){
++ int kind=sma2StoryKind(g);if(!kind||!dst||stride<320)return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;
++ const uint16_t*i=g->memory.io;
++ mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
++ static struct{bool valid;int kind;uint8_t witness[0x10000],index[320*240],prio[320*240],sepia[320*240];uint16_t io[10];}cache;
++ static uint8_t vis[320*240],drawPrio[320*240];
++ int sx=i[8],sy=i[9],originX=40,originY=64;
++ if(kind!=2){/* The 512x256 map is authored beyond the native crop. */
++  originX=sx-sma2StoryClamp(sx-40,0,192);originY=sy-sma2StoryClamp(sy-40,0,16);
++ }
++ unsigned wh=i[0x44/2],top=wh>>8,bottom=wh&255;
++ bool full=kind==3||((wh==0xa0)&&(i[0x40/2]==0xff));
++ /* Keep native colors at the exact re-positioned camera origin, where
++  * fully visible. All non-native pixels use the original live layers. */
++ if(!cache.valid||cache.kind!=kind||memcmp(cache.io,i+4,sizeof cache.io)||memcmp(cache.witness,v,sizeof cache.witness)){
++  cache.valid=true;cache.kind=kind;memcpy(cache.io,i+4,sizeof cache.io);memcpy(cache.witness,v,sizeof cache.witness);
++  for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++   unsigned k=y*320+x,n=0,prio=4;int rx=x-originX,ry=y-originY;
++   if(kind==1||kind==3){
++    n=sma2StoryText(v,i[4],rx+sx,ry+sy);if(n)prio=2;
++    if(kind==1){unsigned q=sma2StoryText(v,i[5],rx+i[10],ry+i[11]);if(q){n=q;prio=1;}}
++    if(kind==3)cache.sepia[k]=sma1TitlePixel(v,0x7000,0,256,(x+32)*2/3,y*2/3,false);
++   }else{
++    /* Water (BG3) is foreground; mountains, live stage terrain and
++     * actors preserve native priorities. Do not expose off-map debug blocks. */
++    for(int j=2;j>=0;j--){
++     int wx=rx+i[8+j*2],wy=ry+i[9+j*2];unsigned q;
++     if(j==1&&wx<0&&wy>=384&&wy<432)wx&=15;
++     q=sma2StoryText(v,i[4+j],wx,wy);
++     if(j==1&&(rx<0||rx>=240)){
++      unsigned tile=sma1TitleWord(v,0xa000,512,wx&511,wy&511);
++      if(tile==0x7070||tile==0x7071||tile==0x7072||tile==0x7073)q=0;
++     }
++     if(q){n=q;prio=i[4+j]&3;}
++    }
++
++   }
++   cache.index[k]=n;cache.prio[k]=prio;
++  }
++ }
++ memset(vis,1,sizeof vis);
++ for(int y=0;y<240;y++)for(int x=0;x<320;x++)dst[y*stride+x]=pal[cache.index[y*320+x]];
++ memcpy(drawPrio,cache.prio,sizeof drawPrio);
++ if(kind==2){
++  /* Water scroll changes on every frame; don't invalidate the static
++   * terrain/mountains cache merely to recompute these lower scanlines. */
++  unsigned deep=sma2StoryText(v,i[7],0,264);if(!deep)deep=sma2StoryText(v,i[7],1,264);
++  for(int y=originY+152;y<240;y++)for(int x=0;x<320;x++){
++   unsigned q=y-originY>=160?deep:sma2StoryText(v,i[7],x-originX+i[14],y-originY+i[15]);
++   if(q){dst[y*stride+x]=pal[q];drawPrio[y*320+x]=0;}
++  }
++ }
++ sma2DemoObjects(v,o,pal,dst,stride,drawPrio,vis,0,originY,originX,i[0x4c/2],kind==2);
++ if(kind==3){
++  unsigned a=i[0x52/2]&31,b=(i[0x52/2]>>8)&31;if(a>16)a=16;if(b>16)b=16;
++  for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++)dst[y*stride+x]=mColorMix5Bit(a,pal[cache.sepia[y*320+x]],b,dst[y*stride+x]);
++  return true;
++ }
++ if(i[0x50/2]==0xbf){ /* Last cinematic fades to white. */
++  unsigned d=i[0x54/2]&31;if(d>16)d=16;
++  for(int y=0;y<240;y++)for(int x=0;x<320;x++){mColor*q=dst+y*stride+x;*q=mColorMix5Bit(16-d,*q,d,M_COLOR_WHITE);}
++ }
++ if(full&&sma2StoryNative){for(int y=0;y<160;y++)if(y+originY>=0&&y+originY<240&&originX>=0&&originX+240<=320)
++    memcpy(dst+(y+originY)*stride+originX,sma2StoryNative+y*240,240*sizeof(mColor));}
++ else if(!full&&i[0x48/2]==0x1f){
++   /* Preserve the real vertical shutter, expanded to the same canvas. */
++   int t=(int)top*240/160,b=(int)bottom*240/160;
++   for(int y=0;y<240;y++)if(t<=b?(y<t||y>=b):(y>=b&&y<t))memset(dst+y*stride,0,320*sizeof(mColor));
++ }
++ return true;
++}
++#endif
+--- a/t2mgba.c
++++ b/t2mgba.c
+@@ -1389,6 +1389,7 @@
+         double a=now();int advance=rewind_mem?rewind_step(c):1;
+         if(advance){c->runFrame(c);spRun=sp_stamp(&speed);azDkcCapture(c);azTraceTick();mp_tick(c);}static unsigned lastSceneProvider;unsigned sceneProvider=azSceneProviderId();if(sceneProvider!=lastSceneProvider){panel_dirty=1;lastSceneProvider=sceneProvider;}double b=now();double sp1=sp_stamp(&speed);
+         GLuint frameTex=tex;int frameScale=raster_scale;
++        sma2StoryNative=raster_scale==1?software_lcd:NULL;
+         bool sma1TitleEnabled=azAutoSceneEnabled()&&(azGbaExtendedLayers&23u)==23u&&!hidden_layers;
+         if(raster_scale==1){
+             mColor* scene=azGbaSoftwareScene();

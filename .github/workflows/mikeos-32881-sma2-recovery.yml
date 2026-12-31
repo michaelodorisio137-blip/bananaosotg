@@ -1,4 +1,4 @@
-name: MikeOS 28.81 SMW complete title opening and map candidate
+name: MikeOS 28.81 SMW complete story title opening and map candidate
 on:
   workflow_dispatch:
   push:
@@ -67,6 +67,7 @@ jobs:
            patch --batch --fuzz=0 -p1 < "$p/sma2-title-recovery.patch"
            patch --batch --fuzz=0 -p1 < "$p/sma2-opening-cutscene.patch"
            patch --batch --fuzz=0 -p2 < "$p/sma2-map-connection.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-story.patch"
           )
           python3 "$p80/test-gba-cadence-current.py" gba/mgba/t2mgba.c
           cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$PWD/gba/mgba"
@@ -74,7 +75,7 @@ jobs:
           defs_gba=$(sed -n 's/^C_DEFINES = //p' gba/build/CMakeFiles/mgba.dir/flags.make)
           cc -O2 $defs_gba -Igba/mgba -Igba/mgba/include -Igba/build/include "$p/test-sma2-demo.c" -o test-sma2-demo
           ./test-sma2-demo | tee evidence/sma2-demo.log
-          for t in test-sma2-opening test-sma2-map-connections; do
+          for t in test-sma2-opening test-sma2-map-connections test-sma2-story; do
             cc -O2 $defs_gba -Igba/mgba -Igba/mgba/include -Igba/build/include "$p/$t.c" -o "$t"
             "./$t" | tee "evidence/$t.log"
           done
