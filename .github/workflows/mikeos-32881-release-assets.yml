@@ -1,0 +1,44 @@
+name: MikeOS 28.81 verified release bundle
+on:
+  push:
+    branches: [mikeos-32881-release-assets]
+    paths: [".github/workflows/mikeos-32881-release-assets.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Assemble identical verified release assets from the completed build
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.0.28.80
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52984708191" --jq .head_sha)" = e95bad2d0340427b9aeb83da95cbfbb550a43196
+          mkdir -p export/ota evidence firmware sources
+          gh run download 52984708191 -R "$GITHUB_REPOSITORY" -n mikeos-32881-dawnie-evidence -D evidence
+          gh run download 52984708191 -R "$GITHUB_REPOSITORY" -n mikeos-32881-dawnie-firmware -D firmware
+          gh run download 52984708191 -R "$GITHUB_REPOSITORY" -n mikeos-32881-dawnie-sources -D sources
+          gh release download v3.0.28.80 -R "$GITHUB_REPOSITORY" -D export/ota
+          (cd export/ota; sha256sum -c ../../tools/mikeos-32881-sma2-recovery/32880-SHA256SUMS.txt)
+          rm export/ota/banana-rgds-3.0.28.80.update.tar
+          cp firmware/* sources/* export/ota/
+          (cd export/ota; sha256sum -c ../../evidence/32881-SHA256SUMS.txt)
+          test "$(find export/ota -maxdepth 1 -type f | wc -l)" -eq 51
+          cp evidence/32881-SHA256SUMS.txt export/
+          cp evidence/SHA256SUMS-rgds.txt export/evidence-firmware-sha256.txt
+          echo "Exact candidate e95bad2d0340427b9aeb83da95cbfbb550a43196; 51 assets passed all checksums."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikeos-32881-release-assets
+          path: export/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
