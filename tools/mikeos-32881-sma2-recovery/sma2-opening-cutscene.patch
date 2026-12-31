@@ -1,0 +1,116 @@
+--- a/sma2-file-menu.h
++++ b/sma2-file-menu.h
+@@ -54,7 +54,7 @@
+  unsigned h=azSma2TitleWindowRows[wy],a=h>>8,b=h&255;
+  return a<=b?(unsigned)wx>=a&&(unsigned)wx<b:(unsigned)wx>=a||(unsigned)wx<b;
+ }
+-static void sma2DemoObjects(const uint8_t*v,const uint8_t*o,const mColor*pal,mColor*dst,unsigned stride,const uint8_t*prio,const uint8_t*vis){
++static void sma2DemoObjects(const uint8_t*v,const uint8_t*o,const mColor*pal,mColor*dst,unsigned stride,const uint8_t*prio,const uint8_t*vis,int margin,int origin,unsigned mosaic){
+  static const uint8_t sizes[12][2]={{8,8},{16,16},{32,32},{64,64},{16,8},{32,8},{32,16},{64,32},{8,16},{8,32},{16,32},{32,64}};
+  /* Reverse OAM order within each priority. Lower numeric priority is drawn last. */
+  for(int priority=3;priority>=0;--priority)for(int k=127;k>=0;--k){
+@@ -68,11 +68,12 @@
+   int pa=256,pb=0,pc=0,pd=256;
+   if(affine){unsigned mat=(b>>9)&31;pa=(int16_t)sma1TitleRead(o+mat*32+6);pb=(int16_t)sma1TitleRead(o+mat*32+14);pc=(int16_t)sma1TitleRead(o+mat*32+22);pd=(int16_t)sma1TitleRead(o+mat*32+30);}
+   for(int sy=0;sy<rh;sy++)for(int sx=0;sx<rw;sx++){
+-   int dx=x+40+sx,dy=y+80+sy;
+-   if(dx<16||dx>=304||dy<16||dy>=224||!vis[dy*320+dx]||prio[dy*320+dx]<priority)continue;
+-   int px,py;
+-   if(affine){int rx=sx-rw/2,ry=sy-rh/2;px=(pa*rx+pb*ry)/256+w/2;py=(pc*rx+pd*ry)/256+h/2;if(px<0||px>=w||py<0||py>=h)continue;}
+-   else{px=b&0x1000?w-1-sx:sx;py=b&0x2000?h-1-sy:sy;}
++   int dx=x+40+sx,dy=y+origin+sy;
++   if(dx<margin||dx>=320-margin||dy<margin||dy>=240-margin||!vis[dy*320+dx]||prio[dy*320+dx]<priority)continue;
++   int px,py,ux=sx,uy=sy;
++   if(a&0x1000){int mx=((mosaic>>8)&15)+1,my=((mosaic>>12)&15)+1;ux-=ux%mx;uy-=uy%my;}
++   if(affine){int rx=ux-rw/2,ry=uy-rh/2;px=(pa*rx+pb*ry)/256+w/2;py=(pc*rx+pd*ry)/256+h/2;if(px<0||px>=w||py<0||py>=h)continue;}
++   else{px=b&0x1000?w-1-ux:ux;py=b&0x2000?h-1-uy:uy;}
+    unsigned tile=(c&1023)+32*((unsigned)py>>3)+((unsigned)px>>3)*(deep?2:1);
+    if(deep)tile&=~1u;
+    unsigned at=0x10000+32*(tile&1023)+(py&7)*(deep?8:4)+(deep?(px&7):(px&7)/2);
+@@ -98,7 +99,7 @@
+   }
+   dst[y*stride+x]=inside?pal[n]:0;
+  }
+- sma2DemoObjects(v,o,pal,dst,stride,prio,vis);
++ sma2DemoObjects(v,o,pal,dst,stride,prio,vis,16,80,i[0x4c/2]);
+  /* Original BG3 logo is fixed at the top, copyright stays over the ground.
+   * Both are live source tiles separate from the frame. */
+  for(int y=0;y<240;y++)for(int x=0;x<320;x++){
+@@ -113,8 +114,76 @@
+  }
+  return true;
+ }
++/* New-file welcome cinematic: the dark backdrop belongs solely inside
++ * its real per-row dialogue window. No stretching the native edge window
++ * into side margins. Preserve the actual opening/closing animation, text,
++ * original palette, moving sprites and authored scenery. */
++static bool sma2OpeningReady(struct GBA*g){
++ if(!g||!g->memory.rom||g->memory.romSize<0xc0)return false;
++ const uint8_t*r=(const uint8_t*)g->memory.rom,*v=(const uint8_t*)g->video.vram,*iw=(const uint8_t*)g->memory.iwram;
++ const uint16_t*i=g->memory.io;
++ if(memcmp(r+0xac,"AA2E",4)||r[0xbc]||(iw[0x2bc6]!=0x23&&iw[0x2bc6]!=0x24&&iw[0x2bc6]!=0x1b))return false;
++ if(i[0]!=0x3f00||i[4]!=0xd041||i[5]!=0xd442||i[6]!=0xd843||i[7]!=0xdc44||
++    i[8]||i[10]||i[12]||i[14]||i[9]!=248||i[11]!=248||i[13]!=200||i[15]||
++    i[0x50/2]!=0xe0||(i[0x4a/2]&63)!=0x1f)return false;
++ /* Authenticate this unique opening terrain, not ordinary level BGs. */
++ return sma1TitleWord(v,0xa000,512,0,376)==0x50b4&&
++        sma1TitleWord(v,0xa000,512,0,384)==0x2182&&
++        sma1TitleWord(v,0xa000,512,8,384)==0x2183&&
++        sma1TitleWord(v,0xa000,512,240,384)==0x2182&&
++        sma1TitleWord(v,0xa000,512,248,384)==0x2183&&
++        sma1TitleWord(v,0xa000,512,0,400)==0x2194&&
++        sma1TitleWord(v,0xa000,512,8,400)==0x2195;
++}
++static int sma2OpeningFloor(int a,int step){int r=a%step;return a-(r<0?r+step:r);}
++static bool sma2OpeningPresent(struct GBA*g,mColor*dst,unsigned stride){
++ if(!dst||stride<320||!sma2OpeningReady(g))return false;
++ const uint8_t*v=(const uint8_t*)g->video.vram,*o=(const uint8_t*)&g->video.oam;
++ const uint16_t*i=g->memory.io;
++ mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
++ static struct{bool valid;uint8_t witness[0xe000],index[320*240],prio[320*240],vis[320*240];unsigned mosaic;}cache;
++ unsigned mosaic=i[0x4c/2];int mx=(mosaic&15)+1,my=((mosaic>>4)&15)+1;
++ /* Opening world is fixed; cache only live background indexes and
++  * priorities. Palette, text, actor OAM and window geometry remain live.
++  * Every BG tile/map byte is witnessed; no old color frame can persist. */
++ if(!cache.valid||cache.mosaic!=(mosaic&255)||memcmp(cache.witness,v,sizeof cache.witness)){
++  cache.valid=true;cache.mosaic=mosaic&255;memcpy(cache.witness,v,sizeof cache.witness);
++  memset(cache.vis,1,sizeof cache.vis);
++  /* Keep 32 pixels of foreground, not a large dirt slab. */
++  for(int y=0;y<240;y++)for(int x=0;x<320;x++){
++   unsigned k=y*320+x;cache.prio[k]=4;
++  int sx=sma2OpeningFloor(x-40,mx),sy=sma2OpeningFloor(y-80,my);
++  unsigned n=sma1TitlePixel(v,0xc000,0,512,(sx+i[12])&511,(sy+i[13])&511,false);if(n)cache.prio[k]=3;
++  int wx=sx+i[10],wy=sy+i[11],gx=wx;
++  /* The actual grass/dirt repeats every 16 pixels; continue only those
++   * witnessed terrain rows, leaving distinct bushes in their true places. */
++  if((wx<0||wx>=256)&&wy>=384&&wy<432)gx=wx&15;
++  unsigned q=sma1TitlePixel(v,0xa000,0,512,gx&511,wy&511,false);if(q){n=q;cache.prio[k]=2;}
++  q=sma1TitlePixel(v,0x8000,0,512,(sx+i[8])&511,(sy+i[9])&511,false);if(q){n=q;cache.prio[k]=1;}
++   cache.index[k]=n;
++  }
++ }
++ for(int y=0;y<240;y++)for(int x=0;x<320;x++)dst[y*stride+x]=pal[cache.index[y*320+x]];
++ sma2DemoObjects(v,o,pal,dst,stride,cache.prio,cache.vis,0,80,mosaic);
++ /* The dialog uses WIN0 with BG3 & backdrop darkening, not a black
++  * horizontal strip. Original pixels stay centered without scaling. */
++ unsigned win=i[0x48/2]&63,d=i[0x54/2]&31;if(d>16)d=16;
++ if(win&32)for(int y=0;y<160;y++){
++  unsigned h=azSma2TitleWindowRows[y],a=h>>8,b=h&255;
++  int lo=a<=b?(int)a:0,hi=a<=b?(int)b:240;
++  if(hi>240)hi=240;if(lo>=hi)continue;
++  for(int x=lo;x<hi;x++){
++   if(a>b&&(unsigned)x<a&&(unsigned)x>=b)continue;
++   unsigned n=(win&8)?sma1TitlePixel(v,0xe000,0x4000,512,x,y,false):0;
++   dst[(y+32)*stride+x+40]=n?pal[n]:mColorMix5Bit(16-d,pal[0],d,0);
++  }
++ }
++ return true;
++}
+ static bool sma2FilePresent(struct GBA*g,mColor*dst,unsigned stride){
+- if(!dst||stride<320||!sma2FileReady(g))return false;
++ if(!dst||stride<320)return false;
++ if(sma2OpeningPresent(g,dst,stride))return true;
++ if(!sma2FileReady(g))return false;
+  if(sma2DemoReady(g))return sma2DemoPresent(g,dst,stride);
+  const uint8_t*v=(const uint8_t*)g->video.vram;const uint16_t*i=g->memory.io;
+  mColor pal[512];for(unsigned q=0;q<512;q++)pal[q]=mColorFrom555(g->video.palette[q]);
