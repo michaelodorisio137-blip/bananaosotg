@@ -182,7 +182,9 @@ jobs:
           rm "ota/$old"
           cp firmware-out/* sources-out/* ota/
           test "$(find ota -maxdepth 1 -type f | wc -l)" -eq 51
-          (cd ota; grep -vE '  (banana-rgds-3\.0\.28\.80\.update\.tar|SHA256SUMS-rgds\.txt|gameman-hidden-start-corresponding-source\.tar\.gz|mikeos-gba-overlay-recovery-corresponding-source\.tar\.gz)
+          (cd ota; grep -vF -e "  $old" -e "  SHA256SUMS-rgds.txt" -e "  gameman-hidden-start-corresponding-source.tar.gz" -e "  $src" "$p/32880-SHA256SUMS.txt" | sha256sum -c -)
+          (cd ota; sha256sum * > ../evidence/32881-SHA256SUMS.txt; sha256sum -c ../evidence/32881-SHA256SUMS.txt)
+          (cd sources-out; sha256sum *) > evidence/source-sha256.txt
       - uses: actions/upload-artifact@v4
         with:
           name: mikeos-32881-dawnie-firmware
@@ -199,27 +201,6 @@ jobs:
         if: always()
         with:
           name: mikeos-32881-dawnie-evidence
-          path: evidence/*
-          if-no-files-found: ignore
- "$p/32880-SHA256SUMS.txt" | sha256sum -c -)
-          (cd ota; sha256sum * > ../evidence/32881-SHA256SUMS.txt; sha256sum -c ../evidence/32881-SHA256SUMS.txt)
-          (cd sources-out; sha256sum *) > evidence/source-sha256.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mikeos-32881-firmware
-          path: firmware-out/*
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mikeos-32881-sources
-          path: sources-out/*
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mikeos-32881-evidence
           path: evidence/*
           if-no-files-found: ignore
 
