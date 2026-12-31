@@ -35,10 +35,155 @@ jobs:
           cp evidence/32881-SHA256SUMS.txt export/
           cp evidence/SHA256SUMS-rgds.txt export/evidence-firmware-sha256.txt
           echo "Exact candidate e95bad2d0340427b9aeb83da95cbfbb550a43196; 51 assets passed all checksums."
+      - name: Split the already verified bundle for connector transfer
+        run: |
+          tar -cf transfer.tar -C export .
+          sha256sum transfer.tar > transfer-sha256.txt
+          split -b 32M -d -a 2 transfer.tar chunk-
+          ls -lh chunk-* transfer-sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: mikeos-32881-release-assets
-          path: export/
-          compression-level: 0
+          name: transfer-checksum
+          path: transfer-sha256.txt
           if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-00
+          path: chunk-00
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-01
+          path: chunk-01
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-02
+          path: chunk-02
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-03
+          path: chunk-03
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-04
+          path: chunk-04
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-05
+          path: chunk-05
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-06
+          path: chunk-06
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-07
+          path: chunk-07
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-08
+          path: chunk-08
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-09
+          path: chunk-09
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-10
+          path: chunk-10
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-11
+          path: chunk-11
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-12
+          path: chunk-12
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-13
+          path: chunk-13
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-14
+          path: chunk-14
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-15
+          path: chunk-15
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-16
+          path: chunk-16
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-17
+          path: chunk-17
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-18
+          path: chunk-18
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-chunk-19
+          path: chunk-19
+          compression-level: 0
+          if-no-files-found: ignore
           retention-days: 7
