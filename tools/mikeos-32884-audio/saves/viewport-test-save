@@ -1,0 +1,122 @@
+#!/bin/sh
+# Stdout is ONLY the selected save path. Status goes to the launcher log.
+# Exit 1 means leave the legacy save behavior unchanged.
+set -u
+[ "${MIKEOS_VIEWPORT_TEST:-0}" = 1 ] || exit 1
+[ "$#" -eq 2 ] || exit 1
+root=/data/banana/viewport-test
+system=$1
+hash=$2
+status() { printf 'Viewport test battery: %s\n' "$*" >&2; }
+hex() {
+    [ "${#1}" -eq 64 ] || return 1
+    case "$1" in *[!0123456789abcdef]*) return 1;; esac
+}
+case "$system" in gb) ext=sav;; gba) ext=srm;; *) exit 1;; esac
+hex "$hash" || { status 'ROM identity unavailable'; exit 1; }
+# Firmware includes the exact previously published complete-save seeds.
+# The user requested their restoration; old test progress remains in its
+# legacy filename, and ordinary saves are never inspected or modified.
+bundled=/usr/share/banana/complete-test-saves
+safe_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ "$(realpath "$1" 2>/dev/null)" = "$1" ]; }
+safe_file() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(realpath "$1" 2>/dev/null)" = "$1" ]; }
+safe_dir /data/banana || { status 'unsafe data folder'; exit 1; }
+if [ ! -e "$root" ] && [ ! -L "$root" ]; then mkdir "$root" || exit 1; fi
+safe_dir "$root" || { status 'unsafe test directory'; exit 1; }
+scratch="$root/scratch-battery"
+dir="$scratch/$system"
+legacy="$dir/$hash.$ext"
+dest="$legacy"
+if [ -e "$scratch" ] || [ -L "$scratch" ]; then
+    safe_dir "$scratch" || { status 'unsafe scratch directory'; exit 1; }
+fi
+if [ -e "$dir" ] || [ -L "$dir" ]; then
+    safe_dir "$dir" || { status 'unsafe scratch system directory'; exit 1; }
+fi
+# Duplicate or malformed rows for this SHA are rejected, not guessed.
+seed_entry() {
+    manifest="$1/manifest.tsv"
+    safe_dir "$1" && safe_file "$manifest" || return 1
+    [ "$(wc -c < "$manifest")" -le 1048576 ] || return 1
+    LC_ALL=C awk -v h="$hash" '$1==h {++n;if(NF==4) row=$0;else bad=1} END {if(n==1&&!bad) print row;else exit 1}' "$manifest"
+}
+if entry=$(seed_entry "$bundled"); then
+    pack="$bundled"; restored=1
+elif entry=$(seed_entry "$root/complete-saves"); then
+    pack="$root/complete-saves"; restored=0
+else
+    # Retain the preexisting behavior for unsupported revisions and
+    # user-supplied scratch saves, without making a new false complete save.
+    if [ -e "$legacy" ] || [ -L "$legacy" ]; then
+        safe_file "$legacy" || { status 'unsafe existing scratch save'; exit 1; }
+        status 'resuming existing isolated test save (no exact complete seed)'
+        printf '%s\n' "$legacy"; exit 0
+    fi
+    status 'no unique verified seed for this ROM; ordinary save route'; exit 1
+fi
+# Globbing disabled: the manifest is untrusted data, never shell code.
+set -f
+set -- $entry
+[ "$#" -eq 4 ] && [ "$1" = "$hash" ] && hex "$2" || { status 'invalid manifest row'; exit 1; }
+save_hash=$2
+bytes=$3
+file=$4
+case "$bytes" in ''|0*|*[!0123456789]*) status 'invalid seed size'; exit 1;; esac
+[ "${#bytes}" -le 7 ] && [ "$bytes" -le 2097152 ] || { status 'seed too large'; exit 1; }
+case "$file" in *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*|.*|-*|'' ) status 'invalid seed filename'; exit 1;; esac
+case "$file" in *.sav|*.srm) ;; *) status 'invalid seed extension'; exit 1;; esac
+[ "${#file}" -le 128 ] || { status 'seed filename too long'; exit 1; }
+source="$pack/$file"
+safe_file "$source" || { status 'missing or unsafe seed file'; exit 1; }
+[ "$(wc -c < "$source")" = "$bytes" ] || { status 'seed length mismatch'; exit 1; }
+digest=$(sha256sum "$source") || exit 1
+[ "${digest%% *}" = "$save_hash" ] || { status 'seed SHA256 mismatch'; exit 1; }
+# A complete-seed identity distinguishes old fresh/incomplete QA
+# batteries from the restored complete file. Keep both; future launches
+# resume the new test progress normally, not a fresh reset every time.
+if [ "$restored" = 1 ]; then dest="$dir/$hash.complete-$save_hash.$ext"; fi
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+    safe_file "$dest" || { status 'unsafe existing scratch save'; exit 1; }
+    status 'resuming existing isolated test save'
+    printf '%s\n' "$dest"; exit 0
+fi
+mkdir -p "$dir" || { status 'scratch storage unavailable'; exit 1; }
+safe_dir "$dir" || { status 'unsafe scratch system directory'; exit 1; }
+# exFAT does not support hard links. Serialize first-copy attempts using
+# an atomic mkdir lock, verify the staging file, then non-replacing rename
+# within the same filesystem. A stale lock is never removed by a contender.
+umask 077
+lock="$dir/.$hash.lock"
+attempt=0
+until mkdir "$lock" 2>/dev/null; do
+    if safe_file "$dest"; then
+        status 'resuming existing isolated test save (concurrent seed)'
+        printf '%s\n' "$dest"; exit 0
+    fi
+    attempt=$((attempt+1))
+    [ "$attempt" -lt 10 ] || { status 'seed lock busy or stale; ordinary save route'; exit 1; }
+    sleep 0.1
+done
+temp=
+cleanup() { [ -z "$temp" ] || rm -f "$temp"; rmdir "$lock"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+    safe_file "$dest" || { status 'unsafe existing scratch save'; exit 1; }
+    status 'resuming existing isolated test save (concurrent seed)'
+    printf '%s\n' "$dest"; exit 0
+fi
+temp=$(mktemp "$dir/.seed.XXXXXX") || { status 'scratch staging unavailable'; exit 1; }
+cp "$source" "$temp" || { status 'seed copy failed'; exit 1; }
+[ "$(wc -c < "$temp")" = "$bytes" ] || { status 'seed copy length mismatch'; exit 1; }
+digest=$(sha256sum "$temp") || { status 'seed digest unavailable'; exit 1; }
+[ "${digest%% *}" = "$save_hash" ] || { status 'seed SHA256 mismatch'; exit 1; }
+if [ ! -e "$dest" ] && [ ! -L "$dest" ] && mv -n "$temp" "$dest" && [ ! -e "$temp" ]; then
+    safe_file "$dest" || { status 'unsafe scratch destination'; exit 1; }
+    status 'verified complete-save seed copied into isolated test storage'
+elif safe_file "$dest"; then
+    status 'resuming existing isolated test save (concurrent seed)'
+else
+    status 'could not atomically seed test save; ordinary save route'; exit 1
+fi
+printf '%s\n' "$dest"
