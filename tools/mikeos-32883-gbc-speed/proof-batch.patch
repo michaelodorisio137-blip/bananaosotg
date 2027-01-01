@@ -1,0 +1,115 @@
+--- a/native-gb/auto-scene-discovery.h
++++ b/native-gb/auto-scene-discovery.h
+@@ -102,12 +102,20 @@
+ static int ad_seenidx(int x,int y){return (x>=-32&&x<32&&y>=-32&&y<32)?(y+32)*64+x+32:-1;}
+ static bool ad_track_frame(struct adtrack*s,const struct adgrid*g,const struct admem m[3],bool cgb,int accx,int accy){
+  int dx=g->x0+accx-s->h.x0,dy=g->y0+accy-s->h.y0;if(dx%16||dy%16)return false;int ox=dx/16,oy=dy/16;
+- unsigned hit=ad_fullgrade(s->h,g,m,ox,oy,cgb),total=g->w*g->h;if(total<56||hit*100<total*93)return false;
++ unsigned hit=0,total=g->w*g->h;if(total<56)return false;
++ /* The gate previously decoded and compared every cell twice: once to
++  * grade and again to admit it. Save the exact result from this immutable
++  * live raster and only commit observations after the original gate. */
++ uint8_t ids[AD_GRID];bool matches[AD_GRID];
++ for(unsigned y=0;y<g->h;y++)for(unsigned x=0;x<g->w;x++){
++  unsigned k=y*10+x;uint8_t q[8];matches[k]=ad_match(s->h,m,x+ox,y+oy,cgb,g->q[k],q,&ids[k]);hit+=matches[k];
++ }
++ if(hit*100<total*93)return false;
+  if(s->h.total>100000000){s->h.hit/=2;s->h.total/=2;}
+  s->h.hit+=hit;s->h.total+=total;if(s->frames<UINT32_MAX)s->frames++;
+  for(unsigned y=0;y<g->h;y++)for(unsigned x=0;x<g->w;x++){
+-  uint8_t q[8],id;const uint8_t*actual=g->q[y*10+x];
+-  if(ad_match(s->h,m,x+ox,y+oy,cgb,actual,q,&id)){
++  unsigned k0=y*10+x;const uint8_t*actual=g->q[k0];
++  if(matches[k0]){uint8_t id=ids[k0];
+    ad_mark(s->known,id);int i=ad_seenidx(x+ox,y+oy);if(i>=0)ad_mark(s->seen,i);
+    if(cgb&&s->h.attr_base==AD_OBS_ATTR)for(unsigned j=0;j<4;j++){
+     unsigned k=4u*id+j;uint8_t value=actual[2*j];
+--- a/native-gb/dkl32-discovery.h
++++ b/native-gb/dkl32-discovery.h
+@@ -82,7 +82,13 @@
+  uint32_t exact=UINT32_MAX;
+  if(t->rom_proven){
+   if(t->alo<0||t->ahi<=t->alo||(size_t)t->ahi>m[t->mr].n||(unsigned)(t->ahi-t->alo)>sizeof t->rom_map)return false;
+-  unsigned len=t->ahi-t->alo,hit=0;for(unsigned i=0;i<len;i++)hit+=dk32_rom_id(t,m,t->alo+i)==t->rom_map[i];if(hit*100u<len*95u)return false;
++  unsigned len=t->ahi-t->alo;
++  /* Unchanged exact allocations are common: memcmp can prove the whole
++   * span in one vectorized pass. Changed/special maps retain the exact
++   * original correspondence and threshold. */
++  if(memcmp(m[t->mr].p+t->alo,t->rom_map,len)){
++   unsigned hit=0;for(unsigned i=0;i<len;i++)hit+=dk32_rom_id(t,m,t->alo+i)==t->rom_map[i];if(hit*100u<len*95u)return false;
++  }
+   int quality=dk32_rom_grade(t,m,&g,dx/32,dy/32,&exact);if(quality<0)return false;
+   t->rom_frame_ok=quality>0;
+   if(!t->rom_frame_ok){if(++t->rom_misses>8)return false;memset(t->rom_seen,0,sizeof t->rom_seen);return true;}
+@@ -122,6 +128,32 @@
+  if(!n||n>DK32_MAX_TRACK)return false;
+  for(unsigned k=0;k<n;k++){uint8_t a,b;if(!dk32_sample(&t[k],m,tags,ax,ay,x,y,&a,&b))return false;if(k&&(a!=*tile||b!=*attr))return false;*tile=a;*attr=b;}return true;
+ }
++/* Cache just the exact within-frame metatile qualification. No memory or
++ * tag can change during the synchronous cache construction. Invalidate
++ * all lookups at each construction, then read individual tile/attr bytes. */
++struct dk32_lookup{int i,j;uint8_t id;bool ready,ok;};
++static bool dk32_cached_sample(const struct dk32track*t,const struct admem m[3],const struct adtags tags[2],int ax,int ay,int x,int y,struct dk32_lookup*c,uint8_t*tile,uint8_t*attr){
++ int xx=x+ax-t->x0,yy=y+ay-t->y0,i=dk32_floor(xx),j=dk32_floor(yy);
++ if(!c->ready||c->i!=i||c->j!=j){
++  c->ready=true;c->i=i;c->j=j;c->ok=false;
++  if(t->frames<3||(t->rom_proven&&!t->rom_frame_ok)||(!t->rom_proven&&(ax>-16&&ax<16&&ay>-16&&ay<16)))return false;
++  int pos=dk32_cell(t,i,j),col=(t->origin-t->alo)%t->stride+i,row=(t->origin-t->alo)/t->stride+j;
++  if(col<0||col>=t->stride||row<0||row>=(t->ahi-t->alo)/t->stride||pos<t->alo||pos>=t->ahi||(!t->rom_proven&&!dk32_tag(t,&tags[t->mr],pos)))return false;
++  uint8_t id=dk32_rom_id(t,m,pos);c->id=id;
++  if(t->rom_proven){unsigned z=pos-t->alo;if(id!=t->rom_map[z]&&!(t->rom_seen[z>>3]&(1u<<(z&7))))return false;}
++  else if(!(t->known[id>>3]&(1u<<(id&7))))return false;
++  if(t->cgb&&t->attr<0&&(t->obs[id]<3||!(t->two[id>>3]&(1u<<(id&7)))||(t->conflict[id>>3]&(1u<<(id&7)))))return false;
++  c->ok=true;
++ }
++ if(!c->ok)return false;
++ int id=c->id;int q=((yy-j*32)/8)*4+(xx-i*32)/8,a=t->base+id+q*256,b=t->attr+id+q*256;
++ if(a<0||(size_t)a>=m[t->tr].n||(t->cgb&&t->attr>=0&&(b<0||(size_t)b>=m[t->ar].n)))return false;
++ *attr=t->cgb?(t->attr<0?t->learned[id][q]:m[t->ar].p[b]):0;*tile=m[t->tr].p[a];return true;
++}
++static bool dk32_cached_consensus(const struct dk32track*t,unsigned n,const struct admem m[3],const struct adtags tags[2],int ax,int ay,int x,int y,struct dk32_lookup*c,uint8_t*tile,uint8_t*attr){
++ if(!n||n>DK32_MAX_TRACK)return false;
++ for(unsigned k=0;k<n;k++){uint8_t a,b;if(!dk32_cached_sample(&t[k],m,tags,ax,ay,x,y,&c[k],&a,&b))return false;if(k&&(a!=*tile||b!=*attr))return false;*tile=a;*attr=b;}return true;
++}
+ static bool dk32_add(struct dk32track*out,unsigned*n,struct dk32track t,const struct admem m[3],const struct adtags tags[2],const struct dk32grid*g,const uint8_t*v,unsigned ctrl,int sx,int sy){
+  if(!dk32_grade(&t,m,g,0,0)||!dk32_provenance(&t,tags,g)||!dk32_track_frame(&t,m,tags,v,ctrl,sx,sy,t.cgb,0,0))return true;
+  for(unsigned k=0;k<*n;k++){struct dk32track*a=&out[k];if(t.base==a->base&&t.attr==a->attr&&t.origin==a->origin&&t.stride==a->stride&&t.mr==a->mr&&t.tr==a->tr&&t.ar==a->ar&&t.px==a->px&&t.py==a->py)return true;}
+--- a/native-gb/auto-scene-runtime.h
++++ b/native-gb/auto-scene-runtime.h
+@@ -164,10 +164,11 @@
+  struct adcache*c=&ad_cache;c->ready=false;memset(c->q,0,sizeof c->q);
+  c->sx=sx;c->sy=sy;c->lcdc=lcdc;c->cgb=cgb;c->epoch=ad_epoch;
+  c->tx=ad_floor8((int)sx-80);c->ty=ad_floor8((int)sy-48);
++ struct dk32_lookup look[DK32_MAX_TRACK]={0};
+  for(int j=0;j<31;j++)for(int i=0;i<41;i++){
+    int x=(c->tx+i)*8-sx,y=(c->ty+j)*8-sy;
+    if(x>=0&&x+8<=160&&y>=0&&y+8<=144)continue;
+-   struct adcachecell*p=&c->q[j][i];p->ok=ad_world_consensus(m,tags,cgb,ax,ay,x,y,&p->tile,&p->attr);
++   struct adcachecell*p=&c->q[j][i];p->ok=dk32_cached_consensus(ad_live32,ad_nlive32,m,tags,ax,ay,x,y,look,&p->tile,&p->attr);
+  }
+  c->ready=true;
+ }
+--- a/native-gb/test-dkl32.c
++++ b/native-gb/test-dkl32.c
+@@ -21,6 +21,21 @@
+  struct admem m[3]={{ram,sizeof ram},{sram,sizeof sram},{rom,sizeof rom}};struct adtags tags[2]={{site,stamp,sizeof site/sizeof *site},{0}};
+  uint8_t *live=malloc(cgb?16384:8192);assert(live);draw(sx0,sy0,cgb);memcpy(live,vram,cgb?16384:8192);struct dk32track t[DK32_MAX_TRACK];unsigned n=0;clock_t a=clock();assert(dk32_discover(t,&n,m,tags,live,0,sx0&255,sy0&255,cgb));assert(n==1);assert(t[0].base==base);assert(t[0].stride==stride);assert(!cgb||t[0].attr==(computed?-1:ab));uint8_t tt,aa;assert(!dk32_sample(&t[0],m,tags,24,0,-24,0,&tt,&aa));
+  for(int dx=8;dx<=24;dx+=8){draw(sx0+dx,sy0,cgb);memcpy(live,vram,cgb?16384:8192);assert(dk32_track_frame(&t[0],m,tags,live,0,(sx0+dx)&255,sy0&255,cgb,dx,0));}
++ /* Independent original scalar path versus cached metatile proof for
++  * all exterior coordinates, including unaligned scroll and misses. */
++ struct dk32_lookup look[DK32_MAX_TRACK]={0};
++ for(int y=-48;y<192;y++)for(int x=-80;x<240;x++){
++  uint8_t a,b,c,d;bool scalar=dk32_consensus(t,n,m,tags,24,0,x,y,&a,&b);
++  bool fast=dk32_cached_consensus(t,n,m,tags,24,0,x,y,look,&c,&d);
++  assert(scalar==fast);if(scalar)assert(a==c&&b==d);
++ }
++ if(trial==0){
++  volatile unsigned sum0=0,sum1=0;clock_t begin=clock();
++  for(unsigned r=0;r<300;r++)for(int y=-48;y<192;y+=8)for(int x=-80;x<240;x+=8){uint8_t a,b;if(dk32_consensus(t,n,m,tags,24,0,x,y,&a,&b))sum0+=a+b;}
++  double orig=(double)(clock()-begin)/CLOCKS_PER_SEC;begin=clock();
++  for(unsigned r=0;r<300;r++){struct dk32_lookup c[DK32_MAX_TRACK]={0};for(int y=-48;y<192;y+=8)for(int x=-80;x<240;x+=8){uint8_t a,b;if(dk32_cached_consensus(t,n,m,tags,24,0,x,y,c,&a,&b))sum1+=a+b;}}
++  double fast=(double)(clock()-begin)/CLOCKS_PER_SEC;assert(sum0==sum1);printf("BAR scalar %.5f batched %.5f ratio %.2fx\n",orig,fast,orig/fast);
++ }
+  unsigned count=0;for(int y=-48;y<192;y+=8)for(int x=-80;x<240;x+=8){if(x>=0&&x<160&&y>=0&&y<144)continue;uint8_t ti,at;if(!dk32_sample(&t[0],m,tags,24,0,x,y,&ti,&at))continue;
+  int xx=x+sx0+24,yy=y+sy0;int pos=origin+yy/32*stride+xx/32;unsigned id=ram[pos],q=(yy%32)/8*4+(xx%32)/8;assert(ti==rom[base+id+q*256]);assert(at==(cgb?test_attr(id,q):0));count++;}
+  if(cgb&&!computed){struct dk32track cert=t[0];cert.rom_proven=true;cert.rom_special=true;memcpy(cert.rom_map,ram+cert.alo,cert.ahi-cert.alo);assert(dk32_track_frame(&cert,m,tags,live,0,(sx0+24)&255,sy0&255,cgb,24,0));
