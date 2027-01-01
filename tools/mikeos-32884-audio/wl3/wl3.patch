@@ -1,0 +1,110 @@
+--- a/native-gb/wario-scene-frame.h
++++ b/native-gb/wario-scene-frame.h
+@@ -10,12 +10,13 @@
+  uint32_t palette[32];
+  uint32_t pixels[320*240];
+  uint8_t wl3_palette_index[320*240];
++ unsigned wl3_changes; uint16_t wl3_change_row[144]; uint32_t wl3_change_palette[144][32];
+  struct top_hud hud_capture;
+ };
+ static struct w13_frame_state w13_frame;
+ static int w13_clamp(int n,int a,int b){return b<a?a:n<a?a:n>b?b:n;}
+ static void w13_frame_build(GB_gameboy_t*g,const struct w13_live*s){
+- w13_frame.cloud_active=false;w13_frame.valid=false;w13_frame.hud_seen=false;w13_frame.re=false;memset(w13_frame.hud_capture.overlap,0,sizeof w13_frame.hud_capture.overlap);
++ w13_frame.wl3_changes=0;w13_frame.cloud_active=false;w13_frame.valid=false;w13_frame.hud_seen=false;w13_frame.re=false;memset(w13_frame.hud_capture.overlap,0,sizeof w13_frame.hud_capture.overlap);
+  if(!s->valid||!w13_memory(g,s->kind))return;
+  /* WL1 surface levels anchor their actual visible world at Y=240.
+   * The hidden upper sector contains a different, non-scene area.
+@@ -88,8 +89,15 @@
+      * plane; never throw out the frame or rediscover the room. Different
+      * indices with equal old RGB remain distinct. Native LCD is still
+      * overlaid unmodified. The pre-top area retains line-zero palette. */
+-    unsigned first=(w13_frame.ny+y)*320;
+-    for(unsigned i=first;i<320*240;i++)w13_frame.pixels[i]=g->background_palettes_rgb[w13_frame.wl3_palette_index[i]];
++    unsigned row=(unsigned)w13_frame.ny+y;
++    /* Record only a palette boundary here. Applying each boundary to
++     * the complete remaining plane repeatedly was quadratic in raster
++     * palette writes. Defer disjoint row spans to final composition. */
++    while(w13_frame.wl3_changes&&w13_frame.wl3_change_row[w13_frame.wl3_changes-1]>=row)w13_frame.wl3_changes--;
++    if(w13_frame.wl3_changes>=144||row>=240){w13_frame.valid=false;return;}
++    unsigned n=w13_frame.wl3_changes++;
++    w13_frame.wl3_change_row[n]=row;
++    memcpy(w13_frame.wl3_change_palette[n],g->background_palettes_rgb,sizeof w13_frame.palette);
+     memcpy(w13_frame.palette,g->background_palettes_rgb,sizeof w13_frame.palette);
+    }
+   }
+@@ -110,6 +118,20 @@
+   if(!yes||!top_hud_capture(g,&w13_frame.hud_capture,y-w13_frame.world_rows,y,ctrl))w13_frame.valid=false;else if(y==143)w13_frame.hud_seen=true;
+  }
+ }
++static void w13_frame_materialize_palette(void){
++ /* The old eager tail replacements produce the palette of the latest
++  * boundary for each output row. Paint that exact interval once, before
++  * native pixels and original side objects are composited. */
++ if(w13_frame.kind==3){
++  for(unsigned n=0;n<w13_frame.wl3_changes;n++){
++   unsigned first=w13_frame.wl3_change_row[n]*320;
++   unsigned end=(n+1<w13_frame.wl3_changes?w13_frame.wl3_change_row[n+1]:240)*320;
++   const uint32_t*pal=w13_frame.wl3_change_palette[n];
++   for(unsigned i=first;i<end;i++)w13_frame.pixels[i]=pal[w13_frame.wl3_palette_index[i]];
++  }
++  w13_frame.wl3_changes=0;
++ }
++}
+ static bool w13_frame_compose_from(struct gb_layers l,uint32_t*out,const uint32_t*side,const uint32_t*lcd,const uint8_t mask[144][320],const bool valid[144]){
+  if(!w13_frame.valid||(w13_frame.hud&&!w13_frame.hud_seen)||!l.layout||l.state[LAYER_BG]<LAYER_EXTEND)return false;
+  for(int y=0;y<144;y++)if(!valid[y])return false;
+@@ -122,13 +144,25 @@
+   }
+   if(witness<8)return false;
+  }
++ w13_frame_materialize_palette();
+  /* Keep real side OAM pixels from the native scanline compositor; do not
+   * promote guessed offscreen objects. Shift the actual raster coordinates
+   * by the same amount as the original world plane. */
+- if(l.state[LAYER_OBJ]==LAYER_EXTEND)for(int y=0;y<rows;y++)for(int x=0;x<320;x++){
+-  int dx=x+nx-80,dy=y+ny;
+-  if((x>=80&&x<240)||dx<0||dx>=320||!mask[y][x])continue;
+-  w13_frame.pixels[dy*320+dx]=side[(y+48)*320+x];
++ if(l.state[LAYER_OBJ]==LAYER_EXTEND)for(int y=0;y<rows;y++){
++  int shift=nx-80,dy=y+ny;
++  for(int edge=0;edge<2;edge++){
++   int start=edge?240:0,end=edge?320:80;
++   if(start+shift<0)start=-shift;if(end+shift>320)end=320-shift;
++   if(start>=end)continue;
++   const uint8_t*pos=mask[y]+start,*stop=mask[y]+end;
++   while(pos<stop){
++    /* Mask is exact 0/1 output from the live sprite winner pass.
++     * Skip empty margins in one libc vectorized search. */
++    pos=memchr(pos,1,(size_t)(stop-pos));if(!pos)break;
++    int x=(int)(pos-mask[y]);
++    w13_frame.pixels[dy*320+x+shift]=side[(y+48)*320+x];pos++;
++   }
++  }
+  }
+  memcpy(out,w13_frame.pixels,sizeof w13_frame.pixels);
+  for(int y=0;y<rows;y++)memcpy(out+(ny+y)*320+nx,lcd+y*160,160*sizeof(uint32_t));
+--- a/native-gb/wario13-runtime.h
++++ b/native-gb/wario13-runtime.h
+@@ -234,12 +234,18 @@
+  *p=(struct exterior_pixel){g->background_palettes_rgb[col+4*(at&7)],raw,!!(at&0x80)};return true;
+ }
+ static unsigned w13_span(GB_gameboy_t*g,const struct w13_live*s,int x,int y,unsigned limit,struct exterior_pixel*out){
+- if(s->kind!=3||!limit||!s->valid)return 0;
+- struct exterior_pixel first;if(!w13_sample(g,s,x,y,&first))return 0;
++ if(s->kind!=3||!limit||!s->valid||!w13_memory(g,3)||g->cgb_mode!=s->cgb||
++    s->ctrl!=g->io_registers[GB_IO_LCDC]||s->sx!=g->io_registers[GB_IO_SCX]||s->sy!=g->io_registers[GB_IO_SCY])return 0;
++ const uint8_t*r=g->ram;
++ if(r[0x9b]!=2||(r[0x9c]!=3&&r[0x9c]!=7)||r[0xc9]!=s->room||
++    (s->retail?(r[0xa06]!=s->level||r[0xa0]!=s->slot):r[0xc8]!=s->level)||
++    r[0xb7]*256!=s->top||r[0xb6]*256!=s->bottom||r[0xb8]*256!=s->left||r[0xb9]*256!=s->right)return 0;
+  int wx=x+s->x,wy=y+s->y;
++ if(wx<s->left||wx>=s->right||wy<s->top||wy>=s->bottom)return 0;
+  unsigned n=8-(wx&7);if(n>limit)n=limit;
+  unsigned k;if(!w13_key(g,3,wx,wy,&k,NULL))return 0;
+- uint8_t t=w13_tile(g,3,s->table,k),at=g->ram[0x3300+k];
++ uint8_t t=w13_tile(g,3,s->table,k),at=r[0x3300+k];
++ if(t!=s->signature[k]||at!=s->attr[k])return 0;
+  unsigned a=((s->ctrl&0x10)?(unsigned)t*16:0x1000+(int8_t)t*16)+((at&8)?0x2000:0)+2*((wy&7)^((at&0x40)?7:0));
+  if(a+1>=g->vram_size)return 0;
+  unsigned lo=g->vram[a],hi=g->vram[a+1];const uint32_t*pal=g->background_palettes_rgb+4*(at&7);
