@@ -63,7 +63,7 @@ jobs:
           ext = rom
           CONF
           hash="$(sha256sum stale-card.conf)"
-          sh rootfs/usr/libexec/banana/systems-merge rootfs/etc/banana/systems.conf stale-card.conf current-systems.conf rootfs/etc/banana/systems.history
+          sh rootfs/usr/libexec/banana/systems-merge rootfs/etc/banana/systems.conf stale-card.conf ./current-systems.conf rootfs/etc/banana/systems.history
           test "$hash" = "$(sha256sum stale-card.conf)"
           ! grep -iE '^\[(magazines|bshare|rocknixdsstore|ourappstore|storeapps|museum)\]' current-systems.conf
           grep -q '^\[custom-test\]' current-systems.conf
@@ -107,7 +107,7 @@ jobs:
           "$ui/banana-ui" --headless "$PWD/evidence/cleanup-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$PWD/card/roms" --data "$PWD/card/banana" --script "helpcheck; homeid nds; shot nds; homeid gba; shot gba" 2>evidence/headless.log
           grep -q 'homeid nds: tile' evidence/headless.log
           grep -q 'homeid gba: tile' evidence/headless.log
-          ! grep -E 'helpcheck (Nintendo DS > Emulator|Nintendo DS > SuperDrastic|SuperDrastic >|Game page > Emulator|Game page > Threaded 3D)' evidence/headless.log
+          ! grep -E 'helpcheck (Nintendo DS > Emulator|Nintendo DS > SuperDrastic|SuperDrastic >|SuperDrastic hotkeys >|Game page > Emulator|Game page > Threaded 3D)' evidence/headless.log
           strip --strip-unneeded "$ui/banana-ui"
           sudo cp "$ui/banana-ui" rootfs/usr/bin/banana-ui
           echo 'PASS actual ARM64 UI, retired shelf gating, original playlists and MichaelDS menu'
