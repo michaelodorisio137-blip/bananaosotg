@@ -1,0 +1,738 @@
+{
+ "remove": {
+  "usr/lib/azeez-pdf": {
+   "usr/lib/azeez-pdf": [
+    "directory"
+   ],
+   "usr/lib/azeez-pdf/libatomic.so.1": [
+    "file",
+    66328,
+    "564d3163649a907ed255515f1c31439cdf3ba3179a443f6cf991f31e4a4b2ba6"
+   ],
+   "usr/lib/azeez-pdf/libbz2.so.1.0": [
+    "file",
+    76408,
+    "780e93230151ccc8cf202b428033e790e3d7ca7595aabf9af37588be7a3f559d"
+   ],
+   "usr/lib/azeez-pdf/libcrypto.so.3": [
+    "file",
+    6642848,
+    "39c6f168883a0ebfd28dc10ef453ff505bdf203a3e82ba8e35a4789d7127c8b1"
+   ],
+   "usr/lib/azeez-pdf/libcurl.so.4": [
+    "file",
+    804704,
+    "a98853627f3ab76d266130372b87b1b0a4253358ee191f361989c5131977b77f"
+   ],
+   "usr/lib/azeez-pdf/libexpat.so.1": [
+    "file",
+    182344,
+    "54a55f6a51539bcaa000fdf59357f14aef01ea9196e5c9c898b621236c83933e"
+   ],
+   "usr/lib/azeez-pdf/libfontconfig.so.1": [
+    "file",
+    382656,
+    "91aed05b196cf55aa27fcc6800d3621a0b333edf9f33a72e4f92d5968a408f9c"
+   ],
+   "usr/lib/azeez-pdf/libfreetype.so.6": [
+    "file",
+    788136,
+    "1040792e67fbdcdc129895e6ee901fed5cb636ae47067feef16e63d23f6a8d38"
+   ],
+   "usr/lib/azeez-pdf/libgcc_s.so.1": [
+    "file",
+    722624,
+    "2496fe641012004eb6c460e4b60482f025344ebca9aa5c08d764507af2b7c91b"
+   ],
+   "usr/lib/azeez-pdf/libjpeg.so.8": [
+    "file",
+    570888,
+    "0fcaaeedeedb13a69a9866f115147ee1b1ba2e06cb601046730f56047e7e5181"
+   ],
+   "usr/lib/azeez-pdf/libopenjp2.so.7": [
+    "file",
+    412584,
+    "059764284a8d05ef232e4b7b718489335a0fa8f576c1cee51dd0f07129b800b1"
+   ],
+   "usr/lib/azeez-pdf/libpng16.so.16": [
+    "file",
+    231712,
+    "6df2d9dc05d567af6505c3e8e140f6486804fdd97235b71db0e9881236b0ae33"
+   ],
+   "usr/lib/azeez-pdf/libpoppler.so.154": [
+    "file",
+    4196488,
+    "3f6ec24778504a0b669ed6449fdc23584495134ac7c8cf412b61b0bc31dd14cc"
+   ],
+   "usr/lib/azeez-pdf/libssh2.so.1": [
+    "file",
+    316880,
+    "0f07d3c83dd4a3ec184beb07fb552e760d5b9739ac7121e5c318e90b04dc9a31"
+   ],
+   "usr/lib/azeez-pdf/libssl.so.3": [
+    "file",
+    1203672,
+    "e1e43907d15f37acf1034b6c1be54f8dd82ce5d6b1b07a9a8989d8ff750f15f0"
+   ],
+   "usr/lib/azeez-pdf/libstdc++.so.6": [
+    "file",
+    3158528,
+    "5926073eabc1288abddd04446d7bed82ca1e591f24c4ee9d6574ffa17c7fc0bf"
+   ],
+   "usr/lib/azeez-pdf/libz.so.1": [
+    "file",
+    95416,
+    "45b7430ee78363ca2edc334b4876d6fada39943ef2cb546c5281065e0e6a70ef"
+   ]
+  },
+  "usr/share/azeez-pdf": {
+   "usr/share/azeez-pdf": [
+    "directory"
+   ],
+   "usr/share/azeez-pdf/NOTICE": [
+    "file",
+    220,
+    "a4224fb330842b759b449d8e8f91fc83582766a10c20cb8c2caa180bb0383963"
+   ],
+   "usr/share/azeez-pdf/fonts": [
+    "directory"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSans-Bold.ttf": [
+    "file",
+    705684,
+    "e6476c1b80502924294eed40894c5b18e06c181444ca953e5334262df9c27724"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSans-BoldOblique.ttf": [
+    "file",
+    643292,
+    "eb436dca0c2594b73d8b603b892e374fdfd8d885d25ffb4f18df4c4c0b49e50f"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSans-ExtraLight.ttf": [
+    "file",
+    355380,
+    "6cb0746a1f68d176bebe83752cee35ebdf726cb1a1e88a01fc038ddf76de9ea8"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSans-Oblique.ttf": [
+    "file",
+    635416,
+    "4af75fa16ee6d3ad43e1ecec41862c24954af26a55c6bb1ebb27bd486a50f5f4"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSans.ttf": [
+    "file",
+    757076,
+    "7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSansCondensed-Bold.ttf": [
+    "file",
+    665028,
+    "38098d0b8edd8430a0f53fb2831b5d36037563a998a620d3c87a4d7591766d20"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSansCondensed-BoldOblique.ttf": [
+    "file",
+    611836,
+    "43f9fd6b77edf174553cf94857c77c63de7ddb0c6751fd1390e73223518e128f"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSansCondensed-Oblique.ttf": [
+    "file",
+    599292,
+    "dc3526fa25fae4278c4e34b47d4c049b6923421c70921032a0db11bfe9c1b0cf"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSansCondensed.ttf": [
+    "file",
+    680264,
+    "8550cd5ca1acb65a8fc7877c46939cd0b4d909f8e7bc1e24716873d918c5e549"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSansMono-Bold.ttf": [
+    "file",
+    331992,
+    "bce60f1b4421acd9ea51ba6623d7024ecbe6817a953e3654df62a5e6bdf8f769"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSansMono-BoldOblique.ttf": [
+    "file",
+    253580,
+    "91713a71d550bba22c2a6b2bb2a9ad8f9a159e12e4e9f0a5b2677998ba21213e"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSansMono-Oblique.ttf": [
+    "file",
+    251932,
+    "742097840c541870e8d6dc5c9b37bb1ceeea6c0dedd1d475faf903ef9df734b0"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSansMono.ttf": [
+    "file",
+    340712,
+    "b4a6c3e4faab8773f4ff761d56451646409f29abedd68f05d38c2df667d3c582"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSerif-Bold.ttf": [
+    "file",
+    356088,
+    "c47b5527bcdc8dcf9ea8c77054454c5a884beaca2f44851a2a823ee639cbf07f"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSerif-BoldItalic.ttf": [
+    "file",
+    347460,
+    "8d3dd3d31350309042ed226af82b34539bd773518e6107cb352712853ba80308"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSerif-Italic.ttf": [
+    "file",
+    345996,
+    "2e39b1d50f90b933b00c7bb54a96afd3f86419b3d717c7cf202e36f2d4973e47"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSerif.ttf": [
+    "file",
+    380132,
+    "42d1edeb7952f31b1f96d767ed7030b08a39e0c372b0071641518864e2bffb51"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSerifCondensed-Bold.ttf": [
+    "file",
+    331244,
+    "e09aa87c60c3e8de7f4e6c7bfeec8fd9489b6cd975e3033259bca3d6009aed18"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSerifCondensed-BoldItalic.ttf": [
+    "file",
+    346508,
+    "4cfc5a3700c72413f51c4bb54f09617401a0a63eccb9ff577713e20afa047fa5"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSerifCondensed-Italic.ttf": [
+    "file",
+    345324,
+    "dfe5bf5336d62ca71de419cccf7fd18ab19a57245dc392891ee76347129807e1"
+   ],
+   "usr/share/azeez-pdf/fonts/DejaVuSerifCondensed.ttf": [
+    "file",
+    346664,
+    "685dcdfb8daf32a453d3426a4eb8d881c72146ddd999229354fb757511357995"
+   ],
+   "usr/share/azeez-pdf/fonts.conf": [
+    "file",
+    191,
+    "3aeb3c970b57c2ae8e245b7b21408f543f8404f414d251e3b1b3f0c76bae3382"
+   ]
+  },
+  "usr/libexec/banana/pdfinfo": {
+   "usr/libexec/banana/pdfinfo": [
+    "file",
+    72824,
+    "851d748b423cbeaace2d02ad9049200114b65e236fbbeef5df5bccf306b6a972"
+   ]
+  },
+  "usr/libexec/banana/pdftoppm": {
+   "usr/libexec/banana/pdftoppm": [
+    "file",
+    40272,
+    "f1fc227519c7cdceb77e368476a4852acaa3902cebb2737f30041476e987a80c"
+   ]
+  },
+  "usr/share/banana/magazines": {
+   "usr/share/banana/magazines": [
+    "directory"
+   ],
+   "usr/share/banana/magazines/README.txt": [
+    "file",
+    334,
+    "37b2627d934ee57fb5107b8c268b028b7b9f0ea6060e4432f0715e5bfc10ad93"
+   ],
+   "usr/share/banana/magazines/magazine-import.py": [
+    "file",
+    4415,
+    "68bec2d2ae4c78c0c18e006f967faa1b4f8c376679b4a40b02a42a2aabe0bb8a"
+   ]
+  },
+  "usr/share/banana/museum": {
+   "usr/share/banana/museum": [
+    "directory"
+   ],
+   "usr/share/banana/museum/README.txt": [
+    "file",
+    334,
+    "c00ad5f043eb5bc13effad60edb8b38e3dac959e9bd900cae08545ebd2fd505d"
+   ],
+   "usr/share/banana/museum/museum-import.py": [
+    "file",
+    5913,
+    "3b1908977d98a4cecd90f70b7b180674be1d9c2ba479c20bcb3978d60e5fc826"
+   ]
+  },
+  "usr/libexec/banana/museum-auto-import": {
+   "usr/libexec/banana/museum-auto-import": [
+    "file",
+    998,
+    "ce9d4ed55f432fa8e6c39e07920788e0fc8fbd83dd1d3db197462d1a5fd5983d"
+   ]
+  },
+  "usr/share/azdesktop": {
+   "usr/share/azdesktop": [
+    "directory"
+   ],
+   "usr/share/azdesktop/PACKAGES": [
+    "file",
+    10004,
+    "a142a09341f426b1f7b3cb82adf10f2d5e1655df08e482d56d1feea616eabe1b"
+   ],
+   "usr/share/azdesktop/README.md": [
+    "file",
+    1002,
+    "78ab83b5f53df340e97614a4432338786b7e00b28991455c00c3ebcd5f072048"
+   ],
+   "usr/share/azdesktop/SHA256SUMS": [
+    "file",
+    234,
+    "8103df5899cc17d4474a8ce6f4e115b3b0634d3fdf766c2cd9b92b558122164e"
+   ],
+   "usr/share/azdesktop/asset-url": [
+    "file",
+    97,
+    "c2517f7d9e66dfbf2de6150201390612198b0b55dd95ce0aaee36ef51997932a"
+   ],
+   "usr/share/azdesktop/home-part": [
+    "file",
+    94,
+    "ee7454ce032450338228b96e7122c592d0d689db49097af40bfd0e6d3611e767"
+   ],
+   "usr/share/azdesktop/ota-member": [
+    "file",
+    27,
+    "524a6765700a6a17b7808d8b33803cdade9381ba6d20504491ef696aea4d92fb"
+   ],
+   "usr/share/azdesktop/runtime-name": [
+    "file",
+    82,
+    "0f0ee9d644478a5cf2da80f174af0876d893e43703501bac80c78b538eab4ffb"
+   ],
+   "usr/share/azdesktop/runtime-parts": [
+    "file",
+    1781,
+    "5c15b0bc2f35bfbda5adaf1f00ce589c34ebb20f821fb8fa5d896b468bffcd96"
+   ],
+   "usr/share/azdesktop/unshare.c": [
+    "file",
+    1902,
+    "0f27e90f1a036a136515a27bcaefa97e8bae809f1df4f35de559f27e8d696ea7"
+   ]
+  },
+  "usr/libexec/banana/desktop-session": {
+   "usr/libexec/banana/desktop-session": [
+    "file",
+    2793,
+    "b2616b4696117d6ab97aaf4076d023add9b8596a6bc03c3c40032f19a8070472"
+   ]
+  },
+  "usr/libexec/banana/prepare-azdesktop": {
+   "usr/libexec/banana/prepare-azdesktop": [
+    "file",
+    2144,
+    "4ff5bbc57be3ab641179dd48bccd0e9959e9a056f110b26191470269d295b525"
+   ]
+  },
+  "usr/libexec/banana/run-azdesktop": {
+   "usr/libexec/banana/run-azdesktop": [
+    "file",
+    464,
+    "08c4c5df1d38d8cffdf76ea271e55c80a30f67287e5c13aab8eeb1f1983d4f38"
+   ]
+  },
+  "usr/share/banana/apps/azdesktop_archive": {
+   "usr/share/banana/apps/azdesktop_archive": [
+    "directory"
+   ],
+   "usr/share/banana/apps/azdesktop_archive/Internet Archive.app": [
+    "file",
+    0,
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ]
+  },
+  "usr/share/banana/apps/azdesktop_editor": {
+   "usr/share/banana/apps/azdesktop_editor": [
+    "directory"
+   ],
+   "usr/share/banana/apps/azdesktop_editor/Text Editor.app": [
+    "file",
+    0,
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ]
+  },
+  "usr/share/banana/apps/azdesktop_files": {
+   "usr/share/banana/apps/azdesktop_files": [
+    "directory"
+   ],
+   "usr/share/banana/apps/azdesktop_files/Deep File Browser.app": [
+    "file",
+    0,
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ]
+  },
+  "usr/share/banana/apps/azdesktop_firefox": {
+   "usr/share/banana/apps/azdesktop_firefox": [
+    "directory"
+   ],
+   "usr/share/banana/apps/azdesktop_firefox/Firefox.app": [
+    "file",
+    0,
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ]
+  },
+  "usr/share/banana/apps/azdesktop_instagram": {
+   "usr/share/banana/apps/azdesktop_instagram": [
+    "directory"
+   ],
+   "usr/share/banana/apps/azdesktop_instagram/Instagram.app": [
+    "file",
+    0,
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ]
+  },
+  "usr/share/banana/apps/bshare": {
+   "usr/share/banana/apps/bshare": [
+    "directory"
+   ],
+   "usr/share/banana/apps/bshare/Bshare.app": [
+    "file",
+    0,
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ]
+  },
+  "usr/share/banana/apps/store": {
+   "usr/share/banana/apps/store": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/Store.app": [
+    "file",
+    0,
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "usr/share/banana/apps/store/VERSION": [
+    "file",
+    6,
+    "e9dd8507f4bf0c6f42458e41aea833ad0bd3f6127272335eee9bf4d58541ed67"
+   ],
+   "usr/share/banana/apps/store/apps": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/apps/bananaplayer": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/apps/bananaplayer/icon.png": [
+    "file",
+    262,
+    "45749ad141533d14306d2edd9fac57415ebd3fff4196032b1ec83e15eefde248"
+   ],
+   "usr/share/banana/apps/store/apps/bananaplayer/screen.png": [
+    "file",
+    35580,
+    "1d1acd25f0dfde1bcac59b378b60565a06d2e350196a437a2c099ac8013aa6c9"
+   ],
+   "usr/share/banana/apps/store/apps/bank": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/apps/bank/icon.png": [
+    "file",
+    519,
+    "8dc030355b9aaae699584118e173e56e4ed52a70d09147de0da55d716040114b"
+   ],
+   "usr/share/banana/apps/store/apps/bank/screen.png": [
+    "file",
+    3305,
+    "eae062a770d1b04b6b04acc512a9b18f58c8e51936225e2d87b52e951997b12a"
+   ],
+   "usr/share/banana/apps/store/apps/bshare": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/apps/bshare/icon.png": [
+    "file",
+    512,
+    "345f86d4d16efa32e8fb263ecf51a05a84203d75ead6659d6c89302f61e672b0"
+   ],
+   "usr/share/banana/apps/store/apps/bshare/screen.png": [
+    "file",
+    19198,
+    "75aca30ce121a10e4ee46c06d0643d89290908d47e335e16a51fcd905baaafde"
+   ],
+   "usr/share/banana/apps/store/apps/dodakvarter": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/apps/dodakvarter/icon.png": [
+    "file",
+    335,
+    "e2f2801eaac0a5352bbc419f0e3b28b0fbed05b5ba7728f8234ab23cb59c5f7d"
+   ],
+   "usr/share/banana/apps/store/apps/dodakvarter/screen.png": [
+    "file",
+    140821,
+    "c50c82f663edbaf7c8201dbc4580734f125a2416486f1f03227dde0f194d88ec"
+   ],
+   "usr/share/banana/apps/store/apps/ereaderds": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/apps/ereaderds/icon.png": [
+    "file",
+    270,
+    "d2bfdc34b452436e76326b3331c05c1e78afd89093f3d59020f0637e530b435a"
+   ],
+   "usr/share/banana/apps/store/apps/ereaderds/library.png": [
+    "file",
+    26584,
+    "ce88025b3028dbd78fcd47fad66326c8cdd5dae7591423b23b91f5292ca95e54"
+   ],
+   "usr/share/banana/apps/store/apps/gbads": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/apps/gbads/icon.png": [
+    "file",
+    2289,
+    "ac225a0adf0a120cff61e5f983358c541965fbb9a7b98686f313c5738d38cf7f"
+   ],
+   "usr/share/banana/apps/store/apps/gbads/screen.png": [
+    "file",
+    34855,
+    "02eb04266e44b5e49e17bb7dac7516dc22341ea57ab8535702da2c9b743ffc6e"
+   ],
+   "usr/share/banana/apps/store/apps/portmaster": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/apps/portmaster/icon.png": [
+    "file",
+    2192,
+    "8d5a68a40245515c190aab4ec3ea82e990032bfafdf9cd32f3667b32bf48268d"
+   ],
+   "usr/share/banana/apps/store/apps/portmaster/screen.png": [
+    "file",
+    16728,
+    "80aa68ee0f549c99ae40dd24fcbf77966a9f2a5b96e9bb145e66993b324bc43d"
+   ],
+   "usr/share/banana/apps/store/catalog.json": [
+    "file",
+    13111,
+    "ac69bcc23ff410225455c274acd64dcc38f93d98670bf2ac36f7aa2ab6582ba0"
+   ],
+   "usr/share/banana/apps/store/gamelist.xml": [
+    "file",
+    354,
+    "c57ddd9a2a7e6af90b2f969bbf1829cd616f35701b2da79c96a91b551cf23dd2"
+   ],
+   "usr/share/banana/apps/store/media": [
+    "directory"
+   ],
+   "usr/share/banana/apps/store/media/store-image.png": [
+    "file",
+    100908,
+    "2a10de1ac63e0229d161d9d14d3ade57a389c8592bb3f584cdb7de8b90a4c3e8"
+   ],
+   "usr/share/banana/apps/store/rocknixds-store": [
+    "file",
+    59129,
+    "35950468756410f9d0415b0083c9fd7378504072eef5faa4f54e9ef634788411"
+   ]
+  },
+  "usr/share/banana/apps/ourstore": {
+   "usr/share/banana/apps/ourstore": [
+    "directory"
+   ],
+   "usr/share/banana/apps/ourstore/OurApps.app": [
+    "file",
+    0,
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "usr/share/banana/apps/ourstore/catalog.json": [
+    "file",
+    184,
+    "6af4a69fa3f45dd64eae4eb2ba60b55b1f8884ef88c42119ca042b93e816b625"
+   ],
+   "usr/share/banana/apps/ourstore/gamelist.xml": [
+    "file",
+    277,
+    "4acc03f5efcc55bdf6f727b2dce2fe164f7b73d681382dfff934592273df3a76"
+   ],
+   "usr/share/banana/apps/ourstore/rocknixds-store": [
+    "file",
+    59129,
+    "35950468756410f9d0415b0083c9fd7378504072eef5faa4f54e9ef634788411"
+   ]
+  },
+  "usr/bin/banana-bshare": {
+   "usr/bin/banana-bshare": [
+    "file",
+    142640,
+    "33fe43460828571af900e4e759ea2cc5a4691969e6a60a7202829180d9cfe051"
+   ]
+  },
+  "usr/bin/rocknixds-store-ui": {
+   "usr/bin/rocknixds-store-ui": [
+    "file",
+    92888,
+    "0c692e8d7f9767b6bad2fec4f79aaeb29a2f79e5d9d738cc3289bfaa5722c37f"
+   ]
+  },
+  "usr/libexec/banana/run-store": {
+   "usr/libexec/banana/run-store": [
+    "file",
+    731,
+    "70cef0a3980889a449a59273f529fab284ed3f4c84bc056db7fd18e5930fa379"
+   ]
+  },
+  "usr/libexec/banana/run-our-appstore": {
+   "usr/libexec/banana/run-our-appstore": [
+    "file",
+    595,
+    "1332a1bec696e600021c3db507e6895779e40ad09669df1ddc76bdcfe1f57260"
+   ]
+  },
+  "usr/libexec/banana/run-store-app": {
+   "usr/libexec/banana/run-store-app": [
+    "file",
+    1043,
+    "d2b09204d94b1db4f65fd53403f33cf21e0b8b744b4939e25fc3a07cf4e68f2e"
+   ]
+  },
+  "usr/share/drastic/drastic": {
+   "usr/share/drastic/drastic": [
+    "file",
+    1411424,
+    "1a08d96a099ba9c0c90a099f49ecb5a32a096709db49c28f7a367c12dfc05ef2"
+   ]
+  },
+  "usr/share/drastic/drastic_logo_0.raw": {
+   "usr/share/drastic/drastic_logo_0.raw": [
+    "file",
+    120000,
+    "b0dd0be2ae50cae4d2940d6bbdd4efdcf973c91a7bc1943970bb5ff6b860e2eb"
+   ]
+  },
+  "usr/share/drastic/drastic_logo_1.raw": {
+   "usr/share/drastic/drastic_logo_1.raw": [
+    "file",
+    120000,
+    "3dfe0b34d12199fa7893587bf2a1a675e1f545b5d8ca040d13c4bc452e4492c7"
+   ]
+  },
+  "usr/share/drastic/drastic_readme.txt": {
+   "usr/share/drastic/drastic_readme.txt": [
+    "file",
+    49764,
+    "71a7ed35ac568fa9181ffafdd709d93e42ed39f123d13fca5250482842d36fd4"
+   ]
+  },
+  "usr/share/drastic/game_database.xml": {
+   "usr/share/drastic/game_database.xml": [
+    "file",
+    1610336,
+    "799fa38ede70742fa8ca297e295caf3b878d0c7ee34643f1f4499d59b7ee4123"
+   ]
+  },
+  "usr/share/drastic/system": {
+   "usr/share/drastic/system": [
+    "directory"
+   ],
+   "usr/share/drastic/system/drastic_bios_arm7.bin": [
+    "file",
+    16384,
+    "6ad5072c3920fd6c8eba2c49d2dd058c296564a11d6013807124a919cf0d66e6"
+   ],
+   "usr/share/drastic/system/drastic_bios_arm9.bin": [
+    "file",
+    4096,
+    "0a4e88c5dfd20ce669b8df45d009974f23fe7cb9b1f2148dbf30b6445eca9bc5"
+   ],
+   "usr/share/drastic/system/drastic_bios_readme.txt": [
+    "file",
+    1794,
+    "ae30cfa598415a01657dcc7c49d639eb76ab1cf175f2de85457e49d26d25865a"
+   ]
+  },
+  "usr/share/drastic/LICENSE.pdf": {
+   "usr/share/drastic/LICENSE.pdf": [
+    "file",
+    239739,
+    "697815a8d51d416deb7e5e83ba763e8fb9dae0f7f6f74de12ca2a88a554f4e0a"
+   ]
+  },
+  "usr/lib/superdrastic/libsuperdrastic.so": {
+   "usr/lib/superdrastic/libsuperdrastic.so": [
+    "file",
+    1683200,
+    "bc53fdb4ccefa745cb0a749786d744aad83b4d0f1e024e39989c5e46fd3f889c"
+   ]
+  },
+  "usr/lib/superdrastic/superdrastic-run": {
+   "usr/lib/superdrastic/superdrastic-run": [
+    "file",
+    8629,
+    "03099ae99f6c5e5085a8ed4c5faf31bebf1e73c033d9feb0b89fd2c02337468f"
+   ]
+  }
+ },
+ "guards": {
+  "etc/banana/systems.conf": [
+   "file",
+   8134,
+   "40f3221be881b80a8dcdfffd0689154c26687e9bad268ec3da4f1cbb1b1d1813"
+  ],
+  "usr/libexec/banana/systems-merge": [
+   "file",
+   5778,
+   "604144bcd5dc103005cb2edebfec090019ff1b661872c0a5be138032a4d4ee01"
+  ],
+  "usr/libexec/banana/run-nds": [
+   "file",
+   2370,
+   "c528991970f2f3dc64a39ab189507c86d718cff4d7b26e1b8f9bfd8ff7fa41fb"
+  ],
+  "usr/libexec/banana/run-drastic": [
+   "file",
+   14915,
+   "388d805bce9864ab5095b891c3600ec331fde31927586e7b36ff36dcb3adfa4f"
+  ],
+  "usr/libexec/banana/run-bananads": [
+   "file",
+   18395,
+   "b9b5b8704e8744bda3ad29f3b418f571698b421d5c1b8930c87d17ac33d598b8"
+  ],
+  "usr/bin/bananads": [
+   "file",
+   6036296,
+   "f8959b68366c94f59e6dab36779f8162de173a763afba711ec394ca66d638bfc"
+  ],
+  "usr/bin/bananads-vulkan": [
+   "file",
+   7612880,
+   "448930dbf175557bf90ae12dedeec72da33e51795876db0becea7c2677f4ea7b"
+  ],
+  "usr/share/drastic/usrcheat.dat": [
+   "file",
+   44533108,
+   "c83b7bf40e6d8f8f483e4236b155a67236abe96de8e15ccd6468d2e46977b94a"
+  ],
+  "usr/share/drastic/usrcheat.LICENSE": [
+   "file",
+   34522,
+   "20b067f86de375aae6db0f283ab2e65de24d537733b89bd58432c101259d84cf"
+  ],
+  "usr/share/drastic/usrcheat.SOURCE": [
+   "file",
+   118,
+   "de724a66d90c9b10b75136099f6e99de88f95abb4e317f0a2e018bc39bf504fb"
+  ],
+  "usr/share/drastic/config/drastic.cfg": [
+   "file",
+   3981,
+   "23e681004db73f55030c6de846f1e65307064e820a70475e36b67c6868376de4"
+  ],
+  "usr/share/banana/cheats/nds/usrcheat.dat": [
+   "symlink",
+   "../../../drastic/usrcheat.dat"
+  ],
+  "usr/libexec/banana/update": [
+   "file",
+   32719,
+   "4b4285a865cad1b5c7a29ca49a8115fbbff9b0d23c30a0df4e86a7c64e4167d9"
+  ],
+  "usr/libexec/banana/run-port": [
+   "file",
+   2742,
+   "c7ff1ad0f03d1aaf7ab11ca0a5880fc312a43e8f03fc6ad923f35f8e41768977"
+  ],
+  "usr/libexec/banana/nds-saves": [
+   "file",
+   5335,
+   "c6b6001af5e1f0d3dc6596d92464d6abd239ce36d3b2a3a7dfc42670f05ad2f3"
+  ]
+ }
+}
