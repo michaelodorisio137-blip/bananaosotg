@@ -1,0 +1,69 @@
+--- a/auto-scene.h
++++ b/auto-scene.h
+@@ -31,8 +31,8 @@
+ static bool ssStop(void);
+ static bool asDiscover(struct GBA*g,unsigned sx,unsigned sy,unsigned sc,unsigned ch,ASC*out){const uint8_t*e=(const uint8_t*)g->memory.wram,*i=(const uint8_t*)g->memory.iwram;ASP p[AS_MAXP];ASM m[AS_MAXC];AST t[AS_MAXC];unsigned np=0,nm=0,nt=0,budget=100000,tries=0;bool found=false;
+  for(unsigned j=0;j<AS_I;j+=4){if(!(j&1023)&&ssStop())return false;unsigned a=as32(i+j);if(a>=0x02000000u&&a<0x02040000u&&!(a&1)){if(np==AS_MAXP)return false;p[np++]=(ASP){j,a-0x02000000u};}}
+- for(unsigned j=0;j<np;j++){if(ssStop())return false;unsigned a=p[j].p;if(a+4>AS_E)continue;unsigned w=as16(e+a),h=as16(e+a+2);if(w>=10&&w<=256&&h>=7&&h<=256&&w*h>=100&&w*h<=16384&&a+4+2*w*h<=AS_E){unsigned mx=0,nz=0,k=0;for(;k<w*h;k++){if(!budget--)return false;unsigned v=as16(e+a+4+2*k);if(v>=4096)break;if(v>mx)mx=v;nz+=v!=0;}if(k==w*h&&mx>=30&&nz>=30){if(nm==AS_MAXC)return false;m[nm++]=(ASM){p[j].at,a,w,h,mx};}}
+- unsigned n=w&0x3fff;for(unsigned span=2;span<=4;span++){unsigned area=span*span;if(n>=30&&n<=4096&&a+2+3*area*n<=AS_E){unsigned mx=0,k=0;for(;k<area*n;k++){if(!budget--)return false;unsigned q=as16(e+a+2+2*k);if(q>=4096||(e[a+2+2*area*n+k]&3))break;if(q>mx)mx=q;}if(k==area*n&&mx>=40){if(nt==AS_MAXC)return false;t[nt++]=(AST){p[j].at,a,n,mx,span};}}}}
++ for(unsigned j=0;j<np;j++){if(ssStop())return false;unsigned a=p[j].p;if(a+4>AS_E)continue;unsigned w=as16(e+a),h=as16(e+a+2);if(w>=10&&w<=256&&h>=7&&h<=256&&w*h>=100&&w*h<=16384&&a+4+2*w*h<=AS_E){unsigned mx=0,nz=0,k=0;for(;k<w*h;k++){if(!(k&255)&&ssStop())return false;if(!budget--)return false;unsigned v=as16(e+a+4+2*k);if(v>=4096)break;if(v>mx)mx=v;nz+=v!=0;}if(k==w*h&&mx>=30&&nz>=30){if(nm==AS_MAXC)return false;m[nm++]=(ASM){p[j].at,a,w,h,mx};}}
++ unsigned n=w&0x3fff;for(unsigned span=2;span<=4;span++){unsigned area=span*span;if(n>=30&&n<=4096&&a+2+3*area*n<=AS_E){unsigned mx=0,k=0;for(;k<area*n;k++){if(!(k&255)&&ssStop())return false;if(!budget--)return false;unsigned q=as16(e+a+2+2*k);if(q>=4096||(e[a+2+2*area*n+k]&3))break;if(q>mx)mx=q;}if(k==area*n&&mx>=40){if(nt==AS_MAXC)return false;t[nt++]=(AST){p[j].at,a,n,mx,span};}}}}
+  for(unsigned j=0;j<nm;j++)for(unsigned k=0;k<nt;k++){if(!asNear(m[j].at,t[k].at)||m[j].m>=t[k].n)continue;for(unsigned l=0;l<np;l++){if(!asNear(p[l].at,t[k].at)||p[l].p+32*(t[k].m+1)>AS_E)continue;ASC c={m[j].p,t[k].p,p[l].p,m[j].w,m[j].h,t[k].n,t[k].m,0,0,t[k].span};for(int y=(int)sy;y+159<(int)(c.h*asSpan(c)*8);y+=256)for(int x=(int)sx;x+239<(int)(c.w*asSpan(c)*8);x+=256){if(++tries>512||!budget||ssStop())return false;c.x=x;c.y=y;if(!asMatch(g,c,sx,sy,sc,ch,&budget))continue;if(found&&(!asSame(*out,c)||out->x!=x||out->y!=y))return false;*out=c;found=true;}}}
+  return found;}
+ /* Require every metatile touched by the expanded canvas to be valid
+--- a/wide-scene.h
++++ b/wide-scene.h
+@@ -62,15 +62,29 @@
+   unsigned word;if(!*budget)return false;--*budget;
+   if(!wsWord(e,c,c.x+x,c.y+y,&word)||word!=wsVRAMWord(v,c,sx+x,sy+y))return false;
+  }
+- for(int y=0;y<160;y+=y?8:8-(sy&7))for(int x=0;x<240;x+=x?8:8-(sx&7)){
+-  unsigned word;if(!*budget)return false;--*budget;
+-  if(!wsWord(e,c,c.x+x,c.y+y,&word)||word!=wsVRAMWord(v,c,sx+x,sy+y))return false;
++ /* Fast probes above already reject unrelated candidates. Expand the
++  * exact map and hardware-ring column offsets once for all native rows,
++  * with the same tile order, comparisons, uniqueness and budget. */
++ unsigned cols=0,mapCol[31],vCol[31];
++ for(int x=0;x<240;x+=x?8:8-(sx&7)){
++  unsigned tx=((sx+x)&(c.sw-1))/8;
++  mapCol[cols]=2*((unsigned)(c.x+x)/8);
++  vCol[cols]=tx/32*0x800+2*(tx&31);cols++;
++ }
++ for(int y=0;y<160;y+=y?8:8-(sy&7)){
++  unsigned ty=((sy+y)&(c.sh-1))/8;
++  const uint8_t*row=e+c.offset+wsHeader(c)+2*((unsigned)(c.y+y)/8*c.w);
++  const uint8_t*vr=v+c.sc+(ty/32)*(c.sw/256)*0x800+64*(ty&31);
++  for(unsigned x=0;x<cols;x++){
++  if(!*budget)return false;--*budget;
++  unsigned word=as16(row+mapCol[x]);if(word!=as16(vr+vCol[x]))return false;
+   unsigned tile=word&1023,pos=c.ch+tile*bytes;
+   if(pos+bytes>0x10000)return false;
+   if(!tileState[tile])tileState[tile]=memcmp(v+pos,zero,bytes)?2:1;
+   if(tileState[tile]==2){nonzero++;if(nseen<24){bool known=false;unsigned key=c.deep?word&0xfff:word;
+    for(unsigned i=0;i<nseen;i++)known|=seen[i]==key;
+    if(!known)seen[nseen++]=key;}}
++ }
+  }
+  return nseen>=24&&nonzero>=100;
+ }
+@@ -88,7 +102,7 @@
+   * candidate slot. No persistent scan per frame once locked. */
+  const uint8_t* banks[2]={(const uint8_t*)g->memory.iwram,(const uint8_t*)g->memory.wram};
+  const unsigned sizes[2]={AS_I,AS_E};
+- unsigned budget=32000,seen[512],count=0;bool found=false;
++ unsigned budget=32000,seen[1024]={0},count=0;bool found=false;
+  for(unsigned bank=0;bank<2;bank++)for(unsigned j=0;j<sizes[bank];j+=4){if(!(j&1023)&&ssStop())return false;
+   unsigned ptr=as32(banks[bank]+j),offset,small;
+   if(ptr&1)continue;
+@@ -106,8 +120,9 @@
+   c.w=wsDim(e,c,0);c.h=wsDim(e,c,1);c.x=(int)sx;c.y=(int)sy;
+   if(!wsBounds(c))continue;
+   unsigned id=(small?0x03000000u:0x02000000u)+c.offset+wide;
+-  bool duplicate=false;for(unsigned k=0;k<count;k++)duplicate|=seen[k]==id;
+-  if(duplicate)continue;if(count==512)return false;seen[count++]=id;
++  unsigned bucket=((id^(id>>16))*0x9e3779b1u)>>22;
++  while(seen[bucket]&&seen[bucket]!=id)bucket=(bucket+1)&1023;
++  if(seen[bucket]==id)continue;if(count==512)return false;seen[bucket]=id;count++;
+   for(c.y=(int)sy;c.y+159<(int)c.h*8;c.y+=(int)c.sh)
+    for(c.x=(int)sx;c.x+239<(int)c.w*8;c.x+=(int)c.sw){
+     if(!budget||ssStop())return false;if(!wsMatch(g,c,sx,sy,&budget)||!wsExterior(g,c))continue;
