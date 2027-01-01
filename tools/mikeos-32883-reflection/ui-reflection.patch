@@ -1,0 +1,254 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1,3 +1,4 @@
++#include "reflection-pref.h"
+ #include "mod_native.h"
+ #include "phone_entry.h"
+ // banana-ui: Banana's frontend. ROCKNIXDS Pixel's engine (ui/rnds, imported unchanged) drawn in software straight
+@@ -1474,6 +1475,23 @@
+ 			const bool changed = settings.gameButton(code, now);
+ 			logf("gbutton %s: %s view %s", b.c_str(), changed ? "switched" : "nothing", settings.gamePanelView().c_str());
+ 		}
++        else if (op == "reflectiontoggle")
++        {
++            const std::string path=o.data+"/reflection.mode";
++            settings.gameReflection(true,reflection_pref_read(path.c_str()));
++            bool before=settings.gameReflectionEnabled();
++            settings.gameRender();
++            float scale=o.h/480.0f;
++            settings.gameTouch(500*scale,40*scale,true);settings.gameTouch(500*scale,40*scale,false);
++            bool after=settings.gameReflectionEnabled();
++            if(after==before||reflection_pref_read(path.c_str())!=after)return 2;
++            settings.gameReflection(true,reflection_pref_read(path.c_str()));
++            if(settings.gameReflectionEnabled()!=after)return 2;
++            settings.gameRender();
++            settings.gameTouch(500*scale,40*scale,true);settings.gameTouch(500*scale,40*scale,false);
++            if(settings.gameReflectionEnabled()!=before||reflection_pref_read(path.c_str())!=before)return 2;
++            logf("PASS classic bottom-menu reflection toggle persisted and restored");
++        }
+ 		else if (op == "classicmirror")
+         {
+             // Same native Settings HUD render used for the live reflection overlay.
+@@ -2918,6 +2936,8 @@
+         rf_session* mirror = mirrorFd>=0 ? rf_session_make(disp.pollFd(),mirrorFd,disp.mirrorCrtc(panelScreen),
+             disp.width(),disp.height(),nowMs(),mirrorWater,&disp.mirrorCookie) : nullptr;
+         bool mirrorActive = false, mirrorStopping = false;
++        bool mirrorPaused=!reflection_pref_read((o.data+"/reflection.mode").c_str());
++        settingsView.gameReflection(mirror!=nullptr,!mirrorPaused);
+         if(mirror)rf_session_resilient(mirror,n64Resilient);
+         if(mirrorFd>=0) logf("GPU mirror: %s",mirror?"lease consumer ready":"unavailable, static controls");
+         double lastMirrorStart = nowMs(), mirrorStopAt = 0;
+@@ -3032,8 +3052,18 @@
+ 				if (settingsView.gameWake()) { bottomIdle.activity(t); if(azReflectionEnabled) azMenuWake(t); }	// an achievement on the panel: shown lit
+                 // Five seconds after the last panel interaction, crossfade the menu to the water mirror.
+ if (mirrorStopping)stopMirror();
+-                if (mirror && !mirrorStopping)
++                if (mirror && !mirrorStopping && !settingsView.gameReflectionEnabled()) {
++                    if(!mirrorPaused){
++                        int drained=rf_session_pause(mirror,t,disp.flipPending());
++                        if(drained<0)stopMirror();
++                        else if(drained>0){
++                            if(mirrorActive&&!disp.mirrorRestore(panelScreen))disp.restore();
++                            mirrorPaused=true;mirrorActive=false;be.invalidate();want=true;
++                        }
++                    }
++                }else if (mirror && !mirrorStopping)
+                 {
++                    if(mirrorPaused){rf_session_resume(mirror,t);mirrorPaused=false;lastMirrorStart=t;want=true;}
+                     const bool changed = want;
+                     if (changed) { settingsView.mirrorHudReset(disp.width(),disp.height()); settingsView.mirrorHudStyle=true; settingsView.gameRender(); settingsView.mirrorHudStyle=false; }
+                     int state = rf_session_frame(mirror,t,disp.flipPending(),changed,be.pixels(panelScreen),settingsView.mirrorHudPixels());
+@@ -3084,7 +3114,7 @@
+                         };
+                         settingsView.gameRender();
+                         be.overlay=overlay;
+-                    }else if (mirror && !mirrorActive) {
++                    }else if (mirror && !mirrorActive && !mirrorPaused) {
+                         be.beginScreen(panelScreen);
+                         be.fill(0,0,disp.width(),disp.height(),rnds::Color::hex(0x000000));
+                         be.endScreen();
+@@ -3128,7 +3158,7 @@
+ 			for (int i = 0; i < ni; i++) fds[nf++] = { in[i], POLLIN, 0 };
+ 			if (outFd >= 0) { outAt = nf; fds[nf++] = { outFd, POLLIN, 0 }; }
+ 			if (pidFd >= 0) { pidAt = nf; fds[nf++] = { pidFd, POLLIN, 0 }; }
+-			if (poll(fds, nf, mirror ? (n64Resilient && !mirrorActive ? 16 : 4) : (compLink.waiting() ? 10 : ((azAlpha>0 && azAlpha<1) || (azAlpha>0 && nowMs()-azRippleAt<850) ? 50 : 100))) <= 0) continue;	// (an export's answer is looked for, not signalled)
++			if (poll(fds, nf, mirror && !mirrorPaused ? (n64Resilient && !mirrorActive ? 16 : 4) : (compLink.waiting() ? 10 : ((azAlpha>0 && azAlpha<1) || (azAlpha>0 && nowMs()-azRippleAt<850) ? 50 : 100))) <= 0) continue;	// (an export's answer is looked for, not signalled)
+ 			if (pidAt >= 0 && (fds[pidAt].revents & POLLIN)) continue;	// it ended: waitpid above
+ 			if (fds[0].revents & POLLIN) disp.handleEvents();
+ 			if (outAt >= 0 && (fds[outAt].revents & POLLIN))
+@@ -3161,7 +3191,7 @@
+ 						}
+ 						if (ev.type == InputEvent::RELEASE) return;
+ 						if (ev.screen != panelScreen) return; // touch only on the panel
+-                        if (mirror && !mirrorStopping && (ev.type==InputEvent::TOUCH_DOWN||ev.type==InputEvent::TOUCH_MOVE||ev.type==InputEvent::TOUCH_UP))
++                        if (mirror && !mirrorStopping && !mirrorPaused && (ev.type==InputEvent::TOUCH_DOWN||ev.type==InputEvent::TOUCH_MOVE||ev.type==InputEvent::TOUCH_UP))
+                         {
+                             const int e=ev.type==InputEvent::TOUCH_DOWN ? RF_DOWN : ev.type==InputEvent::TOUCH_MOVE ? RF_MOVE : RF_UP;
+                             if (rf_session_input(mirror,e,nowMs(),ev.x,ev.y)) { bottomIdle.activity(nowMs()); want=true; return; }
+@@ -3466,7 +3496,6 @@
+         classicLink.begin(panel && gameScreen==0,sd.id,o.data+"/classic-layers");
+         MirrorLink mirrorLink;
+         if (!disp.mirrorCookie && gameScreen==0 &&
+-            (n64Mupen || getConfValue(o.data+"/settings.conf","azeez_idle_reflection","on")!="off") &&
+             MirrorLink::approved(panel,sd.id,n64Mupen ? n64Route : sd.run)) mirrorLink.open();
+         pid_t pid = fork();
+         if (pid!=0) mirrorLink.parent();
+--- a/src/settings.h
++++ b/src/settings.h
+@@ -109,6 +109,8 @@
+ 		// RetroArch (save, load, its menu, fast forward, quit), in the in-game menu's look.
+ 		enum GameAction { G_NONE, G_SAVE, G_LOAD, G_MENU, G_FFWD, G_QUIT, G_LOADSLOT, G_RESET, G_DB_APPLY };
+ 		void gameOpen(const std::string& title, const std::string& system, int screen, bool touch);
++        void gameReflection(bool available,bool enabled) { gReflectionAvailable=available;gReflectionEnabled=enabled;gReflectionDown=false; }
++        bool gameReflectionEnabled() const { return gReflectionEnabled; }
+         void gameCover(const std::string& path) { gCoverPath=path; gCoverTex.reset(); gCoverTried=false; }
+ 		// the panel's on-screen keyboard (a computer's game: C64, ZX Spectrum): the virtual keyboard the emulator
+ 		// reads as a USB one (vkbd.h), made before the game starts. null: no Keys tile on the panel
+@@ -846,6 +848,7 @@
+ 		void gameStatesScan();
+ 		void gameStatesFrame(const SPal& p);
+ 		bool gTouch = true;
++        bool gReflectionAvailable=false,gReflectionEnabled=true,gReflectionDrawn=false,gReflectionDown=false;
+ 		// the panel's on-screen keyboard (a computer's game: the C64's LOAD"*",8,1 with a finger on the bottom screen).
+ 		// vkbd is the emulator's own keyboard (vkbd.h), made before the game started and gone after it; the Keys tile
+ 		// opens the pages, a tap types the key into the game
+--- a/src/settings_gamepanel.cpp
++++ b/src/settings_gamepanel.cpp
+@@ -1,3 +1,4 @@
++#include "reflection-pref.h"
+ #include "mirror-hud.h"
+ // banana-ui: the game panel - the other screen while a RetroArch game plays: the game, its achievements
+ // (RetroAchievements: RetroArch's log, the server), the tiles (save, load, menu, fast, quit, the keyboard), the save
+@@ -1094,6 +1095,16 @@
+ 	Settings::GameAction Settings::gameTouch(float x, float y, bool down)
+     {
+         const float cx=x/s,cy=y/s;
++        if(gReflectionDrawn&&gReflectionAvailable&&cx>=440&&cx<572&&cy>=18&&cy<64){
++            if(down)gReflectionDown=true;
++            else if(gReflectionDown){
++                gReflectionDown=false;
++                if(reflection_pref_write((data+"/reflection.mode").c_str(),!gReflectionEnabled))
++                    gReflectionEnabled=!gReflectionEnabled;
++            }
++            return G_NONE;
++        }
++        if(!down)gReflectionDown=false;
+         if (getenv("MIKEOS_TEST_CLASSIC_TOUCH")) fprintf(stderr,"classic-touch raw %.2f %.2f scale %.2f logical %.2f %.2f down %d ready %d keys %d ach %d page %d prev %d\n",x,y,s,cx,cy,down,classicLayers.ready(),gKeysOpen,gAchOpen,classicPage,classicDown);
+         if (classicPage) {
+             int ch=classicHit(cx,cy);
+@@ -1513,7 +1524,7 @@
+ 
+ 	void Settings::gameRender()
+ 	{
+-        classicEntryDrawn=false;
++        classicEntryDrawn=false;gReflectionDrawn=false;
+ 		frame++;	// (a frame of the cache's, as render()'s: evict() after it)
+ 		gameFrame();
+         gCoverDrawing=false;
+@@ -1743,7 +1754,7 @@
+ 		box("bubble", false, 18, 14, 604, 54);
+ 		std::string sys = fit(gSystem, true, 17, 200);
+ 		float sw = text(sys, true, 17, 0, 0, p.muted, false, 0, true);
+-		const float sysEnd = compOn() ? 574 : 602;	// (the companion's icon at the header's right end)
++		const float sysEnd = gReflectionAvailable&&gTouch ? 428 : (compOn() ? 574 : 602);	// (the companion's icon at the header's right end)
+ 		if (rpText.empty())
+ 		{
+ 			text(sys, true, 17, sysEnd - sw, 31, p.muted);
+@@ -1754,8 +1765,13 @@
+ 			// the game's rich presence under its name (RetroAchievements, any game with a script: "Lv 23, Viridian Forest")
+ 			text(sys, true, 15, sysEnd - sw * 15 / 17, 20, p.muted);
+ 			text(fit(gTitle, true, 19, sysEnd - 62 - sw), true, 19, 38, 18, p.ink);
+-			text(fit(rpText, false, 15, 564), false, 15, 38, 44, p.accent);
++			text(fit(rpText, false, 15, gReflectionAvailable&&gTouch?390:564), false, 15, 38, 44, p.accent);
+ 		}
++        if(gReflectionAvailable&&gTouch){
++            gReflectionDrawn=true;
++            box("slot",gReflectionEnabled,440,18,132,46);
++            text(gReflectionEnabled?"Reflect: On":"Reflect: Off",true,15,449,32,gReflectionEnabled?p.accent:p.ink);
++        }
+ 		// ---- the achievements (or, after a tap on them, the save states)
+ 		if (gStates) gameStatesFrame(p);
+ 		else {
+--- a/src/native-session.c
++++ b/src/native-session.c
+@@ -1,8 +1,10 @@
+ #include <stdlib.h>
++#include <poll.h>
+ #include "hud-compose.h"
+ #include <math.h>
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
+ #include "frame-transport.h"
++#include "reflection-pause.h"
+ #include "ui-lifecycle.h"
+ #include "mirror-lifetime.h"
+ #include <EGL/egl.h>
+@@ -33,6 +35,7 @@
+     struct rf_ui ui;
+     bool ack,drawn,broken;
+     bool has_ripple;
++    struct rf_discard_state stale;
+     uint64_t wave_start;
+     float ripple_x, ripple_y;
+ };
+@@ -91,7 +94,7 @@
+ }
+ bool rf_session_open(struct rf_session* s,int drm,int socket,uint32_t crtc,uint32_t w,uint32_t h,
+                      uint64_t ms,const char* fragment){
+-    memset(s,0,sizeof *s);s->socket=socket;
++    memset(s,0,sizeof *s);s->socket=socket;rf_discard_init(&s->stale);
+     s->w=w;s->h=h;rf_ui_begin(&s->ui,ms);
+     s->display=rf_display_open(drm,crtc,w,h);
+     if(!s->display)return false;
+@@ -121,7 +124,7 @@
+ /* Draw from the same-frame GPU loan. hud_pixels is optional RGBA UI-only
+  * data in texture row order, refreshed only on dirty UI, never game pixels.
+  * 1: GPU is active; 0: awaiting valid producer; -1: restore CPU route. */
+-int rf_session_tick(struct rf_session* s,uint64_t ms,bool cpu_busy,bool hud_visible,const void* hud_pixels){
++static int rf_session_tick(struct rf_session* s,uint64_t ms,bool cpu_busy,bool hud_visible,const void* hud_pixels,bool drain_only){
+     if(!s->display||s->broken)return -1;
+     if(s->drawn&&!*s->flip_cookie)rf_display_flipped(s->display);
+     if(s->loan.serial&&!s->ack){
+@@ -142,6 +145,9 @@
+         s->ack=false;s->loan.serial=0;
+     }
+     if(*s->flip_cookie)return s->drawn?1:0;
++    if(drain_only)return 2;
++    int discard=rf_discard_stale(s->socket,&s->stale);
++    if(discard<0)goto fallback;if(!discard)return 0;
+     struct rf_packet pkt;int fds[2];
+     int r=rf_receive(s->socket,&pkt,fds);
+     if(r<0)goto fallback;
+@@ -178,6 +184,7 @@
+     return -1;
+ }
+ void rf_session_drop(struct rf_session* s){
++    rf_discard_close(&s->stale);
+     if(s->display){
+         discard_image(s);
+         rf_display_drop(s->display);s->display=NULL;
+@@ -225,7 +232,15 @@
+         }
+         s->hud_dirty=true;
+     }
+-    return rf_session_tick(s,ms,busy,visible,visible && s->hud_dirty?s->hud_staging:NULL);
++    return rf_session_tick(s,ms,busy,visible,visible && s->hud_dirty?s->hud_staging:NULL,false);
++}
++int rf_session_pause(struct rf_session* s,uint64_t ms,bool busy){
++    int r=rf_session_tick(s,ms,busy,false,NULL,true);
++    return r<0?-1:r==2?1:0;
++}
++void rf_session_resume(struct rf_session* s,uint64_t ms){
++    s->drawn=false;s->last_source=ms;s->has_ripple=false;s->stale.budget=RF_SLOTS;
++    rf_ui_begin(&s->ui,ms);s->ui.view=RF_CONTROLS;
+ }
+ bool rf_session_input(struct rf_session* s,int ev,uint64_t ms,int x,int y){
+     return rf_session_touch(s,(enum rf_event)ev,ms,x,y);
+--- a/src/reflection-owner.h
++++ b/src/reflection-owner.h
+@@ -10,4 +10,6 @@
+ bool rf_session_input(rf_session*,int ev,uint64_t ms,int x,int y);
+ void rf_session_free(rf_session*);
+ void rf_session_resilient(rf_session*,bool);
++int rf_session_pause(rf_session*,uint64_t ms,bool cpu_busy);
++void rf_session_resume(rf_session*,uint64_t ms);
+ }
