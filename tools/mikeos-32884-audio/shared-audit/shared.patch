@@ -1,0 +1,54 @@
+--- a/native-gb/wario13-runtime.h
++++ b/native-gb/wario13-runtime.h
+@@ -256,15 +256,22 @@
+  return n;
+ }
+ static unsigned wl1_span(GB_gameboy_t*g,const struct w13_live*s,int x,int y,unsigned limit,struct exterior_pixel*out){
+- if(s->kind!=1||!limit||!s->valid)return 0;
+- struct exterior_pixel first;if(!w13_sample(g,s,x,y,&first))return 0;
++ if(s->kind!=1||!limit||!s->valid||!w13_memory(g,1)||g->cgb_mode!=s->cgb||
++    s->ctrl!=g->io_registers[GB_IO_LCDC]||s->sx!=g->io_registers[GB_IO_SCX]||s->sy!=g->io_registers[GB_IO_SCY])return 0;
++ const uint8_t*a0=g->mbc_ram;int cx,cy;
++ if(!w13_wl1_camera(g,&cx,&cy)||cx!=s->nominalx||cy!=s->nominaly||a0[0x804]!=s->level||
++    (wl1_native_exact?w13_be16(a0+0x98e)!=s->door:a0[0x938]!=s->room))return 0;
+  int wx=x+s->x,wy=y+s->y;
+  unsigned n=8-(wx&7);if(n>limit)n=limit;
+  if(wx<s->left||wx>=s->right||wy<s->top||wy>=s->bottom){
++  unsigned col=g->cgb_mode?0:g->io_registers[GB_IO_BGP]&3;
++  const struct exterior_pixel first={g->background_palettes_rgb[col],0,false};
+   for(unsigned j=0;j<n;j++)out[j]=first;return n;
+  }
+  unsigned k;if(!w13_key(g,1,wx,wy,&k,NULL))return 0;
+- uint8_t t=w13_tile(g,1,s->table,k),at=g->cgb_mode?s->attr[k]:0;
++ uint8_t t=w13_tile(g,1,s->table,k),at=0;
++ if(t!=s->signature[k])return 0;
++ if(g->cgb_mode){if(s->votes[k]<3||!s->other[k]||s->conflict[k])return 0;at=s->attr[k];}
+  unsigned a=((s->ctrl&0x10)?(unsigned)t*16:0x1000+(int8_t)t*16)+((at&8)?0x2000:0)+2*((wy&7)^((at&0x40)?7:0));
+  if(a+1>=g->vram_size)return 0;
+  unsigned lo=g->vram[a],hi=g->vram[a+1];const uint32_t*pal=g->background_palettes_rgb+4*(at&7);
+--- a/SameBoy/Core/wario_color.c
++++ b/SameBoy/Core/wario_color.c
+@@ -17,6 +17,7 @@
+ static bool material_ready;
+ static unsigned selected_palette=WC_PALETTE_WARIO;
+ static const uint8_t *cached_mask[40];
++static uint8_t cached_tile[40][32];
+ static uint64_t cached_hash[40];
+ static unsigned cached_kind[40];
+ static uint64_t fingerprint(const uint8_t *bytes,size_t count){
+@@ -118,8 +119,14 @@
+         int y=g->ram[0xa87],x=g->ram[0xa88];
+         if((int)o[0]<y-45||(int)o[0]>y+6||(int)o[1]<x-25||(int)o[1]>x+25)return NULL;
+     }
+-    uint64_t h=fingerprint(g->vram+16*(o[2]&254),32);
++    const uint8_t*tile_bytes=g->vram+16*(o[2]&254);
+     unsigned old=cached_kind[index];
++    /* All live pose/palette/OAM guards above still execute. Most 8x16
++     * sprite rows reuse the same exact 32 source bytes; compare them
++     * directly before recomputing the full tile fingerprint. */
++    if(old==kind&&!memcmp(cached_tile[index],tile_bytes,32))return cached_mask[index];
++    uint64_t h=fingerprint(tile_bytes,32);
++    memcpy(cached_tile[index],tile_bytes,32);
+     if(old==kind&&cached_hash[index]==h)return cached_mask[index];
+     const struct wc_tile *a=loaded_count?loaded_profile:kind==2?wc_tiles2:wc_tiles3;
+     size_t lo=0,hi=loaded_count?loaded_count:kind==2?sizeof wc_tiles2/sizeof wc_tiles2[0]:sizeof wc_tiles3/sizeof wc_tiles3[0];
