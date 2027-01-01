@@ -1,0 +1,80 @@
+name: MikeOS 28.83 GBA reflection reconstruction
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32883-optional-feature-cleanup]
+    paths: [".github/workflows/mikeos-32883-gba-reflection.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gba:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate exact released GBA source and rebuild native
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential clang lld cmake pkg-config libsdl2-dev libgles-dev libfreetype-dev libegl-mesa0 libgl1-mesa-dri libpng-dev zlib1g-dev
+          mkdir gba ota
+          gh release download v3.0.28.82 -R "$GITHUB_REPOSITORY" -p mikeos-gba-overlay-recovery-corresponding-source.tar.gz -D ota
+          echo 'cc60a48cfb52b70c3d257402921311a4234bd45682427230c34bdbed727dd825  ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba
+          p="$PWD/tools/mikeos-32881-sma2-recovery"
+          q="$PWD/tools/mikeos-32881-dawnie"
+          base64 -d "$q/reconstructed-gba-checkpoint.patch.gz.b64" | gzip -d > "$q/reconstructed-gba-checkpoint.patch"
+          echo "3f857ae80ec288d8534b06497ccd31ad21dce8cbc71628e2114dc96061a29018  $q/reconstructed-gba-checkpoint.patch" | sha256sum -c -
+          mkdir gba/mgba
+          tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          prior="$PWD/gba/recipe/mikeos-32877-wario-full240"
+          p80="$PWD/gba/recipe/mikeos-32880-palette-camera"
+          (cd gba; bash "$prior/prepare-gba.sh")
+          cp "$prior/wario4-complete-catalog.h" gba/mgba/
+          (cd gba/mgba; patch --fuzz=0 -p1 < "$prior/wario4-full240.patch")
+          cp "$p80/sma-snes-colors.h" "$p80/sma-snes-color-data.h" gba/mgba/
+          (cd gba/mgba
+           patch --fuzz=0 -p1 < "$p80/dkc-snes-color.patch"
+           patch --fuzz=0 -p1 < "$p80/dkc-auto-fetch.patch"
+           patch --fuzz=0 -p1 < "$p80/sma-colors.patch"
+           patch --fuzz=0 -p0 < "$p80/palette-preference.patch"
+           patch --fuzz=0 -p1 < "$p80/palette-cheat-identity.patch"
+           patch --fuzz=0 -p1 < "$p80/sma1-camera-hud.patch"
+           patch --fuzz=0 -p1 < "$p80/sma4-camera-merged.patch"
+          )
+          (cd "$p80"; sha256sum -c post-build-source-patches.sha256)
+          (cd gba/mgba
+           while read -r hash file; do
+             case "$file" in stereo-*|*.md) continue;; *.patch) patch --batch --forward --fuzz=0 -p1 < "$p80/$file";; esac
+           done < "$p80/post-build-source-patches.sha256"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-title-recovery.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-opening-cutscene.patch"
+           patch --batch --fuzz=0 -p2 < "$p/sma2-map-connection.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-story.patch"
+           patch --batch --fuzz=0 -p1 < "$q/reconstructed-gba-checkpoint.patch"
+          )
+          python3 "$p80/test-gba-cadence-current.py" gba/mgba/t2mgba.c
+          d="$PWD/tools/mikeos-scene-search-speed"
+          (cd gba/mgba; sha256sum -c "$d/gba-base.sha256"; patch --batch --fuzz=0 -p1 < "$d/gba.patch")
+          r="$PWD/tools/mikeos-32883-reflection"
+          (cd gba; sha256sum -c "$r/gba-reflection-base.sha256"; patch --fuzz=0 -p1 < "$r/gba-reflection.patch"; cp "$r/reflection-pref.h" mgba/)
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$PWD/gba/mgba"
+          cmake --build gba/build --target t2mgba --parallel 4
+          readelf -h gba/build/t2mgba | grep AArch64
+      - name: Native GBA reflection and expanded scene regression
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --reflection-selftest
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          env -u T2MGBA_PREFS_FILE gba/build/t2mgba --scene-default-selftest on
+          echo 'PASS native GBA persistent reflection and all tested prior scene paths'
