@@ -4,6 +4,9 @@ on:
   push:
     branches: [mikeos-32883-optional-feature-cleanup]
     paths: [".github/workflows/mikeos-32883-optional-cleanup.yml"]
+concurrency:
+  group: mikeos-32883-cleanup-validation
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
@@ -117,6 +120,14 @@ jobs:
           grep -q 'homeid nds: tile' evidence/headless.log
           grep -q 'homeid gba: tile' evidence/headless.log
           ! grep -E 'helpcheck (Nintendo DS > Emulator|Nintendo DS > SuperDrastic|SuperDrastic >|SuperDrastic hotkeys >|Game page > Emulator|Game page > Threaded 3D)' evidence/headless.log
+          # Exercise large real game list during fast repeated navigation.
+          python3 - <<'PY'
+          from pathlib import Path
+          for i in range(3000): (Path("card/roms/gba")/f"Test {i:04}.gba").write_text("synthetic")
+          PY
+          "$ui/banana-ui" --headless "$PWD/evidence/scroll-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$PWD/card/roms" --data "$PWD/card/banana" --script "homeid gba; press a; bench 120 2 right; shot scroll" 2>evidence/scroll.log
+          grep -q "bench: 120 frames" evidence/scroll.log
+          grep "bench:" evidence/scroll.log
           strip --strip-unneeded "$ui/banana-ui"
           sudo cp "$ui/banana-ui" rootfs/usr/bin/banana-ui
           echo 'PASS actual ARM64 UI, retired shelf gating, original playlists and MichaelDS menu'
