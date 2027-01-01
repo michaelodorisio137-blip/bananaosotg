@@ -1,0 +1,235 @@
+--- a/native-gb/auto-scene-runtime.h
++++ b/native-gb/auto-scene-runtime.h
+@@ -1,6 +1,9 @@
+ #ifndef MICHAELBOY_AUTO_SCENE_RUNTIME_H
+ #define MICHAELBOY_AUTO_SCENE_RUNTIME_H
+ #include <SDL2/SDL.h>
++#ifdef __linux__
++#include <sched.h>
++#endif
+ #include "auto-scene-discovery.h"
+ #include "auto-scene-cache.h"
+ #include "dkl32-discovery.h"
+@@ -57,7 +60,13 @@
+  return SDL_AtomicGet(&j->cancel)||SDL_GetTicks64()>j->deadline;
+ }
+ static int ad_worker(void*arg){
+- struct adjob*j=arg;SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);ad_working=j;ad_cancelled=ad_should_cancel;j->deadline=SDL_GetTicks64()+80000;j->freq=SDL_GetPerformanceFrequency();j->slice=SDL_GetPerformanceCounter();
++ struct adjob*j=arg;SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
++#ifdef SCHED_IDLE
++ /* Make speculative discovery strictly subordinate to runnable gameplay,
++  * audio and display threads, even when the kernel has no spare core. */
++ struct sched_param idle={0};(void)sched_setscheduler(0,SCHED_IDLE,&idle);
++#endif
++ ad_working=j;ad_cancelled=ad_should_cancel;j->deadline=SDL_GetTicks64()+80000;j->freq=SDL_GetPerformanceFrequency();j->slice=SDL_GetPerformanceCounter();
+  struct admem m[3]={{j->ram,j->rn},{j->sram,j->sn},{j->rom,j->romn}};
+  struct adtags t[2]={{j->tags[0],j->times[0],j->rn},{j->tags[1],j->times[1],j->sn}};
+  /* DKL-like headers only prioritize the known 32x32 format. They are
+@@ -302,4 +311,12 @@
+  unsigned raw=((g->vram[addr]>>bit)&1u)|(((g->vram[addr+1]>>bit)&1u)<<1);unsigned col=g->cgb_mode?raw:((g->io_registers[GB_IO_BGP]>>(raw*2))&3);
+  *p=(struct exterior_pixel){g->background_palettes_rgb[col+4*(a&7)],raw,!!(a&0x80)};ad_used_exterior=true;return true;
+ }
++/* Span optimization only for the generic proven auto provider. Reuse the
++ * row's exact decoded pixels; no cross-scanline or cross-frame reuse. */
++static unsigned ad_live_span(GB_gameboy_t*g,int x,int y,unsigned limit,struct exterior_pixel*out){
++ if(!limit||!azgb_rendering_row||!ad_live_sample(g,x,y,out))return 0;
++ unsigned pixel=(x+ad_cache.sx)&7,n=8-pixel;if(n>limit)n=limit;
++ for(unsigned j=1;j<n;j++)out[j]=ad_row_sample.p[pixel+j];
++ return n;
++}
+ #endif
+--- a/native-gb/scene-adapter.h
++++ b/native-gb/scene-adapter.h
+@@ -182,7 +182,7 @@
+ }
+ static void scene_auto_mode(GB_gameboy_t*g,int mode,struct gb_layers layers){
+     ad_snapshot_requested=mode!=144&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND;
+-    if(ray_catalog.target&&mode!=144&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){ad_mode(g,false);azgb_scene_bg=ray_bg;return;}
++    if(ray_catalog.target&&mode!=144&&layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND){ad_mode(g,false);azgb_scene_bg=ray_bg;azgb_scene_span=NULL;return;}
+     if((wl1_re||wl1_retail||wl1_title.valid)&&w13_enabled){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     if(w13_kind==1&&w13_enabled&&wl1_overworld_mode(g)&&wl1_map.valid){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     if(scene_current==SCENE_WL2&&wl_enabled&&((wl_exact&&layers.layout)||wl_current.valid)){if(wl_exact&&layers.layout){wl2_frame.valid=wl2_frame.complete=wl2_panel.valid=wl2_panel.complete=false;}ad_mode(g,false);azgb_scene_bg=wl_bg;return;}
+@@ -198,6 +198,7 @@
+     if(w13_enabled&&(w13_kind==3||(w13_current.valid&&!g->cgb_mode))){ad_mode(g,false);azgb_scene_bg=w13_or_auto;return;}
+     ad_mode(g,mode!=144&&(layers.state[LAYER_BG]==LAYER_SCENE||(layers.layout&&layers.state[LAYER_BG]>=LAYER_EXTEND)));
+     azgb_scene_bg=w13_enabled?w13_or_auto:scene_current==SCENE_WL2?wl_or_auto:scene_current==SCENE_LAND2?land2_or_auto:scene_current==SCENE_LAND1?land1_or_auto:scene_current==SCENE_M2?m2_or_auto:scene_current==SCENE_K1?k1_or_auto:ad_enabled?ad_live_sample:NULL;
++    if(scene_current==SCENE_NONE&&!w13_kind)azgb_scene_span=ad_enabled?ad_live_span:NULL;
+ }
+ static void scene_invalidate(void){wl1_submap.valid=wl1_submap.complete=false;wl1_submap.profile=NULL;wl2_frame.valid=wl2_frame.complete=wl2_panel.valid=wl2_panel.complete=false;wl_reset();ray_invalidate();land2_panel.route=land2_panel.valid=land2_panel.complete=false;wl1_title.valid=wl1_title.complete=false;wl1_treasure.valid=wl1_treasure.complete=false;land2_frame.valid=false;wl1_map.valid=wl1_map.complete=false;w13_frame.valid=false;if(ad_enabled)ad_reset(true);slg_clear();w13_reset(&w13_current);land1_reset();land2_reset(&land2_current);m2_reset(&m2_current);m2_used=false;k1_reset(&k1_current);k1_used=false;}
+ static void scene_shutdown(void){ad_finish();}
+--- a/native-gb/auto-scene-index.h
++++ b/native-gb/auto-scene-index.h
+@@ -24,13 +24,13 @@
+  uint32_t*cursor=malloc(65536*sizeof *cursor);
+  if(!offsets||!positions||!cursor)goto fail;
+  for(size_t p=0;p+1<m.n;p++){
+-  if(!(p&65535)&&ad_cancel_now())goto fail;
++  if(!(p&4095)&&ad_cancel_now())goto fail;
+   offsets[adfind_pair(m.p+p)+1]++;
+  }
+  for(unsigned k=1;k<=65536;k++)offsets[k]+=offsets[k-1];
+  memcpy(cursor,offsets,65536*sizeof *cursor);
+  for(size_t p=0;p+1<m.n;p++){
+-  if(!(p&65535)&&ad_cancel_now())goto fail;
++  if(!(p&4095)&&ad_cancel_now())goto fail;
+   positions[cursor[adfind_pair(m.p+p)]++]=(uint32_t)p;
+  }
+  free(cursor);*i=(struct adfind_index){m.p,m.n,offsets,positions};return true;
+--- a/native-gb/auto-scene-discovery.h
++++ b/native-gb/auto-scene-discovery.h
+@@ -75,7 +75,7 @@
+  for(unsigned j=0;j<n;j++){uint32_t v=t->time[cells[j]];unsigned hit=0;for(unsigned k=0;k<n;k++)if(t->time[cells[k]]>=v&&t->time[cells[k]]-v<=8)hit++;if(hit>best){best=hit;lo=v;}}
+  if(best<64||best*100<n*80)return false;p->lo=lo>2?lo-2:1;p->hi=lo+10;
+  for(unsigned j=0;j<n;j++){int z=cells[j];if(t->time[z]<lo||t->time[z]>lo+8)continue;uint32_t v=t->site[z];unsigned k=0;while(k<p->n&&p->writer[k]!=v)k++;if(k==p->n){if(p->n>=16)return false;p->writer[p->n++]=v;}}
+- p->base=-1;p->last=-1;unsigned good=0;for(unsigned j=0;j<t->n;j++)if(ad_tag(p,t,j)){if(p->base<0)p->base=j;p->last=j;good++;}
++ p->base=-1;p->last=-1;unsigned good=0;for(unsigned j=0;j<t->n;j++){if(!(j&255)&&ad_cancel_now())return false;if(ad_tag(p,t,j)){if(p->base<0)p->base=j;p->last=j;good++;}}
+  if(p->base<0||h.origin<p->base||h.origin>p->last)return false;
+  int stride=ad_stride(h),off=h.origin-p->base;
+  if(h.page){if(good*4<(unsigned)(p->last-p->base+1)*3)return 0;if(h.col!=off%16)return -1;p->w=((p->last-p->base+256)/256)*16;p->h=16;p->row=(off%256)/16;p->col=off/256*16+h.col;}
+--- a/native-gb/water.h
++++ b/native-gb/water.h
+@@ -3,6 +3,7 @@
+ #define GAMEMAN_WATER_H
+ #include <GLES3/gl3.h>
+ #include "layers.h"
++#include "reflection-cadence.h"
+ #include "hud-font.h"
+ #include <unistd.h>
+ #include <math.h>
+@@ -74,7 +75,7 @@
+ struct water_slot{SDL_atomic_t state;GLuint frame,hud;GLsync fence;unsigned serial;uint64_t hudmode;int overlay;float ripple[3];};
+ enum water_tool_action { WT_NONE, WT_SAVE, WT_LOAD, WT_SLOT_PREV, WT_SLOT_NEXT, WT_GLOBAL, WT_TOGGLE, WT_REMOVE, WT_ADD, WT_DB_OPEN, WT_DB_ADD };
+ struct water_tools { unsigned page,slot,count,selected,scroll,revision,db_count,db_scroll,db_selected; bool occupied,enabled; char status[40],input[10],rows[4][28],db_rows[4][36]; enum water_tool_action action; };
+-struct water_ctx{struct water_tools tools;SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height;uint64_t mode;bool shown,layout_applied;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
++struct water_ctx{struct water_tools tools;SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height;uint64_t mode;bool shown,layout_applied,reflection_throttle;unsigned reflection_good;struct mikeos_reflection_cadence reflection_clock;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
+ static GLuint water_compile(GLenum type,const char* src){GLuint s=glCreateShader(type);glShaderSource(s,1,&src,NULL);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){char buf[2048];glGetShaderInfoLog(s,sizeof(buf),NULL,buf);fprintf(stderr,"GameMan shader %s\n",buf);glDeleteShader(s);return 0;}return s;}
+ static GLuint water_program(const char* source){GLuint v=water_compile(GL_VERTEX_SHADER,water_vs),f=water_compile(GL_FRAGMENT_SHADER,source);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}GLuint p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);GLint ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(p);return 0;}return p;}
+ static void water_rect(struct water_ctx *w,int x,int y,int a,int b,uint8_t r,uint8_t g,uint8_t blue,uint8_t alpha){
+@@ -258,11 +259,18 @@
+  * Copy the composed screen into a tiny GPU-only snapshot if a slot is free. */
+ static void water_publish(struct water_ctx*w,int mode,uint64_t now,struct gb_layers layers){
+  if(!SDL_AtomicGet(&w->running))return;
++ /* The lower cosmetic reflection must never contend with a late top frame.
++  * Maintain full cadence when there is room, conserve one of every two
++  * snapshots under pressure, and do not delay menus or touch feedback. */
++ bool due=mikeos_reflection_due(&w->reflection_clock);
++ bool overlay=water_visible(w,now);
++ bool ripple=w->wave_idx&&now-w->waves[(w->wave_idx-1)%4].when<750;
++ if(w->reflection_throttle&&!due&&!overlay&&!ripple)return;
+  struct water_slot*s=NULL;for(int i=0;i<WATER_SLOTS;i++)if(SDL_AtomicCAS(&w->slots[i].state,WATER_FREE,WATER_WRITING)){s=&w->slots[i];break;}
+  if(!s){w->skipped++;return;}
+  glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,w->fbo);glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s->frame,0);
+  glBlitFramebuffer(0,0,640,480,0,0,WATER_W,WATER_H,GL_COLOR_BUFFER_BIT,GL_LINEAR);glBindFramebuffer(GL_FRAMEBUFFER,0);
+- s->overlay=water_visible(w,now);
++ s->overlay=overlay;
+  uint64_t hudkey=(uint64_t)mode|(layers_signature(layers)<<10)|(w->layout_applied?1<<20:0)|((uint64_t)w->tools.revision<<21);
+  if(s->overlay&&s->hudmode!=hudkey){
+    if(w->mode!=hudkey){water_menu(w,mode,layers);w->mode=hudkey;}
+@@ -272,11 +280,16 @@
+  s->fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);if(!s->fence){SDL_AtomicSet(&w->stop,1);SDL_AtomicSet(&s->state,WATER_FREE);return;}
+  glFlush();s->serial=++w->serial;w->published++;SDL_AtomicSet(&s->state,WATER_READY);SDL_SemPost(w->signal);
+ }
++static void water_budget(struct water_ctx*w,double slack_ms){
++ if(slack_ms<3.0){w->reflection_throttle=true;w->reflection_good=0;}
++ else if(w->reflection_throttle&&++w->reflection_good>=30){w->reflection_throttle=false;w->reflection_good=0;}
++}
++static int water_surface_mode(int mode,int width,int height){return mode==480&&width==320&&height==240?240:mode;}
+ static bool water_present(struct water_ctx*w,const uint32_t*data,int width,int height,int mode,struct gb_layers layers){
+  glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,w->frame);
+  if(w->width!=width||w->height!=height){glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,data);w->width=width;w->height=height;}
+  else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,data);
+- water_top_draw(w,mode);water_publish(w,mode,water_ms(),layers);SDL_GL_SwapWindow(w->top);
++ water_top_draw(w,water_surface_mode(mode,width,height));water_publish(w,mode,water_ms(),layers);SDL_GL_SwapWindow(w->top);
+  /* The old SDL path remains available on startup failure. Runtime bottom
+   * failure must not masquerade as successful reflection or break gameplay. */
+  if(SDL_AtomicGet(&w->failed)&&w->bottom){fprintf(stderr,"GameMan bottom worker failed; top gameplay remains independent\n");
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -641,7 +641,10 @@
+         double sp2=sp_stamp(&speed);double compose_cost=0;
+         if(use_water){
+             const uint32_t *pixels=mb_wb_native();int width=NW,height=NH;
+-            if(mode!=144){compose(&gb);pixels=scene;width=CW;height=CH;if(mode==480){draw480();pixels=panel;width=PW;height=PH;}}
++            /* 480p is the exact same 320x240 pixels repeated 2x. GLES
++             * performs that integer replication, avoiding a CPU pass and a
++             * four-times-larger texture upload. Actual scanout stays 640x480. */
++            if(mode!=144){compose(&gb);pixels=scene;width=CW;height=CH;}
+             compose_cost=sp_stamp(&speed)-sp2;
+             water.layout_applied=mode!=144&&scene_layout_applied;
+             if(!water_present(&water,pixels,width,height,mode,layers)){fprintf(stderr,"GameMan top GLES context lost\n");run=false;break;}
+@@ -661,6 +664,7 @@
+         next+=step;
+         double now=SDL_GetPerformanceCounter();
+         if(ad_enabled)ad_slack((next-now)*1000/freq);
++        if(use_water)water_budget(&water,(next-now)*1000/freq);
+         if(next>now)SDL_Delay((Uint32)((next-now)*1000/freq));
+         else if(now-next>step*4)next=now;
+         if(speed.enabled){double end=sp_stamp(&speed);sp_finish(&speed,"speed-gameman.json",mode,1,GB_get_usual_frame_rate(&gb),sp1-sp0,speed.exterior,compose_cost,sp3-sp2-compose_cost,sp2-sp1,end-sp3,end-sp0,end);}
+--- a/native-gb/water_test.c
++++ b/native-gb/water_test.c
+@@ -33,6 +33,20 @@
+    pixel(320,80,top);assert(top[0]==64&&top[1]==220&&top[2]==180);
+    if(mode==144){pixel(10,240,top);assert(top[0]==0&&top[1]==0&&top[2]==0);}
+  }
++ /* Exact 640x480 scanout, random-looking native pixels, both texture sizes. */
++ static uint32_t source[320*240],doubled[640*480],actual[640*480],expected[640*480];
++ for(unsigned y=0;y<240;y++)for(unsigned x=0;x<320;x++){
++  uint32_t c=0xff000000u|((x*37+y*91)&0xffffffu);source[y*320+x]=c;
++  doubled[(2*y)*640+2*x]=doubled[(2*y)*640+2*x+1]=doubled[(2*y+1)*640+2*x]=doubled[(2*y+1)*640+2*x+1]=c;
++ }
++ glBindTexture(GL_TEXTURE_2D,w.frame);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,640,480,0,GL_RGBA,GL_UNSIGNED_BYTE,doubled);
++ water_top_draw(&w,480);glReadPixels(0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,expected);
++ glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,320,240,0,GL_RGBA,GL_UNSIGNED_BYTE,source);
++ water_top_draw(&w,water_surface_mode(480,320,240));glReadPixels(0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,actual);
++ assert(!memcmp(actual,expected,sizeof actual)&&glGetError()==GL_NO_ERROR);
++ water_budget(&w,0);assert(w.reflection_throttle);
++ for(int i=0;i<29;i++)water_budget(&w,4);assert(w.reflection_throttle);
++ water_budget(&w,4);assert(!w.reflection_throttle);
+  assert(water_slots_open(&w));upload_mode(240);water_top_draw(&w,240);
+  /* Exercise the real top publish path. Worker not started yet: mark available for deterministic snapshot fixture. */
+  SDL_AtomicSet(&w.running,1);w.shown=true;w.tapped=true;w.last_tap=25;water_start_hidden(&w,100);assert(!water_visible(&w,100)&&!w.tapped&&w.last_activity==100);water_publish(&w,240,0,layers);assert(w.slots[0].overlay==0);assert(w.published==1);assert(SDL_AtomicGet(&w.slots[0].state)==WATER_READY);
+@@ -77,6 +91,15 @@
+  before=SDL_GetTicks64();while(!SDL_AtomicGet(&w.running)&&SDL_GetTicks64()-before<2000)SDL_Delay(1);assert(SDL_AtomicGet(&w.running));
+  w.width=0;unsigned attempts_before=w.published+w.skipped;for(int i=0;i<12;i++){assert(water_present(&w,rgb,320,240,240,layers));SDL_Delay(10);}
+  assert(w.published+w.skipped-attempts_before==12); /* 12 actual top frames, 12 bottom opportunities. */
++ /* A stressed core never drops top presentations; only cosmetic bottom
++  * snapshots are reduced, while the menu remains responsive. */
++ w.shown=false;w.wave_idx=0;water_budget(&w,0);
++ attempts_before=w.published+w.skipped;
++ for(int i=0;i<12;i++){assert(water_present(&w,source,320,240,480,layers));SDL_Delay(3);}
++ assert(w.published+w.skipped-attempts_before==6);
++ w.shown=true;w.last_activity=water_ms();attempts_before=w.published+w.skipped;
++ for(int i=0;i<4;i++){assert(water_present(&w,source,320,240,480,layers));SDL_Delay(3);}
++ assert(w.published+w.skipped-attempts_before==4);
+  before=SDL_GetTicks64();while(SDL_AtomicGet(&w.presented)==0&&SDL_GetTicks64()-before<2000)SDL_Delay(1);
+  assert(SDL_AtomicGet(&w.presented)>0&&!SDL_AtomicGet(&w.failed));
+  water_close(&w);SDL_Quit();puts("PASS: sharp original modes, GPU snapshot/cadence, black fade, static HUD, touch/timer, nonblocking occupied slots, real shared-context worker");return 0;
+--- a/native-gb/test-runtime.c
++++ b/native-gb/test-runtime.c
+@@ -19,5 +19,26 @@
+  ad_mode(&g,false);assert(!ad_enabled&&!azgb_committed_write);
+  GB_write_memory(&g,0xc123,0x42);assert(g.ram[0x123]==0x42&&!ad_tags_mem[0][0x123]);
+  ad_mode(&g,true);ad_start(&g,0,0,0x91);assert(ad_pending);ad_finish();assert(!ad_pending&&!azgb_committed_write);
++ /* Deterministic live CGB cache, all tile flips/banks/palettes, phases,
++  * proven and rejected spans compared to original per-pixel sampler. */
++ g.cgb_mode=true;ad_enabled=true;ad_cache.ready=true;ad_cache.cgb=true;ad_cache.epoch=ad_epoch;
++ g.io_registers[GB_IO_LCDC]=ad_cache.lcdc=0x91;
++ for(unsigned i=0;i<g.vram_size;i++)g.vram[i]=(i*37u+(i>>5))&255;
++ for(unsigned i=0;i<32;i++)g.background_palettes_rgb[i]=0xff000000u|(i*75397u);
++ for(int phase=0;phase<8;phase++){
++  ad_cache.sx=g.io_registers[GB_IO_SCX]=phase;ad_cache.sy=g.io_registers[GB_IO_SCY]=phase;
++  ad_cache.tx=ad_floor8(phase-80);ad_cache.ty=ad_floor8(phase-48);
++  for(int j=0;j<31;j++)for(int i=0;i<41;i++)ad_cache.q[j][i]=(struct adcachecell){i*3+j,(i+j*51)&255,(i+j)%5!=0};
++  for(int y=-48;y<192;y++){
++   azgb_rendering_row=true;++azgb_row_serial;
++   for(int x=-80;x<240;){
++    struct exterior_pixel out[8],single;unsigned n=ad_live_span(&g,x,y,240-x,out);
++    if(!n){assert(!ad_live_sample(&g,x,y,&single));x++;continue;}
++    for(unsigned k=0;k<n;k++){assert(ad_live_sample(&g,x+k,y,&single));assert(out[k].rgb==single.rgb&&out[k].raw==single.raw&&out[k].priority==single.priority);}
++    x+=n;
++   }
++  }
++ }
++ azgb_rendering_row=false;ad_enabled=false;ad_cache.ready=false;
+  GB_free(&g);SDL_Quit();puts("PASS actual committed WRAM writes, optional probe, immutable worker cancellation and safe teardown");
+ }
