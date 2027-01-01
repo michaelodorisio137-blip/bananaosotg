@@ -1,0 +1,261 @@
+name: MikeOS 28.83 persistent reflection controls (candidate)
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32883-optional-feature-cleanup]
+    paths: [".github/workflows/mikeos-32883-reflection.yml"]
+concurrency:
+  group: mikeos-32883-reflection-validation
+  cancel-in-progress: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate base and remove only approved firmware files
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config libssl-dev libsdl2-dev clang lld
+          mkdir ota original ui-src board-links evidence
+          gh release download v3.0.28.82 -R "$GITHUB_REPOSITORY" -p banana-rgds-3.0.28.82.update.tar -p mikeos-ui-corresponding-source.tar.gz -D ota
+          (cd ota; printf '%s  %s\n' 69964b234b8daf10f7a5211994b4132a8f2adfa7948e3db5f52180e1c25f18f3 banana-rgds-3.0.28.82.update.tar aff79e6859f374c2acd9b828bdeef3ce741018240e4d670399c963bc7a2f2ebb mikeos-ui-corresponding-source.tar.gz | sha256sum -c -)
+          sudo tar --numeric-owner -xf ota/banana-rgds-3.0.28.82.update.tar -C original
+          root="$(find original -name rootfs.squashfs -print -quit)"
+          dir="$(dirname "$root")"
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.82
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot.sha256")
+          sudo unsquashfs -no-progress -d before "$root"
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          p="$PWD/tools/mikeos-optional-cleanup"
+          sudo python3 "$p/retire-approved-root.py" "$PWD/rootfs"
+          bash -n rootfs/usr/libexec/banana/run-nds
+          bash -n rootfs/usr/libexec/banana/run-drastic
+          test "$(sha256sum rootfs/usr/share/drastic/usrcheat.dat | cut -d' ' -f1)" = "$(sha256sum before/usr/share/drastic/usrcheat.dat | cut -d' ' -f1)"
+          test -r rootfs/usr/share/banana/cheats/nds/usrcheat.dat
+          test -x rootfs/usr/bin/bananads
+          test -x rootfs/usr/libexec/banana/update
+          test -d rootfs/usr/lib/superdrastic/shaders
+          cat > stale-card.conf <<'CONF'
+          [ Magazines ]
+          folder = PrivatePDFs
+          [Bshare]
+          name = Old Bshare
+          [rocknixdsstore]
+          folder = OldStore
+          [ourappstore]
+          name = Old Our Apps
+          [storeapps]
+          name = Old Apps
+          [museum]
+          name = Old museum
+          [custom-test]
+          name = User system
+          folder = custom-test
+          ext = rom
+          CONF
+          hash="$(sha256sum stale-card.conf)"
+          sh rootfs/usr/libexec/banana/systems-merge rootfs/etc/banana/systems.conf stale-card.conf ./current-systems.conf rootfs/etc/banana/systems.history
+          test "$hash" = "$(sha256sum stale-card.conf)"
+          ! grep -iE '^\[(magazines|bshare|rocknixdsstore|ourappstore|storeapps|museum)\]' current-systems.conf
+          grep -q '^\[custom-test\]' current-systems.conf
+          grep -q '^\[nds\]' current-systems.conf
+          grep -q '^\[files\]' current-systems.conf
+          echo 'PASS stale card unchanged, stock shelves suppressed and native file browser retained'
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          python3 "$p/retire-approved-ui.py" ui-src/source/ui/src
+          python3 "$p/accelerate-list-scroll.py" ui-src/source/ui
+          python3 - "$p/repeat-test.cpp" ui-src/source/ui/src/main.cpp <<'PY'
+          import sys
+          test,src=[open(x).read() for x in sys.argv[1:]]
+          begin=src.index("struct Repeat\n"); end=src.index("\nstatic bool uiButton",begin)
+          assert src[begin:end] in test
+          PY
+          g++ -O2 "$p/repeat-test.cpp" -o repeat-test
+          ./repeat-test
+          r="$PWD/tools/mikeos-32883-reflection"
+          (cd ui-src/source/ui; sha256sum -c "$r/ui-reflection-base.sha256"; patch --fuzz=0 -p1 < "$r/ui-reflection.patch"; cp "$r/reflection-pref.h" "$r/reflection-pause.h" src/)
+          cc -O2 -I"$r" "$r/test-pref.c" -o test-reflection-pref
+          ./test-reflection-pref
+          cc -O2 -Iui-src/source/ui/src "$r/test-reflection-pause.c" -o test-reflection-pause
+          ./test-reflection-pause
+      - name: Build native UI and validate actual library
+        shell: bash
+        run: |
+          set -euxo pipefail
+          p="$PWD/tools/mikeos-optional-cleanup"
+          ui="$PWD/ui-src/source/ui"
+          board="$PWD/rootfs"
+          links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            lib=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$lib"
+            real=$(realpath "$lib")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d before/usr/bin/banana-ui | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          cp "$p/test-retired-shelves.cpp" "$ui/tests/"
+          for t in test-retired-shelves restored-playlists-test; do
+            g++ -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$ui/src" $(pkg-config --cflags freetype2) "$ui/tests/$t.cpp" "$ui/src/library.cpp" "$ui/src/theme.cpp" "$ui/src/zip.cpp" "$ui/src/zipdir.cpp" "$ui/rnds/RndsRaster.cpp" "$ui/rnds/RndsUI.cpp" $(pkg-config --libs freetype2 zlib) -lpthread -o "$t"
+            MIKEOS_VIEWPORT_PLAYLIST_TEST=1 "./$t" "$ui/assets/rnds"
+          done
+          # Validate actual menu help, without executing any game or network apps.
+          mkdir -p card/roms/nds card/roms/gba card/banana
+          printf 'synthetic' > card/roms/nds/Test.nds
+          printf 'synthetic' > card/roms/gba/Test.gba
+          "$ui/banana-ui" --headless "$PWD/evidence/cleanup-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$PWD/card/roms" --data "$PWD/card/banana" --script "helpcheck; homeid nds; shot nds; homeid gba; shot gba" 2>evidence/headless.log
+          grep -q 'homeid nds: tile' evidence/headless.log
+          grep -q 'homeid gba: tile' evidence/headless.log
+          ! grep -E 'helpcheck (Nintendo DS > Emulator|Nintendo DS > SuperDrastic|SuperDrastic >|SuperDrastic hotkeys >|Game page > Emulator|Game page > Threaded 3D)' evidence/headless.log
+          # Exercise large real game list during fast repeated navigation.
+          python3 - <<'PY'
+          from pathlib import Path
+          for i in range(3000): (Path("card/roms/gba")/f"Test {i:04}.gba").write_text("synthetic")
+          PY
+          "$ui/banana-ui" --headless "$PWD/evidence/scroll-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$PWD/card/roms" --data "$PWD/card/banana" --script "homeid gba; press a; bench 120 2 right; shot scroll" 2>evidence/scroll.log
+          grep -q "bench: 120 frames" evidence/scroll.log
+          grep "bench:" evidence/scroll.log
+          "$ui/banana-ui" --headless "$PWD/evidence/reflect-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$PWD/card/roms" --data "$PWD/card/banana" --script "gamepanel 1 $PWD/card/roms/gba/Test.gba; reflectiontoggle; shot reflection" 2>evidence/reflect.log
+          grep -q "PASS classic bottom-menu reflection toggle persisted and restored" evidence/reflect.log
+          strip --strip-unneeded "$ui/banana-ui"
+          sudo cp "$ui/banana-ui" rootfs/usr/bin/banana-ui
+          echo 'PASS actual ARM64 UI, retired shelf gating, original playlists and MichaelDS menu'
+      - name: Compare repacked system byte-for-byte and measure actual savings
+        shell: bash
+        run: |
+          set -euxo pipefail
+          p="$PWD/tools/mikeos-optional-cleanup"
+          sudo mksquashfs rootfs after.squashfs -noappend -comp xz -b 131072 -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d after after.squashfs
+          sudo python3 - "$p/approved-removal-manifest.json" <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib,json,sys
+          planned=json.load(open(sys.argv[1]))["remove"]
+          exclusions={k for group in planned.values() for k in group}
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base));s=p.lstat();mode=s.st_mode;value=None
+                  if stat.S_ISLNK(mode):value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f:value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode):value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('before'),tree('after')
+          assert set(a)-set(b)==exclusions,(set(a)-set(b))^exclusions
+          assert not set(b)-set(a),set(b)-set(a)
+          changed={k for k in b if a[k]!=b[k]}
+          assert changed=={'usr/bin/banana-ui','etc/banana/systems.conf','usr/libexec/banana/systems-merge','usr/libexec/banana/run-nds','usr/libexec/banana/run-drastic'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS all unrelated firmware files, emulators, DS database and shaders byte-identical')
+          PY
+          root="$(find original -name rootfs.squashfs -print -quit)"
+          a="$(stat -c %s "$root")"
+          b="$(stat -c %s after.squashfs)"
+          python3 - "$a" "$b" <<'PY'
+          import sys
+          a,b=map(int,sys.argv[1:]); assert b<a
+          print(f"ACTUAL SYSTEM BEFORE {a} bytes ({a/2**20:.2f} MiB) AFTER {b} bytes ({b/2**20:.2f} MiB) SAVED {a-b} bytes ({(a-b)/2**20:.2f} MiB, {(a-b)/a*100:.2f}%)")
+          PY
+          test "$b" -le 268435456
+          sha256sum after.squashfs
+          echo 'PASS candidate only; no OTA published'
+
+  gbc:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate published GB source and apply narrow candidate
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential clang lld libsdl2-dev libgles-dev libfreetype-dev libegl-mesa0 libgl1-mesa-dri pkg-config fonts-dejavu-core
+          mkdir gb ota
+          gh release download v3.0.28.82 -R "$GITHUB_REPOSITORY" -p gameman-hidden-start-corresponding-source.tar.gz -D ota
+          echo '4c86c7d12a6e1f9e386f9a553d7fe41943977b4d6eb4906177c28eb6076d8f71  ota/gameman-hidden-start-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          p="$PWD/tools/mikeos-32883-gbc-speed"
+          (cd gb; sha256sum -c "$p/frame-speed-base.sha256"; patch --fuzz=0 -p1 < "$p/frame-speed.patch")
+          r="$PWD/tools/mikeos-32883-reflection"
+          (cd gb; sha256sum -c "$r/gb-reflection-base.sha256"; patch --fuzz=0 -p1 < "$r/gb-reflection.patch"; cp "$r/reflection-pref.h" native-gb/)
+      - name: Exact CGB span, discovery, reflection, and 480p scanout tests
+        shell: bash
+        run: |
+          set -euxo pipefail
+          for t in test-auto-scene test-scene-index test-indexed-discovery; do
+            testsrc="gb/native-gb/$t.c"
+            if [ ! -f "$testsrc" ]; then testsrc="gb/recipe/mikeos-32882-scene-search-speed/$t.c"; fi
+            cc -O3 -D_GNU_SOURCE -Igb/native-gb "$testsrc" -o "$t"
+            "./$t"
+          done
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-runtime.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o gb-runtime
+          ./gb-runtime
+          clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o water-test
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 ./water-test /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 "${defs[@]}" -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o gameman
+          readelf -h gameman | grep AArch64
+          echo 'PASS actual native ARM64 emulator, exact integer output and nonblocking reflection; physical handheld FPS not certified'
+
+  gba:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate exact released GBA source and rebuild native
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential clang lld cmake pkg-config libsdl2-dev libgles-dev libfreetype-dev libegl-mesa0 libgl1-mesa-dri libpng-dev zlib1g-dev
+          mkdir gba ota
+          gh release download v3.0.28.82 -R "$GITHUB_REPOSITORY" -p mikeos-gba-overlay-recovery-corresponding-source.tar.gz -D ota
+          echo 'cc60a48cfb52b70c3d257402921311a4234bd45682427230c34bdbed727dd825  ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba
+          r="$PWD/tools/mikeos-32883-reflection"
+          (cd gba; sha256sum -c "$r/gba-reflection-base.sha256"; patch --fuzz=0 -p1 < "$r/gba-reflection.patch"; cp "$r/reflection-pref.h" mgba/)
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$PWD/gba/mgba"
+          cmake --build gba/build --target t2mgba --parallel 4
+          readelf -h gba/build/t2mgba | grep AArch64
+      - name: Native GBA reflection and expanded scene regression
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --reflection-selftest
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          env -u T2MGBA_PREFS_FILE gba/build/t2mgba --scene-default-selftest on
+          echo 'PASS native GBA persistent reflection and all tested prior scene paths'
