@@ -189,7 +189,9 @@ jobs:
         run: |
           set -euxo pipefail
           for t in test-auto-scene test-scene-index test-indexed-discovery; do
-            cc -O3 -D_GNU_SOURCE -Igb/native-gb "gb/native-gb/$t.c" -o "$t"
+            testsrc="gb/native-gb/$t.c"
+            if [ ! -f "$testsrc" ]; then testsrc="gb/recipe/mikeos-32882-scene-search-speed/$t.c"; fi
+            cc -O3 -D_GNU_SOURCE -Igb/native-gb "$testsrc" -o "$t"
             "./$t"
           done
           defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
