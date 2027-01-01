@@ -1,0 +1,113 @@
+#!/bin/sh
+/usr/bin/banana-perf performance
+set -u
+legacy=/usr/libexec/banana/run-retroarch
+mod_save=
+if [ "$#" -eq 4 ] && [ "$3" = --isolated-mod-saves ]; then
+    mod_save=$4
+    id=${mod_save##*/}
+    [ "$mod_save" = "/data/banana/rom-mods/saves/$id" ] || exit 2
+    case "$id" in ""|.|..|*[!0-9a-fA-F-]*) exit 2 ;; esac
+    [ -d "$mod_save" ] && [ ! -L "$mod_save" ] && [ "$(realpath "$mod_save")" = "$mod_save" ] || exit 2
+    set -- "$1" "$2"
+fi
+[ "$#" -eq 2 ] || exit 2
+rom=$2
+original_rom=$rom
+# Managed color variants may also be launched from ordinary system lists.
+case "$original_rom" in *' (Color Hack '*) export MIKEOS_COLOR_HACK=1;; esac
+export MIKEOS_GB_ROM_NAME="$original_rom"
+temp=
+fail_or_legacy() {
+    if [ -n "$temp" ]; then rm -f "$temp"; fi
+    { [ -n "$mod_save" ] || [ "${MIKEOS_COLOR_HACK:-0}" = 1 ] || [ "${MIKEOS_VIEWPORT_TEST:-0}" = 1 ]; } && { printf 'Viewport test: native MichaelBoy launch failed; no legacy fallback.\n' >&2; exit 2; }
+    exec "$legacy" "$@"
+}
+case "$rom" in *.[gG][bB]|*.[gG][bB][cC]|*.[zZ][iI][pP]|*.[7][zZ]) ;; *) fail_or_legacy "$@";; esac
+if [ -f /data/banana/gameman.disable ] || [ -n "${BANANA_DRM_LEASE_FD:-}" ]; then
+    fail_or_legacy "$@"
+fi
+mkdir -p /data/saves/gameman /data/banana/launch-logs /data/banana/gameman-cache || fail_or_legacy "$@"
+mode=$(cat /data/banana/gameman.mode 2>/dev/null || :)
+case "$mode" in 144|240|480) ;; *) mode=240 ;; esac
+[ "${MIKEOS_VIEWPORT_TEST:-0}" != 1 ] || mode=240
+name=$(basename "$original_rom")
+id=$(printf '%s' "$original_rom" | cksum | awk '{print $1}')
+# Preserve original archive identity for native save paths. Raw ROM saves
+# remain exactly where the previous launcher put them.
+case "$rom" in
+    *.[zZ][iI][pP]|*.[7][zZ])
+        temp=$(mktemp /data/banana/gameman-cache/rom.XXXXXX) || fail_or_legacy "$@"
+        member=$(/usr/libexec/banana/unpack-viewport-rom gb "$rom" "$temp") || fail_or_legacy "$@"
+        rom=$temp
+        export MIKEOS_GB_ROM_NAME="$member"
+        ;;
+esac
+save="/data/saves/gameman/$id-$name.sav"
+if [ -n "$mod_save" ] || [ "${MIKEOS_COLOR_HACK:-0}" = 1 ]; then
+    digest=$(sha256sum "$rom") || exit 2
+    rom_hash=${digest%% *}
+    # A base filename is not proof of cheat addresses on patched bytes.
+    export MIKEOS_GB_ROM_NAME="mikeos-variant-$rom_hash.gb"
+    if [ -n "$mod_save" ]; then
+        save="$mod_save/game.sav"
+    else
+        case "$rom_hash" in
+            1dd604a91b9ee99ef381cc795da3ae28c72d04ba9de78b355df829e56ce49c46|9322bb17319fdd8df713557fac4ba560caf4048b45aef76f81ee6aef805571ab)
+                [ -e "$save" ] || save="/data/saves/gameman/variant-$rom_hash.sav";;
+            *) save="/data/saves/gameman/variant-$rom_hash.sav";;
+        esac
+    fi
+    [ ! -L "$save" ] || exit 2
+    [ "$(realpath "$(dirname "$save")")" = "$(dirname "$save")" ] || exit 2
+    if [ "${MIKEOS_VIEWPORT_TEST:-0}" != 1 ]; then
+        /usr/libexec/banana/mod-save-compat.py "$rom_hash" "$save" "${MIKEOS_MOD_ORIGINAL:--}" "$original_rom"
+    fi
+fi
+# BananaSDL otherwise lists the RG DS bottom panel first.
+export SDL_KMSDRM_FIRST="${BANANA_TOP:-DSI-2}"
+export GAMEMAN_DISPLAY=0
+export SDL_VIDEODRIVER=kmsdrm
+log=/data/banana/launch-logs/gameman.log
+printf 'GameMan: %s mode=%s viewport_test=%s\n' "$original_rom" "$mode" "${MIKEOS_VIEWPORT_TEST:-0}" > "$log"
+# Test-save opt-in is limited to the Viewport Fix WIP launch context.
+if [ "${MIKEOS_VIEWPORT_TEST:-0}" = 1 ]; then
+    # Never let a variant test without a verified seed fall back to its ordinary progress.
+    if [ -n "$mod_save" ] || [ "${MIKEOS_COLOR_HACK:-0}" = 1 ]; then
+        digest=$(sha256sum "$rom") || exit 2
+        rom_hash=${digest%% *}
+        test_dir=/data/banana/viewport-test/scratch-battery/gb
+        mkdir -p "$test_dir" || exit 2
+        [ "$(realpath "$test_dir")" = "$test_dir" ] || exit 2
+        save="$test_dir/$rom_hash.sav"
+        [ ! -L "$save" ] || exit 2
+    fi
+    if digest=$(sha256sum "$rom"); then
+        rom_hash=${digest%% *}
+        if test_save=$(/usr/libexec/banana/viewport-test-save gb "$rom_hash" 2>>"$log"); then
+            save=$test_save
+        fi
+    else
+        printf 'Viewport test battery: ROM identity unavailable\n' >> "$log"
+    fi
+fi
+printf 'Save=%s\n' "$save" >> "$log"
+# The dual-display worker must never run against stock KMSDRM SDL.
+run_gameman_scoped() {
+    private_sdl=/usr/libexec/banana/dual-display-sdl
+    if [ -r "$private_sdl/libSDL2-2.0.so.0" ]; then
+        MIKEOS_SAFE_DUAL_SDL=1 LD_LIBRARY_PATH="$private_sdl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" /usr/bin/gameman "$@"
+    else
+        MIKEOS_SAFE_DUAL_SDL=0 /usr/bin/gameman "$@"
+    fi
+}
+if run_gameman_scoped "$rom" "$mode" /usr/share/gameman "$save" >> "$log" 2>&1; then
+    [ -z "$temp" ] || rm -f "$temp"
+    sync
+    exit 0
+else
+    rc=$?
+    printf 'GameMan exit=%s\n' "$rc" >> "$log"
+    unset SDL_VIDEODRIVER
+    fail_or_legacy "$@"
+fi
