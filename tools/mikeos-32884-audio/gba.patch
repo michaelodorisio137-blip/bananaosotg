@@ -1,0 +1,121 @@
+--- a/mgba/t2mgba.c
++++ b/mgba/t2mgba.c
+@@ -13,6 +13,7 @@
+ #include <ctype.h>
+ #include <errno.h>
+ #include <mgba-util/audio-buffer.h>
++#include "audio-reserve.h"
+ #include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -1347,7 +1348,7 @@
+     int rc=2,init=0,config=0,loaded=0;
+     struct mCore* c=NULL;SDL_Window* w=NULL;SDL_GLContext ctx=NULL;
+     SDL_Window* second=NULL;SDL_GLContext second_ctx=NULL;
+-    SDL_GameController* pad=NULL;SDL_AudioDeviceID audio=0;SDL_AudioStream* stream=NULL;
++    SDL_GameController* pad=NULL;SDL_AudioDeviceID audio=0;SDL_AudioStream* stream=NULL;MikeAudioReserve audio_reserve={0};
+     GLuint tex=0,fbo=0,sma1TitleTex=0;unsigned rate=0;
+     static mColor sma1TitleScene[320*240];
+     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMECONTROLLER))goto done;
+@@ -1438,7 +1439,7 @@
+     if(!scanout_init())goto done;
+     if(second_ctx&&!water_start(second,second_ctx)){SDL_AtomicSet(&water_failed,1);fprintf(stderr,"GBA water worker unavailable; gameplay is independent\n");}
+     SDL_AudioSpec spec={0};spec.freq=48000;spec.channels=2;spec.format=AUDIO_S16SYS;spec.samples=1024;
+-    audio=SDL_OpenAudioDevice(NULL,0,&spec,NULL,0);if(!audio)goto done;SDL_PauseAudioDevice(audio,0);
++    audio=SDL_OpenAudioDevice(NULL,0,&spec,NULL,0);if(!audio)goto done;mar_init(&audio_reserve,audio,spec.samples);
+     pad=pad_open();
+     double period=(double)c->frameCycles(c)/c->frequency(c);if(period<=0||period>0.1)goto done;
+     double deadline=now(),start=deadline,run=0,draw=0,sound=0;unsigned frames=0;rc=0;
+@@ -1482,15 +1483,25 @@
+                e.key.keysym.scancode==SDL_SCANCODE_VOLUMEDOWN))guide_pressed=0;
+         }
+         if(quit)break;
+-        if(previous_ff!=fast_forward){SDL_ClearQueuedAudio(audio);if(stream)SDL_AudioStreamClear(stream);deadline=now();previous_ff=fast_forward;}
++        if(previous_ff!=fast_forward){mar_reset(&audio_reserve);if(stream)SDL_AudioStreamClear(stream);deadline=now();previous_ff=fast_forward;}
+         unsigned k=keys(pad);if(quit||(k&12)==12)break;c->setKeys(c,k);
+         motion.sampled=0;rumble_pad=pad;
+         if(overlay_expired(now()))toggle_control_menu();
+-        if(rewind_held!=was_rewinding){SDL_ClearQueuedAudio(audio);if(stream)SDL_AudioStreamClear(stream);was_rewinding=rewind_held;}
++        if(rewind_held!=was_rewinding){mar_reset(&audio_reserve);if(stream)SDL_AudioStreamClear(stream);was_rewinding=rewind_held;}
+         double sp0=sp_begin(&speed),spRun=sp0;
+         double a=now();int advance=rewind_mem?rewind_step(c):1;
+         azRayman3CaptureEnable=advance&&raster_scale==1&&azAutoSceneEnabled()&&(azGbaExtendedLayers&31u)==31u&&!hidden_layers&&((struct GBA*)c->board)->romCrc32==0xd1613266u;memset(azRayman3Rows,0,sizeof azRayman3Rows);
+         if(advance){spCaptureBegin((struct GBA*)c->board,raster_scale==1&&azAutoSceneEnabled()&&(azGbaExtendedLayers&31u)==31u&&!hidden_layers);c->runFrame(c);spRun=sp_stamp(&speed);azDkcCapture(c);azTraceTick();mp_tick(c);}static unsigned lastSceneProvider;unsigned sceneProvider=azSceneProviderId();if(sceneProvider!=lastSceneProvider){panel_dirty=1;lastSceneProvider=sceneProvider;}double b=now();double sp1=sp_stamp(&speed);
++        double audio_start=now();
++        unsigned r=c->audioSampleRate(c);
++        if(r!=rate){if(stream)SDL_FreeAudioStream(stream);stream=SDL_NewAudioStream(AUDIO_S16SYS,2,r,AUDIO_S16SYS,2,48000);rate=r;if(!stream){rc=1;break;}}
++        int16_t buf[2048];size_t n;int bytes;
++        while((n=mAudioBufferRead(c->getAudioBuffer(c),buf,1024))){if(fast_forward||rewind_held)continue;if(SDL_AudioStreamPut(stream,buf,(int)n*4)<0){rc=1;break;}}
++        while((bytes=SDL_AudioStreamGet(stream,buf,sizeof buf))>0){
++            if(!mar_submit(&audio_reserve,buf,(Uint32)bytes)){rc=1;break;}
++        }
++        if(rc||bytes<0){rc=1;break;}
++        double audio_elapsed=now()-audio_start;sound+=audio_elapsed;double spAudio=sp_stamp(&speed);
+         GLuint frameTex=tex;int frameScale=raster_scale;
+         sma2StoryNative=raster_scale==1?software_lcd:NULL;
+         bool sma1TitleEnabled=azAutoSceneEnabled()&&(azGbaExtendedLayers&23u)==23u&&!hidden_layers;
+@@ -1538,25 +1549,17 @@
+         present(frameTex,w,scanout_vao,0,frameScale);
+         water_fallback(second,second_ctx,w,ctx);
+         double z=now();double sp2=sp_stamp(&speed);
+-        unsigned r=c->audioSampleRate(c);
+-        if(r!=rate){if(stream)SDL_FreeAudioStream(stream);stream=SDL_NewAudioStream(AUDIO_S16SYS,2,r,AUDIO_S16SYS,2,48000);rate=r;if(!stream){rc=1;break;}}
+-        int16_t buf[2048];size_t n;int bytes;
+-        while((n=mAudioBufferRead(c->getAudioBuffer(c),buf,1024))){if(fast_forward||rewind_held)continue;if(SDL_AudioStreamPut(stream,buf,(int)n*4)<0){rc=1;break;}}
+-        while((bytes=SDL_AudioStreamGet(stream,buf,sizeof buf))>0){
+-            while(!quit&&SDL_GetQueuedAudioSize(audio)>24000)SDL_Delay(1);
+-            if(SDL_QueueAudio(audio,buf,bytes)<0){rc=1;break;}
+-        }
+-        if(rc||bytes<0){rc=1;break;}
+-        run+=b-a;draw+=z-b;sound+=now()-z;
++
++        run+=b-a;draw+=z-b-audio_elapsed;
+         double sp3=sp_stamp(&speed);
+         if(++frames==120){
+-            fprintf(stderr,"T2mGBA fps=%.2f core_ms=%.2f present_ms=%.2f audio_ms=%.2f batches=%.2f palette_rows=%.2f vram_updates=%.2f\n",
++            fprintf(stderr,"T2mGBA fps=%.2f core_ms=%.2f present_ms=%.2f audio_ms=%.2f batches=%.2f palette_rows=%.2f vram_updates=%.2f audio_queue_ms=%.1f underruns=%llu recoveries=%llu\n",
+                 frames/(now()-start),1000*run/frames,1000*draw/frames,1000*sound/frames,
+-                (double)azGbaBatches/frames,(double)azGbaPaletteRows/frames,(double)azGbaVramUploads/frames);
++                (double)azGbaBatches/frames,(double)azGbaPaletteRows/frames,(double)azGbaVramUploads/frames,mar_depth(&audio_reserve)/192.0,(unsigned long long)audio_reserve.underruns,(unsigned long long)audio_reserve.recoveries);
+             frames=azGbaBatches=azGbaPaletteRows=azGbaVramUploads=0;run=draw=sound=0;start=now();
+         }
+-        deadline+=period/(fast_forward?2.0:1.0);double t=now();if(azAutoSceneEnabled())ssSlack((deadline-t)*1000);if(deadline-t>0.001)SDL_Delay((Uint32)((deadline-t)*1000));if(t-deadline>period*3)deadline=t;
+-        if(speed.enabled){double end=sp_stamp(&speed);sp_finish(&speed,"speed-gba.json",raster_scale==1?240:480,advance?1:0,(fast_forward?2.:1.)/period,sp1-sp0,advance?sp1-spRun:0,spCompose-sp1,sp2-spCompose,sp3-sp2,end-sp3,end-sp0,end);}
++        deadline+=period/(fast_forward?2.0:1.0)+(fast_forward||rewind_held?0:mar_pace_ms(&audio_reserve)/1000.0);double t=now();if(azAutoSceneEnabled())ssSlack(mar_low(&audio_reserve)&&!fast_forward&&!rewind_held?0.0:(deadline-t)*1000);if(deadline-t>0.001)SDL_Delay((Uint32)((deadline-t)*1000));if(t-deadline>period*3)deadline=t;
++        if(speed.enabled){double end=sp_stamp(&speed);sp_finish(&speed,"speed-gba.json",raster_scale==1?240:480,advance?1:0,(fast_forward?2.:1.)/period,sp1-sp0,advance?sp1-spRun:0,spCompose-spAudio,sp2-spCompose,spAudio-sp1,end-sp3,end-sp0,end);}
+     }
+ done:
+     azAutoSceneInit(NULL);dmPrecacheInit(NULL,NULL);
+@@ -1566,6 +1569,7 @@
+     if(ctx&&w)SDL_GL_MakeCurrent(w,ctx);
+     if(rc)fprintf(stderr,"T2mGBA exit %d: %s\n",rc,SDL_GetError());
+     gba_rumble(&rumble,0);rumble_pad=NULL;motion_close();
++    fprintf(stderr,"MichaelAdvance audio submitted=%llu underruns=%llu recoveries=%llu waits=%llu\n",(unsigned long long)audio_reserve.submitted,(unsigned long long)audio_reserve.underruns,(unsigned long long)audio_reserve.recoveries,(unsigned long long)audio_reserve.waits);
+     if(stream)SDL_FreeAudioStream(stream);if(audio)SDL_CloseAudioDevice(audio);if(pad)SDL_GameControllerClose(pad);
+     if(init){if(loaded)c->unloadROM(c);if(config)mCoreConfigDeinit(&c->config);c->deinit(c);}else if(c)free(c);
+     if(scanout_program)glDeleteProgram(scanout_program);if(scanout_vao)glDeleteVertexArrays(1,&scanout_vao);
+--- a/mgba/scene-search-worker.h
++++ b/mgba/scene-search-worker.h
+@@ -5,6 +5,9 @@
+  * Requests are serialized and cancelled on reset/toggle/provider changes. */
+ #ifdef MIKEOS_ASYNC_SCENE
+ #include <SDL.h>
++#ifdef __linux__
++#include <sched.h>
++#endif
+ enum { SEARCH_META=1, SEARCH_DIRECT, SEARCH_EXTRA };
+ typedef struct {
+  struct GBA snap;
+@@ -50,7 +53,11 @@
+  return SDL_AtomicGet(&ss.cancel)!=0;
+ }
+ static int ssWorker(void*arg){
+- SceneSearch*j=arg;SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);j->freq=SDL_GetPerformanceFrequency();j->slice=SDL_GetPerformanceCounter();
++ SceneSearch*j=arg;SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
++#ifdef SCHED_IDLE
++ struct sched_param idle={0};(void)sched_setscheduler(0,SCHED_IDLE,&idle);
++#endif
++ j->freq=SDL_GetPerformanceFrequency();j->slice=SDL_GetPerformanceCounter();
+  j->found=j->kind==SEARCH_META?asDiscover(&j->snap,j->sx,j->sy,j->sc,j->ch,&j->meta):
+       wsDiscover(&j->snap,j->sx,j->sy,j->geom,&j->direct);
+  SDL_AtomicSet(&j->done,1);return 0;
