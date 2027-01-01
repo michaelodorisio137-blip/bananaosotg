@@ -1,0 +1,125 @@
+name: MikeOS 28.84 WL3, VB and completed-save validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32884-audio-reserve]
+    paths: [".github/workflows/mikeos-32884-wl3-vb-saves.yml"]
+permissions:
+  contents: read
+jobs:
+  wl3:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build exact GB/GBC candidate and prove WL3 palette timing
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld libsdl2-dev libgles-dev libfreetype6-dev pkg-config
+          mkdir ota gb
+          gh release download v3.0.28.83 -R "$GITHUB_REPOSITORY" -p gameman-hidden-start-corresponding-source.tar.gz -D ota
+          echo '0cff6f5293bb752a2954caa8e8682062a53fca7d38d2356850d082a7a54ce6db  ota/gameman-hidden-start-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          a="$PWD/tools/mikeos-32884-audio"
+          (cd gb; sha256sum -c "$a/gb-base.sha256"; patch --fuzz=0 -p1 < "$a/gb.patch"; cp "$a/audio-reserve.h" native-gb/; sha256sum -c "$a/wl3/wl3-base.sha256"; patch --fuzz=0 -p1 < "$a/wl3/wl3.patch")
+          for t in gb/native-gb/test-wario-frame.c gb/native-gb/test-wario3-stability.c "$a/wl3/test-palette-lazy.c"; do
+            cc -O3 -D_GNU_SOURCE -Igb/SameBoy -Igb/native-gb "$t" -o test-wario
+            ./test-wario
+          done
+          # Existing palette assertion inspects the internal plane before
+          # composition; materialize it first without altering the oracle.
+          sed 's/w13_frame_observe(\&g,48);/w13_frame_observe(\&g,48);w13_frame_materialize_palette();/' gb/recipe/mikeos-32877-wario-full240/test-wario3-palette-cycle.c > test-wario3-palette-cycle.c
+          cc -O3 -D_GNU_SOURCE -Igb/SameBoy -Igb/native-gb test-wario3-palette-cycle.c -o test-palette-cycle
+          ./test-palette-cycle
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 -DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"' -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o gameman
+          readelf -h gameman | grep AArch64
+          echo 'PASS exact WL3 pixels and native ARM64 frontend'
+  vb:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build default Beetle VB before and after, verify output parity
+        shell: bash
+        run: |
+          set -euxo pipefail
+          a="$PWD/tools/mikeos-32884-audio/vb"
+          curl -fsSL https://codeload.github.com/libretro/beetle-vb-libretro/tar.gz/d5ae54c8e23b573a3b34e888b2d48a588027e92c -o beetle.tar.gz
+          echo 'ccbed557d3f316c9123f81d1ca5357c5f12100bad6aea3326caefca2a1c08189  beetle.tar.gz' | sha256sum -c -
+          mkdir baseline
+          tar xzf beetle.tar.gz --strip-components=1 -C baseline
+          python3 "$a/prepare-vb.py" --source baseline
+          (cd baseline; sha256sum -c "$a/vb-base.sha256")
+          cp -a baseline candidate
+          (cd candidate; patch --fuzz=0 -p1 < "$a/vb.patch")
+          make -C baseline -j4 platform=unix
+          make -C candidate -j4 platform=unix
+          readelf -h candidate/mednafen_vb_libretro.so | grep AArch64
+          cc -O3 -Ibaseline/libretro-common/include "$a/test-vb.c" -ldl -o test-vb
+          python3 - <<'PY'
+          from pathlib import Path
+          Path('synthetic.vb').write_bytes(bytes(65536))
+          Path('input.u16').write_bytes(bytes(600))
+          PY
+          for mode in crop native stereo; do
+            case "$mode" in
+              crop) export AZEEZ_EXPANDED_VIEWPORT=1; unset VB_PRESET;;
+              native) unset AZEEZ_EXPANDED_VIEWPORT VB_PRESET;;
+              stereo) export AZEEZ_EXPANDED_VIEWPORT=1 VB_PRESET='red & cyan';;
+            esac
+            for b in baseline candidate; do
+              ./test-vb "$PWD/$b/mednafen_vb_libretro.so" synthetic.vb 120 input.u16 > "$mode-$b.log" 2>&1
+              grep '^PROOF ' "$mode-$b.log"
+            done
+            diff -u <(grep '^PROOF ' "$mode-baseline.log") <(grep '^PROOF ' "$mode-candidate.log")
+          done
+          echo 'PASS native ARM64 default VB core, exact synthetic video/audio/state parity'
+  saves:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact existing save pack and launchers, preserve ordinary saves
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          a="$PWD/tools/mikeos-32884-audio/saves"
+          mkdir ota old seeds
+          gh release download v3.0.28.78 -R "$GITHUB_REPOSITORY" -p MikeOS-28.78-test-data-pack.zip -D ota
+          echo '9e1ebd80fa1dcdc19a1e56b9f0e45aa1b17214f833c8ea09bf9ea414fce3b799  ota/MikeOS-28.78-test-data-pack.zip' | sha256sum -c -
+          gh release download v3.0.28.83 -R "$GITHUB_REPOSITORY" -p banana-rgds-3.0.28.83.update.tar -D ota
+          echo 'e42f0783f324c50ac088e79d30d694dac5ffbfd747f0a19e5425f58ebd007fe3  ota/banana-rgds-3.0.28.83.update.tar' | sha256sum -c -
+          tar xf ota/banana-rgds-3.0.28.83.update.tar -C old
+          root="$(find old -name rootfs.squashfs -print -quit)"
+          mkdir -p verify/usr/libexec/banana
+          for p in viewport-test-save run-gameman; do
+            unsquashfs -cat "$root" "usr/libexec/banana/$p" > "verify/usr/libexec/banana/$p"
+            sh -n "$a/$p"
+          done
+          (cd verify; sha256sum -c "$a/save-base.sha256")
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile,hashlib
+          z=zipfile.ZipFile('ota/MikeOS-28.78-test-data-pack.zip')
+          d=Path('seeds');p='banana/viewport-test/complete-saves/'
+          for name in z.namelist():
+              if name.startswith(p):
+                  n=name[len(p):]
+                  assert n and '/' not in n
+                  (d/n).write_bytes(z.read(name))
+          rows=(d/'manifest.tsv').read_text().splitlines()
+          assert len(rows)==17
+          for r in rows:
+              rom,sha,size,name=r.split()
+              f=d/name
+              assert f.stat().st_size==int(size) and hashlib.sha256(f.read_bytes()).hexdigest()==sha
+          PY
+          python3 "$a/test-seeds.py" "$a/viewport-test-save" seeds
