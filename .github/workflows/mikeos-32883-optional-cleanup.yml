@@ -1,4 +1,4 @@
-name: MikeOS 28.83 approved optional feature cleanup (candidate)
+name: MikeOS 28.83 cleanup and fast navigation (candidate)
 on:
   workflow_dispatch:
   push:
@@ -72,6 +72,15 @@ jobs:
           echo 'PASS stale card unchanged, stock shelves suppressed and native file browser retained'
           tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
           python3 "$p/retire-approved-ui.py" ui-src/source/ui/src
+          python3 "$p/accelerate-list-scroll.py" ui-src/source/ui
+          python3 - "$p/repeat-test.cpp" ui-src/source/ui/src/main.cpp <<'PY'
+          import sys
+          test,src=[open(x).read() for x in sys.argv[1:]]
+          begin=src.index("struct Repeat\n"); end=src.index("\nstatic bool uiButton",begin)
+          assert src[begin:end] in test
+          PY
+          g++ -O2 "$p/repeat-test.cpp" -o repeat-test
+          ./repeat-test
       - name: Build native UI and validate actual library
         shell: bash
         run: |
@@ -152,3 +161,42 @@ jobs:
           test "$b" -le 268435456
           sha256sum after.squashfs
           echo 'PASS candidate only; no OTA published'
+
+  gbc:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate published GB source and apply narrow candidate
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential clang lld libsdl2-dev libgles-dev libfreetype-dev libegl-mesa0 libgl1-mesa-dri pkg-config fonts-dejavu-core
+          mkdir gb ota
+          gh release download v3.0.28.82 -R "$GITHUB_REPOSITORY" -p gameman-hidden-start-corresponding-source.tar.gz -D ota
+          echo '4c86c7d12a6e1f9e386f9a553d7fe41943977b4d6eb4906177c28eb6076d8f71  ota/gameman-hidden-start-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          p="$PWD/tools/mikeos-32883-gbc-speed"
+          (cd gb; sha256sum -c "$p/frame-speed-base.sha256"; patch --fuzz=0 -p1 < "$p/frame-speed.patch")
+      - name: Exact CGB span, discovery, reflection, and 480p scanout tests
+        shell: bash
+        run: |
+          set -euxo pipefail
+          for t in test-auto-scene test-scene-index test-indexed-discovery; do
+            cc -O3 -D_GNU_SOURCE -Igb/native-gb "gb/native-gb/$t.c" -o "$t"
+            "./$t"
+          done
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-runtime.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o gb-runtime
+          ./gb-runtime
+          clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o water-test
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 ./water-test /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 "${defs[@]}" -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o gameman
+          readelf -h gameman | grep AArch64
+          echo 'PASS actual native ARM64 emulator, exact integer output and nonblocking reflection; physical handheld FPS not certified'
