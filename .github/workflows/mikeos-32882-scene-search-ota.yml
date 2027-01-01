@@ -217,28 +217,41 @@ jobs:
           (cd current; grep -vF -e "  $old" -e "  SHA256SUMS-rgds.txt" -e "  $gb_src" -e "  $src" ../evidence/base.sha256 | sha256sum -c -)
           test "$(find current -maxdepth 1 -type f | wc -l)" -eq 51
           (cd current; sha256sum * > ../evidence/target.sha256; sha256sum -c ../evidence/target.sha256)
-      - name: Stage normal OTA, verify every asset and publish
+      - name: Upload to owner-created unpublished draft and verify every asset
         shell: bash
         run: |
           set -euxo pipefail
           repo="$GITHUB_REPOSITORY"
           tag=v3.0.28.82
           test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.81
-          if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
-            echo "Existing release must be reviewed; refusing to replace it"
-            exit 1
-          fi
           (cd current; sha256sum -c ../evidence/target.sha256)
-          cat > notes.md <<'NOTES'
-          MikeOS 3.0.28.82 for RG DS.
-
-          Scene-search optimization for GB/GBC and GBA. Exact indexed GB/GBC RAM/ROM search, reusable immutable discovery snapshots, faster direct GBA tile-map proofs and candidate deduplication, and cancellation during metatile scans. Native and expanded pixel proofs, palettes, existing title-specific scene work, launchers, settings, boot assets and all other emulators retained from 28.81.
-
-          ARM64 native builds and pixel/scene/worker fixtures passed; 5,000 actual host-paired Mario Land frames matched. Physical RGDS frame rate not yet verified. No game ROMs, private gameplay recordings or user files included.
-          NOTES
-          gh release create "$tag" -R "$repo" --draft --target "$GITHUB_SHA" --title "MikeOS 3.0.28.82" --notes-file notes.md current/*
-          id="$(gh api "repos/$repo/releases?per_page=100" --jq '.[] | select(.tag_name=="v3.0.28.82" and .draft==true) | .id')"
+          # The repository owner session created this draft. The Actions
+          # token can upload release assets but cannot create a tag for a
+          # commit containing workflow changes. Never publish an empty draft.
+          gh api "repos/$repo/releases?per_page=100" > releases.json
+          id="$(jq -r '.[] | select(.tag_name=="v3.0.28.82" and .draft==true and .target_commitish=="mikeos-32881-scene-search-speed") | .id' releases.json)"
           test -n "$id"
+          test "$(gh api "repos/$repo/branches/mikeos-32881-scene-search-speed" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api "repos/$repo/releases/$id/assets?per_page=100" > existing.json
+          python3 - <<'PY'
+          import json,pathlib,hashlib
+          assets=json.load(open("existing.json"))
+          expected={p.name:p for p in pathlib.Path("current").iterdir() if p.is_file()}
+          assert len(expected)==51
+          for a in assets:
+              p=expected[a["name"]]
+              assert a["state"]=="uploaded" and a["size"]==p.stat().st_size
+              with p.open("rb") as f:h=hashlib.file_digest(f,"sha256").hexdigest()
+              assert a.get("digest")=="sha256:"+h
+          missing=sorted(set(expected)-{a["name"] for a in assets})
+          pathlib.Path("missing.txt").write_text("".join(n+"\n" for n in missing))
+          print("Verified existing draft assets; missing:",len(missing))
+          PY
+          if test -s missing.txt; then
+            mapfile -t assets < missing.txt
+            for i in "${!assets[@]}"; do assets[$i]="current/${assets[$i]}"; done
+            gh release upload "$tag" -R "$repo" "${assets[@]}"
+          fi
           gh api "repos/$repo/releases/$id/assets?per_page=100" > draft-assets.json
           python3 - <<'PY'
           import json, pathlib, hashlib
@@ -258,12 +271,7 @@ jobs:
             gh release download "$tag" -R "$repo" -D verify-draft
             (cd verify-draft; sha256sum -c ../evidence/target.sha256)
           fi
+          test "$(gh api "repos/$repo/releases/$id" --jq .draft)" = true
           test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.81
-          gh release edit "$tag" -R "$repo" --draft=false --latest
-          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$tag"
-          gh api "repos/$repo/releases/latest" --jq '{tag_name,draft,prerelease,html_url,assets:(.assets|length)}'
-          # Independent public download after publishing, not just local or draft bytes.
-          mkdir published
-          gh release download "$tag" -R "$repo" -p "banana-rgds-3.0.28.82.update.tar" -p "SHA256SUMS-rgds.txt" -D published
-          (cd published; sha256sum -c SHA256SUMS-rgds.txt; cmp SHA256SUMS-rgds.txt ../current/SHA256SUMS-rgds.txt)
-          echo 'PASS publicly downloaded normal OTA'
+          echo "PASS verified unpublished 28.82 draft ready for owner publication"
+          cat evidence/target.sha256
