@@ -1,0 +1,121 @@
+--- a/native-gb/main.c
++++ b/native-gb/main.c
+@@ -19,6 +19,7 @@
+ #include "scene-adapter.h"
+ #include "rayman-gbc-menu.h"
+ #include "speed-probe.h"
++#include "audio-reserve.h"
+ #include "dkc-world.h"
+ #include "dkc-bonus.h"
+ #include "dkc-menu.h"
+@@ -61,6 +62,8 @@
+ static bool top_valid,bottom_valid;
+ static uint8_t first_scy,last_scy,first_scx,last_scx,first_lcdc,last_lcdc;
+ static SDL_AudioDeviceID audio;
++static MikeAudioReserve audio_reserve;
++static bool audio_error;
+ static int16_t samples[8192];
+ static size_t nsamples;
+ static const char *bootdir;
+@@ -112,10 +115,16 @@
+ static uint32_t rgb(GB_gameboy_t *gb,uint8_t r,uint8_t g,uint8_t b) {
+     (void)gb; return 0xff000000u | ((uint32_t)r<<16) | ((uint32_t)g<<8) | b;
+ }
++static void flush_samples(void){
++    if(audio&&nsamples&&!mar_submit(&audio_reserve,samples,(Uint32)(nsamples*sizeof *samples)))audio_error=true;
++    nsamples=0;
++}
+ static void sample(GB_gameboy_t *gb,GB_sample_t *s) {
+     (void)gb;
+     if(nsamples+2<=sizeof samples/sizeof *samples) {
+         samples[nsamples++]=s->left; samples[nsamples++]=s->right;
++        /* Feed audio during long core frames as soon as 256 stereo frames exist. */
++        if(audio&&nsamples>=512)flush_samples();
+     }
+ }
+ static void boot(GB_gameboy_t *gb,GB_boot_rom_t type) {
+@@ -470,7 +479,7 @@
+   if(ok){
+    azgb_invalidate_observation();wl_reset();dkc_valid=false;dkc_current=-1;
+    dx_bn=dx_rn=0;dx_overflow=false;dx_layout_valid=dx_ro_verified=false;dx_ro_frames=dx_ro_retry=0;
+-   if(audio)SDL_ClearQueuedAudio(audio);nsamples=0;
++   mar_reset(&audio_reserve);nsamples=0;
+   }
+   msg=ok?"State loaded":"Load failed or slot empty";break;
+  case WT_GLOBAL:ok=mb_toggle(t,g,-1);msg=ok?(t->enabled?"Cheats enabled":"Cheats disabled"):"Cheat file unavailable";break;
+@@ -537,7 +546,7 @@
+     }
+     GB_set_sample_rate(&gb,48000); GB_apu_set_sample_callback(&gb,sample);
+     SDL_AudioSpec want={0},have={0}; want.freq=48000;want.format=AUDIO_S16SYS;want.channels=2;want.samples=1024;
+-    audio=SDL_OpenAudioDevice(NULL,0,&want,&have,0); if(audio)SDL_PauseAudioDevice(audio,0);
++    audio=SDL_OpenAudioDevice(NULL,0,&want,&have,0); mar_init(&audio_reserve,audio,have.samples);
+     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"0");
+     int display=0;
+     const char *top=getenv("BANANA_TOP"); if(!top)top="DSI-2";
+@@ -568,7 +577,8 @@
+     mb_refresh_gui(&tools,&water.tools);
+     SDL_GameController *pad=NULL;
+     for(int i=0;i<SDL_NumJoysticks();i++)if(SDL_IsGameController(i)){pad=SDL_GameControllerOpen(i);if(pad)break;}
+-    bool run=true; uint64_t freq=SDL_GetPerformanceFrequency();
++    bool run=true;ad_audio_budget_enabled=true; uint64_t freq=SDL_GetPerformanceFrequency();
++    uint64_t report_start=SDL_GetPerformanceCounter();unsigned report_frames=0;
+     double next=SDL_GetPerformanceCounter(), step=freq/GB_get_usual_frame_rate(&gb);
+     while(run) {
+         unsigned old_layers=layers_signature(layers);
+@@ -623,14 +633,11 @@
+         dx_layout_requested=layers.layout!=0;
+         scene_mode(&gb,mode);
+         scene_auto_mode(&gb,mode,layers);
+-        if(&gb==wl1_cap_game)wl1_cap_begin();dkr_begin();mb_wb_begin();GB_run_frame(&gb);dkr_apply(&gb,lcd);mb_wb_after(&gb);
++        if(&gb==wl1_cap_game)wl1_cap_begin();dkr_begin();mb_wb_begin();GB_run_frame(&gb);flush_samples();dkr_apply(&gb,lcd);mb_wb_after(&gb);
+         wl1_cap_apply(&gb,lcd);
+         scene_after_frame(&gb);
+         double sp1=sp_stamp(&speed);
+-        if(audio&&nsamples) {
+-            if(SDL_GetQueuedAudioSize(audio)>48000*4/5)SDL_ClearQueuedAudio(audio);
+-            SDL_QueueAudio(audio,samples,(Uint32)(nsamples*sizeof *samples));
+-        }
++        if(audio_error){fprintf(stderr,"MichaelBoy audio device stopped accepting PCM: %s\n",SDL_GetError());run=false;break;}
+         double sp2=sp_stamp(&speed);double compose_cost=0;
+         if(use_water){
+             const uint32_t *pixels=mb_wb_native();int width=NW,height=NH;
+@@ -653,15 +660,17 @@
+         SDL_RenderPresent(r);
+         }
+         double sp3=sp_stamp(&speed);
+-        next+=step;
++        next+=step+mar_pace_ms(&audio_reserve)*freq/1000.0;
+         double now=SDL_GetPerformanceCounter();
+-        if(ad_enabled)ad_slack((next-now)*1000/freq);
++        if(ad_enabled)ad_slack(mar_low(&audio_reserve)?0.0:(next-now)*1000/freq);
+         if(use_water)water_budget(&water,(next-now)*1000/freq);
+         if(next>now)SDL_Delay((Uint32)((next-now)*1000/freq));
+         else if(now-next>step*4)next=now;
++        if(++report_frames==300){uint64_t stop=SDL_GetPerformanceCounter();fprintf(stderr,"MichaelBoy fps=%.2f audio_ms=%.1f underruns=%llu recoveries=%llu scene=%u search=%u\n",300.0*freq/(stop-report_start),mar_depth(&audio_reserve)/192.0,(unsigned long long)audio_reserve.underruns,(unsigned long long)audio_reserve.recoveries,scene_layout_applied,ad_pending!=NULL);report_start=stop;report_frames=0;}
+         if(speed.enabled){double end=sp_stamp(&speed);sp_finish(&speed,"speed-gameman.json",mode,1,GB_get_usual_frame_rate(&gb),sp1-sp0,speed.exterior,compose_cost,sp3-sp2-compose_cost,sp2-sp1,end-sp3,end-sp0,end);}
+     }
+-    int exit_code=camera_error?1:0;
++    int exit_code=(camera_error||audio_error)?1:0;
++    fprintf(stderr,"MichaelBoy audio submitted=%llu underruns=%llu recoveries=%llu waits=%llu\n",(unsigned long long)audio_reserve.submitted,(unsigned long long)audio_reserve.underruns,(unsigned long long)audio_reserve.recoveries,(unsigned long long)audio_reserve.waits);
+     if(GB_save_battery_size(&gb)>0 && GB_save_battery(&gb,save)){fprintf(stderr,"Battery save failed: %s\n",save);exit_code=1;}
+     if(pad)SDL_GameControllerClose(pad);if(audio)SDL_CloseAudioDevice(audio);
+     if(use_water)water_close(&water);else{SDL_DestroyTexture(t144);SDL_DestroyTexture(t240);SDL_DestroyRenderer(r);SDL_DestroyWindow(w);}
+--- a/native-gb/auto-scene-runtime.h
++++ b/native-gb/auto-scene-runtime.h
+@@ -34,6 +34,7 @@
+ static size_t ad_rom_snapshot_size;
+ static SDL_atomic_t ad_pressure={.value=1};
+ static unsigned ad_good_frames;
++static bool ad_audio_budget_enabled;
+ static void ad_slack(double milliseconds){
+  if(milliseconds<3.0){ad_good_frames=0;SDL_AtomicSet(&ad_pressure,1);}
+  else if(ad_good_frames<30&&++ad_good_frames==30)SDL_AtomicSet(&ad_pressure,0);
+@@ -208,7 +209,7 @@
+     * When the authoritative proof is lost, discovery can start again. */
+    if(ad_pending&&!SDL_AtomicGet(&ad_pending->done))SDL_AtomicSet(&ad_pending->cancel,1);
+    ad_retry=ad_frame;
+- }else if(ad_frame>=ad_retry&&!ad_pending){ad_start(g,sx,sy,ctrl);ad_retry=ad_frame+120;}
++ }else if(ad_frame>=ad_retry&&!ad_pending&&(!ad_audio_budget_enabled||ad_good_frames>=4)){ad_start(g,sx,sy,ctrl);ad_retry=ad_frame+120;}
+  if(ad_snapshot_requested&&ad_cache.ready){
+    ad_snapshot_vram_size=g->vram_size;memcpy(ad_snapshot_vram,g->vram,g->vram_size);
+    memcpy(ad_snapshot_palette,g->background_palettes_rgb,sizeof ad_snapshot_palette);
