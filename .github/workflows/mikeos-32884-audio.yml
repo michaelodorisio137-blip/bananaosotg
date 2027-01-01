@@ -1,0 +1,115 @@
+name: MikeOS 28.84 audio reserve ARM64 validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32884-audio-reserve]
+    paths: [".github/workflows/mikeos-32884-audio.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate exact 28.83 GB source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config libssl-dev libsdl2-dev clang lld cmake libpng-dev fonts-dejavu-core
+          mkdir ota gb
+          gh release download v3.0.28.83 -R "$GITHUB_REPOSITORY" -p gameman-hidden-start-corresponding-source.tar.gz -D ota
+          echo '0cff6f5293bb752a2954caa8e8682062a53fca7d38d2356850d082a7a54ce6db  ota/gameman-hidden-start-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          a="$PWD/tools/mikeos-32884-audio"
+          (cd gb; sha256sum -c "$a/gb-base.sha256"; patch --fuzz=0 -p1 < "$a/gb.patch"; cp "$a/audio-reserve.h" native-gb/)
+          cc -O2 "$a/test-audio.c" $(pkg-config --cflags --libs sdl2) -o test-audio
+          SDL_AUDIODRIVER=dummy ./test-audio
+      - name: Exact CGB span, discovery, reflection, and 480p scanout tests
+        shell: bash
+        run: |
+          set -euxo pipefail
+          for t in test-auto-scene test-scene-index test-indexed-discovery test-dkl32 test-proof-batch; do
+            testsrc="gb/native-gb/$t.c"
+            if [ ! -f "$testsrc" ]; then testsrc="gb/recipe/mikeos-32882-scene-search-speed/$t.c"; fi
+            cc -O3 -D_GNU_SOURCE -Igb/native-gb "$testsrc" -o "$t"
+            "./$t"
+          done
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-runtime.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o gb-runtime
+          ./gb-runtime
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-dkl32-runtime.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o dkl-runtime
+          ./dkl-runtime
+          clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o water-test
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 ./water-test /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 "${defs[@]}" -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o gameman
+          readelf -h gameman | grep AArch64
+          echo 'PASS actual ARM64 GB build and existing exact pixel/discovery/reflection tests'
+      - name: Authenticate exact released GBA source and rebuild native
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          mkdir gba
+          gh release download v3.0.28.83 -R "$GITHUB_REPOSITORY" -p mikeos-gba-overlay-recovery-corresponding-source.tar.gz -D ota
+          echo 'c184fae6e6b40dc003ed7f8f516cd4fc4d353b4bf3473cde071927c43698e93c  ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba
+          p="$PWD/tools/mikeos-32881-sma2-recovery"
+          q="$PWD/tools/mikeos-32881-dawnie"
+          base64 -d "$q/reconstructed-gba-checkpoint.patch.gz.b64" | gzip -d > "$q/reconstructed-gba-checkpoint.patch"
+          echo "3f857ae80ec288d8534b06497ccd31ad21dce8cbc71628e2114dc96061a29018  $q/reconstructed-gba-checkpoint.patch" | sha256sum -c -
+          mkdir gba/mgba
+          tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          prior="$PWD/gba/recipe/mikeos-32877-wario-full240"
+          p80="$PWD/gba/recipe/mikeos-32880-palette-camera"
+          (cd gba; bash "$prior/prepare-gba.sh")
+          cp "$prior/wario4-complete-catalog.h" gba/mgba/
+          (cd gba/mgba; patch --fuzz=0 -p1 < "$prior/wario4-full240.patch")
+          cp "$p80/sma-snes-colors.h" "$p80/sma-snes-color-data.h" gba/mgba/
+          (cd gba/mgba
+           patch --fuzz=0 -p1 < "$p80/dkc-snes-color.patch"
+           patch --fuzz=0 -p1 < "$p80/dkc-auto-fetch.patch"
+           patch --fuzz=0 -p1 < "$p80/sma-colors.patch"
+           patch --fuzz=0 -p0 < "$p80/palette-preference.patch"
+           patch --fuzz=0 -p1 < "$p80/palette-cheat-identity.patch"
+           patch --fuzz=0 -p1 < "$p80/sma1-camera-hud.patch"
+           patch --fuzz=0 -p1 < "$p80/sma4-camera-merged.patch"
+          )
+          (cd "$p80"; sha256sum -c post-build-source-patches.sha256)
+          (cd gba/mgba
+           while read -r hash file; do
+             case "$file" in stereo-*|*.md) continue;; *.patch) patch --batch --forward --fuzz=0 -p1 < "$p80/$file";; esac
+           done < "$p80/post-build-source-patches.sha256"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-title-recovery.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-opening-cutscene.patch"
+           patch --batch --fuzz=0 -p2 < "$p/sma2-map-connection.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-story.patch"
+           patch --batch --fuzz=0 -p1 < "$q/reconstructed-gba-checkpoint.patch"
+          )
+          python3 "$p80/test-gba-cadence-current.py" gba/mgba/t2mgba.c
+          d="$PWD/tools/mikeos-scene-search-speed"
+          (cd gba/mgba; sha256sum -c "$d/gba-base.sha256"; patch --batch --fuzz=0 -p1 < "$d/gba.patch")
+          r="$PWD/tools/mikeos-32883-reflection"
+          (cd gba; sha256sum -c "$r/gba-reflection-base.sha256"; patch --fuzz=0 -p1 < "$r/gba-reflection.patch"; cp "$r/reflection-pref.h" mgba/)
+          a="$PWD/tools/mikeos-32884-audio"
+          (cd gba; sha256sum -c "$a/gba-base.sha256"; patch --fuzz=0 -p1 < "$a/gba.patch"; cp "$a/audio-reserve.h" mgba/)
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$PWD/gba/mgba"
+          cmake --build gba/build --target t2mgba --parallel 4
+          readelf -h gba/build/t2mgba | grep AArch64
+      - name: Native GBA reflection and expanded scene regression
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --reflection-selftest
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          env -u T2MGBA_PREFS_FILE gba/build/t2mgba --scene-default-selftest on
+          echo 'PASS native GBA persistent reflection and all tested prior scene paths'
