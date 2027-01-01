@@ -1,0 +1,119 @@
+name: MikeOS 28.81 scene-search speed validation (no publication)
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32881-scene-search-speed]
+    paths: [".github/workflows/mikeos-32881-scene-search-speed.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reconstruct exact 28.81 game sources without modifying prior releases
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config libssl-dev libsdl2-dev clang lld
+          p="$PWD/tools/mikeos-32881-sma2-recovery"
+          q="$PWD/tools/mikeos-32881-dawnie"
+          mkdir ota gba gb
+          src=mikeos-gba-overlay-recovery-corresponding-source.tar.gz
+          gh release download v3.0.28.80 -R "$GITHUB_REPOSITORY" -p "$src" -D ota
+          (cd ota; grep -F "  $src" "$p/32880-SHA256SUMS.txt" | sha256sum -c -)
+          base64 -d "$q/reconstructed-gba-checkpoint.patch.gz.b64" | gzip -d > "$q/reconstructed-gba-checkpoint.patch"
+          echo "3f857ae80ec288d8534b06497ccd31ad21dce8cbc71628e2114dc96061a29018  $q/reconstructed-gba-checkpoint.patch" | sha256sum -c -
+          tar xzf "ota/$src" -C gba
+          mkdir gba/mgba
+          tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          prior="$PWD/gba/recipe/mikeos-32877-wario-full240"
+          p80="$PWD/gba/recipe/mikeos-32880-palette-camera"
+          (cd gba; bash "$prior/prepare-gba.sh")
+          cp "$prior/wario4-complete-catalog.h" gba/mgba/
+          (cd gba/mgba; patch --fuzz=0 -p1 < "$prior/wario4-full240.patch")
+          cp "$p80/sma-snes-colors.h" "$p80/sma-snes-color-data.h" gba/mgba/
+          (cd gba/mgba
+           patch --fuzz=0 -p1 < "$p80/dkc-snes-color.patch"
+           patch --fuzz=0 -p1 < "$p80/dkc-auto-fetch.patch"
+           patch --fuzz=0 -p1 < "$p80/sma-colors.patch"
+           patch --fuzz=0 -p0 < "$p80/palette-preference.patch"
+           patch --fuzz=0 -p1 < "$p80/palette-cheat-identity.patch"
+           patch --fuzz=0 -p1 < "$p80/sma1-camera-hud.patch"
+           patch --fuzz=0 -p1 < "$p80/sma4-camera-merged.patch"
+          )
+          (cd "$p80"; sha256sum -c post-build-source-patches.sha256)
+          (cd gba/mgba
+           while read -r hash file; do
+             case "$file" in stereo-*|*.md) continue;; *.patch) patch --batch --forward --fuzz=0 -p1 < "$p80/$file";; esac
+           done < "$p80/post-build-source-patches.sha256"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-title-recovery.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-opening-cutscene.patch"
+           patch --batch --fuzz=0 -p2 < "$p/sma2-map-connection.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-story.patch"
+           patch --batch --fuzz=0 -p1 < "$q/reconstructed-gba-checkpoint.patch"
+          )
+          python3 "$p80/test-gba-cadence-current.py" gba/mgba/t2mgba.c
+          gh release download v3.0.28.81 -R "$GITHUB_REPOSITORY" -p gameman-hidden-start-corresponding-source.tar.gz -D ota
+          echo "d52f40ae3609b26b60d4b109bc2ebebe77cb8fb300930f6f6b341970a6d54c0c  ota/gameman-hidden-start-corresponding-source.tar.gz" | sha256sum -c -
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          d="$PWD/tools/mikeos-scene-search-speed"
+          (cd gba/mgba; sha256sum -c "$d/gba-base.sha256")
+          (cd gb; sha256sum -c "$d/gb-base.sha256")
+          mkdir baseline-gba
+          cp gba/mgba/{auto-scene.h,wide-scene.h,scene-search-worker.h} baseline-gba/
+          cp gb/native-gb/test-auto-scene.c baseline-gb.c
+          cc -O3 -D_GNU_SOURCE -Igb/native-gb baseline-gb.c -o gb-linear
+          (cd gba/mgba; patch --batch --fuzz=0 -p1 < "$d/gba.patch")
+          (cd gb; patch --batch --fuzz=0 -p1 < "$d/gb.patch")
+      - name: Exact indexed discovery and native GB runtime
+        shell: bash
+        run: |
+          set -euxo pipefail
+          d="$PWD/tools/mikeos-scene-search-speed"
+          for t in test-scene-index test-indexed-discovery; do
+            cc -O3 -Igb/native-gb "$d/$t.c" -o "$t"
+            "./$t"
+          done
+          time ./gb-linear
+          time ./test-indexed-discovery
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-runtime.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o gb-runtime
+          ./gb-runtime
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 "${defs[@]}" -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o gameman
+          readelf -h gameman | grep AArch64
+          sha256sum gameman
+      - name: GBA exact four-ring matches, speed, asynchronous recovery and native build
+        shell: bash
+        run: |
+          set -euxo pipefail
+          p="$PWD/tools/mikeos-32881-sma2-recovery"
+          d="$PWD/tools/mikeos-scene-search-speed"
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$PWD/gba/mgba"
+          cmake --build gba/build --target t2mgba --parallel 4
+          defs_gba=$(sed -n 's/^C_DEFINES = //p' gba/build/CMakeFiles/mgba.dir/flags.make)
+          for t in test-auto-scene test-wide-scene; do
+            cc -O3 $defs_gba -Igba/mgba -Igba/mgba/include -Igba/build/include "gba/recipe/$t.c" -lm -o "$t"
+            "./$t"
+          done
+          for ver in baseline candidate; do
+            src=baseline-gba; [[ "$ver" == baseline ]] || src=gba/mgba
+            cc -O3 $defs_gba -I"$src" -Igba/recipe -Igba/mgba/include -Igba/build/include "$d/test-wide-match-speed.c" -lm -o "$ver-wide"
+            "./$ver-wide"
+          done
+          cc -O2 -D_GNU_SOURCE $defs_gba -Igba/mgba -Igba/mgba/include -Igba/build/include "$p/test-scene-recovery.c" $(pkg-config --cflags --libs sdl2) -lm -pthread -o test-scene-recovery
+          ./test-scene-recovery
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          env -u T2MGBA_PREFS_FILE gba/build/t2mgba --scene-default-selftest on
+          readelf -h gba/build/t2mgba | grep AArch64
+          sha256sum gba/build/t2mgba
