@@ -1,0 +1,157 @@
+--- a/mgba/t2mgba.c
++++ b/mgba/t2mgba.c
+@@ -1,3 +1,4 @@
++#include "reflection-pref.h"
+ /* SPDX-License-Identifier: MPL-2.0
+  * Native mGBA mCore frontend: no libretro or RetroArch calls. */
+ #include <SDL.h>
+@@ -71,6 +72,7 @@
+ static size_t rewind_stride;
+ enum { REWIND_STATES=120, REWIND_PERIOD=6 };
+ static int control_preset=0, control_menu_open=0;
++static bool reflection_on=true,reflection_published,reflection_prev_on,reflection_prev_overlay;
+ /* UI-only per-ROM preferences. Do not touch the ROM, save RAM, or cheat file. */
+ static unsigned hidden_layers;
+ extern unsigned azGbaExtendedLayers;
+@@ -712,6 +714,7 @@
+     glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glEnable(GL_SCISSOR_TEST);
+     memset(ghud,0,sizeof ghud);
+     label(16,12,2,"Michaelboyadvance",0xdcecff);
++    tile(314,8,180,34,reflection_on?"Reflect: On":"Reflect: Off",reflection_on);
+     tile(504,8,120,34,"Close",0);
+     tile(16,48,144,48,"Controls",panel_tab==0);tile(171,48,144,48,"States",panel_tab==1);
+     tile(325,48,144,48,"Cheats",panel_tab==2);tile(480,48,144,48,"Layers",panel_tab==3);
+@@ -778,7 +781,7 @@
+     GLuint frame,hud;
+     GLsync ready;
+     unsigned serial,hud_generation;
+-    int overlay;
++    int overlay,reflection_on;
+     float ripple[3];
+ };
+ static struct water_slot water_slots[WATER_SLOTS];
+@@ -791,7 +794,7 @@
+ static unsigned water_serial,water_hud_generation=1,water_raster_generation;
+ static unsigned water_dropped,water_published;
+ static const char* water_fast_vs="#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.-1.,0,1);}\n";
+-static const char* water_fast_fs="#version 300 es\nprecision highp float;precision highp int;uniform sampler2D frame,hud;uniform int overlay;uniform vec3 ripple;uniform float ambient_phase;out vec4 color;void main(){vec2 uv=gl_FragCoord.xy/vec2(640.,480.);vec2 p=vec2(uv.x,1.-uv.y);float row=(floor(uv.y*240.)+.5)/240.;float wv=abs(fract(row*6.-ambient_phase*3.)*2.-1.);p.x+=(wv*wv*(3.-2.*wv)*2.-1.)*.00625*min(1.,min(uv.x,1.-uv.x)*40.);if(ripple.z>=0.&&ripple.z<.75){vec2 d=uv-ripple.xy;float r=length(d);float a=r-ripple.z*.50;p.x+=sin(a*60.)*max(0.,1.-abs(a)*24.)*(.75-ripple.z)*.012;}vec3 c=texture(frame,clamp(p,vec2(0.),vec2(1.))).rgb;float depth=smoothstep(0.,.92,uv.y);c*=depth*vec3(.84,.92,.98);if(overlay!=0){vec4 o=texelFetch(hud,ivec2(gl_FragCoord.xy),0);if(o.g==0.&&o.r==o.b&&o.r>0.){float h=gl_FragCoord.x/220.-ambient_phase;vec3 k=clamp(abs(fract(h+vec3(0.,.6666667,.3333333))*6.-3.)-1.,0.,1.);o.rgb=o.r*(.24+.76*k*k*(3.-2.*k));}c=mix(c,o.rgb,o.a);}color=vec4(c,1.);}\n";
++static const char* water_fast_fs="#version 300 es\nprecision highp float;precision highp int;uniform sampler2D frame,hud;uniform int overlay,reflection_on;uniform vec3 ripple;uniform float ambient_phase;out vec4 color;void main(){vec2 uv=gl_FragCoord.xy/vec2(640.,480.);vec3 c=vec3(0);if(reflection_on!=0){vec2 p=vec2(uv.x,1.-uv.y);float row=(floor(uv.y*240.)+.5)/240.;float wv=abs(fract(row*6.-ambient_phase*3.)*2.-1.);p.x+=(wv*wv*(3.-2.*wv)*2.-1.)*.00625*min(1.,min(uv.x,1.-uv.x)*40.);if(ripple.z>=0.&&ripple.z<.75){vec2 d=uv-ripple.xy;float r=length(d);float a=r-ripple.z*.50;p.x+=sin(a*60.)*max(0.,1.-abs(a)*24.)*(.75-ripple.z)*.012;}c=texture(frame,clamp(p,vec2(0.),vec2(1.))).rgb;float depth=smoothstep(0.,.92,uv.y);c*=depth*vec3(.84,.92,.98);}if(overlay!=0){vec4 o=texelFetch(hud,ivec2(gl_FragCoord.xy),0);if(o.g==0.&&o.r==o.b&&o.r>0.){float h=gl_FragCoord.x/220.-ambient_phase;vec3 k=clamp(abs(fract(h+vec3(0.,.6666667,.3333333))*6.-3.)-1.,0.,1.);o.rgb=o.r*(.24+.76*k*k*(3.-2.*k));}c=mix(c,o.rgb,o.a);}color=vec4(c,1.);}\n";
+ static void water_texture(GLuint* tex,int width,int height,GLint filter){
+     glGenTextures(1,tex);glBindTexture(GL_TEXTURE_2D,*tex);
+     glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,width,height);
+@@ -843,7 +846,7 @@
+         if(SDL_AtomicGet(&water_stop)){SDL_AtomicSet(&slot->state,WATER_FREE);break;}
+         glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,slot->frame);
+         glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,slot->hud);
+-        glUniform1i(u_overlay,slot->overlay);glUniform3fv(u_ripple,1,slot->ripple);
++        glUniform1i(u_overlay,slot->overlay);glUniform1i(glGetUniformLocation(program,"reflection_on"),slot->reflection_on);glUniform3fv(u_ripple,1,slot->ripple);
+         glUniform1f(glGetUniformLocation(program,"ambient_phase"),(float)(SDL_GetTicks64()%4000u)/4000.f);
+         glDrawArrays(GL_TRIANGLES,0,3);
+         GLsync done=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);glFlush();
+@@ -861,6 +864,7 @@
+     fprintf(stderr,"GBA bottom worker presented %u frames\n",shown);SDL_AtomicSet(&water_failed,1);return 0;
+ }
+ static int water_start(SDL_Window* w,SDL_GLContext ctx){
++    reflection_on=reflection_pref_read(reflection_pref_path());
+     water_window=w;water_context=ctx;
+     water_signal=SDL_CreateSemaphore(0);if(!water_signal)return 0;
+     glGenFramebuffers(1,&water_fbo);glGenFramebuffers(1,&control_fbo);
+@@ -879,17 +883,22 @@
+     water_thread=SDL_CreateThread(water_worker,"GBA water",NULL);return water_thread!=NULL;
+ fail:glBindFramebuffer(GL_FRAMEBUFFER,0);return 0;
+ }
++static bool water_snapshot_needed(void){
++    return reflection_on||!reflection_published||reflection_prev_on||reflection_prev_overlay!=control_menu_open||(control_menu_open&&panel_dirty);
++}
+ static void water_publish(void){
+-    if(!SDL_AtomicGet(&water_running))return;
++    if(!SDL_AtomicGet(&water_running)||!water_snapshot_needed())return;
+     struct water_slot* slot=NULL;
+     for(unsigned i=0;i<WATER_SLOTS;i++)if(SDL_AtomicCAS(&water_slots[i].state,WATER_FREE,WATER_WRITING)){slot=&water_slots[i];break;}
+     if(!slot){water_dropped++;return;}
+     /* The main game never reads the bottom image back or waits for it. */
+-    glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,water_fbo);
+-    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,slot->frame,0);
+-    glBlitFramebuffer(0,0,640,480,0,0,WATER_W,WATER_H,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+-    glBindFramebuffer(GL_FRAMEBUFFER,0);
+-    slot->overlay=control_menu_open;
++    if(reflection_on){
++        glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,water_fbo);
++        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,slot->frame,0);
++        glBlitFramebuffer(0,0,640,480,0,0,WATER_W,WATER_H,GL_COLOR_BUFFER_BIT,GL_LINEAR);
++        glBindFramebuffer(GL_FRAMEBUFFER,0);
++    }
++    slot->overlay=control_menu_open;slot->reflection_on=reflection_on;
+     if(slot->overlay){
+         if(panel_dirty){++water_hud_generation;panel_dirty=0;}
+         if(slot->hud_generation!=water_hud_generation){
+@@ -909,7 +918,7 @@
+     }
+     slot->ready=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+     if(!slot->ready){SDL_AtomicSet(&water_running,0);SDL_AtomicSet(&water_stop,1);SDL_AtomicSet(&slot->state,WATER_FREE);return;}
+-    glFlush();slot->serial=++water_serial;water_published++;
++    glFlush();slot->serial=++water_serial;water_published++;reflection_published=true;reflection_prev_on=reflection_on;reflection_prev_overlay=control_menu_open;
+     SDL_AtomicSet(&slot->state,WATER_READY);SDL_SemPost(water_signal);
+ }
+ static void water_fallback(SDL_Window* bottom,SDL_GLContext bottom_ctx,SDL_Window* top,SDL_GLContext top_ctx){
+@@ -979,6 +988,12 @@
+         return;
+     }
+     overlay_activity(t);
++    if(x>=314&&x<494&&y>=8&&y<42){
++        if(reflection_pref_write(reflection_pref_path(),!reflection_on)){
++            reflection_on=!reflection_on;status(reflection_on?"Reflection enabled":"Reflection disabled");
++        }else status("Could not save reflection setting");
++        panel_dirty=1;return;
++    }
+     if(panel_tab==0&&y>=365&&y<423){
+         if(x>=16&&x<314){
+             if(!configure_rewind(c,!rewind_enabled))status("Rewind unavailable");
+@@ -1244,7 +1259,47 @@
+     mp_stop();c->unloadROM(c);mCoreConfigDeinit(&c->config);c->deinit(c);
+     return !ok;
+ }
++static int reflection_selftest(void){
++    char path[]="/tmp/mikeos-gba-reflection.XXXXXX";int fd=mkstemp(path);if(fd<0)return 1;close(fd);
++    setenv("MIKEOS_REFLECTION_PREF",path,1);reflection_on=reflection_pref_read(path);control_menu_open=1;
++    control_touch(NULL,"",350,20);bool ok=!reflection_on&&!reflection_pref_read(path);
++    reflection_published=true;reflection_prev_on=false;reflection_prev_overlay=true;panel_dirty=0;
++    ok=ok&&!water_snapshot_needed();panel_dirty=1;ok=ok&&water_snapshot_needed();
++    control_menu_open=0;reflection_prev_overlay=false;ok=ok&&!water_snapshot_needed();
++    control_menu_open=1;control_touch(NULL,"",350,20);
++    ok=ok&&reflection_on&&reflection_pref_read(path)&&water_snapshot_needed();unlink(path);unsetenv("MIKEOS_REFLECTION_PREF");
++    SDL_Window*w=NULL;SDL_GLContext ctx=NULL;
++    if(!SDL_Init(SDL_INIT_VIDEO)){
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_ES);
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,0);
++        w=SDL_CreateWindow("Reflection test",0,0,640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN);
++        if(w)ctx=SDL_GL_CreateContext(w);
++    }
++    if(!ctx)return 1;
++    GLuint v=shader(GL_VERTEX_SHADER,water_fast_vs),f=shader(GL_FRAGMENT_SHADER,water_fast_fs),program=glCreateProgram(),vao,tex[2];
++    if(!v||!f)return 1;
++    glAttachShader(program,v);glAttachShader(program,f);glLinkProgram(program);GLint linked=0;glGetProgramiv(program,GL_LINK_STATUS,&linked);
++    if(!linked)return 1;
++    glGenVertexArrays(1,&vao);glBindVertexArray(vao);glUseProgram(program);
++    glGenTextures(2,tex);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,tex[0]);uint8_t red[4]={255,0,0,255};
++    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,red);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++    glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,tex[1]);static uint32_t hud[640*480];for(unsigned i=0;i<640u*480u;i++)hud[i]=0xff00ff00;
++    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,640,480,0,GL_RGBA,GL_UNSIGNED_BYTE,hud);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++    glUniform1i(glGetUniformLocation(program,"frame"),0);glUniform1i(glGetUniformLocation(program,"hud"),1);
++    glUniform1i(glGetUniformLocation(program,"overlay"),0);glUniform3f(glGetUniformLocation(program,"ripple"),0,0,-1);
++    GLint toggle=glGetUniformLocation(program,"reflection_on");glViewport(0,0,640,480);
++    uint8_t px[4];
++    glUniform1i(toggle,1);glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(320,440,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);ok=ok&&px[0]>150&&!px[1]&&!px[2];
++    glUniform1i(toggle,0);glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(320,440,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);ok=ok&&!px[0]&&!px[1]&&!px[2];
++    glUniform1i(glGetUniformLocation(program,"overlay"),1);glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(320,440,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);ok=ok&&!px[0]&&px[1]==255&&!px[2]&&glGetError()==GL_NO_ERROR;
++    glDeleteTextures(2,tex);glDeleteProgram(program);glDeleteShader(v);glDeleteShader(f);glDeleteVertexArrays(1,&vao);
++    SDL_GL_DeleteContext(ctx);SDL_DestroyWindow(w);SDL_Quit();
++    fprintf(stderr,"GBA reflection saved toggle, static off panel and unchanged enabled shader: %s\n",ok?"PASS":"FAIL");
++    return ok?0:1;
++}
+ int main(int argc,char** argv){
++    if(argc==2&&!strcmp(argv[1],"--reflection-selftest"))return reflection_selftest();
+     if(argc==4&&!strcmp(argv[1],"--render-probe-selftest"))return mp_fixture_test(argv[2],argv[3],false);
+     if(argc==4&&!strcmp(argv[1],"--render-probe-recovery-selftest"))return mp_fixture_test(argv[2],argv[3],true);
+     if(argc==2&&!strcmp(argv[1],"--layers-selftest"))return layers_selftest();
