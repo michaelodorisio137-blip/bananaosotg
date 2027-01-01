@@ -30,5 +30,17 @@ p,s=load("rnds/RndsUI.cpp")
 s=replace(s,"(now - st.t0) / 420.0","(now - st.t0) / (ui->mView == LIBRARY ? 125.0 : 420.0)")
 s=replace(s,"(now - st.o0) / 240.0","(now - st.o0) / (ui->mView == LIBRARY ? 90.0 : 240.0)")
 s=replace(s,"(now - st.g0) / 420.0","(now - st.g0) / (ui->mView == LIBRARY ? 125.0 : 420.0)")
+# The draw pass used to stable-sort every ROM in the shelf on every
+# animation frame, even fully transparent slots. Keep exact visible and
+# fading/ghost slots in original z/DOM order; no invisible art loading.
+s=replace(s,"\t\t\t\t\tint d = slots[i].d;\n\t\t\t\t\tint z =", """\t\t\t\t\tconst auto& st = slots[i];
+\t\t\t\t\tif (v == LIBRARY && !st.ghost && st.toO == 0 &&
+\t\t\t\t\t    (!st.otrans || st.fromO == 0 || now - st.o0 >= 90)) continue;
+\t\t\t\t\tint d = slots[i].d;
+\t\t\t\t\tint z =""")
+s=replace(s,"if ((st.trans && now - st.t0 < 420) || (st.otrans && now - st.o0 < 240) || (st.ghost && now - st.g0 < 420)) return true;",
+"""if ((st.trans && now - st.t0 < (mView == LIBRARY ? 125 : 420)) ||
+\t\t\t    (st.otrans && now - st.o0 < (mView == LIBRARY ? 90 : 240)) ||
+\t\t\t    (st.ghost && now - st.g0 < (mView == LIBRARY ? 125 : 420))) return true;""")
 p.write_text(s)
 print("PASS faster game-list repeat and easing; Home and settings repeat preserved")
