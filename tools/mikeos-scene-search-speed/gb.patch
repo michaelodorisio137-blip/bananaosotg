@@ -1,0 +1,164 @@
+--- a/native-gb/auto-scene-discovery.h
++++ b/native-gb/auto-scene-discovery.h
+@@ -20,7 +20,8 @@
+ static int ad_index(struct adhyp h,int i,int j){int a=h.col+i;return h.origin+j*ad_stride(h)+(h.page?ad_floor16(a)*256+ad_mod16(a)-h.col:i);}
+ static void ad_grid(struct adgrid*g,const uint8_t*v,unsigned ctrl,int sx,int sy,int fmt,int px,int py){memset(g,0,sizeof *g);g->fmt=fmt;g->px=px;g->py=py;g->sx=sx;g->sy=sy;int x=(sx+7)/8,y=(sy+7)/8;x+=((x&1)!=px);y+=((y&1)!=py);g->x0=x*8-sx;g->y0=y*8-sy;unsigned map=(ctrl&8)?0x1c00:0x1800;for(int j=y;j<(sy+144)/8-1;j+=2){unsigned row=0;for(int i=x;i<(sx+160)/8-1;i+=2){uint8_t *q=g->q[(unsigned)g->h*10+row++];unsigned k=0;for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++){unsigned p=map+((j+dy)&31)*32+((i+dx)&31);if(fmt==8)q[k++]=v[8192+p];q[k++]=v[p];}}g->w=row;g->h++;}}
+ static unsigned ad_grade(struct adhyp h,const struct adgrid*g,const struct admem m[3],int ox,int oy){unsigned n=0;for(unsigned j=0;j<g->h;j++)for(unsigned i=0;i<g->w;i++){int p=ad_index(h,(int)i+ox,(int)j+oy);if(p<0||(size_t)p>=m[h.mr].n)continue;size_t a=h.base+(size_t)m[h.mr].p[p]*h.fmt;if(a+h.fmt<=m[h.tr].n&&!memcmp(m[h.tr].p+a,g->q[j*10+i],h.fmt))n++;}return n;}
+-static unsigned ad_find(struct admem m,const uint8_t*q,unsigned len,int*out,unsigned cap){
++#include "auto-scene-index.h"
++static unsigned ad_find_linear(struct admem m,const uint8_t*q,unsigned len,int*out,unsigned cap){
+  unsigned n=0;size_t pos=0;if(!len||len>m.n)return 0;
+  while(pos<=m.n-len){
+   if(ad_cancel_now())return 0;
+@@ -29,6 +30,11 @@
+   if(!p){pos+=starts;continue;}
+   if(n==cap)return 0;out[n++]=p-m.p;pos=(size_t)(p-m.p)+1;
+  }return n;
++}
++static unsigned ad_find(struct admem m,const uint8_t*q,unsigned len,int*out,unsigned cap){
++ unsigned result=0;
++ if(adfind_lookup(m,q,len,out,cap,&result))return result;
++ return ad_find_linear(m,q,len,out,cap);
+ }
+ struct adocc {uint8_t q[8];unsigned n[3];int pos[3][64];};
+ struct adanchor {unsigned score;uint8_t r,y,x,a,b,c;};
+--- a/native-gb/auto-scene-runtime.h
++++ b/native-gb/auto-scene-runtime.h
+@@ -17,6 +17,10 @@
+  struct dk32track tracks32[DK32_MAX_TRACK];unsigned n32;
+ };
+ static struct adjob *ad_pending,*ad_working;
++/* Reuse one exclusively owned snapshot slot. Only launch after the previous
++ * worker has been joined; never allocate/zero the full tracker array on
++ * the emulation thread when a lock is lost. */
++static struct adjob ad_slot;
+ /* ROM identity is fixed for a GameMan launch. Stage an immutable copy
+  * before gameplay, then reuse it during losing/reacquiring scene proof.
+  * Discovery workers never read live guest memory or receive mutable ROM
+@@ -59,6 +63,7 @@
+  /* DKL-like headers only prioritize the known 32x32 format. They are
+   * not permission to use an unverified map; every candidate still proves
+   * all native metatiles, scroll correspondence and loader provenance. */
++ if(!adfind_prepare(m,!j->owns_rom))goto done;
+  if(j->prefer32)j->ok=dk32_discover(j->tracks32,&j->n32,m,t,j->vram,j->lcdc,j->sx,j->sy,j->cgb);
+  if(!j->ok&&!ad_should_cancel()){
+   j->n32=0;j->ok=ad_discover_all(j->tracks,&j->n,m,t,j->vram,j->lcdc,j->sx,j->sy,j->cgb);
+@@ -66,11 +71,11 @@
+  if(!j->prefer32&&(!j->ok||j->n>8)&&!ad_should_cancel()){
+   j->n=0;j->ok=dk32_discover(j->tracks32,&j->n32,m,t,j->vram,j->lcdc,j->sx,j->sy,j->cgb);
+  }
+- ad_cancelled=NULL;ad_working=NULL;SDL_AtomicSet(&j->done,1);return 0;
+-}
+-static void ad_job_free(struct adjob*j){if(!j)return;if(j->owns_rom)free((void*)j->rom);free(j);}
++ done:adfind_finish(!j->owns_rom);ad_cancelled=NULL;ad_working=NULL;SDL_AtomicSet(&j->done,1);return 0;
++}
++static void ad_job_free(struct adjob*j){if(!j)return;if(j->owns_rom)free((void*)j->rom);j->rom=NULL;j->owns_rom=false;}
+ static void ad_snapshot_release(void){
+- free(ad_rom_snapshot);ad_rom_snapshot=NULL;ad_rom_owner=NULL;ad_rom_source=NULL;ad_rom_snapshot_size=0;
++ adfind_finish(false);free(ad_rom_snapshot);ad_rom_snapshot=NULL;ad_rom_owner=NULL;ad_rom_source=NULL;ad_rom_snapshot_size=0;
+ }
+ static void ad_reset(bool erase);
+ static void ad_snapshot_configure(GB_gameboy_t*g){
+@@ -106,13 +111,17 @@
+ }
+ static bool ad_prefer32(GB_gameboy_t*g){return dk32_title_candidate((struct admem){g->rom,g->rom_size});}
+ static void ad_start(GB_gameboy_t*g,uint8_t sx,uint8_t sy,uint8_t ctrl){
+- if(ad_pending||!ad_sizes(g))return;struct adjob*j=calloc(1,sizeof *j);if(!j)return;
++ if(ad_pending||!ad_sizes(g))return;struct adjob*j=&ad_slot;
++ j->n=j->n32=0;j->ok=false;j->rom=NULL;j->owns_rom=false;
+  if(ad_rom_snapshot&&ad_rom_owner==g&&ad_rom_source==g->rom&&ad_rom_snapshot_size==g->rom_size)j->rom=ad_rom_snapshot;
+  else{uint8_t*p=malloc(g->rom_size);if(!p){ad_job_free(j);return;}memcpy(p,g->rom,g->rom_size);j->rom=p;j->owns_rom=true;}
+  j->epoch=ad_epoch;j->ax=ad_ax;j->ay=ad_ay;j->sx=sx;j->sy=sy;j->lcdc=ctrl;j->cgb=g->cgb_mode;j->prefer32=ad_prefer32(g);
+  j->rn=g->ram_size;j->sn=g->mbc_ram_size;j->vn=g->vram_size;j->romn=g->rom_size;
+  memcpy(j->ram,g->ram,j->rn);if(j->sn)memcpy(j->sram,g->mbc_ram,j->sn);memcpy(j->vram,g->vram,j->vn);
+- memcpy(j->tags,ad_tags_mem,sizeof j->tags);memcpy(j->times,ad_times_mem,sizeof j->times);
++ /* Only the addressable ranges can be read by the worker. The immutable
++  * snapshot is otherwise unchanged, with exact provenance for every byte. */
++ memcpy(j->tags[0],ad_tags_mem[0],j->rn*sizeof(uint32_t));memcpy(j->times[0],ad_times_mem[0],j->rn*sizeof(uint32_t));
++ if(j->sn){memcpy(j->tags[1],ad_tags_mem[1],j->sn*sizeof(uint32_t));memcpy(j->times[1],ad_times_mem[1],j->sn*sizeof(uint32_t));}
+  SDL_AtomicSet(&j->done,0);SDL_AtomicSet(&j->cancel,0);
+  j->th=SDL_CreateThread(ad_worker,"MichaelBoy Scene",j);if(!j->th){ad_job_free(j);return;}ad_pending=j;
+ }
+--- /dev/null
++++ b/native-gb/auto-scene-index.h
+@@ -0,0 +1,80 @@
++#ifndef MICHAELBOY_AUTO_SCENE_INDEX_H
++#define MICHAELBOY_AUTO_SCENE_INDEX_H
++/* Exact two-byte postings over immutable discovery snapshots. Index entries
++ * are ascending byte offsets, including overlaps. Use the least frequent
++ * pair in each query, then compare every candidate's entire original byte
++ * sequence. Overflow remains an ambiguous result (0), never a partial list. */
++struct adfind_index {
++ const uint8_t *bytes; size_t size;
++ uint32_t *offsets,*positions;
++};
++static struct adfind_index adfind_indices[3];
++static struct admem adfind_sources[3];
++static bool adfind_attempted[3];
++static inline unsigned adfind_pair(const uint8_t*p){return (unsigned)p[0]*256u+p[1];}
++static void adfind_clear(struct adfind_index*i){
++ free(i->offsets);free(i->positions);memset(i,0,sizeof *i);
++}
++static bool adfind_build(struct adfind_index*i,struct admem m){
++ if(i->bytes==m.p&&i->size==m.n&&i->offsets)return true;
++ adfind_clear(i);
++ if(!m.p||m.n<2||m.n>8*1024*1024)return false;
++ uint32_t*offsets=calloc(65537,sizeof *offsets);
++ uint32_t*positions=malloc((m.n-1)*sizeof *positions);
++ uint32_t*cursor=malloc(65536*sizeof *cursor);
++ if(!offsets||!positions||!cursor)goto fail;
++ for(size_t p=0;p+1<m.n;p++){
++  if(!(p&65535)&&ad_cancel_now())goto fail;
++  offsets[adfind_pair(m.p+p)+1]++;
++ }
++ for(unsigned k=1;k<=65536;k++)offsets[k]+=offsets[k-1];
++ memcpy(cursor,offsets,65536*sizeof *cursor);
++ for(size_t p=0;p+1<m.n;p++){
++  if(!(p&65535)&&ad_cancel_now())goto fail;
++  positions[cursor[adfind_pair(m.p+p)]++]=(uint32_t)p;
++ }
++ free(cursor);*i=(struct adfind_index){m.p,m.n,offsets,positions};return true;
++ fail:free(offsets);free(positions);free(cursor);return false;
++}
++static bool adfind_prepare(const struct admem m[3],bool shared_rom){
++ /* RAM/SRAM snapshot addresses are reused by malloc; force fresh indexing.
++  * Immutable launch ROM may be retained across successive worker jobs. */
++ adfind_clear(&adfind_indices[0]);adfind_clear(&adfind_indices[1]);
++ if(!shared_rom)adfind_clear(&adfind_indices[2]);
++ memcpy(adfind_sources,m,sizeof adfind_sources);
++ memset(adfind_attempted,0,sizeof adfind_attempted);
++ return !ad_cancel_now();
++}
++static void adfind_finish(bool keep_rom){
++ adfind_clear(&adfind_indices[0]);adfind_clear(&adfind_indices[1]);
++ if(!keep_rom)adfind_clear(&adfind_indices[2]);
++ memset(adfind_sources,0,sizeof adfind_sources);
++}
++static bool adfind_lookup(struct admem m,const uint8_t*q,unsigned len,int*out,unsigned cap,unsigned*result){
++ if(len<2)return false;
++ for(unsigned r=0;r<3;r++){
++  if(adfind_sources[r].p!=m.p||adfind_sources[r].n!=m.n)continue;
++  struct adfind_index*i=&adfind_indices[r];
++  if(!adfind_attempted[r]){
++   adfind_attempted[r]=true;
++   if(!adfind_build(i,m)&&ad_cancel_now()){*result=0;return true;}
++  }
++  if(i->bytes!=m.p||i->size!=m.n||!i->offsets)continue;
++  *result=0;if(len>m.n||ad_cancel_now())return true;
++  unsigned best=0,key=adfind_pair(q),span=i->offsets[key+1]-i->offsets[key];
++  for(unsigned k=1;k+1<len;k++){
++   unsigned p=adfind_pair(q+k),n=i->offsets[p+1]-i->offsets[p];
++   if(n<span){best=k;key=p;span=n;}
++  }
++  unsigned n=0,begin=i->offsets[key],end=i->offsets[key+1];
++  for(unsigned j=begin;j<end;j++){
++   if(!((j-begin)&1023)&&ad_cancel_now())return true;
++   size_t p=i->positions[j];if(p<best)continue;p-=best;
++   if(p>m.n-len||memcmp(m.p+p,q,len))continue;
++   if(n==cap)return true;out[n++]=(int)p;
++  }
++  *result=n;return true;
++ }
++ return false;
++}
++#endif
