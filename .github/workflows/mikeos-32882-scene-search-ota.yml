@@ -1,0 +1,269 @@
+name: MikeOS 28.82 scene-search speed OTA
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32881-scene-search-speed]
+    paths: [".github/workflows/mikeos-32882-scene-search-ota.yml"]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reconstruct exact 28.81 game sources without modifying prior releases
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config libssl-dev libsdl2-dev clang lld squashfs-tools jq
+          p="$PWD/tools/mikeos-32881-sma2-recovery"
+          q="$PWD/tools/mikeos-32881-dawnie"
+          mkdir ota gba gb
+          src=mikeos-gba-overlay-recovery-corresponding-source.tar.gz
+          gh release download v3.0.28.80 -R "$GITHUB_REPOSITORY" -p "$src" -D ota
+          (cd ota; grep -F "  $src" "$p/32880-SHA256SUMS.txt" | sha256sum -c -)
+          base64 -d "$q/reconstructed-gba-checkpoint.patch.gz.b64" | gzip -d > "$q/reconstructed-gba-checkpoint.patch"
+          echo "3f857ae80ec288d8534b06497ccd31ad21dce8cbc71628e2114dc96061a29018  $q/reconstructed-gba-checkpoint.patch" | sha256sum -c -
+          tar xzf "ota/$src" -C gba
+          mkdir gba/mgba
+          tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          prior="$PWD/gba/recipe/mikeos-32877-wario-full240"
+          p80="$PWD/gba/recipe/mikeos-32880-palette-camera"
+          (cd gba; bash "$prior/prepare-gba.sh")
+          cp "$prior/wario4-complete-catalog.h" gba/mgba/
+          (cd gba/mgba; patch --fuzz=0 -p1 < "$prior/wario4-full240.patch")
+          cp "$p80/sma-snes-colors.h" "$p80/sma-snes-color-data.h" gba/mgba/
+          (cd gba/mgba
+           patch --fuzz=0 -p1 < "$p80/dkc-snes-color.patch"
+           patch --fuzz=0 -p1 < "$p80/dkc-auto-fetch.patch"
+           patch --fuzz=0 -p1 < "$p80/sma-colors.patch"
+           patch --fuzz=0 -p0 < "$p80/palette-preference.patch"
+           patch --fuzz=0 -p1 < "$p80/palette-cheat-identity.patch"
+           patch --fuzz=0 -p1 < "$p80/sma1-camera-hud.patch"
+           patch --fuzz=0 -p1 < "$p80/sma4-camera-merged.patch"
+          )
+          (cd "$p80"; sha256sum -c post-build-source-patches.sha256)
+          (cd gba/mgba
+           while read -r hash file; do
+             case "$file" in stereo-*|*.md) continue;; *.patch) patch --batch --forward --fuzz=0 -p1 < "$p80/$file";; esac
+           done < "$p80/post-build-source-patches.sha256"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-title-recovery.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-opening-cutscene.patch"
+           patch --batch --fuzz=0 -p2 < "$p/sma2-map-connection.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-story.patch"
+           patch --batch --fuzz=0 -p1 < "$q/reconstructed-gba-checkpoint.patch"
+          )
+          python3 "$p80/test-gba-cadence-current.py" gba/mgba/t2mgba.c
+          gh release download v3.0.28.81 -R "$GITHUB_REPOSITORY" -p gameman-hidden-start-corresponding-source.tar.gz -D ota
+          echo "d52f40ae3609b26b60d4b109bc2ebebe77cb8fb300930f6f6b341970a6d54c0c  ota/gameman-hidden-start-corresponding-source.tar.gz" | sha256sum -c -
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          d="$PWD/tools/mikeos-scene-search-speed"
+          (cd gba/mgba; sha256sum -c "$d/gba-base.sha256")
+          (cd gb; sha256sum -c "$d/gb-base.sha256")
+          mkdir baseline-gba
+          cp gba/mgba/{auto-scene.h,wide-scene.h,scene-search-worker.h} baseline-gba/
+          cp gb/native-gb/test-auto-scene.c baseline-gb.c
+          cc -O3 -D_GNU_SOURCE -Igb/native-gb baseline-gb.c -o gb-linear
+          (cd gba/mgba; patch --batch --fuzz=0 -p1 < "$d/gba.patch")
+          (cd gb; patch --batch --fuzz=0 -p1 < "$d/gb.patch")
+      - name: Exact indexed discovery and native GB runtime
+        shell: bash
+        run: |
+          set -euxo pipefail
+          d="$PWD/tools/mikeos-scene-search-speed"
+          for t in test-scene-index test-indexed-discovery; do
+            cc -O3 -Igb/native-gb "$d/$t.c" -o "$t"
+            "./$t"
+          done
+          time ./gb-linear
+          time ./test-indexed-discovery
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-runtime.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o gb-runtime
+          ./gb-runtime
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 "${defs[@]}" -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o gameman
+          readelf -h gameman | grep AArch64
+          sha256sum gameman
+      - name: GBA exact four-ring matches, speed, asynchronous recovery and native build
+        shell: bash
+        run: |
+          set -euxo pipefail
+          p="$PWD/tools/mikeos-32881-sma2-recovery"
+          d="$PWD/tools/mikeos-scene-search-speed"
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$PWD/gba/mgba"
+          cmake --build gba/build --target t2mgba --parallel 4
+          defs_gba=$(sed -n 's/^C_DEFINES = //p' gba/build/CMakeFiles/mgba.dir/flags.make)
+          for t in test-auto-scene test-wide-scene; do
+            cc -O3 $defs_gba -Igba/mgba -Igba/mgba/include -Igba/build/include "gba/recipe/$t.c" -lm -o "$t"
+            "./$t"
+          done
+          for ver in baseline candidate; do
+            src=baseline-gba; [[ "$ver" == baseline ]] || src=gba/mgba
+            cc -O3 $defs_gba -I"$src" -Igba/recipe -Igba/mgba/include -Igba/build/include "$d/test-wide-match-speed.c" -lm -o "$ver-wide"
+            "./$ver-wide"
+          done
+          cc -O2 -D_GNU_SOURCE $defs_gba -Igba/mgba -Igba/mgba/include -Igba/build/include "$p/test-scene-recovery.c" $(pkg-config --cflags --libs sdl2) -lm -pthread -o test-scene-recovery
+          ./test-scene-recovery
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          env -u T2MGBA_PREFS_FILE gba/build/t2mgba --scene-default-selftest on
+          readelf -h gba/build/t2mgba | grep AArch64
+          sha256sum gba/build/t2mgba
+      - name: Verify current normal OTA and build narrow RGDS overlay
+        shell: bash
+        run: |
+          set -euxo pipefail
+          repo="$GITHUB_REPOSITORY"
+          old=banana-rgds-3.0.28.81.update.tar
+          new=banana-rgds-3.0.28.82.update.tar
+          src=mikeos-gba-overlay-recovery-corresponding-source.tar.gz
+          gb_src=gameman-hidden-start-corresponding-source.tar.gz
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.81
+          mkdir current original output evidence
+          gh api "repos/$repo/releases/tags/v3.0.28.81" > current-release.json
+          gh release download v3.0.28.81 -R "$repo" -D current
+          python3 - <<'PY'
+          import json, pathlib, hashlib
+          release=json.load(open('current-release.json'))
+          assert release['tag_name']=='v3.0.28.81' and not release['draft'] and not release['prerelease']
+          assets={a['name']:a for a in release['assets']}
+          fs={p.name:p for p in pathlib.Path('current').iterdir() if p.is_file()}
+          assert set(assets)==set(fs) and len(fs)==51
+          for n,p in fs.items():
+              a=assets[n]
+              assert a['size']==p.stat().st_size and a['state']=='uploaded',n
+              with p.open('rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
+              if a.get('digest'):assert a['digest']=='sha256:'+h,n
+          print('PASS all 51 original release assets and available server digests')
+          PY
+          (cd current; sha256sum -c SHA256SUMS-rgds.txt; sha256sum * > ../evidence/base.sha256)
+          sudo tar --numeric-owner -xf "current/$old" -C original
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir="$(dirname "$root")"
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.81
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot.sha256")
+          sudo cp "$root" baseline.squashfs
+          sudo unsquashfs -no-progress -d before "$root"
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          for pair in "gameman:gameman" "t2mgba:gba/build/t2mgba"; do
+            name=${pair%:*}; binary=${pair#*:}
+            readelf -h "$binary" | grep AArch64
+            diff -u <(readelf -d "before/usr/bin/$name" | grep NEEDED | sed -E 's/^.*Shared library: //' | grep -v '^\[ld-linux-aarch64.so.1\]$' | sort) <(readelf -d "$binary" | grep NEEDED | sed -E 's/^.*Shared library: //' | grep -v '^\[ld-linux-aarch64.so.1\]$' | sort)
+            strip --strip-unneeded "$binary"
+            sudo cp "$binary" "rootfs/usr/bin/$name"
+          done
+          rootloader="$PWD/rootfs/lib/ld-linux-aarch64.so.1"
+          "$rootloader" --library-path "$PWD/rootfs/usr/lib:$PWD/rootfs/lib" "$PWD/rootfs/usr/bin/t2mgba" --version
+          python3 gba/recipe/test-gba-overlay-recovery.py "$rootloader" --library-path "$PWD/rootfs/usr/lib:$PWD/rootfs/lib" "$PWD/rootfs/usr/bin/t2mgba"
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.81
+          printf '%s\n' 3.0.28.82 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.82 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d after "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base));s=p.lstat();mode=s.st_mode;value=None
+                  if stat.S_ISLNK(mode):value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f:value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode):value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('before'),tree('after')
+          assert a.keys()==b.keys()
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/t2mgba','usr/bin/gameman','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS only exact two renderer binaries and OS version changed')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot.sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          sudo tar --numeric-owner -cf "output/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "output/$new"
+          test "$(stat -c %s "output/$new")" -le 268435456
+          (cd output; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          # Preserve all prior source recipes and append the new guarded changes.
+          p="$PWD/tools/mikeos-32881-sma2-recovery"
+          q="$PWD/tools/mikeos-32881-dawnie"
+          d="$PWD/tools/mikeos-scene-search-speed"
+          mkdir -p gba/recipe/mikeos-32881-sma2-recovery gba/recipe/mikeos-32881-dawnie gba/recipe/mikeos-32882-scene-search-speed gb/recipe/mikeos-32882-scene-search-speed
+          cp -a "$p/." gba/recipe/mikeos-32881-sma2-recovery/
+          cp .github/workflows/mikeos-32881-sma2-recovery.yml gba/recipe/mikeos-32881-sma2-recovery/
+          cp "$q/reconstructed-gba-checkpoint.patch" gba/recipe/mikeos-32881-dawnie/
+          base64 -d "$q/gb-runtime-selected.patch.gz.b64" | gzip -d > gba/recipe/mikeos-32881-dawnie/gb-runtime-selected.patch
+          cp .github/workflows/mikeos-32881-dawnie-integrated.yml gba/recipe/mikeos-32881-dawnie/
+          cp -a "$d/." gba/recipe/mikeos-32882-scene-search-speed/
+          cp -a "$d/." gb/recipe/mikeos-32882-scene-search-speed/
+          cp .github/workflows/mikeos-32882-scene-search-ota.yml gba/recipe/mikeos-32882-scene-search-speed/
+          cp .github/workflows/mikeos-32882-scene-search-ota.yml gb/recipe/mikeos-32882-scene-search-speed/
+          tar -czf "output/$src" -C gba recipe
+          tar --exclude='*.o' --exclude='*.a' --exclude='.git' -czf "output/$gb_src" -C gb .
+          rm "current/$old"
+          cp output/* current/
+          (cd current; grep -vF -e "  $old" -e "  SHA256SUMS-rgds.txt" -e "  $gb_src" -e "  $src" ../evidence/base.sha256 | sha256sum -c -)
+          test "$(find current -maxdepth 1 -type f | wc -l)" -eq 51
+          (cd current; sha256sum * > ../evidence/target.sha256; sha256sum -c ../evidence/target.sha256)
+      - name: Stage normal OTA, verify every asset and publish
+        shell: bash
+        run: |
+          set -euxo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=v3.0.28.82
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.81
+          if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
+            echo "Existing release must be reviewed; refusing to replace it"
+            exit 1
+          fi
+          (cd current; sha256sum -c ../evidence/target.sha256)
+          cat > notes.md <<'NOTES'
+          MikeOS 3.0.28.82 for RG DS.
+
+          Scene-search optimization for GB/GBC and GBA. Exact indexed GB/GBC RAM/ROM search, reusable immutable discovery snapshots, faster direct GBA tile-map proofs and candidate deduplication, and cancellation during metatile scans. Native and expanded pixel proofs, palettes, existing title-specific scene work, launchers, settings, boot assets and all other emulators retained from 28.81.
+
+          ARM64 native builds and pixel/scene/worker fixtures passed; 5,000 actual host-paired Mario Land frames matched. Physical RGDS frame rate not yet verified. No game ROMs, private gameplay recordings or user files included.
+          NOTES
+          gh release create "$tag" -R "$repo" --draft --target "$GITHUB_SHA" --title "MikeOS 3.0.28.82" --notes-file notes.md current/*
+          id="$(gh api "repos/$repo/releases?per_page=100" --jq '.[] | select(.tag_name=="v3.0.28.82" and .draft==true) | .id')"
+          test -n "$id"
+          gh api "repos/$repo/releases/$id/assets?per_page=100" > draft-assets.json
+          python3 - <<'PY'
+          import json, pathlib, hashlib
+          expected={p.name:p for p in pathlib.Path('current').iterdir() if p.is_file()}
+          actual={a['name']:a for a in json.load(open('draft-assets.json'))}
+          assert set(expected)==set(actual) and len(actual)==51
+          for n,p in expected.items():
+              a=actual[n]
+              assert a['size']==p.stat().st_size and a['state']=='uploaded',n
+              with p.open('rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
+              if a.get('digest'):assert a['digest']=='sha256:'+h,n
+          pathlib.Path('verify-by-download').write_text('yes' if any(not a.get('digest') for a in actual.values()) else 'no')
+          print('PASS all 51 draft asset names/sizes and available server digests')
+          PY
+          if test "$(cat verify-by-download)" = yes; then
+            mkdir verify-draft
+            gh release download "$tag" -R "$repo" -D verify-draft
+            (cd verify-draft; sha256sum -c ../evidence/target.sha256)
+          fi
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.81
+          gh release edit "$tag" -R "$repo" --draft=false --latest
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$tag"
+          gh api "repos/$repo/releases/latest" --jq '{tag_name,draft,prerelease,html_url,assets:(.assets|length)}'
+          # Independent public download after publishing, not just local or draft bytes.
+          mkdir published
+          gh release download "$tag" -R "$repo" -p "banana-rgds-3.0.28.82.update.tar" -p "SHA256SUMS-rgds.txt" -D published
+          (cd published; sha256sum -c SHA256SUMS-rgds.txt; cmp SHA256SUMS-rgds.txt ../current/SHA256SUMS-rgds.txt)
+          echo 'PASS publicly downloaded normal OTA'
