@@ -1,0 +1,145 @@
+--- a/native-gb/water.h
++++ b/native-gb/water.h
+@@ -4,6 +4,7 @@
+ #include <GLES3/gl3.h>
+ #include "layers.h"
+ #include "reflection-cadence.h"
++#include "reflection-pref.h"
+ #include "hud-font.h"
+ #include <unistd.h>
+ #include <math.h>
+@@ -63,19 +64,19 @@
+ "else if(mode==240)q=ivec2(floor(p/2.));else q=ivec2(floor(p));color=vec4(texelFetch(frame,q,0).bgr,1);}";
+ /* One filtered sample, static depth gradient, ambient wave plus touch ripple. */
+ static const char* water_bottom_fs="#version 300 es\n"
+-"precision highp float;precision highp int;uniform sampler2D frame,hud;uniform int overlay;uniform vec3 ripple;uniform float ambient_phase;out vec4 color;\n"
+-"void main(){vec2 uv=gl_FragCoord.xy/vec2(640.,480.);vec2 p=vec2(uv.x,1.-uv.y);float row=(floor(uv.y*240.)+.5)/240.;float wv=abs(fract(row*6.-ambient_phase*3.)*2.-1.);p.x+=(wv*wv*(3.-2.*wv)*2.-1.)*.00625*min(1.,min(uv.x,1.-uv.x)*40.);"
++"precision highp float;precision highp int;uniform sampler2D frame,hud;uniform int overlay,reflection_on;uniform vec3 ripple;uniform float ambient_phase;out vec4 color;\n"
++"void main(){vec2 uv=gl_FragCoord.xy/vec2(640.,480.);vec3 c=vec3(0);if(reflection_on!=0){vec2 p=vec2(uv.x,1.-uv.y);float row=(floor(uv.y*240.)+.5)/240.;float wv=abs(fract(row*6.-ambient_phase*3.)*2.-1.);p.x+=(wv*wv*(3.-2.*wv)*2.-1.)*.00625*min(1.,min(uv.x,1.-uv.x)*40.);"
+ "if(ripple.z>=0.&&ripple.z<.75){float radius=length(vec2(uv.x,1.-uv.y)-ripple.xy);float ring=radius-ripple.z*.50;"
+ "p.x+=sin(ring*60.)*max(0.,1.-abs(ring)*24.)*(.75-ripple.z)*.012;}"
+-"vec3 c=texture(frame,clamp(p,vec2(0),vec2(1))).rgb*smoothstep(0.,.92,uv.y)*vec3(.84,.92,.98);"
++"c=texture(frame,clamp(p,vec2(0),vec2(1))).rgb*smoothstep(0.,.92,uv.y)*vec3(.84,.92,.98);}"
+ "if(overlay!=0){vec4 o=texelFetch(hud,ivec2(gl_FragCoord.x,480.-gl_FragCoord.y),0);if(o.g==0.&&o.r==o.b&&o.r>0.){float h=gl_FragCoord.x/220.-ambient_phase;vec3 k=clamp(abs(fract(h+vec3(0.,.6666667,.3333333))*6.-3.)-1.,0.,1.);o.rgb=o.r*(.24+.76*k*k*(3.-2.*k));}c=mix(c,o.rgb,o.a);}color=vec4(c,1);}";
+ enum { WATER_FREE,WATER_WRITING,WATER_READY,WATER_READING };
+ enum { WATER_SLOTS=3,WATER_W=160,WATER_H=120 };
+ struct water_wave{float x,y;uint64_t when;bool active;};
+-struct water_slot{SDL_atomic_t state;GLuint frame,hud;GLsync fence;unsigned serial;uint64_t hudmode;int overlay;float ripple[3];};
++struct water_slot{SDL_atomic_t state;GLuint frame,hud;GLsync fence;unsigned serial;uint64_t hudmode;int overlay,reflection_on;float ripple[3];};
+ enum water_tool_action { WT_NONE, WT_SAVE, WT_LOAD, WT_SLOT_PREV, WT_SLOT_NEXT, WT_GLOBAL, WT_TOGGLE, WT_REMOVE, WT_ADD, WT_DB_OPEN, WT_DB_ADD };
+ struct water_tools { unsigned page,slot,count,selected,scroll,revision,db_count,db_scroll,db_selected; bool occupied,enabled; char status[40],input[10],rows[4][28],db_rows[4][36]; enum water_tool_action action; };
+-struct water_ctx{struct water_tools tools;SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height;uint64_t mode;bool shown,layout_applied,reflection_throttle;unsigned reflection_good;struct mikeos_reflection_cadence reflection_clock;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
++struct water_ctx{struct water_tools tools;SDL_Window *top,*bottom;SDL_GLContext topctx,bottomctx;GLuint program,frame,topvao,fbo;int width,height;uint64_t mode;bool shown,layout_applied,reflection_throttle,reflection_on,reflection_published,reflection_prev_on,reflection_prev_overlay;uint64_t reflection_prev_hud;unsigned reflection_good;struct mikeos_reflection_cadence reflection_clock;uint64_t last_activity,last_tap;bool tapped;unsigned wave_idx,serial,published,skipped;struct water_wave waves[4];struct hud_font font;uint8_t ui[640*480*4];struct water_slot slots[WATER_SLOTS];SDL_atomic_t running,stop,failed,presented;SDL_Thread *thread;SDL_sem *signal;};
+ static GLuint water_compile(GLenum type,const char* src){GLuint s=glCreateShader(type);glShaderSource(s,1,&src,NULL);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){char buf[2048];glGetShaderInfoLog(s,sizeof(buf),NULL,buf);fprintf(stderr,"GameMan shader %s\n",buf);glDeleteShader(s);return 0;}return s;}
+ static GLuint water_program(const char* source){GLuint v=water_compile(GL_VERTEX_SHADER,water_vs),f=water_compile(GL_FRAGMENT_SHADER,source);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}GLuint p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);GLint ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(p);return 0;}return p;}
+ static void water_rect(struct water_ctx *w,int x,int y,int a,int b,uint8_t r,uint8_t g,uint8_t blue,uint8_t alpha){
+@@ -129,7 +130,7 @@
+  for(int i=0;i<3;i++){int x=16+206*i;water_round(w,x+2,237,196,76,9,0,0,0,115);water_round(w,x,234,196,76,9,6,15,29,235);
+    water_round(w,x+2,236,192,72,7,layers.state[i]?38:22,layers.state[i]?92:57,layers.state[i]?148:100,layers.state[i]?175:143);
+    water_label(w,x+10,243,names[i]);water_label(w,x+10,277,states[layers.state[i]]);}
+- water_button(w,16,320,608,layers.layout?"Scene Layout: On":"Scene Layout: Off",layers.layout);
++ water_button(w,16,320,298,layers.layout?"Scene Layout: On":"Scene Layout: Off",layers.layout);water_button(w,326,320,298,w->reflection_on?"Reflection: On":"Reflection: Off",w->reflection_on);
+  water_label(w,26,396,layers.layout?(mode==144?"Layout needs 240p":w->layout_applied?"Layout active":"Layout searching"):"Per game layers");
+  water_button(w,16,418,298,"Save states",false);water_button(w,326,418,298,"Cheats",false);}
+ static uint64_t water_ms(void){return SDL_GetTicks64();}
+@@ -161,7 +162,10 @@
+  w->last_activity=now;if(water_tools_touch(w,x,y))return; if(y>=418&&y<470){w->tools.page=x<320?1:2;w->tools.revision++;w->tools.status[0]=0;return;}if(y>=86&&y<138){if(x>=16&&x<314)*mode=144;else if(x>=326&&x<624)*mode=240;}
+  if(y>=158&&y<210){if(x>=16&&x<314)w->shown=false;else if(x>=326&&x<624)*run=false;}
+  if(y>=234&&y<310){for(int i=0;i<3;i++)if(x>=16+206*i&&x<212+206*i)layers_cycle(layers,i);}
+- if(y>=320&&y<372&&x>=16&&x<624)layers->layout^=1;}
++ if(y>=320&&y<372){
++  if(x>=16&&x<314)layers->layout^=1;
++  else if(x>=326&&x<624&&reflection_pref_write(reflection_pref_path(),!w->reflection_on))w->reflection_on=!w->reflection_on;
++ }}
+ static void water_texture(GLuint* t,GLint filter){glGenTextures(1,t);glBindTexture(GL_TEXTURE_2D,*t);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,filter);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,filter);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}
+ static void water_top_draw(struct water_ctx*w,int mode){
+  glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,640,480);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);
+@@ -172,7 +176,7 @@
+  glViewport(0,0,640,480);glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);
+  glUseProgram(program);glBindVertexArray(vao);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,slot->frame);
+  glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,slot->hud);glUniform1i(glGetUniformLocation(program,"frame"),0);
+- glUniform1i(glGetUniformLocation(program,"hud"),1);glUniform1i(glGetUniformLocation(program,"overlay"),slot->overlay);
++ glUniform1i(glGetUniformLocation(program,"hud"),1);glUniform1i(glGetUniformLocation(program,"overlay"),slot->overlay);glUniform1i(glGetUniformLocation(program,"reflection_on"),slot->reflection_on);
+  glUniform3fv(glGetUniformLocation(program,"ripple"),1,slot->ripple);
+  glUniform1f(glGetUniformLocation(program,"ambient_phase"),(float)(SDL_GetTicks64()%4000u)/4000.f);glDrawArrays(GL_TRIANGLES,0,3);
+ }
+@@ -231,6 +235,7 @@
+  fprintf(stderr,"GameMan bottom snapshots published=%u skipped_busy=%u shown=%d\n",w->published,w->skipped,SDL_AtomicGet(&w->presented));memset(w,0,sizeof(*w));
+ }
+ static bool water_open(struct water_ctx*w,int display){
++ w->reflection_on=reflection_pref_read(reflection_pref_path());
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_ES);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,0);
+  SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,0);SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE,0);SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);
+  w->top=SDL_CreateWindow("michaelboy",SDL_WINDOWPOS_CENTERED_DISPLAY(display),SDL_WINDOWPOS_CENTERED_DISPLAY(display),640,480,SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN);
+@@ -249,7 +254,7 @@
+  uint64_t start=water_ms();while(!SDL_AtomicGet(&w->running)&&!SDL_AtomicGet(&w->failed)&&water_ms()-start<2000)SDL_Delay(1);
+  if(!SDL_AtomicGet(&w->running))goto fail;
+  if(hud_font_open(&w->font,(access("/usr/share/banana/banana/fonts/Impact.ttf",R_OK)==0?"/usr/share/banana/banana/fonts/Impact.ttf":access("/usr/share/banana/banana/fonts/Anton-Regular.ttf",R_OK)==0?"/usr/share/banana/banana/fonts/Anton-Regular.ttf":"/usr/share/banana/banana/fonts/Inter-Medium.ttf"))){
+-  static const char *labels[]={"michaelboy Controls","144p","240p","Close menu","Save and exit","BG","Window","OBJ","Off","On","Extend","Clean","Auto","Auto Scene","Scene Layout: On","Scene Layout: Off","Per game layers"};
++  static const char *labels[]={"michaelboy Controls","144p","240p","Close menu","Save and exit","BG","Window","OBJ","Off","On","Extend","Clean","Auto","Auto Scene","Scene Layout: On","Scene Layout: Off","Reflection: On","Reflection: Off","Per game layers"};
+   for(unsigned i=0;i<sizeof(labels)/sizeof(*labels);i++)hud_label_get(&w->font,labels[i]);
+  }else fprintf(stderr,"GameMan Inter font unavailable, using original HUD fallback\n");
+  water_start_hidden(w,water_ms());return true;
+@@ -265,20 +270,24 @@
+  bool due=mikeos_reflection_due(&w->reflection_clock);
+  bool overlay=water_visible(w,now);
+  bool ripple=w->wave_idx&&now-w->waves[(w->wave_idx-1)%4].when<750;
+- if(w->reflection_throttle&&!due&&!overlay&&!ripple)return;
++ uint64_t hudkey=(uint64_t)mode|(layers_signature(layers)<<10)|(w->layout_applied?1<<20:0)|((uint64_t)w->tools.revision<<21)|(w->reflection_on?UINT64_C(1)<<63:0);
++ if(w->reflection_on){
++  if(w->reflection_throttle&&!due&&!overlay&&!ripple)return;
++ }else if(w->reflection_published&&!w->reflection_prev_on&&w->reflection_prev_overlay==overlay&&(!overlay||w->reflection_prev_hud==hudkey))return;
+  struct water_slot*s=NULL;for(int i=0;i<WATER_SLOTS;i++)if(SDL_AtomicCAS(&w->slots[i].state,WATER_FREE,WATER_WRITING)){s=&w->slots[i];break;}
+  if(!s){w->skipped++;return;}
+- glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,w->fbo);glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s->frame,0);
+- glBlitFramebuffer(0,0,640,480,0,0,WATER_W,WATER_H,GL_COLOR_BUFFER_BIT,GL_LINEAR);glBindFramebuffer(GL_FRAMEBUFFER,0);
+- s->overlay=overlay;
+- uint64_t hudkey=(uint64_t)mode|(layers_signature(layers)<<10)|(w->layout_applied?1<<20:0)|((uint64_t)w->tools.revision<<21);
++ if(w->reflection_on){
++  glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,w->fbo);glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,s->frame,0);
++  glBlitFramebuffer(0,0,640,480,0,0,WATER_W,WATER_H,GL_COLOR_BUFFER_BIT,GL_LINEAR);glBindFramebuffer(GL_FRAMEBUFFER,0);
++ }
++ s->overlay=overlay;s->reflection_on=w->reflection_on;
+  if(s->overlay&&s->hudmode!=hudkey){
+    if(w->mode!=hudkey){water_menu(w,mode,layers);w->mode=hudkey;}
+    glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,s->hud);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,w->ui);s->hudmode=hudkey;
+  }
+  s->ripple[2]=-1.f;if(w->wave_idx){struct water_wave*v=&w->waves[(w->wave_idx-1)%4];float age=(now-v->when)/1000.f;if(v->active&&age<.75){s->ripple[0]=v->x/640.f;s->ripple[1]=v->y/480.f;s->ripple[2]=age;}}
+  s->fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);if(!s->fence){SDL_AtomicSet(&w->stop,1);SDL_AtomicSet(&s->state,WATER_FREE);return;}
+- glFlush();s->serial=++w->serial;w->published++;SDL_AtomicSet(&s->state,WATER_READY);SDL_SemPost(w->signal);
++ glFlush();s->serial=++w->serial;w->published++;w->reflection_published=true;w->reflection_prev_on=w->reflection_on;w->reflection_prev_overlay=overlay;w->reflection_prev_hud=hudkey;SDL_AtomicSet(&s->state,WATER_READY);SDL_SemPost(w->signal);
+ }
+ static void water_budget(struct water_ctx*w,double slack_ms){
+  if(slack_ms<3.0){w->reflection_throttle=true;w->reflection_good=0;}
+--- a/native-gb/water_test.c
++++ b/native-gb/water_test.c
+@@ -18,6 +18,7 @@
+ }
+ int main(int argc,char **argv){
+  assert(argc==2&&hud_font_open(&w.font,argv[1]));
++ w.reflection_on=true;
+  struct hud_label *label=hud_label_get(&w.font,"michaelboy Controls");assert(label&&w.font.count==1);
+  assert(hud_label_get(&w.font,"michaelboy Controls")==label&&w.font.count==1);
+  unsigned fill=0,black=0,shadow=0;
+@@ -63,9 +64,20 @@
+  Uint64 before=SDL_GetTicks64();for(int i=0;i<1000;i++)water_publish(&w,240,3,layers);
+  assert(w.skipped==1000&&w.published==3&&SDL_GetTicks64()-before<100);
+  for(int i=0;i<WATER_SLOTS;i++){glDeleteSync(w.slots[i].fence);w.slots[i].fence=NULL;SDL_AtomicSet(&w.slots[i].state,WATER_FREE);}
++ /* Off is an actual idle static panel, not a hidden but busy mirror. */
++ w.reflection_on=false;w.shown=false;w.wave_idx=0;
++ unsigned off_before=w.published;water_publish(&w,240,100,layers);assert(w.published==off_before+1);
++ s=&w.slots[0];glFinish();water_bottom_draw(bottom,vao,s);pixel(320,240,far);assert(!far[0]&&!far[1]&&!far[2]);
++ for(int i=0;i<100;i++)water_publish(&w,240,100+i,layers);assert(w.published==off_before+1);
++ glDeleteSync(s->fence);s->fence=NULL;SDL_AtomicSet(&s->state,WATER_FREE);
++ w.shown=true;w.last_activity=250;water_publish(&w,240,250,layers);assert(w.published==off_before+2);
++ s=&w.slots[0];glFinish();water_bottom_draw(bottom,vao,s);pixel(200,370,button);assert(button[0]||button[1]||button[2]);
++ glDeleteSync(s->fence);s->fence=NULL;SDL_AtomicSet(&s->state,WATER_FREE);
++ w.reflection_on=true;
+  for(int i=0;i<26;i++)assert(memcmp(lower_glyphs[i],glyphs[i],7)!=0);
+  w.shown=true;w.last_activity=100;assert(water_visible(&w,5099));assert(!water_visible(&w,5100));
+- w.bottom=(SDL_Window*)1;int mode=240;bool run=true;water_touch(&w,50,100,11000,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,11100,&mode,&run,&layers);assert(w.shown&&w.last_activity==11100);water_touch(&w,50,100,11200,&mode,&run,&layers);assert(mode==144&&w.last_activity==11200);water_touch(&w,450,100,11200,&mode,&run,&layers);assert(mode==240);water_touch(&w,50,100,11200,&mode,&run,&layers);assert(mode==144);assert(water_visible(&w,16199));assert(!water_visible(&w,16200));water_touch(&w,50,100,16300,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16700,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16800,&mode,&run,&layers);assert(w.shown&&run&&mode==144);water_touch(&w,50,250,16850,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_CLEAN);water_touch(&w,50,250,16875,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_AUTO);water_touch(&w,50,250,16900,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_SCENE);water_touch(&w,50,250,16910,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_OFF);assert(layers.state[LAYER_WIN]==LAYER_EXTEND);assert(!layers.layout);water_touch(&w,320,340,16920,&mode,&run,&layers);assert(layers.layout);water_touch(&w,320,340,16930,&mode,&run,&layers);assert(!layers.layout);water_touch(&w,450,180,16940,&mode,&run,&layers);assert(!run);w.shown=true;w.last_activity=17000;run=true;
++ char pref[]="/tmp/mikeos-reflection-test.XXXXXX";int fd=mkstemp(pref);assert(fd>=0);close(fd);setenv("MIKEOS_REFLECTION_PREF",pref,1);
++ w.bottom=(SDL_Window*)1;int mode=240;bool run=true;water_touch(&w,50,100,11000,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,11100,&mode,&run,&layers);assert(w.shown&&w.last_activity==11100);water_touch(&w,50,100,11200,&mode,&run,&layers);assert(mode==144&&w.last_activity==11200);water_touch(&w,450,100,11200,&mode,&run,&layers);assert(mode==240);water_touch(&w,50,100,11200,&mode,&run,&layers);assert(mode==144);assert(water_visible(&w,16199));assert(!water_visible(&w,16200));water_touch(&w,50,100,16300,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16700,&mode,&run,&layers);assert(!w.shown);water_touch(&w,50,100,16800,&mode,&run,&layers);assert(w.shown&&run&&mode==144);water_touch(&w,50,250,16850,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_CLEAN);water_touch(&w,50,250,16875,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_AUTO);water_touch(&w,50,250,16900,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_SCENE);water_touch(&w,50,250,16910,&mode,&run,&layers);assert(layers.state[LAYER_BG]==LAYER_OFF);assert(layers.state[LAYER_WIN]==LAYER_EXTEND);assert(!layers.layout);water_touch(&w,160,340,16920,&mode,&run,&layers);assert(layers.layout);water_touch(&w,160,340,16930,&mode,&run,&layers);assert(!layers.layout);water_touch(&w,470,340,16935,&mode,&run,&layers);assert(!w.reflection_on&&!reflection_pref_read(pref));water_touch(&w,470,340,16936,&mode,&run,&layers);assert(w.reflection_on&&reflection_pref_read(pref));unlink(pref);unsetenv("MIKEOS_REFLECTION_PREF");water_touch(&w,450,180,16940,&mode,&run,&layers);assert(!run);w.shown=true;w.last_activity=17000;run=true;
+  water_touch(&w,50,440,17001,&mode,&run,&layers);assert(w.tools.page==1);
+  water_touch(&w,50,250,17002,&mode,&run,&layers);assert(w.tools.action==WT_SAVE);w.tools.action=WT_NONE;
+  water_touch(&w,450,250,17003,&mode,&run,&layers);assert(w.tools.action==WT_LOAD);w.tools.action=WT_NONE;
