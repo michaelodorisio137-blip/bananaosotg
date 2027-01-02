@@ -1,0 +1,15 @@
+--- a/usr/libexec/banana/run-bananads
++++ b/usr/libexec/banana/run-bananads
+@@ -193,6 +193,12 @@
+ # never run: kv-env), e.g. BANANADS_KMS_STATS=600
+ . /usr/libexec/banana/kv-env
+ kv_export /data/banana/bananads.env BANANADS_ MELONDS_
++# Retired three-point texture sampling: preserve any explicit nearest/bilinear
++# value, and upgrade only the legacy DS setting (including environment override).
++if [ "${BANANADS_RENDER_TEXFILTER:-}" = 3 ]; then export BANANADS_RENDER_TEXFILTER=1; fi
++if [ -z "${BANANADS_RENDER_TEXFILTER:-}" ] && [ "$(sed -n 's/^ *render\.texfilter *= *//p' "$C" 2>/dev/null | tail -n 1)" = 3 ]; then
++    export BANANADS_RENDER_TEXFILTER=1
++fi
+ # AzeezOS override BananaDS governor
+ export BANANADS_CPUGOV=off
+ # an explicit BANANADS_MIC_DEVICE (bananads.env, or the environment a test set) wins over bananads.conf, so the
