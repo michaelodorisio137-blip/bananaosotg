@@ -28,7 +28,7 @@ test -n "$slot"
 # Enter the actual library without invoking its optional genre picker.
 "$ui/banana-ui" --headless "$tmp/proof-" "${common[@]}" --script "lib $slot 0; wait 600; shot rows; press x; wait 200; press down; press a; shot explicit" 2>"$tmp/mod.log"
 grep -F 'explicit Mods opened' "$tmp/mod.log"
-"$ui/banana-ui" --headless "$tmp/direct-" "${common[@]}" --script "lib $slot 0; wait 600; press a; wait 2000; gameend" 2>"$tmp/direct.log"
+"$ui/banana-ui" --headless "$tmp/direct-" "${common[@]}" --script "lib $slot 0; wait 600; press a; wait 2000; wait 1; gameend" 2>"$tmp/direct.log"
 grep -F 'launch ' "$tmp/direct.log" | grep 'Alpha.gb'
 ! grep -F 'explicit Mods opened' "$tmp/direct.log"
 # Exact green badge only on Alpha, two unchanged red/yellow status channels.
