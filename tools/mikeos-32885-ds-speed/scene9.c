@@ -12,7 +12,7 @@ int main(void){
     for(unsigned e=0;e<2;e++){
         unsigned io=0x04000000+e*0x1000, v=0x06000000+e*0x200000, pal=0x05000000+e*0x400;
         for(unsigned i=0;i<256;i++)R16(pal+i*2)=((i&31)|((i*3&31)<<5)|((i*7&31)<<10));
-        for(unsigned i=0;i<256*32;i++)R8(v+i)=(u8)(i*13+e);
+        for(unsigned i=0;i<256*32;i+=2)R16(v+i)=(u8)(i*13+e)|((u16)(u8)((i+1)*13+e)<<8);
         for(unsigned i=0;i<4096;i++)R16(v+0x8000+i*2)=((i*17+i/32)&255)|((i>>3&15)<<12)|((i>>4&3)<<10);
         R16(io+8)=0xc000|0x1000; /* 512x512, char base 0, map base 16 */
         R32(io)=0x10000|0x100;
