@@ -9,7 +9,7 @@ permissions:
   actions: read
 concurrency:
   group: mikeos-32885-publish
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   native:
     runs-on: ubuntu-24.04-arm
