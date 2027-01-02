@@ -1,0 +1,122 @@
+--- a/melonds/src/GPU_ExpandedBG.h
++++ b/melonds/src/GPU_ExpandedBG.h
+@@ -46,4 +46,28 @@
+     }
+     return mapped;
+ }
++// A text character row is always aligned to four or eight bytes, so every
++// byte belongs to the same mapped 16 KiB page.  Cache it ONLY for a synchronous
++// scanline capture (or paused whole-frame composition). The original mapped
++// read supplies the packed word with identical overlapping-bank OR semantics.
++struct TexelRow {
++    unsigned address=~0u;
++    bool wide=false,mapped=false;
++    uint64_t data=0;
++    template<class Read32,class Read64>
++    inline unsigned index(unsigned a,bool bpp8,unsigned x,Read32 read32,Read64 read64) {
++        if(address!=a || wide!=bpp8) {
++            address=a;wide=bpp8;
++            if(bpp8) mapped=read64(a,data);
++            else {
++                uint32_t row=0;
++                mapped=read32(a,row);
++                data=row;
++            }
++        }
++        if(!mapped)return 0;
++        return unsigned(data>>(x*(bpp8?8:4))) & (bpp8?255u:15u);
++    }
++};
++
+ }
+--- a/bananads/gpu2d/GPU_Banana.cpp
++++ b/bananads/gpu2d/GPU_Banana.cpp
+@@ -1515,7 +1515,7 @@
+         // One capture is synchronous with the guest; VRAM cannot change
+         // between these samples. Cache only within this capture, never across
+         // scanlines, to preserve raster effects and palette evidence.
+-        struct AzReadCache { unsigned map=~0u,tile=0,tex=~0u; u8 data=0; bool mapped=false,texmapped=false,verified=false; };
++        struct AzReadCache { unsigned map=~0u,tile=0; expandedbg::TexelRow texels; bool mapped=false,verified=false; };
+         AzReadCache reads[4];
+         auto pixel=[&](int x,int y,int only=-1,int* winning=nullptr)->u32 {
+             if(winning)*winning=4;
+@@ -1613,14 +1613,10 @@
+                 if(t&0x400) tx=7-tx;
+                 if(t&0x800) ty=7-ty;
+                 const bool bpp8=l.bc&0x80;
+-                const unsigned ta=l.chr+(t&1023)*(bpp8?64:32)+ty*(bpp8?8:4)+(bpp8?tx:tx/2);
+-                if(cached.tex!=ta) {
+-                    cached.tex=ta;
+-                    cached.texmapped=GPU.ReadMappedExpandedBG(bg.Num!=0,ta,cached.data);
+-                }
+-                if(!cached.texmapped) continue;
+-                unsigned n=cached.data;
+-                if(!bpp8) n=(n>>((tx&1)*4))&15;
++                const unsigned ta=l.chr+(t&1023)*(bpp8?64:32)+ty*(bpp8?8:4);
++                const unsigned n=cached.texels.index(ta,bpp8,tx,
++                    [&](unsigned a,u32& v){return GPU.ReadMappedExpandedBG(bg.Num!=0,a,v);},
++                    [&](unsigned a,u64& v){return GPU.ReadMappedExpandedBG(bg.Num!=0,a,v);});
+                 if(!n) continue;
+                 if(bpp8 && (dc&(1u<<30))) {
+                     const unsigned slot=l.i<2 && (l.bc&0x2000)?l.i+2:l.i;
+--- a/bananads/src/emu.cpp
++++ b/bananads/src/emu.cpp
+@@ -1811,12 +1811,12 @@
+         }
+     }
+     // The emulator is paused at this composition point. Cache only the last
+-    // tilemap entry and texel byte per layer, scoped to this one screen/frame.
++    // tilemap entry and packed texel row per layer, scoped to this one screen/frame.
+     // A subsequent frame always starts fresh; no persistent VRAM invalidation.
+     struct ExteriorCache {
+-        unsigned mapaddr=~0u, tile=0, texaddr=~0u;
+-        uint8_t texel=0;
+-        bool mapmapped=false, texmapped=false;
++        unsigned mapaddr=~0u, tile=0;
++        melonDS::expandedbg::TexelRow texels;
++        bool mapmapped=false;
+     };
+     ExteriorCache cache[4];
+     // One text-layer walk per native pixel, even with four 3D subpixels.
+@@ -1897,22 +1897,17 @@
+             }
+             if(!entry.mapmapped) continue;
+             unsigned tile=entry.tile;
+-            auto cached_texel=[&](unsigned addr)->bool {
+-                if(entry.texaddr!=addr) {
+-                    entry.texaddr=addr;
+-                    entry.texmapped=gpu.ReadMappedExpandedBG(bg.Num!=0,addr,entry.texel);
+-                }
+-                return entry.texmapped;
+-            };
+             unsigned tx=xx&7,ty=yy&7;
+             if(tile&0x400) tx=7-tx;
+             if(tile&0x800) ty=7-ty;
+-            unsigned n, c;
+-            if(bc&0x80) {
+-                const unsigned texaddr=chr+(tile&1023)*64+ty*8+tx;
+-                if(!cached_texel(texaddr)) continue;
+-                n=entry.texel;
+-                if(!n) continue;
++            const bool bpp8=bc&0x80;
++            const unsigned texaddr=chr+(tile&1023)*(bpp8?64:32)+ty*(bpp8?8:4);
++            const unsigned n=entry.texels.index(texaddr,bpp8,tx,
++                [&](unsigned a,uint32_t& v){return gpu.ReadMappedExpandedBG(bg.Num!=0,a,v);},
++                [&](unsigned a,uint64_t& v){return gpu.ReadMappedExpandedBG(bg.Num!=0,a,v);});
++            if(!n) continue;
++            unsigned c;
++            if(bpp8) {
+                 if(dc&(1u<<30)) {
+                     unsigned slot=(i<2 && (bc&0x2000))?i+2:i;
+                     unsigned off=slot*8192+(tile>>12)*512+n*2;
+@@ -1920,10 +1915,6 @@
+                     c=gpu.ReadExpandedBGPalette(bg.Num!=0,off);
+                 } else c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+n*2);
+             } else {
+-                const unsigned texaddr=chr+(tile&1023)*32+ty*4+tx/2;
+-                if(!cached_texel(texaddr)) continue;
+-                n=(entry.texel>>((tx&1)*4))&15;
+-                if(!n) continue;
+                 c=gpu.ReadPalette<uint16_t>(bg.Num*0x400+((tile>>12)*16+n)*2);
+             }
+             // An opaque text pixel covers every subpixel identically.
