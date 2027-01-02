@@ -1,0 +1,52 @@
+name: MikeOS 28.86 classic and N64 left analog range
+on:
+  push:
+    branches: [mikeos-32886-classic-left-stick]
+    paths: [".github/workflows/mikeos-32886-classic-left-stick.yml"]
+permissions:
+  contents: read
+jobs:
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify actual evdev event to libretro analog callback and build board binary
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential pkg-config libdrm-dev libasound2-dev zlib1g-dev libfreetype-dev libgbm-dev libegl-dev libgles-dev squashfs-tools
+          mkdir source ota board-links extracted
+          gh release download v3.0.28.85 -R "$GITHUB_REPOSITORY" -p bananafront-corresponding-source.tar.gz -p banana-rgds-3.0.28.85.update.tar -D ota
+          echo '40bb78047ec4bfc5dee3c02993162cc9141e67dd2ef6b3430a7801adb56c6db4  ota/bananafront-corresponding-source.tar.gz' | sha256sum -c -
+          echo 'c0355d6a3facb736e5bf898bbe6b328fc6c958bc5002c196037e359cadf4f7f7  ota/banana-rgds-3.0.28.85.update.tar' | sha256sum -c -
+          tar xzf ota/bananafront-corresponding-source.tar.gz -C source
+          tar xf ota/banana-rgds-3.0.28.85.update.tar -C extracted
+          root=$(find extracted -name rootfs.squashfs -type f)
+          test -n "$root"
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          p="$PWD/tools/mikeos-32886-ds-left-stick"
+          (cd source; sha256sum -c "$p/classic-base.sha256"; patch --fuzz=0 -p1 < "$p/classic-left-stick.patch")
+          cc -std=gnu11 -O3 -mcpu=cortex-a55 -Isource/src "$p/test-classic-left.c" -o test-classic
+          ./test-classic
+          board="$PWD/rootfs"; links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            x=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$x"
+            real=$(realpath "$x")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          make -C source -j4 device OUT="$PWD/source/build/arm" CC=gcc AR=ar A55_CFLAGS="-mcpu=cortex-a55 -O2" A55_DRM_CFLAGS=-I/usr/include/libdrm A55_LDFLAGS="$flags" VERSION=mikeos-32886
+          readelf -h source/build/arm/bananafront | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/bananafront" | grep NEEDED | sort) <(readelf -d source/build/arm/bananafront | grep NEEDED | sort)
+          strings source/build/arm/bananafront | grep -F "rocknix-singleadc-joypad"
+          echo 'PASS native ARM64 board frontend and exact input callback tests; no physical controller attached'
