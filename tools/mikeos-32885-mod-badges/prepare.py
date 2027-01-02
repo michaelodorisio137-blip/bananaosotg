@@ -65,7 +65,7 @@ case="""        case Settings::GAME_MODS: {
         }
 """
 s=s[:start]+"            else if(g!=modBypass || path!=modBypassRom)modLaunch.clear();\n"+s[end:]
-anchor="\t\tcase Settings::MOD_CANCEL: resetMods(); break;"
+anchor="case Settings::MOD_CANCEL: resetMods(); break;"
 assert s.count(anchor)==1
 s=s.replace(anchor,case+anchor)
 # Avoid unsupported info Back showing a chooser without ROM.
