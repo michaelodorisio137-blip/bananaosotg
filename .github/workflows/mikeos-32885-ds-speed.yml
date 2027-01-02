@@ -1,4 +1,4 @@
-name: MikeOS 28.85 DS exact 240p and 480p render optimization
+name: MikeOS 28.85 DS exact 240p/480p bilinear, two filter choices and full precision audio
 on:
   workflow_dispatch:
   push:
@@ -37,12 +37,19 @@ jobs:
           cp -a ds/bananads/tools/dmasnd scene-fixture
           cp "$p/scene9.c" scene-fixture/dmasnd9.c
           python3 scene-fixture/build.py "$PWD/rom-scene"
+          cp -a ds/bananads/tools/dmasnd texture-fixture
+          python3 "$p/make-texture-fixture.py" texture-fixture/dmasnd9.c
+          python3 texture-fixture/build.py "$PWD/rom-texture"
       - name: Build optimized actual frontend and execute indexed membership tests
         shell: bash
         run: |
           set -euxo pipefail
           p="$PWD/tools/mikeos-32885-ds-speed"
-          (cd ds; patch --fuzz=0 -p1 < "$p/ds-speed.patch")
+          (cd ds; patch --fuzz=0 -p1 < "$p/ds-speed.patch"; sha256sum -c "$p/filter-audio-base.sha256"; patch --fuzz=0 -p1 < "$p/ds-filter-audio.patch")
+          c++ -O2 -std=c++17 -Ids/bananads/src "$p/test-l3-two.cpp" -o test-l3-two
+          ./test-l3-two
+          cc -O3 -mcpu=cortex-a55 "$p/test-bilinear.c" -o test-bilinear
+          ./test-bilinear
           c++ -O3 -mcpu=cortex-a55 -std=c++17 -Ids/bananads/src "$p/test-bin-index.cpp" -o test-index
           ./test-index
           c++ -O3 -mcpu=cortex-a55 -std=c++17 -Ids/bananads/gpu2d ds/bananads/tests/scene2d_test.cpp -o test-scene
@@ -59,13 +66,14 @@ jobs:
           base="$PWD/baseline-ds"; opt="$PWD/build/bananads"
           mkdir proof
           for mode in 240p 480p; do
-            for fixture in dma scene; do
+            for fixture in dma scene texture; do
               rom="$PWD/rom-$fixture/dmasnd.nds"
               for candidate in base opt; do
                 f="$PWD/proof/$mode-$fixture-$candidate"
                 cp "$rom" "$f.nds"
-                "${!candidate}" --frontend headless --set render.azeez_resolution="$mode" --set render.azeez_mali=off --set render.azeez_edge_aa=off --set render.gengis_threads=2 --set render.gengis_wake=2 --set rtc.fixed=2026-12-31_12:00:00 --set headless.frames=180 --set headless.measure_from=30 --set headless.expanded_hash="$f.expanded" --set headless.audio_dump="$f.pcm" --set headless.ram_hash="$f.ram" "$f.nds" > "$f.log" 2>&1
-                grep -E 'expanded 3D raster|180 frames in|frames 30-180' "$f.log"
+                "${!candidate}" --frontend headless --set render.azeez_resolution="$mode" --set render.azeez_mali=off --set render.texfilter=1 --set render.azeez_edge_aa=off --set render.gengis_threads=2 --set render.gengis_wake=2 --set rtc.fixed=2026-12-31_12:00:00 --set headless.frames=180 --set headless.measure_from=30 --set headless.expanded_hash="$f.expanded" --set headless.audio_dump="$f.pcm" --set headless.ram_hash="$f.ram" "$f.nds" > "$f.log" 2>&1
+                grep -E 'expanded 3D raster|180 frames in|frames 30-180|texture filter=1' "$f.log"
+                if [ "$candidate" = opt ]; then grep -F "full 16-bit precision" "$f.log"; fi
                 test "$(wc -l < "$f.expanded")" -eq 360
                 test "$(wc -l < "$f.ram")" -eq 180
                 test -s "$f.pcm"
@@ -79,24 +87,35 @@ jobs:
           p=pathlib.Path(f'proof/{mode}-{fixture}-opt.expanded')
           rows=[l.split() for l in p.read_text().splitlines()]
           assert all(len(x)==3 for x in rows)
-          assert max(len({x[2] for x in rows if x[1]==p}) for p in ('0','1'))>10, 'fixture must visibly animate'
+          counts=[len({x[2] for x in rows if x[1]==p}) for p in ('0','1')]
+          print('Distinct per-screen frames',mode,fixture,counts)
+          assert max(counts)>10, 'fixture must visibly animate'
           print('PASS exact both 640x480 expanded LCDs, guest RAM and raw PCM',mode,fixture)
           PY
             done
           done
+          # Independently prove that the bilinear fixture exercises filtering.
+          cp rom-texture/dmasnd.nds proof/nearest.nds
+          "$opt" --frontend headless --set render.azeez_resolution=480p --set render.texfilter=0 --set render.azeez_mali=off --set render.azeez_edge_aa=off --set render.gengis_threads=2 --set render.gengis_wake=2 --set rtc.fixed=2026-12-31_12:00:00 --set headless.frames=180 --set headless.expanded_hash="$PWD/proof/nearest.expanded" "$PWD/proof/nearest.nds" > proof/nearest.log 2>&1
+          if cmp -s proof/nearest.expanded proof/480p-texture-opt.expanded; then echo 'FAIL fixture did not exercise bilinear'; exit 1; fi
+          cp rom-texture/dmasnd.nds proof/legacy.nds
+          "$opt" --frontend headless --set render.azeez_resolution=480p --set render.texfilter=3 --set render.azeez_mali=off --set render.azeez_edge_aa=off --set render.gengis_threads=2 --set render.gengis_wake=2 --set rtc.fixed=2026-12-31_12:00:00 --set headless.frames=180 --set headless.expanded_hash="$PWD/proof/legacy.expanded" "$PWD/proof/legacy.nds" > proof/legacy.log 2>&1
+          grep -F 'texture filter=1' proof/legacy.log
+          cmp proof/legacy.expanded proof/480p-texture-opt.expanded
+          echo 'PASS actual legacy mode 3 migrates to bilinear, nearest is visibly distinct'
       - name: Benchmark expanded renderer without hashing overhead
         shell: bash
         run: |
           set -euxo pipefail
           for mode in 240p 480p; do
-            for fixture in dma scene; do
+            for fixture in dma scene texture; do
               for i in 1 2 3; do
                 if ((i%2)); then order="baseline-ds build/bananads"; else order="build/bananads baseline-ds"; fi
                 for b in $order; do
                   name="${b##*/}"
                   f="$PWD/proof/bench-$mode-$fixture-$name-$i"
                   cp "$PWD/rom-$fixture/dmasnd.nds" "$f.nds"
-                  "$PWD/$b" --frontend headless --set render.azeez_resolution="$mode" --set render.azeez_mali=off --set render.azeez_edge_aa=off --set render.gengis_threads=2 --set render.gengis_wake=2 --set rtc.fixed=2026-12-31_12:00:00 --set headless.frames=240 --set headless.measure_from=40 --set headless.expanded_bench=on "$f.nds" > "$f.log" 2>&1
+                  "$PWD/$b" --frontend headless --set render.azeez_resolution="$mode" --set render.azeez_mali=off --set render.texfilter=1 --set render.azeez_edge_aa=off --set render.gengis_threads=2 --set render.gengis_wake=2 --set rtc.fixed=2026-12-31_12:00:00 --set headless.frames=240 --set headless.measure_from=40 --set headless.expanded_bench=on "$f.nds" > "$f.log" 2>&1
                   grep 'frames 40-240:' "$f.log"
                 done
               done
@@ -105,7 +124,7 @@ jobs:
           python3 - <<'PY'
           import re,statistics,pathlib
           for mode in ('240p','480p'):
-            for fixture in ('dma','scene'):
+            for fixture in ('dma','scene','texture'):
               vals=[]
               for name in ('baseline-ds','bananads'):
                 paths=list(pathlib.Path('proof').glob(f'bench-{mode}-{fixture}-{name}-*.log'))
@@ -113,3 +132,54 @@ jobs:
                 vals.append(statistics.median(float(re.search(r'frames 40-240: ([0-9.]+) fps',p.read_text())[1]) for p in paths))
               print(f'BENCH {mode} {fixture}: {vals[0]} -> {vals[1]} native ARM64 runner fps ({vals[1]/vals[0]:.3f}x); not handheld FPS')
           PY
+
+  ui:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build actual system menu and verify only DS filter choices changed
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri squashfs-tools pkg-config fonts-dejavu-core
+          mkdir ota original ui-src board-links
+          gh release download v3.0.28.84 -R "$GITHUB_REPOSITORY" -p banana-rgds-3.0.28.84.update.tar -p mikeos-ui-corresponding-source.tar.gz -D ota
+          (cd ota; printf '%s  %s\n' 1430afb6443a4d4bd7fb53c64ee03204afdbefca7560397b9ba06b0ce00db6ca banana-rgds-3.0.28.84.update.tar 5d48c905a03eb2ec0657bb88a2d2b0cf5ddd8b2b9e9df714f6d9fefafb70336e mikeos-ui-corresponding-source.tar.gz | sha256sum -c -)
+          sudo tar --numeric-owner -xf ota/banana-rgds-3.0.28.84.update.tar -C original
+          root="$(find original -name rootfs.squashfs -print -quit)"
+          sudo unsquashfs -no-progress -d board "$root"
+          p="$PWD/tools/mikeos-32885-ds-speed"
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          (cd ui-src; sha256sum -c "$p/ui-filter-base.sha256"; patch --fuzz=0 -p1 < "$p/ui-filter.patch")
+          # Source-config migration exactly matches the installed launcher and keeps other options.
+          mkdir -p launch/usr/libexec/banana
+          unsquashfs -cat "$root" usr/libexec/banana/run-bananads > launch/usr/libexec/banana/run-bananads
+          (cd launch; sha256sum -c "$p/launcher-filter-base.sha256"; patch --fuzz=0 -p1 < "$p/launcher-filter.patch"; sh -n usr/libexec/banana/run-bananads)
+          grep -F 'bds, "render.texfilter", { "Nearest", "Bilinear" }, { "0", "1" }' ui-src/source/ui/src/settings.cpp
+          grep -F 'r=(r=="1"||r=="3")?"1":"0"' ui-src/source/ui/src/settings.cpp
+          grep -F '"rgds_n64_texfilter", { "N64 3-point", "Bilinear", "Nearest neighbor (NEW)" }' ui-src/source/ui/src/settings.cpp
+          ui="$PWD/ui-src/source/ui"; board="$PWD/board"; links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            lib=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$lib"
+            real=$(realpath "$lib")
+            [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/banana-ui" | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          mkdir -p card/roms/nds card/banana
+          printf synthetic > card/roms/nds/Test.nds
+          "$ui/banana-ui" --headless "$PWD/ui-proof-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$PWD/card/roms" --data "$PWD/card/banana" --script "helpcheck; homeid nds; shot nds" 2>ui-headless.log
+          grep -F 'MichaelDS > 3D texture sampling' ui-headless.log
+          echo 'PASS actual ARM64 UI, only DS nearest/bilinear choice and migration, launcher syntax'
