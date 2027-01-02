@@ -1,0 +1,192 @@
+--- a/bananads/src/gengis_renderer.cpp
++++ b/bananads/src/gengis_renderer.cpp
+@@ -370,7 +370,9 @@
+     YRange.resize(Polys.size());
+     for (size_t i = 0; i < Polys.size(); i++) YRange[i] = Polys[i].ytop | (uint32_t)Polys[i].ybot << 16;
+     Frame.yr = YRange.data();
+-    Frame.az_indexed=Wide3D && AzIndexed;
++    // Small lists are cheaper to scan directly. Dense scenes amortize the
++    // one-time index across both the key builder and all raster workers.
++    Frame.az_indexed=Wide3D && AzIndexed && Frame.npolys>=512;
+     if(Frame.az_indexed) {
+         AzIndex.build(Frame.yr,Frame.npolys,Frame.npolys-Frame.ntranslucent,
+                       GX_BL*Scale_,240*Scale_,BinCount());
+--- a/bananads/src/emu.cpp
++++ b/bananads/src/emu.cpp
+@@ -1796,8 +1796,9 @@
+             const unsigned xx=((sx&~7u)+tx*8u)&xmask;
+             const unsigned yy=((sy&~7u)+ty*8u)&ymask;
+             const unsigned addr=map_address(layer,xx,yy);
+-            if(!gpu.ExpandedBGAddressMapped(bg.Num!=0,addr)) continue;
+-            const unsigned key=tile_key(layer.bc,read16(addr));
++            uint16_t t;
++            if(!gpu.ReadMappedExpandedBG(bg.Num!=0,addr,t))continue;
++            const unsigned key=tile_key(layer.bc,t);
+             nativeKeys[k][key>>6]|=uint64_t(1)<<(key&63u);
+         }
+     }
+@@ -1855,9 +1856,10 @@
+             auto& entry=cache[k];
+             if(entry.mapaddr!=mapaddr) {
+                 entry.mapaddr=mapaddr;
+-                entry.mapmapped=gpu.ExpandedBGAddressMapped(bg.Num!=0,mapaddr);
++                uint16_t t;
++                entry.mapmapped=gpu.ReadMappedExpandedBG(bg.Num!=0,mapaddr,t);
+                 if(entry.mapmapped) {
+-                    entry.tile=read16(mapaddr);
++                    entry.tile=t;
+                     const unsigned key=tile_key(bc,entry.tile);
+                     // Unverified exterior cells reveal the next valid layer
+                     // (including expanded 3D) or the hardware backdrop.
+@@ -1869,8 +1871,7 @@
+             auto cached_texel=[&](unsigned addr)->bool {
+                 if(entry.texaddr!=addr) {
+                     entry.texaddr=addr;
+-                    entry.texmapped=gpu.ExpandedBGAddressMapped(bg.Num!=0,addr);
+-                    if(entry.texmapped) entry.texel=read8(addr);
++                    entry.texmapped=gpu.ReadMappedExpandedBG(bg.Num!=0,addr,entry.texel);
+                 }
+                 return entry.texmapped;
+             };
+@@ -1963,7 +1964,7 @@
+                 }
+             } else {
+                 const uint32_t* row=src+(y-24)*256;
+-                azcopy::duplicate(row,a+64,b+64,256);
++                for(int i=0;i<256;i++) a[64+i*2]=a[65+i*2]=b[64+i*2]=b[65+i*2]=row[i];
+             }
+         }
+         for(int span=0;span<(center?2:1);span++) {
+@@ -1974,7 +1975,10 @@
+             if(live) {
+                 // A valid live exterior row is already fully resolved to
+                 // opaque color, including hardware backdrop on misses.
+-                azcopy::duplicate(live+first,a+first*2,b+first*2,last-first);
++                for(int i=first;i<last;i++) {
++                    const uint32_t c=live[i];
++                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=c;
++                }
+             } else if(!(scene && sc3==2)) {
+                 for(int i=first;i<last;i++) {
+                     uint32_t c;
+--- a/bananads/gengis/fused.c
++++ b/bananads/gengis/fused.c
+@@ -146,6 +146,13 @@
+ /* one line of a batch: s = this line's span entry, bs = the batch's first line's entry, y = line in the bin.
+  * id0_out: the new translucent id of the line's first pixel (for the quirk, see f_setup_4x) */
+ #define PP P
++static inline int16_t az_interp_st(unsigned i,unsigned j,uint32_t rwc,int affine,const float* num,const float* den) {
++    if(affine)return (int16_t)((uint32_t)(i*rwc)>>16);
++    float r=vrecpes_f32(den[j]);
++    r=r*vrecpss_f32(r,den[j]);
++    r=r*vrecpss_f32(r,den[j]);
++    return (int16_t)vcvts_n_s32_f32(num[j]*r,15);
++}
+ static void line_px(poly_t *P, uint8_t *s, const uint8_t *bs, unsigned y, uint8_t *id0_out) {
+     unsigned X = U16(s, SPO(PP, 8)), C = U16(s, SPO(PP, 9));
+     uint32_t *col_l = (uint32_t *)(P->ctx + y * P->lstride) + X;
+@@ -158,7 +165,10 @@
+     uint32_t Rwc = P->recip_u[C];
+     float fW0 = (float)W0, fD = (float)dW, S = (float)(int32_t)(uint32_t)((uint32_t)W0 + (uint32_t)dW) * (float)C;
+     float E0 = 8.0f * fW0, E1 = 8.0f * fD, num[8], den[8];
+-    for (int j = 0; j < 8; j++) { num[j] = (float)j * fW0; den[j] = fmaf(-(float)j, fD, S); }
++    const int affine=(fl&0x20)!=0;
++    const int need_st_for_depth=(fl&0x18)==8;
++    // Affine spans do not use the floating perspective stepping state.
++    if(!affine)for (int j = 0; j < 8; j++) { num[j] = (float)j * fW0; den[j] = fmaf(-(float)j, fD, S); }
+     uint32_t rg0 = U32(s, SPO(PP, 6)), drg = U32(s, SPO(PP, 7)), xb = U32(s, SPO(PP, 8)), cdb = U32(s, SPO(PP, 9));
+     uint32_t st0 = U32(s, SPO(PP, 4)), dst = U32(s, SPO(PP, 5));
+     int16_t du = (int16_t)dst, dv = (int16_t)(dst >> 16);
+@@ -184,15 +194,10 @@
+ 
+     for (unsigned i = 0; i < C; i++) {
+         unsigned j = i & 7;
+-        if (i && !j) for (int k = 0; k < 8; k++) { num[k] = num[k] + E0; den[k] = den[k] - E1; }
+-        int16_t st;
+-        if (fl & 0x20) st = (int16_t)((uint32_t)(i * Rwc) >> 16);
+-        else {
+-            float r = vrecpes_f32(den[j]);
+-            r = r * vrecpss_f32(r, den[j]);
+-            r = r * vrecpss_f32(r, den[j]);
+-            st = (int16_t)vcvts_n_s32_f32(num[j] * r, 15);
+-        }
++        // Still advance the original perspective sequence at the exact
++        // eight-pixel boundaries; only calculate the reciprocal when needed.
++        if (!affine && i && !j) for (int k = 0; k < 8; k++) { num[k] = num[k] + E0; den[k] = den[k] - E1; }
++        int16_t st=need_st_for_depth?az_interp_st(i,j,Rwc,affine,num,den):0;
+         uint32_t dep;
+         if (fl & 0x10) dep = P->K;
+         else if (fl & 8) dep = (uint32_t)W0 + (uint32_t)(((int64_t)dW * st) >> 15);
+@@ -206,6 +211,7 @@
+         }
+         uint8_t m = pass ? 0xff : 0;
+         if (!m && !(fl & 1)) continue;       /* opaque: nothing written for a failed pixel */
++        if(!need_st_for_depth)st=az_interp_st(i,j,Rwc,affine,num,den);
+ 
+         uint32_t vr, vg, vb;
+         if (fl & 4) { vr = fr; vg = fg; vb = fb; }
+--- a/melonds/src/GPU.h
++++ b/melonds/src/GPU.h
+@@ -895,6 +895,15 @@
+     u32 OAMDirty = 0;
+     u32 PaletteDirty = 0;
+ 
++    template<typename T> bool ReadMappedExpandedBG(bool engine_b,u32 addr,T& value) const noexcept
++    {
++        const unsigned page=(addr>>14)&(engine_b?7u:31u);
++        const u8* ptr=engine_b?VRAMPtr_BBG[page]:VRAMPtr_ABG[page];
++        if(ptr){value=*(const T*)&ptr[addr&0x3fff];return true;}
++        if(!(engine_b?VRAMMap_BBG[page]:VRAMMap_ABG[page]))return false;
++        value=engine_b?ReadVRAM_BBG<T>(addr):ReadVRAM_ABG<T>(addr);
++        return true;
++    }
+     bool ExpandedBGAddressMapped(bool engine_b, u32 addr) const noexcept
+     {
+         return engine_b ? VRAMMap_BBG[(addr >> 14) & 7] != 0 :
+--- a/bananads/gpu2d/GPU_Banana.cpp
++++ b/bananads/gpu2d/GPU_Banana.cpp
+@@ -1517,8 +1517,8 @@
+             for(unsigned tx=0;tx<nx;++tx) {
+                 const unsigned xx=((sx&~7u)+tx*8u)&((l.bc&0x4000)?511u:255u);
+                 const unsigned a=addr(l,xx,sy);
+-                if(!GPU.ExpandedBGAddressMapped(bg.Num!=0,a)) continue;
+-                const unsigned t=read16(a);
++                u16 t;
++                if(!GPU.ReadMappedExpandedBG(bg.Num!=0,a,t))continue;
+                 if(scene&&history[l.i].valid) {
+                     auto& h=history[l.i];
+                     h.observe(azscene2d::floor8(h.wx)+int(tx),azscene2d::floor8(h.wy+line),uint16_t(t));
+@@ -1615,9 +1615,10 @@
+                     const unsigned a=addr(l,xx,yy);
+                     if(cached.map!=a) {
+                         cached.map=a;
+-                        cached.mapped=GPU.ExpandedBGAddressMapped(bg.Num!=0,a);
++                        u16 tile;
++                        cached.mapped=GPU.ReadMappedExpandedBG(bg.Num!=0,a,tile);
+                         if(cached.mapped) {
+-                            cached.tile=read16(a);
++                            cached.tile=tile;
+                             const unsigned nkey=key(l,cached.tile);
+                             cached.verified=evidence.stamps[k][nkey>>6]==generation && ((evidence.bits[k][nkey>>6]>>(nkey&63))&1u)!=0;
+                         }
+@@ -1636,8 +1637,7 @@
+                 const unsigned ta=l.chr+(t&1023)*(bpp8?64:32)+ty*(bpp8?8:4)+(bpp8?tx:tx/2);
+                 if(cached.tex!=ta) {
+                     cached.tex=ta;
+-                    cached.texmapped=GPU.ExpandedBGAddressMapped(bg.Num!=0,ta);
+-                    if(cached.texmapped) cached.data=read8(ta);
++                    cached.texmapped=GPU.ReadMappedExpandedBG(bg.Num!=0,ta,cached.data);
+                 }
+                 if(!cached.texmapped) continue;
+                 unsigned n=cached.data;
+--- a/bananads/gengis/gx.c
++++ b/bananads/gengis/gx.c
+@@ -458,7 +458,7 @@
+     const unsigned opaque=indexed?f->az_opaque[bin]:f->npolys-f->ntranslucent;
+     // A bin with no intersecting polygons or effects is a constant clear.
+     // Preserve fog, hardware edge marking, AA, rear bitmap and reference paths.
+-    if(indexed && !total && !gx_ref && !gx_az_edge_aa &&
++    if(((indexed && !total) || !f->npolys) && !gx_ref && !gx_az_edge_aa &&
+        !(f->d3 & ((1u<<5)|(1u<<7)|(1u<<14)))) {
+         const uint32x4_t c=vdupq_n_u32(f->clear_color&0x1f3f3f3f);
+         for(unsigned i=0;i<GX_BL*GX_W;i+=4)vst1q_u32(out+i,c);
