@@ -1,0 +1,48 @@
+name: MikeOS 28.85 exact-ROM mod jewel and direct launch
+on:
+  push:
+    branches: [mikeos-32885-mod-badges]
+    paths: [".github/workflows/mikeos-32885-mod-badges.yml"]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify source, build and test actual ARM64 UI
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri squashfs-tools pkg-config fonts-dejavu-core python3-pil
+          mkdir ota original ui-src board-links
+          gh release download v3.0.28.84 -R "$GITHUB_REPOSITORY" -p banana-rgds-3.0.28.84.update.tar -p mikeos-ui-corresponding-source.tar.gz -D ota
+          (cd ota; printf '%s  %s\n' 1430afb6443a4d4bd7fb53c64ee03204afdbefca7560397b9ba06b0ce00db6ca banana-rgds-3.0.28.84.update.tar 5d48c905a03eb2ec0657bb88a2d2b0cf5ddd8b2b9e9df714f6d9fefafb70336e mikeos-ui-corresponding-source.tar.gz | sha256sum -c -)
+          sudo tar --numeric-owner -xf ota/banana-rgds-3.0.28.84.update.tar -C original
+          root="$(find original -name rootfs.squashfs -print -quit)"
+          sudo unsquashfs -no-progress -d board "$root"
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          ui="$PWD/ui-src/source/ui"; board="$PWD/board"; links="$PWD/board-links"
+          p="$PWD/tools/mikeos-32885-mod-badges"
+          python3 -m py_compile "$p/prepare.py" "$p/mod-status.py"
+          sudo chown -R "$USER" "$board/usr/libexec/banana/plaza" "$board/usr/libexec/banana/color_hacks.py"
+          python3 "$p/prepare.py" "$ui" "$board"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}
+            lib=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$lib"; real=$(realpath "$lib"); [[ "$real" == "$board/"* ]]; ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do
+            gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"
+          done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/banana-ui" | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          bash "$p/test.sh" "$ui" "$board"
