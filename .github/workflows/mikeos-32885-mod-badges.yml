@@ -2,7 +2,7 @@ name: MikeOS 28.85 exact-ROM mod jewel and direct launch
 on:
   push:
     branches: [mikeos-32885-mod-badges]
-    paths: [".github/workflows/mikeos-32885-mod-badges.yml"]
+    paths: [".github/workflows/mikeos-32885-mod-badges.yml", "tools/mikeos-32885-mod-badges/**"]
 permissions:
   contents: read
 jobs:
