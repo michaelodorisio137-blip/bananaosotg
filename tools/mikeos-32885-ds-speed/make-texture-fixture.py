@@ -38,4 +38,7 @@ s=s.replace(a,'''    (*(volatile unsigned char*)0x04000240)=0x80;
     (*(volatile unsigned char*)0x04000240)=0x83;
     R32(0x04000060) = 1;''')
 # list needs up to 183*15 words, still fits 4096.
+if len(sys.argv)>2 and sys.argv[2]=='dense':
+    s=s.replace('static u32 list[2][4096]','static u32 list[2][32768]')
+    s=s.replace('120 + (frame & 63)','900 + (frame & 63)').replace('build(list[1], 100, frame + 1)','build(list[1], 760, frame + 1)')
 p.write_text(s)
