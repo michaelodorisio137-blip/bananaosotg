@@ -1,0 +1,32 @@
+--- a/bananads/gengis/fused.c
++++ b/bananads/gengis/fused.c
+@@ -215,7 +215,13 @@
+             if (!(da >> 31) || ((da >> 24) & 63) == P->pid) pass = 0;
+         }
+         uint8_t m = pass ? 0xff : 0;
+-        if (!m && !(fl & 1)) continue;       /* opaque: nothing written for a failed pixel */
++        if (!m && (!(fl & 1) || az_cell_enabled)) {
++            // A masked translucent fragment cannot change colour, depth,
++            // stencil, pass/fog flags or ID. Preserve the emitted first
++            // ID used by the batch's special last-pixel rule.
++            if((fl & 1) && i==0 && id0_out) *id0_out=id_l[0];
++            continue;
++        }
+         if(!need_st_for_depth)st=az_interp_st(i,j,Rwc,affine,num,den);
+ 
+         uint32_t vr, vg, vb;
+@@ -239,6 +245,14 @@
+                 if (m && P->mode != 3) t = az_filtered(P,U,V,t);
+             }
+             uint32_t tr = t & 0xff, tg = (t >> 8) & 0xff, tb = (t >> 16) & 0xff, ta = t >> 24;
++            // Bilinear never changes the nearest alpha on this path.
++            // Mode 0/2's modulated alpha is zero for ta=0 (A<=31),
++            // so the fragment necessarily fails the original alpha test.
++            // Decal (mode 1) uses polygon alpha, and is not eligible.
++            if(az_cell_enabled && P->mode!=1 && ta==0) {
++                if((fl & 1) && i==0 && id0_out) *id0_out=id_l[0];
++                continue;
++            }
+             if (P->mode == 1) {
+                 uint32_t a1, w;
+                 if (ta == 31) { a1 = 32; w = 0; } else { a1 = ta; w = ta ? 31 - ta : 32; }
