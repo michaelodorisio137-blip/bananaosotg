@@ -1,0 +1,37 @@
+--- a/src/input.c
++++ b/src/input.c
+@@ -166,14 +166,22 @@
+     return n;
+ }
+ 
+-static int16_t scale_axis(const struct input_absinfo* a, int v)
++static bool internal_pad(const char* name)
++{
++    return !strcmp(name,"retrogame_joypad") || !strcmp(name,"rocknix-singleadc-joypad");
++}
++
++static int16_t scale_axis(const struct input_absinfo* a, int v, bool short_throw)
+ {
+     const int lo = a->minimum, hi = a->maximum;
+     if (hi <= lo) return 0;
+-    const double c = (lo + hi) / 2.0, h = (hi - lo) / 2.0;
++    const double c = ((double)lo + hi) / 2.0, h = ((double)hi - lo) / 2.0;
+     double x = (v - c) / h;
+     const double dz = a->flat > 0 ? a->flat / h : 0.0;
+     if (x > -dz && x < dz) x = 0;
++    // Match the RG DS left-stick outer calibration in MichaelDS. Only
++    // the built-in movement stick is affected; external/right are exact.
++    if(short_throw) x /= 0.85;
+     if (x > 1) x = 1;
+     if (x < -1) x = -1;
+     return (int16_t)(x * 32767);
+@@ -284,7 +292,8 @@
+                         if (hotkey_down && e->value && on_hotkey) { hotkey_used = true; on_hotkey(e->value < 0 ? neg : pos, true, true); }
+                     } else {
+                         const int slot = e->code == ABS_X ? 0 : e->code == ABS_Y ? 1 : e->code == ABS_RX ? 2 : e->code == ABS_RY ? 3 : -1;
+-                        if (slot >= 0) paxes[d->port][slot] = scale_axis(&d->ax[e->code], e->value);
++                        if (slot >= 0) paxes[d->port][slot] = scale_axis(&d->ax[e->code], e->value,
++                            slot<2 && internal_pad(d->name));
+                     }
+                 }
+             }
