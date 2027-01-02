@@ -1,0 +1,71 @@
+--- a/bananads/src/az-l3-live.h
++++ b/bananads/src/az-l3-live.h
+@@ -25,8 +25,9 @@
+     }
+     void reset() { left_=right_=blocked_=legacy_=false; }
+ };
+-static inline int az_texture_mode(int v) { return v==1||v==3 ? v : 0; }
+-static inline int az_texture_next(int v) { return v==0 ? 1 : v==1 ? 3 : 0; }
+-static inline int az_texture_index(int v) { return v==1 ? 1 : v==3 ? 2 : 0; }
+-static inline int az_texture_value(int i) { return i==1 ? 1 : i==2 ? 3 : 0; }
+-static inline const char* az_texture_label(int v) { return v==1 ? "Bilinear" : v==3 ? "Three-point" : "Nearest"; }
++// Existing three-point preferences map to bilinear; only 0 and 1 are offered.
++static inline int az_texture_mode(int v) { return v==1||v==3 ? 1 : 0; }
++static inline int az_texture_next(int v) { return az_texture_mode(v)?0:1; }
++static inline int az_texture_index(int v) { return az_texture_mode(v); }
++static inline int az_texture_value(int i) { return i==1 ? 1 : 0; }
++static inline const char* az_texture_label(int v) { return az_texture_mode(v) ? "Bilinear" : "Nearest"; }
+--- a/bananads/src/frontend_kms.cpp
++++ b/bananads/src/frontend_kms.cpp
+@@ -1969,7 +1969,7 @@
+     static const char* const l[7] = {"Display style (System Settings)", "3D effects", "FPS counter", "Fast-forward", "Polygon AA (restart)", "3D Renderer", "3D texture filter"};
+     return i >= 0 && i < mh_opt_count(nullptr) ? l[i] : "?";
+ }
+-static int mh_opt_values(void*, int i) { if(i==6)return 3; return i == 0 ? 1 : (i == 2 || i == 4 || i == 5) ? 2 : 4; }
++static int mh_opt_values(void*, int i) { if(i==6)return 2; return i == 0 ? 1 : (i == 2 || i == 4 || i == 5) ? 2 : 4; }
+ static const char* mh_opt_value_name(void*, int i, int v) {
+     if(i==6)return az_texture_label(az_texture_value(v));
+     if(i==5)return v?"GPU (Mali)":"CPU";
+@@ -1997,7 +1997,7 @@
+ static void mh_opt_set(void* c, int i, int v) {
+ #ifdef BANANADS_GENGIS
+     if(i==6){
+-        if(v<0||v>2)return;
++        if(v<0||v>1)return;
+         int mode=az_texture_value(v);
+         GengisRenderer3D::SetAzTextureFilter(mode);
+         save_opt("render.texfilter",std::to_string(mode));
+--- a/bananads/src/emu.cpp
++++ b/bananads/src/emu.cpp
+@@ -819,6 +819,11 @@
+     NDSArgs args;  // FreeBIOS and a generated firmware: no BIOS or firmware files needed, as with DraStic
+     if (dsi_) args.Firmware = Firmware(1);  // (a DSi's generated firmware)
+     args.OutputSampleRate = 48000.0;
++    // Keep the full signed 16-bit mixer output. Do not force DSi's
++    // alternate SPU mixing clock onto DS software or alter guest capture timing.
++    args.BitDepth = AudioBitDepth::_16Bit;
++    Log(LogLevel::Info,"[mikeos] DS audio full 16-bit precision, 48 kHz output, native guest timing\n");
++
+     if (!cfg_.flag("jit", true)) args.JIT = std::nullopt;
+ #ifdef BANANADS_JIT
+     // jit.timing: block (the default) is melonDS's JIT's level of timing, with fast memory and per-block cycles;
+@@ -1289,7 +1294,7 @@
+         GengisRenderer3D::SetAzTextureFilter(gx_texture_filter);
+         // Gengis already has AArch64 bilinear kernels for both raster layouts.
+         rast_texfilter = gx_texture_filter == 1 ? 1 : 0;
+-        Log(LogLevel::Info, "[azeez] DS 3D requested scale=%d, texture filter=%d (0 nearest, 1 bilinear, 3 three-point)\n", scale, gx_texture_filter);
++        Log(LogLevel::Info, "[azeez] DS 3D requested scale=%d, texture filter=%d (0 nearest, 1 bilinear)\n", scale, gx_texture_filter);
+         const int threads = (int)cfg_.num("render.gengis_threads", 3);
+         gx_az_edge_aa = cfg_.flag("render.azeez_edge_aa", false) ? 1 : 0;
+         Log(LogLevel::Info, "[azeez] polygon-only AA=%d (%s)\n", gx_az_edge_aa, scale==1?"240p directional coverage":"legacy resolve");
+--- a/bananads/gengis/fused.c
++++ b/bananads/gengis/fused.c
+@@ -63,6 +63,8 @@
+     if ((c01>>24)!=alpha) return nearest;
+     const uint32_t c11=v1==v0?c10:u1==u0?c01:az_texel_index(p,v1+u1);
+     if ((c11>>24)!=alpha) return nearest;
++    // Equal colors are mathematically constant, even across repeated texels.
++    if(c00==c10 && c00==c01 && c00==c11)return c00&0x1f3f3f3fu;
+     /* Separable 8-bit weights with a single final rounding; bit-exact
+        to the original 16-bit four-weight RGB interpolation. */
+     const unsigned ix=256-x, iy=256-y;
