@@ -1,0 +1,41 @@
+--- a/bananads/src/video_headless.cpp
++++ b/bananads/src/video_headless.cpp
+@@ -71,6 +71,13 @@
+     std::vector<int16_t> snd(4096 * 2);
+     auto t0 = std::chrono::steady_clock::now();
+     long done = 0;
++    const std::string expandedHash=cfg.str("headless.expanded_hash","");
++    FILE* ef=expandedHash.empty()?nullptr:fopen(expandedHash.c_str(),"w");
++    if(!expandedHash.empty()&&!ef)return 1;
++    const bool expanded=ef||cfg.flag("headless.expanded_bench",false);
++    std::vector<uint32_t> expandedPixels[2];
++    if(expanded)for(auto& v:expandedPixels)v.resize(640*480);
++
+     // headless.measure_from: also report the fps from this frame on (a game's scene after its loading)
+     const long from = cfg.num("headless.measure_from", 0);
+     // headless.reload_at: after this frame, save the state to slot 3 and load it straight back (tests the savestate
+@@ -119,6 +126,16 @@
+         }
+         if (!ring.empty()) emu.draw_into(ring[done % 4 * 2].data(), ring[done % 4 * 2 + 1].data());
+         emu.run_frame();
++        // Match the handheld's expanded_screen() composition for both LCDs.
++        if(expanded)for(unsigned p=0;p<2;++p){
++            emu.expanded_screen(p!=0,expandedPixels[p].data(),640);
++            if(ef){
++                uint64_t h=1469598103934665603ULL;
++                for(uint32_t c:expandedPixels[p])h=(h^c)*1099511628211ULL;
++                fprintf(ef,"%ld %u %016llx\n",done+1,p,(unsigned long long)h);
++            }
++        }
++
+         if (ahead) {
+             const size_t px = (size_t)256 * 192 * emu.scale() * emu.scale();
+             const bool ran = emu.run_ahead(ahead, nullptr, [&] {
+@@ -154,6 +171,7 @@
+             dump_ppm(dir + "/frame" + std::to_string(done + 1) + ".ppm", pic[0].empty() ? emu.top() : pic[0].data(),
+                      pic[0].empty() ? emu.bottom() : pic[1].data(), emu.scale());
+     }
++    if(ef)fclose(ef);
+     if (af) fclose(af);
+     if (hf) fclose(hf);
+     if (ahead)
