@@ -1,0 +1,101 @@
+--- a/bananads/gengis/fused.c
++++ b/bananads/gengis/fused.c
+@@ -76,6 +76,7 @@
+     return (alpha<<24)|((unsigned)(rb>>16)&63u)|
+         (((g0*iy+g1*y+32768)>>16)<<8)|((unsigned)(rb>>48)&63u)<<16;
+ }
++#include "az-bilinear-cell.h"
+ static inline uint32_t az_texel(const poly_t *p, uint16_t u, uint16_t v) {
+     return az_texel_index(p,texcoord(u,p->ms,p->tw)+(uint32_t)texcoord(v,p->mt,p->th)*p->tw);
+ }
+@@ -192,6 +193,10 @@
+         }
+     }
+ 
++    // Only the 640-pixel raster uses this texture-cell cache. The 240p
++    // scalar sampler and all non-bilinear cases retain their existing path.
++    az_cell_cache az_cell={0};
++    const int az_cell_enabled=P->lstride==640*4 && gx_texture_filter==1 && P->mode!=3;
+     for (unsigned i = 0; i < C; i++) {
+         unsigned j = i & 7;
+         // Still advance the original perspective sequence at the exact
+@@ -222,12 +227,17 @@
+         }
+         uint32_t c, A = P->A;
+         if (fl & 2) {
+-            uint16_t u = (uint16_t)((int16_t)((U0 + (uint32_t)(du * st)) >> 16) >> 3);
+-            uint16_t v = (uint16_t)((int16_t)((V0 + (uint32_t)(dv * st)) >> 16) >> 3);
+-            uint16_t k = m ? 0xffff : 0;
+-            uint32_t a = (uint32_t)(texcoord(u, P->ms, P->tw) & k) + (uint32_t)(texcoord(v, P->mt, P->th) & k) * P->tw;
+-            uint32_t t = P->paletted ? P->pal[P->idx8[a]] : P->texels32[a];
+-            if (m && P->mode != 3) t = az_filtered(P, U0 + (uint32_t)(du * st), V0 + (uint32_t)(dv * st), t);
++            const uint32_t U=U0+(uint32_t)(du*st),V=V0+(uint32_t)(dv*st);
++            uint32_t t;
++            if(m && az_cell_enabled)t=az_cell_bilinear(P,&az_cell,U,V);
++            else {
++                uint16_t u = (uint16_t)((int16_t)(U >> 16) >> 3);
++                uint16_t v = (uint16_t)((int16_t)(V >> 16) >> 3);
++                uint16_t k = m ? 0xffff : 0;
++                uint32_t a = (uint32_t)(texcoord(u, P->ms, P->tw) & k) + (uint32_t)(texcoord(v, P->mt, P->th) & k) * P->tw;
++                t = P->paletted ? P->pal[P->idx8[a]] : P->texels32[a];
++                if (m && P->mode != 3) t = az_filtered(P,U,V,t);
++            }
+             uint32_t tr = t & 0xff, tg = (t >> 8) & 0xff, tb = (t >> 16) & 0xff, ta = t >> 24;
+             if (P->mode == 1) {
+                 uint32_t a1, w;
+--- /dev/null
++++ b/bananads/gengis/az-bilinear-cell.h
+@@ -0,0 +1,53 @@
++/* Local to one scalar raster span. Decoded texture and palette stay immutable
++ * while this polygon is being drawn. Never reuse this data across spans or
++ * texture updates. The nearest texel is normally one of the four taps. */
++typedef struct {
++    uint32_t key, c[4];
++    int valid;
++} az_cell_cache;
++
++static inline uint32_t az_cell_bilinear(const poly_t *p,az_cell_cache *m,
++                                         uint32_t U,uint32_t V) {
++    const uint32_t hu=U-(1u<<18),hv=V-(1u<<18);
++    const uint16_t u=(uint16_t)((int16_t)(hu>>16)>>3);
++    const uint16_t v=(uint16_t)((int16_t)(hv>>16)>>3);
++    const unsigned x=(hu>>11)&255,y=(hv>>11)&255;
++    const uint32_t key=(uint32_t)u|((uint32_t)v<<16);
++    if(!m->valid||m->key!=key) {
++        m->valid=1;m->key=key;
++        const unsigned u0=texcoord(u,p->ms,p->tw),u1=texcoord((uint16_t)(u+1),p->ms,p->tw);
++        const unsigned v0=(unsigned)texcoord(v,p->mt,p->th)*p->tw;
++        const unsigned v1=(unsigned)texcoord((uint16_t)(v+1),p->mt,p->th)*p->tw;
++        m->c[0]=az_texel_index(p,v0+u0);
++        m->c[1]=u1==u0?m->c[0]:az_texel_index(p,v0+u1);
++        m->c[2]=v1==v0?m->c[0]:az_texel_index(p,v1+u0);
++        m->c[3]=v1==v0?m->c[1]:u1==u0?m->c[2]:az_texel_index(p,v1+u1);
++    }
++    uint32_t nearest=m->c[(x>=128)+2*(y>=128)];
++    // The hardware nearest coordinate converts to signed 16-bit before
++    // dividing by eight. At its positive wrap boundary the nearest and
++    // the shifted bilinear tap differ under clamp; use the original read.
++    if((u==4095 && x>=128)||(v==4095 && y>=128)) {
++        const uint16_t nu=(uint16_t)((int16_t)(U>>16)>>3);
++        const uint16_t nv=(uint16_t)((int16_t)(V>>16)>>3);
++        nearest=az_texel_index(p,texcoord(nu,p->ms,p->tw)+(unsigned)texcoord(nv,p->mt,p->th)*p->tw);
++    }
++    const unsigned alpha=nearest>>24;
++    if(!alpha||alpha>31)return nearest;
++    const uint32_t c00=m->c[0];
++    if((c00>>24)!=alpha)return nearest;
++    if(!x&&!y)return c00&0x1f3f3f3f;
++    const uint32_t c10=x?m->c[1]:c00;
++    const uint32_t c01=y?m->c[2]:c00;
++    const uint32_t c11=x?(y?m->c[3]:c10):c01;
++    if((c10>>24)!=alpha||(c01>>24)!=alpha||(c11>>24)!=alpha)return nearest;
++    if(c00==c10 && c00==c01 && c00==c11)return c00&0x1f3f3f3f;
++    const unsigned ix=256-x,iy=256-y;
++    const uint64_t rb0=az_rb(c00)*ix+az_rb(c10)*x;
++    const uint64_t rb1=az_rb(c01)*ix+az_rb(c11)*x;
++    const uint64_t rb=rb0*iy+rb1*y+((uint64_t)32768<<32)+32768;
++    const unsigned g0=((c00>>8)&63u)*ix+((c10>>8)&63u)*x;
++    const unsigned g1=((c01>>8)&63u)*ix+((c11>>8)&63u)*x;
++    return (alpha<<24)|((unsigned)(rb>>16)&63u)|
++        (((g0*iy+g1*y+32768)>>16)<<8)|((unsigned)(rb>>48)&63u)<<16;
++}
