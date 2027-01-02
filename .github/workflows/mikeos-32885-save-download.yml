@@ -1,0 +1,73 @@
+name: MikeOS exact 28.84 direct save download candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32885-save-download]
+    paths: [".github/workflows/mikeos-32885-save-download.yml","tools/mikeos-32885-save-download/**"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate exact-source frontend, 17 seeds and launch isolation
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config libssl-dev fonts-dejavu-core
+          p="$PWD/tools/mikeos-32885-save-download"
+          mkdir ota original ui-src board-links launchers evidence
+          gh release download v3.0.28.84 -R "$GITHUB_REPOSITORY" -p banana-rgds-3.0.28.84.update.tar -p mikeos-ui-corresponding-source.tar.gz -D ota
+          echo '1430afb6443a4d4bd7fb53c64ee03204afdbefca7560397b9ba06b0ce00db6ca  ota/banana-rgds-3.0.28.84.update.tar' | sha256sum -c -
+          echo '5d48c905a03eb2ec0657bb88a2d2b0cf5ddd8b2b9e9df714f6d9fefafb70336e  ota/mikeos-ui-corresponding-source.tar.gz' | sha256sum -c -
+          tar xf ota/banana-rgds-3.0.28.84.update.tar -C original
+          root="$(find original -name rootfs.squashfs -print -quit)"
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          board="$PWD/rootfs"
+          for n in viewport-test-save run-gameman run-t2mgba; do unsquashfs -cat "$root" "usr/libexec/banana/$n" > "launchers/$n"; chmod +x "launchers/$n"; done
+          tar xzf ota/mikeos-ui-corresponding-source.tar.gz -C ui-src
+          ui="$PWD/ui-src/source/ui"
+          python3 "$p/prepare.py" "$ui" "$PWD/launchers"
+          for n in launchers/*; do sh -n "$n"; done
+          g++ -std=c++17 -O2 -I"$ui/src" "$p/test-save.cpp" -lz -ldl -lpthread -o test-save
+          python3 "$p/test-save.py" "$PWD/test-save" "$board/usr/share/banana/complete-test-saves" "$PWD/launchers/viewport-test-save"
+          links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}; lib=$(find "$board/usr/lib" -name "$so" -print -quit); test -n "$lib"
+            real=$(realpath "$lib"); [[ "$real" == "$board/"* ]]; ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          for unit in native-session kms-output egl-import; do gcc -O2 -std=gnu11 -fPIC -mcpu=cortex-a55 -I/usr/include/libdrm -c "$ui/src/$unit.c" -o "/tmp/$unit.o"; done
+          make -C "$ui" banana-ui -j4 CC=gcc CXX=g++ CXXFLAGS="-O2 -mcpu=cortex-a55" LDFLAGS="$flags" LDLIBS="/tmp/native-session.o /tmp/kms-output.o /tmp/egl-import.o -lgbm -lEGL -lGLESv2 -lm"
+          readelf -h "$ui/banana-ui" | grep AArch64
+          diff -u <(readelf -d "$board/usr/bin/banana-ui" | grep NEEDED | sort) <(readelf -d "$ui/banana-ui" | grep NEEDED | sort)
+          card="$PWD/test-card"; mkdir -p "$card/roms/gba" "$card/banana" "$card/saves"
+          printf 'synthetic ROM identity' > "$card/roms/gba/Fixture.gba"
+          printf 'personal battery' > "$card/saves/normal.sav"
+          sudo mkdir -p /usr/share/banana/complete-test-saves
+          printf 'synthetic battery' | sudo tee /usr/share/banana/complete-test-saves/fixture.sav >/dev/null
+          rom=$(sha256sum "$card/roms/gba/Fixture.gba" | cut -d ' ' -f1)
+          sav=$(sha256sum /usr/share/banana/complete-test-saves/fixture.sav | cut -d ' ' -f1)
+          size=$(wc -c < /usr/share/banana/complete-test-saves/fixture.sav)
+          printf '%s\t%s\t%s\tgba\tfixture.sav\t-\n' "$rom" "$sav" "$size" | sudo tee /usr/share/banana/save-catalog.tsv
+          sudo mount --bind "$card" "$card"
+          trap 'sudo umount "$card"' EXIT
+          "$ui/banana-ui" --headless "$PWD/evidence/romsave-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$card/roms" --data "$card/banana" --script "homeid gba; press a; press a; press x; press a; filesdone; sleep 500; shot downloaded; press a; shot isolated-launch" 2> evidence/menu.log
+          cat evidence/menu.log
+          grep -F 'Verified: save downloaded.' evidence/menu.log
+          grep -F 'Downloaded save launch: MIKEOS_DOWNLOADED_SAVE=1' evidence/menu.log
+          cmp /usr/share/banana/complete-test-saves/fixture.sav "$card/banana/viewport-test/downloaded-saves/$rom/complete-$sav.sav"
+          test "$(cat "$card/saves/normal.sav")" = 'personal battery'
+          mv "$card/roms/gba/Fixture.gba" "$card/roms/gba/Unmatched.gba"
+          printf 'unmatched ROM revision' > "$card/roms/gba/Unmatched.gba"
+          "$ui/banana-ui" --headless "$PWD/evidence/unknown-" --size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$card/roms" --data "$card/banana" --script "homeid gba; press a; press a; press x; press a; filesdone; sleep 500; shot unknown" 2> evidence/unknown.log
+          cat evidence/unknown.log
+          grep -F 'No compatible save available for this ROM revision' evidence/unknown.log
+          echo 'PASS direct menu download, verified isolated launch command, unknown revision rejection, ordinary save unchanged'
