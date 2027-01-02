@@ -1,0 +1,19 @@
+--- a/source/ui/src/settings.cpp
++++ b/source/ui/src/settings.cpp
+@@ -95,6 +95,7 @@
+ 		}
+ 		// shell files quote their values
+ 		if (r.size() >= 2 && (r[0] == '"' || r[0] == '\'') && r.back() == r[0]) r = r.substr(1, r.size() - 2);
++        if(path=="/data/bananads/bananads.conf" && key=="render.texfilter")r=(r=="1"||r=="3")?"1":"0";
+ 		return r;
+ 	}
+ 
+@@ -653,7 +654,7 @@
+                 bds, "render.azeez_resolution", { "240p", "480p" }, { "240p", "480p" });
+             items.back().def = "240p";
+             add(BD, "nds", "3D texture sampling (experimental)", "Gengis polygon texture sampling; native 2D is untouched. Filtered modes may be slower.",
+-                bds, "render.texfilter", { "Nearest", "Bilinear", "N64 3-point" }, { "0", "1", "3" });
++                bds, "render.texfilter", { "Nearest", "Bilinear" }, { "0", "1" });
+             items.back().def = "0";
+             add(BD, "nds", "Edge marking", "The outlines some games draw around 3D models (Zelda, Kirby, many Pokémon battles).",
+ 				bds, "render.edge_marking", { "On", "Off" }, { "on", "off" });
