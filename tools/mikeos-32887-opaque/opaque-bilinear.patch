@@ -1,0 +1,143 @@
+--- a/bananads/gengis/fused.h
++++ b/bananads/gengis/fused.h
+@@ -22,6 +22,7 @@
+      * hr: the hi-res kernel set (strides from kargs) */
+     unsigned sps, lstride, attr_off, id_off, id_stride, owner_stride, hr, hdr_off;
+     int pal16;              /* fused_asm.c: the palette has at most 16 entries (tbl lookups) */
++    int opaque_bilinear;    /* exact 640-wide modulate texture, all decoded alphas 31 */
+     int noat;               /* textured: the alpha test cannot fail (the texture's lowest alpha passes it) */
+     uint8_t kargs[0x150] __attribute__((aligned(16)));   /* fused_asm.c: the assembly kernels' arguments */
+ } poly_t;
+--- a/bananads/gengis/fused.c
++++ b/bananads/gengis/fused.c
+@@ -527,17 +527,20 @@
+         P.t_lo = P.mt == CLAMP ? 0 : -32768; P.t_hi = P.mt == CLAMP ? (int16_t)(P.th - 1) : 32767;
+         P.t_and = P.mt == CLAMP ? 0xffff : (uint16_t)(P.th - 1); P.t_flip = P.mt == FLIP ? (uint16_t)(P.th & ~(P.th - 1)) : 0;
+     }
+-    batch_fn *bf = P.mode == 3 ? hrneon_batch_for(&P) :   /* (hrneon.c: hi-res, render.gengis_hrneon; else line_px) */
+-                   use_neon >= 3 || L->hr ? asm_batch_for(&P) : use_neon ? neon_batch_for(&P) : 0;
+-
+-    /* Opaque modulate textures can use the existing vectorized bilinear
+-       kernels at all raster scales. Preserve alpha semantics for cutouts
+-       and other shading modes via the RGB-only scalar sampler. Three-point
+-       uses its distinct triangular sampler, never bilinear by substitution. */
++    /* Every decoded texture alpha is in [0,31]. Only an exact minimum
++       of 31 permits the opaque bilinear kernel. 640-wide only; the
++       original kernel handles 240p, other sampling modes and cut-outs. */
++    P.opaque_bilinear = L->lstride==640*4 && gx_texture_filter==1 &&
++                        P.mode==0 && az_opaque_texture;
++    batch_fn *bf;
+     if (gx_texture_filter && (flags & 2) && P.mode != 3) {
+-        if (gx_texture_filter == 1 && P.mode == 0 && az_opaque_texture)
+-            bf = asm_batch_for(&P);
+-        else bf = 0;
++        // Do not prepare assembly arguments twice (or at all for scalar
++        // cutouts / other shading modes).
++        bf = gx_texture_filter==1 && P.mode==0 && az_opaque_texture
++             ? asm_batch_for(&P) : 0;
++    } else {
++        bf = P.mode == 3 ? hrneon_batch_for(&P) :
++             use_neon >= 3 || L->hr ? asm_batch_for(&P) : use_neon ? neon_batch_for(&P) : 0;
+     }
+     /* batches: runs of lines with pixels, at most 512 pixels (DraStic's batches: the flat colour and the id quirk
+      * follow them); the hi-res pipeline, with lines of up to 768 pixels and no exactness to keep, batches longer */
+--- a/bananads/gengis/fused_asm.c
++++ b/bananads/gengis/fused_asm.c
+@@ -142,7 +142,7 @@
+     kargs_t *a = (kargs_t *)P->kargs;
+     a->kern = ksets[P->hr].kernels[D][T][R][(fl >> 2) & 1][T && rast_texfilter ? 1 : 0];
+     const int edges = !R && ((P->d3 >> 5) & 1);
+-    a->kflags = ((fl >> 5) & 1) | ((P->attr >> 14) & 1) << 1 | edges << 6 | P->pal16 << 7 | P->noat << 8 |
++    a->kflags = ((fl >> 5) & 1) | ((P->attr >> 14) & 1) << 1 | edges << 6 | P->pal16 << 7 | P->noat << 8 | P->opaque_bilinear << 16 |
+         (P->A == 31) << 10 | clamp_bits(P) |
+         (R ? ((P->d3 >> 3) & 1) << 3 | ((P->attr >> 15) & 1) << 4 | ((P->attr >> 11) & 1) << 5 : 0);
+     /* flat white: a flat batch's colour 63 63 63 (textured, A 31); white lines: first_white's test (textured,
+@@ -177,7 +177,7 @@
+     a->bytes[4] = (uint8_t)fr; a->bytes[5] = (uint8_t)fg; a->bytes[6] = (uint8_t)fb;
+     int flat_white = (fl & 4) && T && P->A == 31 && fr == 63 && fg == 63 && fb == 63;
+     const int wtest = T && !(fl & 4) && first_white(P, bs);
+-    const unsigned flags = ((fl >> 5) & 1) | flat_white << 2 | P->pal16 << 7 | wtest << 9 | (P->A == 31) << 10 | clamp_bits(P);
++    const unsigned flags = ((fl >> 5) & 1) | flat_white << 2 | P->pal16 << 7 | wtest << 9 | (P->A == 31) << 10 | P->opaque_bilinear << 16 | clamp_bits(P);
+     uint8_t dummy[32];
+     ksets[P->hr].shade[T][(fl >> 2) & 1][T && rast_texfilter ? 1 : 0](a, bs, k, line, P->ctx, flags, dummy);
+     (void)id0;
+--- a/bananads/gengis/kerngen.py
++++ b/bananads/gengis/kerngen.py
+@@ -646,6 +646,11 @@
+     (alpha 0: a cut-out edge) the pixel takes the nearest texel instead, all four channels, so cut-outs keep the
+     shape and colours of nearest filtering (no dark fringes, no change of coverage). Uses v10-v14 and v24 as
+     scratch (saved) and v18-v21: v18 the cut-out mask, v19 v20 the nearest texel (lo, hi halves), v21 scratch."""
++    if HR:
++        e("tbz w7, #16, 77f")
++        texture_bilinear_opaque(T)
++        e("b 78f")
++        e("77:")
+     e(f"smull v30.4s, v24.4h, v15.h[{L_DU}]"); e(f"smull2 v29.4s, v24.8h, v15.h[{L_DU}]")
+     e("addhn v30.4h, v30.4s, v13.4s"); e("addhn2 v30.8h, v29.4s, v13.4s")
+     e(f"smull v27.4s, v24.4h, v15.h[{L_DV}]"); e(f"smull2 v29.4s, v24.8h, v15.h[{L_DV}]")
+@@ -695,6 +700,55 @@
+     e("xtn v21.8b, v19.8h"); e("bit v29.8b, v21.8b, v18.8b"); e("shrn v21.8b, v19.8h, #8"); e("bit v27.8b, v21.8b, v18.8b")
+     e("xtn v21.8b, v20.8h"); e("bit v31.8b, v21.8b, v18.8b"); e("shrn v21.8b, v20.8h, #8"); e("bit v30.8b, v21.8b, v18.8b")
+     e("ldr q24, [sp, #96]"); e("ldp q10, q11, [sp, #112]"); e("ldp q12, q13, [sp, #144]"); e("ldr q14, [sp, #176]")
++    if HR: e("78:")
++
++
++def texture_bilinear_opaque(T):
++    """Only flag 16: every decoded texel has alpha 31, so the old
++    four alpha accumulates, transparency masks and nearest-corner
++    reconstruction are mathematically dead. Same four taps/rounding."""
++    e(f"smull v30.4s, v24.4h, v15.h[{L_DU}]"); e(f"smull2 v29.4s, v24.8h, v15.h[{L_DU}]")
++    e("addhn v30.4h, v30.4s, v13.4s"); e("addhn2 v30.8h, v29.4s, v13.4s")
++    e(f"smull v27.4s, v24.4h, v15.h[{L_DV}]"); e(f"smull2 v29.4s, v24.8h, v15.h[{L_DV}]")
++    e("addhn v27.4h, v27.4s, v14.4s"); e("addhn2 v27.8h, v29.4s, v14.4s")
++    e("str q24, [sp, #96]"); e("stp q10, q11, [sp, #112]"); e("stp q12, q13, [sp, #144]"); e("str q14, [sp, #176]")
++    e("movi v24.8h, #4"); e("sub v30.8h, v30.8h, v24.8h"); e("sub v27.8h, v27.8h, v24.8h")
++    e("movi v24.8h, #7"); e("and v10.16b, v30.16b, v24.16b"); e("and v11.16b, v27.16b, v24.16b")
++    e("sshr v12.8h, v30.8h, #3"); e("sshr v13.8h, v27.8h, #3")
++    e("movi v24.8h, #1"); e("add v14.8h, v12.8h, v24.8h"); e("add v31.8h, v13.8h, v24.8h")
++    texcoord(0, T, "v12"); texcoord(0, T, "v14"); texcoord(1, T, "v13"); texcoord(1, T, "v31")
++    # Cache each of the two row offsets instead of multiplying by stride
++    # again for its other x tap.
++    e(f"umull v18.4s, v13.4h, v15.h[{L_TW}]"); e(f"umull2 v19.4s, v13.8h, v15.h[{L_TW}]")
++    e(f"umull v20.4s, v31.4h, v15.h[{L_TW}]"); e(f"umull2 v21.4s, v31.8h, v15.h[{L_TW}]")
++    # Flag 16 only occurs for linear bilinear, whose fraction LUT is
++    # identity (0..7). Accumulate the same integer weights with rounding
++    # exactly once, preserving the original 6-bit RGB channels.
++    e("xtn v10.8b, v10.8h"); e("xtn v11.8b, v11.8h")
++    e("movi v24.8b, #8"); e("sub v29.8b, v24.8b, v10.8b"); e("sub v30.8b, v24.8b, v11.8b")
++    e("mul v24.8b, v29.8b, v30.8b"); e("str d24, [sp, #192]")
++    e("mul v24.8b, v10.8b, v30.8b"); e("str d24, [sp, #200]")
++    e("mul v24.8b, v29.8b, v11.8b"); e("str d24, [sp, #208]")
++    e("mul v24.8b, v10.8b, v11.8b"); e("str d24, [sp, #216]")
++    e("movi v24.2d, #0"); e("movi v25.2d, #0"); e("movi v26.2d, #0")
++    for u, lo, hi, w in (("v12","v18","v19",192),("v14","v18","v19",200),("v12","v20","v21",208),("v14","v20","v21",216)):
++        e(f"uaddw v29.4s, {lo}.4s, {u}.4h"); e(f"uaddw2 v30.4s, {hi}.4s, {u}.8h")
++        addrs("v29", "v30")
++        if T in (3, 4):
++            for r in range(9, 17): e(f"ldrb w{r}, [x6, w{r}, uxtw]")
++            for r in range(9, 17): e(f"ldr w{r}, [x21, w{r}, uxtw #2]")
++        else:
++            for r in range(9, 17): e(f"ldr w{r}, [x6, w{r}, uxtw #2]")
++        e("stp w9, w10, [sp, #32]"); e("stp w11, w12, [sp, #40]"); e("stp w13, w14, [sp, #48]"); e("stp w15, w16, [sp, #56]")
++        e("ld2 {v10.8h, v11.8h}, [x28]")
++        e(f"ldr d29, [sp, #{w}]")
++        e("xtn v30.8b, v10.8h"); e("umlal v24.8h, v30.8b, v29.8b")
++        e("shrn v30.8b, v10.8h, #8"); e("umlal v25.8h, v30.8b, v29.8b")
++        e("xtn v30.8b, v11.8h"); e("umlal v26.8h, v30.8b, v29.8b")
++    e("rshrn v27.8b, v25.8h, #6"); e("rshrn v29.8b, v24.8h, #6"); e("rshrn v31.8b, v26.8h, #6")
++    e("movi v30.8b, #31")
++    e("ldr q24, [sp, #96]"); e("ldp q10, q11, [sp, #112]"); e("ldp q12, q13, [sp, #144]"); e("ldr q14, [sp, #176]")
++
+ 
+ 
+ def vertex_colour(ch, F, dst, slow=False):
+@@ -1661,6 +1715,9 @@
+     for L in (51, 81, 121, 151):
+         for k in [k for k, l in enumerate(out) if l == f"{L}:"]:
+             name = next(out[j] for j in range(k, -1, -1) if out[j].startswith("rast_kern_"))   # (rast_kern_[h]DTRFB:)
++            # Bilinear has no software-pipelined steady path; labels
++            # introduced by the block scheduler are not pipe-loop entries.
++            if name.endswith("1:"): continue
+             n = PIPE_CLIMB_HOT if (name[len("rast_kern_"):-1].lstrip("h"), L) in PIPE_HOT else PIPE_CLIMB
+             kernsched.climb_loop(out, k, out.index(f"\tb {L}b", k) + 1, n)
+ open(sys.argv[1] if len(sys.argv) > 1 else "rast_kern.S", "w").write("\n".join(out) + "\n")
