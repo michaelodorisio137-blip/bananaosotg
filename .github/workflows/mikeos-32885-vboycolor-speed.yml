@@ -1,0 +1,121 @@
+name: MikeOS VBoyColor 28.85 exact speed validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32885-vboycolor-speed]
+    paths: ['.github/workflows/mikeos-32885-vboycolor-speed.yml']
+permissions:
+  contents: read
+jobs:
+  native-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yuk27/VBoyColor
+          ref: 9d1e5178a913d7244cd8d9ae0c3054f79915fc62
+          path: vboycolor-src
+          persist-credentials: false
+      - name: Exact pinned source and released core authentication
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential cmake squashfs-tools
+          git -C vboycolor-src submodule update --init --recursive third_party/beetle-vb-libretro
+          test "$(git -C vboycolor-src rev-parse HEAD)" = 9d1e5178a913d7244cd8d9ae0c3054f79915fc62
+          test "$(git -C vboycolor-src/third_party/beetle-vb-libretro rev-parse HEAD)" = 38e7a0ec9ac7079ca1c1e3dd9aaf5b56f527efca
+          test "$(find vboycolor-src/colorpacks -name '*.vbcp' | wc -l)" -eq 17
+          mkdir ota base
+          gh release download v3.0.28.84 -R "$GITHUB_REPOSITORY" -p banana-rgds-3.0.28.84.update.tar -D ota
+          echo '1430afb6443a4d4bd7fb53c64ee03204afdbefca7560397b9ba06b0ce00db6ca  ota/banana-rgds-3.0.28.84.update.tar' | sha256sum -c -
+          tar xf ota/banana-rgds-3.0.28.84.update.tar -C base
+          root="$(find base -name rootfs.squashfs -print -quit)"
+          test -s "$root"
+          unsquashfs -cat "$root" usr/lib/libretro/vboycolor_libretro.so > original-vboycolor.so
+          test -s original-vboycolor.so
+          sha256sum original-vboycolor.so
+          readelf -h original-vboycolor.so | grep AArch64
+          strings original-vboycolor.so | grep -m 1 -E 'VBoy Color'
+      - name: Rebuild and test original renderer and actual libretro core
+        shell: bash
+        run: |
+          set -euxo pipefail
+          a="$PWD/tools/mikeos-32885-vboycolor-speed"
+          src="$PWD/vboycolor-src"
+          cmake -S "$src/platform/libretro" -B build-reference -DCMAKE_BUILD_TYPE=Release -DVBC_STATIC_RUNTIME=ON -DCMAKE_C_FLAGS=-mtune=cortex-a55 -DCMAKE_CXX_FLAGS=-mtune=cortex-a55
+          cmake --build build-reference --parallel 4
+          cc -O3 -mtune=cortex-a55 -I"$src/core/emu" -c "$src/core/emu/vbgo_tiletrack.c" -o reference-track.o
+          g++ -std=c++17 -O3 -mtune=cortex-a55 -I"$src/core" "$a/test-renderer.cpp" "$src/core/emu/ColorPackRenderer.cpp" "$src/core/emu/TileColorPack.cpp" "$src/core/emu/ShadeColorizer.cpp" "$src/core/emu/DepthColors.cpp" reference-track.o -o reference-renderer
+          cc -O3 -I"$src/third_party/beetle-vb-libretro/libretro-common/include" "$a/test-libretro.c" -ldl -o libtest
+          python3 - <<'PY'
+          from pathlib import Path
+          Path('synthetic.vb').write_bytes(bytes(65536))
+          Path('input.u16').write_bytes(bytes(480))
+          PY
+          for mode in mono mixed stereo; do
+            ./reference-renderer "$mode" 80 > "reference-$mode.log"
+            grep '^PROOF ' "reference-$mode.log"
+          done
+      - name: Build optimized core; compare visible pixels, stereo transitions and guest state
+        shell: bash
+        run: |
+          set -euxo pipefail
+          a="$PWD/tools/mikeos-32885-vboycolor-speed"
+          src="$PWD/vboycolor-src"
+          python3 "$a/prepare-vboycolor.py" "$src"
+          cmake -S "$src/platform/libretro" -B build-candidate -DCMAKE_BUILD_TYPE=Release -DVBC_STATIC_RUNTIME=ON -DCMAKE_C_FLAGS=-mtune=cortex-a55 -DCMAKE_CXX_FLAGS=-mtune=cortex-a55
+          cmake --build build-candidate --parallel 4
+          readelf -h build-candidate/vboycolor_libretro.so | grep AArch64
+          diff -u <(nm -D --defined-only original-vboycolor.so | awk '$3 ~ /^retro_/ {print $3}' | sort) <(nm -D --defined-only build-candidate/vboycolor_libretro.so | awk '$3 ~ /^retro_/ {print $3}' | sort)
+          cc -O3 -mtune=cortex-a55 -I"$src/core/emu" -c "$src/core/emu/vbgo_tiletrack.c" -o candidate-track.o
+          g++ -std=c++17 -O3 -mtune=cortex-a55 -DCANDIDATE -I"$src/core" "$a/test-renderer.cpp" "$src/core/emu/ColorPackRenderer.cpp" "$src/core/emu/TileColorPack.cpp" "$src/core/emu/ShadeColorizer.cpp" "$src/core/emu/DepthColors.cpp" candidate-track.o -o candidate-renderer
+          for mode in mono mixed stereo; do
+            ./candidate-renderer "$mode" 80 > "candidate-$mode.log"
+            diff -u <(grep '^PROOF ' "reference-$mode.log") <(grep '^PROOF ' "candidate-$mode.log")
+            cat "candidate-$mode.log"
+          done
+          for output in off side-by-side cross-eyed top-bottom red-cyan; do
+            for b in reference candidate; do
+              VB_OUTPUT="$output" ./libtest "$PWD/build-$b/vboycolor_libretro.so" synthetic.vb 120 input.u16 > "$b-$output.log" 2>&1
+              grep '^PROOF ' "$b-$output.log"
+            done
+            diff -u <(grep '^PROOF ' "reference-$output.log") <(grep '^PROOF ' "candidate-$output.log")
+          done
+          for b in reference candidate; do
+            VB_OUTPUT=off VB_SWITCH=1 ./libtest "$PWD/build-$b/vboycolor_libretro.so" synthetic.vb 120 input.u16 > "$b-switch.log" 2>&1
+            grep '^PROOF ' "$b-switch.log"
+          done
+          diff -u <(grep '^PROOF ' reference-switch.log) <(grep '^PROOF ' candidate-switch.log)
+          echo 'PASS exact ARM64 VBoyColor left/stereo/mode-transition pixels, tracker snapshots and native guest/audio state'
+      - name: Measure controlled renderer and native core throughput
+        shell: bash
+        run: |
+          set -euxo pipefail
+          for mode in mono stereo; do
+            for i in 1 2 3; do
+              for b in reference candidate; do
+                "./$b-renderer" "$mode" 80 bench | tee "$b-$mode-bench-$i.log"
+              done
+            done
+          done
+          python3 - <<'PY'
+          import re, statistics
+          for mode in ('mono','stereo'):
+              out={}
+              for b in ('reference','candidate'):
+                  out[b]=statistics.median(float(re.search(r'fps=(\d+\.\d+)',open(f'{b}-{mode}-bench-{i}.log').read())[1]) for i in (1,2,3))
+              print(f"RENDERER_MEDIAN {mode}: {out['reference']:.2f} -> {out['candidate']:.2f} fps ({out['candidate']/out['reference']:.3f}x)")
+          PY
+          for b in reference candidate; do
+            VB_OUTPUT=off VB_BENCH=1 ./libtest "$PWD/build-$b/vboycolor_libretro.so" synthetic.vb 240 input.u16 > "$b-core-bench.log" 2>&1
+            grep 'frames .* fps' "$b-core-bench.log"
+          done
+          echo 'Physical RG DS FPS remains to be measured; renderer stress workload is generated, not game play.'
