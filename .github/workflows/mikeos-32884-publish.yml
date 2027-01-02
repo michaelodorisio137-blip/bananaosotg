@@ -1,0 +1,409 @@
+name: MikeOS 28.84 RGDS publication candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32884-audio-reserve]
+    paths: [".github/workflows/mikeos-32884-publish.yml"]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: mikeos-32884-publish
+  cancel-in-progress: false
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build exact GB/GBC candidate and prove WL3 palette timing
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld libsdl2-dev libgles-dev libfreetype6-dev pkg-config build-essential libdrm-dev libasound2-dev zlib1g-dev libgbm-dev libegl-dev libgl1-mesa-dri libegl-mesa0 libssl-dev cmake libpng-dev fonts-dejavu-core squashfs-tools jq
+          mkdir ota gb
+          gh release download v3.0.28.83 -R "$GITHUB_REPOSITORY" -p gameman-hidden-start-corresponding-source.tar.gz -D ota
+          echo '0cff6f5293bb752a2954caa8e8682062a53fca7d38d2356850d082a7a54ce6db  ota/gameman-hidden-start-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/gameman-hidden-start-corresponding-source.tar.gz -C gb
+          a="$PWD/tools/mikeos-32884-audio"
+          (cd gb; sha256sum -c "$a/gb-base.sha256"; patch --fuzz=0 -p1 < "$a/gb.patch"; cp "$a/audio-reserve.h" native-gb/; sha256sum -c "$a/wl3/wl3-base.sha256"; patch --fuzz=0 -p1 < "$a/wl3/wl3.patch")
+          (cd gb; sha256sum -c "$a/shared-audit/shared-base.sha256"; patch --fuzz=0 -p1 < "$a/shared-audit/shared.patch")
+          cc -O2 "$a/test-audio.c" $(pkg-config --cflags --libs sdl2) -o test-audio
+          SDL_AUDIODRIVER=dummy ./test-audio
+          cc -O3 -D_GNU_SOURCE -DGB_INTERNAL -Igb/SameBoy/Core "$a/shared-audit/test-pose-cache.c" -o test-pose-cache
+          ./test-pose-cache
+          for t in gb/native-gb/test-wario-frame.c gb/native-gb/test-wario3-stability.c "$a/wl3/test-palette-lazy.c"; do
+            cc -O3 -D_GNU_SOURCE -Igb/SameBoy -Igb/native-gb "$t" -o test-wario
+            ./test-wario
+          done
+          # Existing palette assertion inspects the internal plane before
+          # composition; materialize it first without altering the oracle.
+          sed 's/w13_frame_observe(\&g,48);/w13_frame_observe(\&g,48);w13_frame_materialize_palette();/' gb/recipe/mikeos-32877-wario-full240/test-wario3-palette-cycle.c > test-wario3-palette-cycle.c
+          cc -O3 -D_GNU_SOURCE -Igb/SameBoy -Igb/native-gb test-wario3-palette-cycle.c -o test-palette-cycle
+          ./test-palette-cycle
+          for t in test-wario1-span test-wl1-re test-wl1-submap test-wl1-title test-wl1-treasure test-land1-cache test-land1-runtime test-land1-dx-runtime test-land1-panel test-land2-runtime test-land2-direct test-land2-frame test-land2-panel test-smbdx-panel test-metroid2-runtime test-kirby1-runtime test-rayman test-auto-scene test-dkl32; do
+            cc -O3 -D_GNU_SOURCE -DGB_INTERNAL -Igb/SameBoy -Igb/native-gb "gb/native-gb/$t.c" $(pkg-config --cflags --libs sdl2) -lm -o "$t"
+            "./$t"
+          done
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          for t in test-wl2 test-gb-fallback-cache test-generic-layout; do
+            clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb "gb/native-gb/$t.c" gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o "$t"
+            "./$t"
+          done
+          clang -O3 -flto=thin -fuse-ld=lld -mtune=cortex-a55 -DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"' -Igb/SameBoy gb/native-gb/main.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o gameman
+          readelf -h gameman | grep AArch64
+          echo 'PASS exact WL3 pixels and native ARM64 frontend'
+
+      - name: Exact CGB span, discovery, reflection, and 480p scanout tests
+        shell: bash
+        run: |
+          set -euxo pipefail
+          for t in test-auto-scene test-scene-index test-indexed-discovery test-dkl32 test-proof-batch; do
+            testsrc="gb/native-gb/$t.c"
+            if [ ! -f "$testsrc" ]; then testsrc="gb/recipe/mikeos-32882-scene-search-speed/$t.c"; fi
+            cc -O3 -D_GNU_SOURCE -Igb/native-gb "$testsrc" -o "$t"
+            "./$t"
+          done
+          defs=(-DGB_INTERNAL -D_GNU_SOURCE -DGB_VERSION='"1.0.1"' -DGB_COPYRIGHT_YEAR='"2026"')
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-runtime.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o gb-runtime
+          ./gb-runtime
+          clang -O2 "${defs[@]}" -Igb/SameBoy -Igb/native-gb gb/native-gb/test-dkl32-runtime.c gb/SameBoy/Core/*.c $(pkg-config --cflags --libs sdl2) -lm -o dkl-runtime
+          ./dkl-runtime
+          clang -O2 gb/native-gb/water_test.c $(pkg-config --cflags --libs sdl2 glesv2 freetype2) -lm -o water-test
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 ./water-test /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          echo 'PASS additional native discovery and reflection tests'
+
+      - name: Authenticate exact released GBA source and rebuild native
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          mkdir gba
+          gh release download v3.0.28.83 -R "$GITHUB_REPOSITORY" -p mikeos-gba-overlay-recovery-corresponding-source.tar.gz -D ota
+          echo 'c184fae6e6b40dc003ed7f8f516cd4fc4d353b4bf3473cde071927c43698e93c  ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/mikeos-gba-overlay-recovery-corresponding-source.tar.gz -C gba
+          p="$PWD/tools/mikeos-32881-sma2-recovery"
+          q="$PWD/tools/mikeos-32881-dawnie"
+          base64 -d "$q/reconstructed-gba-checkpoint.patch.gz.b64" | gzip -d > "$q/reconstructed-gba-checkpoint.patch"
+          echo "3f857ae80ec288d8534b06497ccd31ad21dce8cbc71628e2114dc96061a29018  $q/reconstructed-gba-checkpoint.patch" | sha256sum -c -
+          mkdir gba/mgba
+          tar xzf gba/recipe/upstream/mgba.tar.gz -C gba/mgba --strip-components=1
+          prior="$PWD/gba/recipe/mikeos-32877-wario-full240"
+          p80="$PWD/gba/recipe/mikeos-32880-palette-camera"
+          (cd gba; bash "$prior/prepare-gba.sh")
+          cp "$prior/wario4-complete-catalog.h" gba/mgba/
+          (cd gba/mgba; patch --fuzz=0 -p1 < "$prior/wario4-full240.patch")
+          cp "$p80/sma-snes-colors.h" "$p80/sma-snes-color-data.h" gba/mgba/
+          (cd gba/mgba
+           patch --fuzz=0 -p1 < "$p80/dkc-snes-color.patch"
+           patch --fuzz=0 -p1 < "$p80/dkc-auto-fetch.patch"
+           patch --fuzz=0 -p1 < "$p80/sma-colors.patch"
+           patch --fuzz=0 -p0 < "$p80/palette-preference.patch"
+           patch --fuzz=0 -p1 < "$p80/palette-cheat-identity.patch"
+           patch --fuzz=0 -p1 < "$p80/sma1-camera-hud.patch"
+           patch --fuzz=0 -p1 < "$p80/sma4-camera-merged.patch"
+          )
+          (cd "$p80"; sha256sum -c post-build-source-patches.sha256)
+          (cd gba/mgba
+           while read -r hash file; do
+             case "$file" in stereo-*|*.md) continue;; *.patch) patch --batch --forward --fuzz=0 -p1 < "$p80/$file";; esac
+           done < "$p80/post-build-source-patches.sha256"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-title-recovery.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-opening-cutscene.patch"
+           patch --batch --fuzz=0 -p2 < "$p/sma2-map-connection.patch"
+           patch --batch --fuzz=0 -p1 < "$p/sma2-story.patch"
+           patch --batch --fuzz=0 -p1 < "$q/reconstructed-gba-checkpoint.patch"
+          )
+          python3 "$p80/test-gba-cadence-current.py" gba/mgba/t2mgba.c
+          d="$PWD/tools/mikeos-scene-search-speed"
+          (cd gba/mgba; sha256sum -c "$d/gba-base.sha256"; patch --batch --fuzz=0 -p1 < "$d/gba.patch")
+          r="$PWD/tools/mikeos-32883-reflection"
+          (cd gba; sha256sum -c "$r/gba-reflection-base.sha256"; patch --fuzz=0 -p1 < "$r/gba-reflection.patch"; cp "$r/reflection-pref.h" mgba/)
+          a="$PWD/tools/mikeos-32884-audio"
+          (cd gba; sha256sum -c "$a/gba-base.sha256"; patch --fuzz=0 -p1 < "$a/gba.patch"; cp "$a/audio-reserve.h" mgba/)
+          cmake -S gba/mgba -B gba/build -DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$PWD/gba/mgba"
+          cmake --build gba/build --target t2mgba --parallel 4
+          readelf -h gba/build/t2mgba | grep AArch64
+      - name: Native GBA reflection and expanded scene regression
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --reflection-selftest
+          SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 gba/build/t2mgba --scene-shader-selftest
+          gba/build/t2mgba --polygon-selftest
+          gba/build/t2mgba --layers-selftest
+          env -u T2MGBA_PREFS_FILE gba/build/t2mgba --scene-default-selftest on
+          echo 'PASS native GBA persistent reflection and all tested prior scene paths'
+
+      - name: Build default Beetle VB before and after, verify output parity
+        shell: bash
+        run: |
+          set -euxo pipefail
+          a="$PWD/tools/mikeos-32884-audio/vb"
+          curl -fsSL https://codeload.github.com/libretro/beetle-vb-libretro/tar.gz/d5ae54c8e23b573a3b34e888b2d48a588027e92c -o beetle.tar.gz
+          echo 'ccbed557d3f316c9123f81d1ca5357c5f12100bad6aea3326caefca2a1c08189  beetle.tar.gz' | sha256sum -c -
+          mkdir baseline
+          tar xzf beetle.tar.gz --strip-components=1 -C baseline
+          python3 "$a/prepare-vb.py" --source baseline
+          (cd baseline; sha256sum -c "$a/vb-base.sha256")
+          cp -a baseline candidate
+          (cd candidate; patch --fuzz=0 -p1 < "$a/vb.patch")
+          make -C baseline -j4 platform=unix
+          make -C candidate -j4 platform=unix
+          readelf -h candidate/mednafen_vb_libretro.so | grep AArch64
+          cc -O3 -Ibaseline/libretro-common/include "$a/test-vb.c" -ldl -o test-vb
+          python3 - <<'PY'
+          from pathlib import Path
+          Path('synthetic.vb').write_bytes(bytes(65536))
+          Path('input.u16').write_bytes(bytes(600))
+          PY
+          for mode in crop native stereo; do
+            case "$mode" in
+              crop) export AZEEZ_EXPANDED_VIEWPORT=1; unset VB_PRESET;;
+              native) unset AZEEZ_EXPANDED_VIEWPORT VB_PRESET;;
+              stereo) export AZEEZ_EXPANDED_VIEWPORT=1 VB_PRESET='red & cyan';;
+            esac
+            for b in baseline candidate; do
+              ./test-vb "$PWD/$b/mednafen_vb_libretro.so" synthetic.vb 120 input.u16 > "$mode-$b.log" 2>&1
+              grep '^PROOF ' "$mode-$b.log"
+            done
+            diff -u <(grep '^PROOF ' "$mode-baseline.log") <(grep '^PROOF ' "$mode-candidate.log")
+          done
+          echo 'PASS native ARM64 default VB core, exact synthetic video/audio/state parity'
+      - name: Verify exact existing save pack and launchers, preserve ordinary saves
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y squashfs-tools
+          a="$PWD/tools/mikeos-32884-audio/saves"
+          mkdir original seeds evidence output
+          gh release download v3.0.28.78 -R "$GITHUB_REPOSITORY" -p MikeOS-28.78-test-data-pack.zip -D ota
+          echo '9e1ebd80fa1dcdc19a1e56b9f0e45aa1b17214f833c8ea09bf9ea414fce3b799  ota/MikeOS-28.78-test-data-pack.zip' | sha256sum -c -
+          gh release download v3.0.28.83 -R "$GITHUB_REPOSITORY" -p banana-rgds-3.0.28.83.update.tar -D ota
+          echo 'e42f0783f324c50ac088e79d30d694dac5ffbfd747f0a19e5425f58ebd007fe3  ota/banana-rgds-3.0.28.83.update.tar' | sha256sum -c -
+          sudo tar --numeric-owner -xf ota/banana-rgds-3.0.28.83.update.tar -C original
+          root="$(find original -name rootfs.squashfs -print -quit)"
+          dir="$(dirname "$root")"
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.83
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot.sha256")
+          sudo unsquashfs -no-progress -d before "$root"
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          mkdir -p verify/usr/libexec/banana
+          for p in viewport-test-save run-gameman; do
+            unsquashfs -cat "$root" "usr/libexec/banana/$p" > "verify/usr/libexec/banana/$p"
+            sh -n "$a/$p"
+          done
+          (cd verify; sha256sum -c "$a/save-base.sha256")
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile,hashlib
+          z=zipfile.ZipFile('ota/MikeOS-28.78-test-data-pack.zip')
+          d=Path('seeds');p='banana/viewport-test/complete-saves/'
+          for name in z.namelist():
+              if name.startswith(p):
+                  n=name[len(p):]
+                  assert n and '/' not in n
+                  (d/n).write_bytes(z.read(name))
+          rows=(d/'manifest.tsv').read_text().splitlines()
+          assert len(rows)==17
+          for r in rows:
+              rom,sha,size,name=r.split()
+              f=d/name
+              assert f.stat().st_size==int(size) and hashlib.sha256(f.read_bytes()).hexdigest()==sha
+          PY
+          python3 "$a/test-seeds.py" "$a/viewport-test-save" seeds
+
+      - name: Verify current normal OTA and build narrow RGDS overlay
+        shell: bash
+        run: |
+          set -euxo pipefail
+          repo="$GITHUB_REPOSITORY"
+          old=banana-rgds-3.0.28.83.update.tar
+          new=banana-rgds-3.0.28.84.update.tar
+          src=mikeos-gba-overlay-recovery-corresponding-source.tar.gz
+          gb_src=gameman-hidden-start-corresponding-source.tar.gz
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.83
+          mkdir current
+          gh api "repos/$repo/releases/tags/v3.0.28.83" > current-release.json
+          gh release download v3.0.28.83 -R "$repo" -D current
+          python3 - <<'PY'
+          import json, pathlib, hashlib
+          release=json.load(open('current-release.json'))
+          assert release['tag_name']=='v3.0.28.83' and not release['draft'] and not release['prerelease']
+          assets={a['name']:a for a in release['assets']}
+          fs={p.name:p for p in pathlib.Path('current').iterdir() if p.is_file()}
+          assert set(assets)==set(fs) and len(fs)==51
+          for n,p in fs.items():
+              a=assets[n]
+              assert a['size']==p.stat().st_size and a['state']=='uploaded',n
+              with p.open('rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
+              if a.get('digest'):assert a['digest']=='sha256:'+h,n
+          print('PASS all 51 original release assets and available server digests')
+          PY
+          (cd current; sha256sum -c SHA256SUMS-rgds.txt; sha256sum * > ../evidence/base.sha256)
+          # Verify the same authenticated base used in the save validation step.
+          cmp "current/$old" "ota/$old"
+          root="$(find original -type f -name rootfs.squashfs -print -quit)"
+          dir="$(dirname "$root")"
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.83
+          for pair in "gameman:gameman" "t2mgba:gba/build/t2mgba"; do
+            name=${pair%:*}; binary=${pair#*:}
+            readelf -h "$binary" | grep AArch64
+            diff -u <(readelf -d "before/usr/bin/$name" | grep NEEDED | sed -E 's/^.*Shared library: //' | grep -v '^\[ld-linux-aarch64.so.1\]$' | sort) <(readelf -d "$binary" | grep NEEDED | sed -E 's/^.*Shared library: //' | grep -v '^\[ld-linux-aarch64.so.1\]$' | sort)
+            strip --strip-unneeded "$binary"
+            sudo cp "$binary" "rootfs/usr/bin/$name"
+          done
+          rootloader="$PWD/rootfs/lib/ld-linux-aarch64.so.1"
+          "$rootloader" --library-path "$PWD/rootfs/usr/lib:$PWD/rootfs/lib" "$PWD/rootfs/usr/bin/t2mgba" --version
+          python3 gba/recipe/test-gba-overlay-recovery.py "$rootloader" --library-path "$PWD/rootfs/usr/lib:$PWD/rootfs/lib" "$PWD/rootfs/usr/bin/t2mgba"
+          vb=candidate/mednafen_vb_libretro.so
+          dest=rootfs/usr/lib/libretro/mednafen_vb_libretro.so
+          readelf -h "$vb" | grep AArch64
+          diff -u <(nm -D --defined-only "$dest" | awk '$3 ~ /^retro_/ {print $3}' | sort) <(nm -D --defined-only "$vb" | awk '$3 ~ /^retro_/ {print $3}' | sort)
+          while read -r lib; do
+            test -n "$(find rootfs/lib rootfs/usr/lib -name "$lib" -print -quit)"
+          done < <(readelf -d "$vb" | sed -nE 's/.*Shared library: \[(.*)\]/\1/p')
+          strip --strip-unneeded "$vb"
+          sudo cp "$vb" "$dest"
+          a="$PWD/tools/mikeos-32884-audio"
+          for p in viewport-test-save run-gameman; do
+            sudo cp "$a/saves/$p" "rootfs/usr/libexec/banana/$p"
+            sh -n "rootfs/usr/libexec/banana/$p"
+          done
+          sudo install -d -m 755 rootfs/usr/share/banana/complete-test-saves
+          sudo install -m 644 seeds/* rootfs/usr/share/banana/complete-test-saves/
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.83
+          printf '%s\n' 3.0.28.84 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.84 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d after "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib,json,sys
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base));s=p.lstat();mode=s.st_mode;value=None
+                  if stat.S_ISLNK(mode):value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f:value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode):value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('before'),tree('after')
+          assert not set(a)-set(b),set(a)-set(b)
+          prefix='usr/share/banana/complete-test-saves'
+          expected={prefix}|{prefix+'/'+p.name for p in Path('seeds').iterdir()}
+          assert set(b)-set(a)==expected,(set(b)-set(a))^expected
+          changed={k for k in a if a[k]!=b[k]}
+          assert changed=={'usr/bin/gameman','usr/bin/t2mgba','usr/lib/libretro/mednafen_vb_libretro.so','usr/libexec/banana/viewport-test-save','usr/libexec/banana/run-gameman','etc/banana/version'},changed
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS all unrelated firmware files, emulators, DS database and shaders byte-identical')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot.sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          sudo tar --numeric-owner -cf "output/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "output/$new"
+          test "$(stat -c %s "output/$new")" -le 268435456
+          (cd output; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          # Preserve prior source recipes and append this exact build recipe.
+          a="$PWD/tools/mikeos-32884-audio"
+          for d in gba gb; do
+            mkdir -p "$d/recipe/mikeos-32884"
+            cp -a "$a/." "$d/recipe/mikeos-32884/"
+            cp .github/workflows/mikeos-32884-publish.yml "$d/recipe/mikeos-32884/"
+          done
+          tar -czf "output/$src" -C gba recipe
+          tar --exclude='*.o' --exclude='*.a' --exclude='.git' -czf "output/$gb_src" -C gb .
+          mkdir vb-source
+          cp beetle.tar.gz vb-source/
+          cp -a "$a/vb/." vb-source/
+          cp .github/workflows/mikeos-32884-publish.yml vb-source/
+          tar -czf output/mikeos-beetle-vb-corresponding-source.tar.gz -C vb-source .
+          rm "current/$old"
+          cp output/* current/
+          (cd current; grep -vF -e "  $old" -e "  SHA256SUMS-rgds.txt" -e "  $gb_src" -e "  $src" ../evidence/base.sha256 | sha256sum -c -)
+          test "$(find current -maxdepth 1 -type f | wc -l)" -eq 52
+          (cd current; sha256sum * > ../evidence/target.sha256; sha256sum -c ../evidence/target.sha256)
+
+      - name: Upload to owner-created unpublished draft and verify every asset
+        shell: bash
+        run: |
+          set -euxo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=v3.0.28.84
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.83
+          (cd current; sha256sum -c ../evidence/target.sha256)
+          # Reuse an owner-created draft, or create one with the authorized Actions token.
+          # Never publish an empty draft.
+          gh api "repos/$repo/releases?per_page=100" > releases.json
+          id="$(jq -r '.[] | select(.tag_name=="v3.0.28.84" and .draft==true and .target_commitish=="mikeos-32884-audio-reserve") | .id' releases.json)"
+          if [ -z "$id" ]; then
+            gh release create "$tag" -R "$repo" --draft --target mikeos-32884-audio-reserve --title "MikeOS 3.0.28.84 - Audio continuity and Wario rendering" --notes "GB/GBC/GBA audio scheduling, Wario renderer efficiency, default VB rendering and 17 complete test saves. DS and N64 unchanged. Physical performance not yet verified." || true
+            gh api "repos/$repo/releases?per_page=100" > releases.json
+            id="$(jq -r '.[] | select(.tag_name=="v3.0.28.84" and .draft==true and .target_commitish=="mikeos-32884-audio-reserve") | .id' releases.json)"
+          fi
+          test -n "$id"
+          test "$(gh api "repos/$repo/branches/mikeos-32884-audio-reserve" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api "repos/$repo/releases/$id/assets?per_page=100" > existing.json
+          python3 - <<'PY'
+          import json,pathlib,hashlib
+          assets=json.load(open("existing.json"))
+          expected={p.name:p for p in pathlib.Path("current").iterdir() if p.is_file()}
+          assert len(expected)==52
+          for a in assets:
+              p=expected[a["name"]]
+              assert a["state"]=="uploaded" and a["size"]==p.stat().st_size
+              with p.open("rb") as f:h=hashlib.file_digest(f,"sha256").hexdigest()
+              assert a.get("digest")=="sha256:"+h
+          missing=sorted(set(expected)-{a["name"] for a in assets})
+          pathlib.Path("missing.txt").write_text("".join(n+"\n" for n in missing))
+          print("Verified existing draft assets; missing:",len(missing))
+          PY
+          if test -s missing.txt; then
+            mapfile -t assets < missing.txt
+            for i in "${!assets[@]}"; do assets[$i]="current/${assets[$i]}"; done
+            gh release upload "$tag" -R "$repo" "${assets[@]}"
+          fi
+          gh api "repos/$repo/releases/$id/assets?per_page=100" > draft-assets.json
+          python3 - <<'PY'
+          import json, pathlib, hashlib
+          expected={p.name:p for p in pathlib.Path('current').iterdir() if p.is_file()}
+          actual={a['name']:a for a in json.load(open('draft-assets.json'))}
+          assert set(expected)==set(actual) and len(actual)==52
+          for n,p in expected.items():
+              a=actual[n]
+              assert a['size']==p.stat().st_size and a['state']=='uploaded',n
+              with p.open('rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
+              if a.get('digest'):assert a['digest']=='sha256:'+h,n
+          pathlib.Path('verify-by-download').write_text('yes' if any(not a.get('digest') for a in actual.values()) else 'no')
+          print('PASS all 52 draft asset names/sizes and available server digests')
+          PY
+          if test "$(cat verify-by-download)" = yes; then
+            mkdir verify-draft
+            gh release download "$tag" -R "$repo" -D verify-draft
+            (cd verify-draft; sha256sum -c ../evidence/target.sha256)
+          fi
+          test "$(gh api "repos/$repo/releases/$id" --jq .draft)" = true
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.83
+          echo "PASS verified unpublished 28.84 draft ready for owner publication"
+          cat evidence/target.sha256
+          if ! gh release edit "$tag" -R "$repo" --draft=false --latest; then
+            echo "Verified draft requires repository owner publication"; exit 1
+          fi
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$tag"
+          mkdir public-verify
+          gh release download "$tag" -R "$repo" -p banana-rgds-3.0.28.84.update.tar -p SHA256SUMS-rgds.txt -D public-verify
+          (cd public-verify; sha256sum -c SHA256SUMS-rgds.txt)
+          cmp "current/banana-rgds-3.0.28.84.update.tar" "public-verify/banana-rgds-3.0.28.84.update.tar"
+          echo 'PASS published normal OTA 28.84 and downloaded checksum'
