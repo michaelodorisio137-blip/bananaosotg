@@ -1,0 +1,110 @@
+--- a/bananads/gengis/gx.h
++++ b/bananads/gengis/gx.h
+@@ -31,7 +31,9 @@
+     uint32_t params, pages, pad0[2];
+     const void *texels;     /* +0x10: u32 texels (direct, compressed) or u8 palette indices */
+     const uint32_t *palette;/* +0x18: u32 colours (paletted formats) */
+-    uint8_t pad1[0x40 - 0x20];
++    uint8_t pad1[8];       /* +0x20: existing cached minimum alpha */
++    const uint32_t *bilinear_rgba; /* +0x28: optional immutable resolved palette */
++    uint8_t pad1_tail[16];  /* width/height still at +0x40 */
+     uint16_t width, height; /* +0x40 */
+     uint16_t bucket, pltt;
+     uint8_t dirty, format, paletted, pad2[5];
+--- a/bananads/gengis/fused.c
++++ b/bananads/gengis/fused.c
+@@ -520,6 +520,13 @@
+         P.noat = ca > (P.aref & 0xff);
+         if (dmode == 1 && P.noat) P.flags &= ~2u;
+     }
++    // Keep the original palette-based alpha proof above. Only replace
++    // how subsequent taps are fetched, not any test, colour, or weight.
++    if ((flags & 2) && L->lstride==640*4 && gx_texture_filter==1 &&
++        P.mode!=3 && P.paletted && PTR(P.tex,0x28)) {
++        P.texels32=(const uint32_t *)PTR(P.tex,0x28);
++        P.paletted=0;
++    }
+     if (flags & 2) {
+         /* texcoord() as clamp-and-mask (fused_neon.c): clamp [0, W-1]; wrap: & (W-1); flip: invert where x & W */
+         P.s_lo = P.ms == CLAMP ? 0 : -32768; P.s_hi = P.ms == CLAMP ? (int16_t)(P.tw - 1) : 32767;
+--- a/bananads/src/gengis_renderer.h
++++ b/bananads/src/gengis_renderer.h
+@@ -129,6 +129,7 @@
+         std::vector<uint32_t> texels;
+         std::vector<uint8_t> idx;
+         std::vector<uint32_t> pal;
++        std::vector<uint32_t> bilinearRGBA;
+     };
+     const gx_texture* GetTexture(uint32_t texparam, uint32_t texpal);
+     void Decode(Texture& tx, uint32_t texparam, uint32_t texpal);
+@@ -146,6 +147,7 @@
+     std::atomic<uint64_t> StReused{0}, StReuseBad{0};
+     unsigned long StWhy[11] = {}, StSameTex = 0;
+     size_t StaleBytes = 0;
++    size_t BilinearRGBABytes = 0;
+     std::unordered_map<uint64_t, std::unique_ptr<Texture>> Stale;  // dropped decodes (GetTexture's same-content test)
+     void InvalidateTextures(const uint64_t* texdirty, const uint64_t* paldirty, bool tex, bool pal);
+     std::atomic<uint64_t> StBinNs{0}, StBinMax{0}, StLastNs{0}, StPxOpa{0}, StPxTrl{0}, StPolyLines{0};
+--- a/bananads/src/gengis_renderer.cpp
++++ b/bananads/src/gengis_renderer.cpp
+@@ -5,6 +5,7 @@
+ #include "emu.h"
+ 
+ #include <chrono>
++#include <cstddef>
+ #include <cstdlib>
+ #include <cstring>
+ #include <time.h>
+@@ -87,6 +88,7 @@
+     Presented=nullptr;
+     AzGpuFrames=0;AzGpuReady=false;AzGpuCompare=false;
+     Textures.clear();
++    BilinearRGBABytes=0;
+     Stale.clear();
+     StaleBytes = 0;
+     for (auto& o : OutBuf) memset(o, 0, OutWords() * sizeof(uint32_t));
+@@ -255,6 +257,22 @@
+         if (Scale_ >= 2) gx_tex_minalpha_store((uint8_t*)&e->t);   // (fused.c's tex_min_alpha: once per decode)
+         if (Stats) { StDecNs += ThreadNs() - d0; StDecoded++; StDecTexels += (uint64_t)e->t.width * e->t.height; }
+     }
++    // Resolve paletted texels once, while Convert owns the cache and
++    // no worker can read a new entry yet. Hold no more than 4 MiB of
++    // derived data; leave large textures and full-cache cases alone.
++    // Original indices/palette stay intact for point, verification,
++    // GPU submission and exact content serial comparisons.
++    static_assert(offsetof(gx_texture,bilinear_rgba)==0x28);
++    static_assert(offsetof(gx_texture,width)==0x40);
++    if(Scale_==2 && gx_texture_filter==1 && e->t.paletted &&
++       e->bilinearRGBA.empty() && !e->idx.empty() &&
++       e->idx.size()<=65536 && BilinearRGBABytes+e->idx.size()*4<=4u*1024u*1024u) {
++        e->bilinearRGBA.resize(e->idx.size());
++        for(size_t i=0;i<e->idx.size();++i)
++            e->bilinearRGBA[i]=e->pal[e->idx[i]];
++        BilinearRGBABytes+=e->bilinearRGBA.size()*4;
++        e->t.bilinear_rgba=e->bilinearRGBA.data();
++    }
+     return &e->t;
+ }
+ 
+@@ -267,6 +285,12 @@
+         if (tex) for (int i = 0; i < 1024 / 64; i++) hit |= e.texblk[i] & texdirty[i];
+         if (pal) for (int i = 0; i < 256 / 64; i++) hit |= e.palblk[i] & paldirty[i];
+         if (hit) {
++            // WaitAll finished the old frame before invalidation. Drop
++            // derived data before moving the original entry into Stale.
++            auto& old=*it->second;
++            BilinearRGBABytes-=old.bilinearRGBA.size()*4;
++            std::vector<uint32_t>().swap(old.bilinearRGBA);
++            old.t.bilinear_rgba=nullptr;
+             // (GetTexture compares the next decode with it; at most 512 entries and ~16 MB of decodes kept)
+             const Texture& t = *it->second;
+             const size_t bytes = t.texels.size() * 4 + t.idx.size() + t.pal.size() * 4;
+@@ -860,7 +884,7 @@
+     if (!azModeChanged && !azTextureChanged && !(textureChanged || texPalChanged) && GPU3D.RenderFrameIdentical) return;  // the lines are the last frame's
+     if (textureChanged || texPalChanged) {
+         if (TexInval && Textures.size() < 4096) InvalidateTextures(textureDirty.Data, texPalDirty.Data, textureChanged, texPalChanged);
+-        else Textures.clear();  // (render.gengis_texinval keeps unused decodes while their VRAM stays: bounded here)
++        else { Textures.clear(); BilinearRGBABytes=0; }  // bounded caches
+         if (Stats) StClears++;
+     }
+     if (Stats && StRendered && StRendered % Stats == 0) StatsLine();
