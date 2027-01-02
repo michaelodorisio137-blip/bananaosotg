@@ -1,0 +1,123 @@
+--- a/bananads/gpu2d/AzScene2D.h
++++ b/bananads/gpu2d/AzScene2D.h
+@@ -45,6 +45,48 @@
+         if(!valid)return false;
+         const auto& c=cells[slot(x,y)];
+         return c.epoch==epoch && frame-c.frame<=8 && c.x==x && c.y==y && c.word==word;
++    }
++};
++
++// A native tile row can repeat on up to eight consecutive scanlines. Reuse
++// its proof only after exact comparison of every live word and mapped bit.
++// Never use a hash, a clock, or a guessed scene to qualify the exterior.
++struct RowProof {
++    uint16_t words[33]{};
++    uint64_t mapped=0,bits[256]{};
++    uint32_t stamps[256]{},generation=0;
++    unsigned count=0;
++    bool valid=false,palette=false,observed=false;
++    const TileHistory* lastHistory=nullptr;
++    uint32_t lastEpoch=0,lastFrame=0;
++    int lastX=0,lastY=0;
++    unsigned key(uint16_t t)const{return (t&1023u)|(palette?((t>>12)&15u)<<10:0u);}
++    bool update(const uint16_t* row,uint64_t mask,unsigned n,bool pal) {
++        if(valid && count==n && mapped==mask && palette==pal &&
++           !std::memcmp(words,row,n*sizeof(uint16_t)))return false;
++        valid=true;count=n;mapped=mask;palette=pal;
++        std::memcpy(words,row,n*sizeof(uint16_t));
++        if(++generation==0){std::memset(stamps,0,sizeof stamps);++generation;}
++        for(unsigned j=0;j<n;j++)if((mapped>>j)&1u){
++            unsigned k=key(words[j]),w=k>>6;
++            if(stamps[w]!=generation){stamps[w]=generation;bits[w]=0;}
++            bits[w]|=uint64_t(1)<<(k&63);
++        }
++        observed=false;
++        return true;
++    }
++    bool contains(uint16_t t)const{
++        unsigned k=key(t),w=k>>6;
++        return valid && stamps[w]==generation && ((bits[w]>>(k&63))&1u);
++    }
++    void observe(TileHistory& h,int tx,int ty,bool scene,bool first) {
++        if(!scene||!h.valid){observed=false;return;}
++        if(!first && observed && lastHistory==&h && lastEpoch==h.epoch &&
++           lastFrame==h.frame && lastX==tx && lastY==ty)return;
++        for(unsigned j=0;j<count;j++)if((mapped>>j)&1u)
++            h.observe(tx+int(j),ty,words[j]);
++        observed=true;lastHistory=&h;lastEpoch=h.epoch;lastFrame=h.frame;
++        lastX=tx;lastY=ty;
+     }
+ };
+ 
+--- a/bananads/gpu2d/GPU_Banana.cpp
++++ b/bananads/gpu2d/GPU_Banana.cpp
+@@ -1469,24 +1469,10 @@
+             return l.map+((xx>>8)+(yy>>8)*((l.bc&0x4000)?2:1))*2048
+                    +((yy&255)>>3)*64+((xx&255)>>3)*2;
+         };
+-        auto key=[&](const Layer& l,unsigned t) {
+-            return (t&1023u)|(((!(l.bc&0x80)||(dc&(1u<<30)))?((t>>12)&15u):0u)<<10);
+-        };
+-        // Evidence from this actual visible scanline, not an end-of-frame
+-        // tilemap. Keep only live tile/palette combinations for side sampling.
+-        // The 24 extra vertical rows use the nearest real scanline's state.
+-        // Generation-local tile evidence: no 8 KiB clear per scanline.
+-        struct Evidence {
+-            uint64_t bits[4][256]={};
+-            unsigned stamps[4][256]={};
+-            unsigned generation=0;
+-        };
+-        static thread_local Evidence evidence;
+-        if(++evidence.generation==0) {
+-            memset(evidence.stamps,0,sizeof evidence.stamps);
+-            ++evidence.generation;
+-        }
+-        const unsigned generation=evidence.generation;
++        // Each engine and BG has an independent exact native row proof.
++        // Tile words are re-read on every actual scanline, preserving all
++        // raster/VRAM effects even when the previous row is identical.
++        static thread_local azscene2d::RowProof evidence[2][4];
+         int hudLayer=-1, hudX=0, hudY=0;
+         AzHudShift(bg, screen==0, GPU.CaptureEnable, hudLayer, hudX, hudY);
+         bool authoredLayer[4]={};
+@@ -1514,23 +1500,17 @@
+             if(l.kind || authoredLayer[l.i]) continue;
+             unsigned sx=bg.BGXPos[l.i], sy=(line+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
+             const unsigned nx=((sx&7u)+255u)/8u+1;
++            u16 words[33]={};
++            uint64_t mapped=0;
+             for(unsigned tx=0;tx<nx;++tx) {
+                 const unsigned xx=((sx&~7u)+tx*8u)&((l.bc&0x4000)?511u:255u);
+                 const unsigned a=addr(l,xx,sy);
+-                u16 t;
+-                if(!GPU.ReadMappedExpandedBG(bg.Num!=0,a,t))continue;
+-                if(scene&&history[l.i].valid) {
+-                    auto& h=history[l.i];
+-                    h.observe(azscene2d::floor8(h.wx)+int(tx),azscene2d::floor8(h.wy+line),uint16_t(t));
+-                }
+-                const unsigned n=key(l,t);
+-                const unsigned word=n>>6;
+-                if(evidence.stamps[k][word]!=generation) {
+-                    evidence.stamps[k][word]=generation;
+-                    evidence.bits[k][word]=0;
+-                }
+-                evidence.bits[k][word]|=uint64_t(1)<<(n&63);
++                if(GPU.ReadMappedExpandedBG(bg.Num!=0,a,words[tx]))mapped|=uint64_t(1)<<tx;
+             }
++            auto& proof=evidence[bg.Num][l.i];
++            proof.update(words,mapped,nx,!(l.bc&0x80)||(dc&(1u<<30)));
++            auto& h=history[l.i];
++            proof.observe(h,azscene2d::floor8(h.wx),azscene2d::floor8(h.wy+line),scene,row==0);
+         }
+         // One capture is synchronous with the guest; VRAM cannot change
+         // between these samples. Cache only within this capture, never across
+@@ -1619,8 +1599,7 @@
+                         cached.mapped=GPU.ReadMappedExpandedBG(bg.Num!=0,a,tile);
+                         if(cached.mapped) {
+                             cached.tile=tile;
+-                            const unsigned nkey=key(l,cached.tile);
+-                            cached.verified=evidence.stamps[k][nkey>>6]==generation && ((evidence.bits[k][nkey>>6]>>(nkey&63))&1u)!=0;
++                            cached.verified=evidence[bg.Num][l.i].contains(cached.tile);
+                         }
+                     }
+                     if(!cached.mapped)continue;
