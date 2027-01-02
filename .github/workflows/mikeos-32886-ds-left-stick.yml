@@ -1,0 +1,42 @@
+name: MikeOS 28.86 DS left analog range candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32886-ds-left-stick]
+    paths: [".github/workflows/mikeos-32886-ds-left-stick.yml"]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate exact baseline and build actual KMS frontend
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y clang llvm lld build-essential cmake ninja-build pkg-config libsdl2-dev libdrm-dev libasound2-dev libfreetype6-dev libglib2.0-dev libssl-dev zlib1g-dev libegl-dev libgles-dev squashfs-tools
+          mkdir ds ota
+          gh release download v3.0.28.85 -R "$GITHUB_REPOSITORY" -p mikeos-ds-live-filter-corresponding-source.tar.gz -D ota
+          echo 'bd01d644212f850a17cc69c0a65dee47dc40f41605d795678055bf69e0d264ab  ota/mikeos-ds-live-filter-corresponding-source.tar.gz' | sha256sum -c -
+          tar xzf ota/mikeos-ds-live-filter-corresponding-source.tar.gz -C ds
+          p="$PWD/tools/mikeos-32885-ds-speed"
+          q="$PWD/tools/mikeos-32886-ds-span"
+          (cd ds; sha256sum -c "$q/base.sha256"; patch --fuzz=0 -p1 < "$q/ds-span.patch"; echo "1fceb0afadf63bb0297fcdd984eb887195928e2af9eee6bd47a423686ebc4073  bananads/src/emu.cpp" | sha256sum -c -; patch --fuzz=0 -p1 < "$q/composite.patch")
+          r="$PWD/tools/mikeos-32886-ds-left-stick"
+          (cd ds; sha256sum -c "$r/base.sha256"; patch --fuzz=0 -p1 < "$r/left-stick.patch")
+          c++ -O3 -mcpu=cortex-a55 -std=c++17 -Ids/bananads/src "$r/test-left-stick.cpp" -o test-left-stick
+          ./test-left-stick
+          cmake -S ds/bananads -B build -G Ninja -DBANANADS_MELONDS_DIR="$PWD/ds/melonds" -DBANANADS_MELONDS_PATCHES=OFF -DBANANADS_SDL=OFF -DBANANADS_KMS=ON -DBANANADS_ALSA=ON -DBANANADS_GENGIS=ON -DBANANADS_PGO=off -DBANANADS_LTO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target bananads --parallel 4
+          readelf -h build/bananads | grep AArch64
+          strings build/bananads | grep -F "input.cpad_left_outer"
+          strings build/bananads | grep -F "rocknix-singleadc-joypad"
+          echo 'PASS board KMS binary contains the tested range correction (physical controller not attached)'
