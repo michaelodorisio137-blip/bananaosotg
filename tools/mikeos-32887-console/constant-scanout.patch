@@ -1,0 +1,16 @@
+--- a/bananads/src/emu.cpp
++++ b/bananads/src/emu.cpp
+@@ -2022,6 +2022,13 @@
+                 // A valid live exterior row is already fully resolved to
+                 // opaque color, including hardware backdrop on misses.
+                 doubleSpan(a+2*first,b+2*first,live+first,last-first);
++            } else if(blank || !layer_count) {
++                // The reference fallback fills this span with the same
++                // constant for every subpixel. Retain the live scanline
++                // priority above; do not sample any nonexistent layers.
++                const uint32_t c=blank?0xffffffffu:rgb(backdrop);
++                std::fill(a+2*first,a+2*last,c);
++                std::fill(b+2*first,b+2*last,c);
+             } else if(!(scene && sc3==2)) {
+                 for(int i=first;i<last;i++) {
+                     uint32_t c;
