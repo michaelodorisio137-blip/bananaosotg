@@ -1,0 +1,265 @@
+name: MikeOS 28.86 combined RGDS publication
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikeos-32886-publish]
+    paths: [".github/workflows/mikeos-32886-publish.yml"]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: mikeos-32886-publish
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate exact public baseline and verified component runs
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential clang llvm lld cmake ninja-build libdrm-dev libasound2-dev libfreetype6-dev zlib1g-dev libgbm-dev libegl-dev libgles-dev libglib2.0-dev libgl1-mesa-dri libegl-mesa0 squashfs-tools pkg-config libssl-dev fonts-dejavu-core jq python3-pil
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.85
+          for run in 53342799235 53343060908 53341216416 53341444145; do
+            test "$(gh api "repos/$repo/actions/runs/$run" --jq .conclusion)" = success
+          done
+          mkdir current original evidence output ds front board-links
+          gh api "repos/$repo/releases/tags/v3.0.28.85" > current-release.json
+          gh release download v3.0.28.85 -R "$repo" -D current
+          python3 - <<'PY'
+          import json,pathlib,hashlib
+          r=json.load(open('current-release.json'))
+          assert r['tag_name']=='v3.0.28.85' and not r['draft'] and not r['prerelease']
+          a={x['name']:x for x in r['assets']};fs={p.name:p for p in pathlib.Path('current').iterdir() if p.is_file()}
+          assert set(a)==set(fs) and len(fs)==53
+          for n,p in fs.items():
+              assert a[n]['size']==p.stat().st_size and a[n]['state']=='uploaded'
+              with p.open('rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
+              if a[n].get('digest'):assert a[n]['digest']=='sha256:'+h,n
+          print('PASS all 53 base release assets')
+          PY
+          (cd current; sha256sum -c SHA256SUMS-rgds.txt; sha256sum * > ../evidence/base.sha256)
+          (cd current; printf '%s  %s\n' c0355d6a3facb736e5bf898bbe6b328fc6c958bc5002c196037e359cadf4f7f7 banana-rgds-3.0.28.85.update.tar bd01d644212f850a17cc69c0a65dee47dc40f41605d795678055bf69e0d264ab mikeos-ds-live-filter-corresponding-source.tar.gz 40bb78047ec4bfc5dee3c02993162cc9141e67dd2ef6b3430a7801adb56c6db4 bananafront-corresponding-source.tar.gz | sha256sum -c -)
+          sudo tar --numeric-owner -xf current/banana-rgds-3.0.28.85.update.tar -C original
+          root="$(find original -name rootfs.squashfs -print -quit)"
+          dir="$(dirname "$root")"
+          test "$(cat "$dir/board")" = rgds
+          test "$(cat "$dir/VERSION")" = 3.0.28.85
+          (cd "$dir"; sha256sum -c sha256sums; sha256sum Image *.dtb > "$GITHUB_WORKSPACE/evidence/boot.sha256")
+          sudo unsquashfs -no-progress -d before "$root"
+          sudo unsquashfs -no-progress -d rootfs "$root"
+          test -x before/usr/bin/bananads
+          test -x before/usr/bin/bananafront
+      - name: Build accepted DS candidate, board loader and exact pixel/audio tests
+        shell: bash
+        run: |
+          set -euxo pipefail
+          p="$PWD/tools/mikeos-32885-ds-speed"
+          q="$PWD/tools/mikeos-32886-ds-span"
+          r="$PWD/tools/mikeos-32886-ds-texrows"
+          o="$PWD/tools/mikeos-32886-ds-480opaque"
+          i="$PWD/tools/mikeos-32886-ds-left-stick"
+          c="$PWD/tools/mikeos-32886-480-cell"
+          tar xzf current/mikeos-ds-live-filter-corresponding-source.tar.gz -C ds
+          (cd ds; sha256sum -c "$q/base.sha256"; patch --fuzz=0 -p1 < "$q/ds-span.patch"; echo "1fceb0afadf63bb0297fcdd984eb887195928e2af9eee6bd47a423686ebc4073  bananads/src/emu.cpp" | sha256sum -c -; patch --fuzz=0 -p1 < "$q/composite.patch"; sha256sum -c "$r/base.sha256"; patch --fuzz=0 -p1 < "$r/live-only.patch"; sha256sum -c "$o/base.sha256"; patch --fuzz=0 -p1 < "$o/opaque4.patch"; sha256sum -c "$i/base.sha256"; patch --fuzz=0 -p1 < "$i/left-stick.patch"; sha256sum -c "$c/base.sha256"; patch --fuzz=0 -p1 < "$c/cell.patch")
+          c++ -O3 -mcpu=cortex-a55 -std=c++17 -Ids/melonds/src "$r/test-texrows.cpp" -o test-texrows
+          ./test-texrows
+          c++ -O3 -mcpu=cortex-a55 -std=c++17 -Ids/melonds/src "$q/test-span.cpp" -o test-span
+          ./test-span
+          c++ -O3 -mcpu=cortex-a55 -std=c++17 -Ids/bananads/src "$o/test-opaque4.cpp" -o test-opaque4
+          ./test-opaque4
+          c++ -O3 -mcpu=cortex-a55 -std=c++17 -Ids/bananads/src "$i/test-left-stick.cpp" -o test-left-stick
+          ./test-left-stick
+          cc -O3 -mcpu=cortex-a55 -std=c11 -Ids/bananads/gengis "$c/test-cell.c" -o test-cell
+          ./test-cell
+          c++ -O3 -mcpu=cortex-a55 -std=c++17 -Ids/bananads/gpu2d ds/ds-recipe/mikeos-32856-yoshi-ds/test-yoshi-scene.cpp -o test-yoshi
+          ./test-yoshi
+          c++ -O3 -mcpu=cortex-a55 -std=c++17 -Ids/bananads/gpu2d "$p/test-row-proof.cpp" -o test-row-proof
+          ./test-row-proof
+          cmake -S ds/bananads -B build-ds -G Ninja -DBANANADS_MELONDS_DIR="$PWD/ds/melonds" -DBANANADS_MELONDS_PATCHES=OFF -DBANANADS_SDL=OFF -DBANANADS_KMS=ON -DBANANADS_ALSA=ON -DBANANADS_GENGIS=ON -DBANANADS_PGO=off -DBANANADS_LTO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-ds --target bananads --parallel 4
+          readelf -h build-ds/bananads | grep AArch64
+          diff -u <(readelf -d before/usr/bin/bananads | grep NEEDED | sed -E 's/^.*Shared library: //' | grep -v '^\[ld-linux-aarch64.so.1\]$' | sort) <(readelf -d build-ds/bananads | grep NEEDED | sed -E 's/^.*Shared library: //' | grep -v '^\[ld-linux-aarch64.so.1\]$' | sort)
+          cp -a ds/bananads/tools/dmasnd texture-fixture
+          python3 "$p/make-texture-fixture.py" texture-fixture/dmasnd9.c dense
+          python3 texture-fixture/build.py "$PWD/rom-texture"
+          loader="$PWD/rootfs/lib/ld-linux-aarch64.so.1"
+          for mode in 240p 480p; do
+            for label in baseline candidate; do
+              if test "$label" = baseline; then bin="$PWD/before/usr/bin/bananads"; else bin="$PWD/build-ds/bananads"; fi
+              f="$PWD/evidence/$mode-$label"
+              cp rom-texture/dmasnd.nds "$f.nds"
+              "$loader" --library-path "$PWD/rootfs/usr/lib:$PWD/rootfs/lib" "$bin" --frontend headless --set render.azeez_resolution="$mode" --set render.texfilter=1 --set render.azeez_mali=off --set render.azeez_edge_aa=off --set rtc.fixed=2026-12-31_12:00:00 --set headless.frames=180 --set headless.expanded_hash="$f.expanded" --set headless.audio_dump="$f.pcm" --set headless.ram_hash="$f.ram" "$f.nds" > "$f.log" 2>&1
+              grep -F 'texture filter=1' "$f.log"
+              grep -F 'full 16-bit precision' "$f.log"
+              test "$(wc -l < "$f.expanded")" -eq 360
+              test "$(wc -l < "$f.ram")" -eq 180
+              test -s "$f.pcm"
+            done
+            for s in expanded pcm ram; do cmp "evidence/$mode-baseline.$s" "evidence/$mode-candidate.$s"; done
+            echo "PASS exact shipped firmware versus new ARM64 board binary: $mode, both LCDs, raw PCM, guest RAM"
+          done
+          sudo cp build-ds/bananads rootfs/usr/bin/bananads
+          mkdir -p ds/ds-recipe/mikeos-32886/{span,texrows,opaque4,left-stick,cell}
+          cp -a "$q/." ds/ds-recipe/mikeos-32886/span/
+          cp "$r/base.sha256" "$r/live-only.patch" "$r/test-texrows.cpp" "$r/scene8.c" ds/ds-recipe/mikeos-32886/texrows/
+          cp -a "$o/." ds/ds-recipe/mikeos-32886/opaque4/
+          cp "$i/base.sha256" "$i/left-stick.patch" "$i/test-left-stick.cpp" ds/ds-recipe/mikeos-32886/left-stick/
+          cp -a "$c/." ds/ds-recipe/mikeos-32886/cell/
+          cp .github/workflows/mikeos-32886-publish.yml ds/ds-recipe/mikeos-32886/
+          tar --exclude='.git' --exclude='__pycache__' -czf output/mikeos-ds-live-filter-corresponding-source.tar.gz -C ds .
+      - name: Build verified classic and N64 controller correction against exact board libraries
+        shell: bash
+        run: |
+          set -euxo pipefail
+          p="$PWD/tools/mikeos-32886-ds-left-stick"
+          tar xzf current/bananafront-corresponding-source.tar.gz -C front
+          (cd front; sha256sum -c "$p/classic-base.sha256"; patch --fuzz=0 -p1 < "$p/classic-left-stick.patch")
+          cc -std=gnu11 -O3 -mcpu=cortex-a55 -Ifront/src "$p/test-classic-left.c" -o test-classic
+          ./test-classic
+          board="$PWD/rootfs"; links="$PWD/board-links"
+          for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
+            name=${pair%:*}; so=${pair#*:}; x=$(find "$board/usr/lib" -name "$so" -print -quit)
+            test -n "$x"
+            real=$(realpath "$x"); [[ "$real" == "$board/"* ]]
+            ln -s "$real" "$links/lib$name.so"
+          done
+          flags="-L$links -Wl,-rpath-link,$board/usr/lib -Wl,-rpath-link,$board/lib"
+          make -C front -j4 device OUT="$PWD/front/build/arm" CC=gcc AR=ar A55_CFLAGS="-mcpu=cortex-a55 -O2" A55_DRM_CFLAGS=-I/usr/include/libdrm A55_LDFLAGS="$flags" VERSION=mikeos-32886
+          readelf -h front/build/arm/bananafront | grep AArch64
+          diff -u <(readelf -d before/usr/bin/bananafront | grep NEEDED | sort) <(readelf -d front/build/arm/bananafront | grep NEEDED | sort)
+          "$board/lib/ld-linux-aarch64.so.1" --library-path "$board/usr/lib:$board/lib" --list "$PWD/front/build/arm/bananafront"
+          sudo cp front/build/arm/bananafront rootfs/usr/bin/bananafront
+          mkdir -p front/mikeos-build-recipe/mikeos-32886
+          cp "$p/classic-base.sha256" "$p/classic-left-stick.patch" "$p/test-classic-left.c" front/mikeos-build-recipe/mikeos-32886/
+          cp .github/workflows/mikeos-32886-publish.yml front/mikeos-build-recipe/mikeos-32886/
+          tar --exclude='.git' --exclude='./build' --exclude='__pycache__' -czf output/bananafront-corresponding-source.tar.gz -C front .
+      - name: Build firmware, verify exact file scope, preserve all other assets
+        shell: bash
+        run: |
+          set -euxo pipefail
+          old=banana-rgds-3.0.28.85.update.tar
+          new=banana-rgds-3.0.28.86.update.tar
+          root="$(find original -name rootfs.squashfs -print -quit)"
+          dir="$(dirname "$root")"
+          test "$(cat rootfs/etc/banana/version)" = 3.0.28.85
+          printf '%s\n' 3.0.28.86 | sudo tee rootfs/etc/banana/version >/dev/null
+          printf '%s\n' 3.0.28.86 | sudo tee "$dir/VERSION" >/dev/null
+          sudo rm "$root"
+          sudo mksquashfs rootfs "$root" -comp xz -b 131072 -noappend -processors 4 -no-progress
+          sudo unsquashfs -no-progress -d after "$root"
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import os,stat,hashlib
+          def tree(base):
+              result={}
+              for p in Path(base).rglob('*'):
+                  k=str(p.relative_to(base));s=p.lstat();mode=s.st_mode;value=None
+                  if stat.S_ISLNK(mode):value=os.readlink(p)
+                  elif stat.S_ISREG(mode):
+                      with p.open('rb') as f:value=hashlib.file_digest(f,'sha256').hexdigest()
+                  elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode):value=s.st_rdev
+                  result[k]=(mode,s.st_uid,s.st_gid,value)
+              return result
+          a,b=tree('before'),tree('after')
+          assert not set(a)-set(b),set(a)-set(b)
+          expected_add=set()
+          assert set(b)-set(a)==expected_add,(set(b)-set(a))^expected_add
+          changed={k for k in a if a[k]!=b[k]}
+          expected={'usr/bin/bananads','usr/bin/bananafront','etc/banana/version'}
+          assert changed==expected,changed^expected
+          assert all(a[k][:3]==b[k][:3] for k in changed)
+          print('PASS exact firmware changes; all unrelated files including all 17 seeds unchanged')
+          PY
+          (cd "$dir"; sha256sum -c "$GITHUB_WORKSPACE/evidence/boot.sha256"; sha256sum Image *.dtb rootfs.squashfs | sudo tee sha256sums >/dev/null; sha256sum -c sha256sums)
+          test "$(stat -c %s "$root")" -le 268435456
+          sudo tar --numeric-owner -cf "output/$new" -C original "$(basename "$dir")"
+          sudo chown "$(id -u):$(id -g)" "output/$new"
+          test "$(stat -c %s "output/$new")" -le 268435456
+          (cd output; sha256sum "$new" > SHA256SUMS-rgds.txt; sha256sum -c SHA256SUMS-rgds.txt)
+          rm "current/$old"
+          cp output/* current/
+          (cd current; grep -vF -e "  $old" -e "  SHA256SUMS-rgds.txt" -e "  mikeos-ds-live-filter-corresponding-source.tar.gz" -e "  bananafront-corresponding-source.tar.gz" ../evidence/base.sha256 | sha256sum -c -)
+          test "$(find current -maxdepth 1 -type f | wc -l)" -eq 53
+          (cd current; sha256sum * > ../evidence/target.sha256; sha256sum -c ../evidence/target.sha256)
+
+      - name: Upload to owner-created unpublished draft and verify every asset
+        shell: bash
+        run: |
+          set -euxo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=v3.0.28.86
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.85
+          (cd current; sha256sum -c ../evidence/target.sha256)
+          # Reuse an owner-created draft, or create one with the authorized Actions token.
+          # Never publish an empty draft.
+          gh api "repos/$repo/releases?per_page=100" > releases.json
+          id="$(jq -r '.[] | select(.tag_name=="v3.0.28.86" and .draft==true and .target_commitish=="mikeos-32886-publish") | .id' releases.json)"
+          if [ -z "$id" ]; then
+            gh release create "$tag" -R "$repo" --draft --target mikeos-32886-publish --title "MikeOS 3.0.28.86 - 480p DS performance and analog range" --notes "Exact 480p expanded rendering and bilinear optimizations, short-travel left-stick correction in DS and classic/N64 frontend. All unchanged assets retained. Native ARM64 A/B tests passed; physical RGDS 60 FPS is not yet verified." || true
+            gh api "repos/$repo/releases?per_page=100" > releases.json
+            id="$(jq -r '.[] | select(.tag_name=="v3.0.28.86" and .draft==true and .target_commitish=="mikeos-32886-publish") | .id' releases.json)"
+          fi
+          test -n "$id"
+          test "$(gh api "repos/$repo/branches/mikeos-32886-publish" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api "repos/$repo/releases/$id/assets?per_page=100" > existing.json
+          python3 - <<'PY'
+          import json,pathlib,hashlib
+          assets=json.load(open("existing.json"))
+          expected={p.name:p for p in pathlib.Path("current").iterdir() if p.is_file()}
+          assert len(expected)==53
+          for a in assets:
+              p=expected[a["name"]]
+              assert a["state"]=="uploaded" and a["size"]==p.stat().st_size
+              with p.open("rb") as f:h=hashlib.file_digest(f,"sha256").hexdigest()
+              assert a.get("digest")=="sha256:"+h
+          missing=sorted(set(expected)-{a["name"] for a in assets})
+          pathlib.Path("missing.txt").write_text("".join(n+"\n" for n in missing))
+          print("Verified existing draft assets; missing:",len(missing))
+          PY
+          if test -s missing.txt; then
+            mapfile -t assets < missing.txt
+            for i in "${!assets[@]}"; do assets[$i]="current/${assets[$i]}"; done
+            gh release upload "$tag" -R "$repo" "${assets[@]}"
+          fi
+          gh api "repos/$repo/releases/$id/assets?per_page=100" > draft-assets.json
+          python3 - <<'PY'
+          import json, pathlib, hashlib
+          expected={p.name:p for p in pathlib.Path('current').iterdir() if p.is_file()}
+          actual={a['name']:a for a in json.load(open('draft-assets.json'))}
+          assert set(expected)==set(actual) and len(actual)==53
+          for n,p in expected.items():
+              a=actual[n]
+              assert a['size']==p.stat().st_size and a['state']=='uploaded',n
+              with p.open('rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
+              if a.get('digest'):assert a['digest']=='sha256:'+h,n
+          pathlib.Path('verify-by-download').write_text('yes' if any(not a.get('digest') for a in actual.values()) else 'no')
+          print('PASS all 53 draft asset names/sizes and available server digests')
+          PY
+          if test "$(cat verify-by-download)" = yes; then
+            mkdir verify-draft
+            gh release download "$tag" -R "$repo" -D verify-draft
+            (cd verify-draft; sha256sum -c ../evidence/target.sha256)
+          fi
+          test "$(gh api "repos/$repo/releases/$id" --jq .draft)" = true
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v3.0.28.85
+          echo "PASS verified unpublished 28.86 draft ready for owner publication"
+          cat evidence/target.sha256
+          if ! gh release edit "$tag" -R "$repo" --draft=false --latest; then
+            echo "Verified draft requires repository owner publication"; exit 1
+          fi
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$tag"
+          mkdir public-verify
+          gh release download "$tag" -R "$repo" -p banana-rgds-3.0.28.86.update.tar -p SHA256SUMS-rgds.txt -D public-verify
+          (cd public-verify; sha256sum -c SHA256SUMS-rgds.txt)
+          cmp "current/banana-rgds-3.0.28.86.update.tar" "public-verify/banana-rgds-3.0.28.86.update.tar"
+          echo 'PASS published normal OTA 28.86 and downloaded checksum'
