@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 ui=$1; board=$2; p=$(cd "$(dirname "$0")";pwd)
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap 'for log in "$tmp"/*.log; do [ ! -f "$log" ] || cat "$log"; done; rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/roms/gb" "$tmp/data"
 printf synthetic-rom-one > "$tmp/roms/gb/Alpha.gb"
 printf synthetic-rom-two > "$tmp/roms/gb/Beta.gb"
@@ -21,9 +21,14 @@ g++ -O2 -std=c++17 -I"$ui/src" "$p/test-badge.cpp" "$ui/src/json.cpp" -o "$tmp/p
 "$tmp/probe" "$tmp/data" 1 | grep 'Alpha.gb'
 ui="$(realpath "$ui")"; board="$(realpath "$board")"
 common=(--size 640x480 --assets "$ui/assets/rnds" --systems "$board/etc/banana/systems.conf" --roms "$tmp/roms" --data "$tmp/data" --theme "$board/usr/share/banana/themes/rgds-ds-color-00.json")
-"$ui/banana-ui" --headless "$tmp/proof-" "${common[@]}" --script "homeid gb; press a; wait 600; shot rows; press x; press down; press a; shot explicit" 2>"$tmp/mod.log"
+# Discover the actual GB shelf index from the real UI (system order is card-dependent).
+"$ui/banana-ui" --headless "$tmp/find-" "${common[@]}" --script "homeid gb" 2>"$tmp/find.log"
+slot=$(sed -n 's/.*homeid gb: tile \([0-9][0-9]*\).*/\1/p' "$tmp/find.log" | tail -1)
+test -n "$slot"
+# Enter the actual library without invoking its optional genre picker.
+"$ui/banana-ui" --headless "$tmp/proof-" "${common[@]}" --script "lib $slot 0; wait 600; shot rows; press x; wait 200; press down; press a; shot explicit" 2>"$tmp/mod.log"
 grep -F 'explicit Mods opened' "$tmp/mod.log"
-"$ui/banana-ui" --headless "$tmp/direct-" "${common[@]}" --script "homeid gb; press a; wait 600; press a; wait 2000; gameend" 2>"$tmp/direct.log"
+"$ui/banana-ui" --headless "$tmp/direct-" "${common[@]}" --script "lib $slot 0; wait 600; press a; wait 2000; gameend" 2>"$tmp/direct.log"
 grep -F 'launch ' "$tmp/direct.log" | grep 'Alpha.gb'
 ! grep -F 'explicit Mods opened' "$tmp/direct.log"
 # Exact green badge only on Alpha, two unchanged red/yellow status channels.
