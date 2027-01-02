@@ -1,0 +1,50 @@
+--- a/bananads/gengis/az-bilinear-cell.h
++++ b/bananads/gengis/az-bilinear-cell.h
+@@ -4,6 +4,9 @@
+ typedef struct {
+     uint32_t key, c[4];
+     int valid;
++    unsigned alpha_kind; /* 0 mixed; 1 uniform valid alpha; 2 constant */
++    uint64_t rb0, rb1, rbd0, rbd1;
++    uint32_t g0, g1, gd0, gd1;
+ } az_cell_cache;
+ 
+ static inline uint32_t az_cell_bilinear(const poly_t *p,az_cell_cache *m,
+@@ -22,12 +25,36 @@
+         m->c[1]=u1==u0?m->c[0]:az_texel_index(p,v0+u1);
+         m->c[2]=v1==v0?m->c[0]:az_texel_index(p,v1+u0);
+         m->c[3]=v1==v0?m->c[1]:u1==u0?m->c[2]:az_texel_index(p,v1+u1);
++        const uint32_t a=m->c[0],b=m->c[1],c=m->c[2],d=m->c[3];
++        m->alpha_kind=0;
++        if(a==b && a==c && a==d)m->alpha_kind=2;
++        else if(((a^b)|(a^c)|(a^d))<0x01000000u && (a>>24)>0 && (a>>24)<=31) {
++            m->alpha_kind=1;
++            const uint64_t ra=az_rb(a),rb=az_rb(b),rc=az_rb(c),rd=az_rb(d);
++            m->rb0=ra<<8; m->rb1=rc<<8;
++            m->rbd0=rb-ra; m->rbd1=rd-rc;
++            const uint32_t ga=(a>>8)&63,gb=(b>>8)&63,gc=(c>>8)&63,gd=(d>>8)&63;
++            m->g0=ga<<8;m->g1=gc<<8;m->gd0=gb-ga;m->gd1=gd-gc;
++        }
++    }
++    // Same-cell taps can be combined in unsigned modular arithmetic:
++    // each final channel is strictly nonnegative and below 2^32, so
++    // signed differences are exact without carry between output lanes.
++    const int boundary=(u==4095 && x>=128)||(v==4095 && y>=128);
++    if(!boundary && m->alpha_kind) {
++        const uint32_t c00=m->c[0], alpha=c00>>24;
++        if(m->alpha_kind==2)return alpha && alpha<=31?c00&0x1f3f3f3f:c00;
++        const uint64_t a=m->rb0+m->rbd0*x,b=m->rb1+m->rbd1*x;
++        const uint64_t rb=(a<<8)+(b-a)*y+((uint64_t)32768<<32)+32768;
++        const uint32_t ga=m->g0+m->gd0*x,gb=m->g1+m->gd1*x;
++        const uint32_t g=(ga<<8)+(gb-ga)*y+32768;
++        return (alpha<<24)|((uint32_t)(rb>>16)&63u)|((g>>16)<<8)|((uint32_t)(rb>>48)&63u)<<16;
+     }
+     uint32_t nearest=m->c[(x>=128)+2*(y>=128)];
+     // The hardware nearest coordinate converts to signed 16-bit before
+     // dividing by eight. At its positive wrap boundary the nearest and
+     // the shifted bilinear tap differ under clamp; use the original read.
+-    if((u==4095 && x>=128)||(v==4095 && y>=128)) {
++    if(boundary) {
+         const uint16_t nu=(uint16_t)((int16_t)(U>>16)>>3);
+         const uint16_t nv=(uint16_t)((int16_t)(V>>16)>>3);
+         nearest=az_texel_index(p,texcoord(nu,p->ms,p->tw)+(unsigned)texcoord(nv,p->mt,p->th)*p->tw);
