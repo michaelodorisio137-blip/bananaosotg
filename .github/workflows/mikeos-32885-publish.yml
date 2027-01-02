@@ -149,8 +149,8 @@ jobs:
           ui="$PWD/ui-src/source/ui"
           board="$PWD/rootfs"
           for n in viewport-test-save run-gameman run-t2mgba; do cp "before/usr/libexec/banana/$n" "launchers/$n"; chmod +x "launchers/$n"; done
-          python3 "$p/prepare.py" "$ui" "$PWD/launchers"
           (cd ui-src; sha256sum -c "$d/ui-filter-base.sha256"; patch --fuzz=0 -p1 < "$d/ui-filter.patch")
+          python3 "$p/prepare.py" "$ui" "$PWD/launchers"
           m="$PWD/tools/mikeos-32885-mod-badges"
           mkdir -p mod-stage/usr/libexec/banana/plaza
           cp before/usr/libexec/banana/plaza/plaza_cli.py mod-stage/usr/libexec/banana/plaza/
