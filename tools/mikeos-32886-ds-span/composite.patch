@@ -1,0 +1,80 @@
+--- a/bananads/src/emu.cpp
++++ b/bananads/src/emu.cpp
+@@ -36,6 +36,9 @@
+ #include "az-copy2.h"
+ #include "fatfs/ff.h"
+ #include "GPU_Soft.h"
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ #ifdef BANANADS_2D
+ #include "GPU_Banana.h"
+ #endif
+@@ -1822,6 +1825,27 @@
+         constexpr unsigned count=sizeof(colors)/sizeof(colors[0]);
+         for(unsigned q=0;q<count;++q) colors[q]=blank?0xffffffffu:backdrop;
+         if(blank) return;
++        // If the last composited layer is opaque 3D at every requested
++        // subpixel, the earlier BG samples cannot contribute. Partial alpha,
++        // text above 3D, backdrop proofs and out-of-range pixels retain the
++        // exact existing back-to-front path.
++        if(only<0 && scene && layer_count && layers[layer_count-1].i==0 &&
++           !bg.Num && (dc&8)) {
++            const unsigned sx=(unsigned)(x+32),sy=(unsigned)(y+24);
++            if(sx<320 && sy<240) {
++                bool opaque=true;
++                for(unsigned q=0;q<count;++q) {
++                    const unsigned idx=sc3==2?(sy*2+q/2)*640+(q&1)*320+sx:sy*320+sx;
++                    const uint32_t p=scene[idx];
++                    if(((p>>24)&31)!=31){opaque=false;break;}
++                    const unsigned r=(p&63)>>1,g=((p>>8)&63)>>1,b=((p>>16)&63)>>1;
++                    colors[q]=rgb(r|(g<<5)|(b<<10));
++                }
++                if(opaque)return;
++                // The original compositor expects the unexpanded backdrop.
++                for(unsigned q=0;q<count;++q)colors[q]=backdrop;
++            }
++        }
+         bool covered[count]={};
+         for(unsigned k=0;k<layer_count;++k) {
+             const auto& layer=layers[k];
+@@ -1941,6 +1965,18 @@
+         // layer's color, never a mirrored or clamped composite image.
+         return c[0]?c[0]:baseColor;
+     };
++    auto doubleSpan=[](uint32_t* a,uint32_t* b,const uint32_t* src,int n) {
++        int i=0;
++#if defined(__aarch64__)
++        for(;i+4<=n;i+=4){
++            const uint32x4_t v=vld1q_u32(src+i);
++            const uint32x4_t lo=vzip1q_u32(v,v),hi=vzip2q_u32(v,v);
++            vst1q_u32(a+2*i,lo);vst1q_u32(a+2*i+4,hi);
++            vst1q_u32(b+2*i,lo);vst1q_u32(b+2*i+4,hi);
++        }
++#endif
++        for(;i<n;++i)a[2*i]=a[2*i+1]=b[2*i]=b[2*i+1]=src[i];
++    };
+     for(int y=0;y<240;y++) {
+         uint32_t* target=out+y*2*pitch;
+         uint32_t* a=staged?rowA:target;
+@@ -1969,7 +2005,7 @@
+                 }
+             } else {
+                 const uint32_t* row=src+(y-24)*256;
+-                for(int i=0;i<256;i++) a[64+i*2]=a[65+i*2]=b[64+i*2]=b[65+i*2]=row[i];
++                doubleSpan(a+64,b+64,row,256);
+             }
+         }
+         for(int span=0;span<(center?2:1);span++) {
+@@ -1980,10 +2016,7 @@
+             if(live) {
+                 // A valid live exterior row is already fully resolved to
+                 // opaque color, including hardware backdrop on misses.
+-                for(int i=first;i<last;i++) {
+-                    const uint32_t c=live[i];
+-                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=c;
+-                }
++                doubleSpan(a+2*first,b+2*first,live+first,last-first);
+             } else if(!(scene && sc3==2)) {
+                 for(int i=first;i<last;i++) {
+                     uint32_t c;
