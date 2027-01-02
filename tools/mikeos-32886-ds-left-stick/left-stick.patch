@@ -1,0 +1,162 @@
+--- a/bananads/src/az-cpad.h
++++ b/bananads/src/az-cpad.h
+@@ -58,13 +58,35 @@
+     if (swap) return {read(true), mode == Left ? Axes{} : read(false)};
+     return {read(false), mode == Left ? Axes{} : read(true)};
+ }
+-inline Axes axes(float x,float y) {
++// Keep direction and inner deadzone intact, but allow an explicit outer
++// saturation radius for a short-throw physical stick. External pads and
++// the right stick retain the original 100% radius by default.
++inline float outer_radius(float v) {
++    return std::isfinite(v) ? std::clamp(v,0.50f,1.f) : 1.f;
++}
++inline constexpr float internal_left_outer=0.85f;
++inline Axes axes(float x,float y,float outer=1.f) {
+     constexpr float dead=0.14f, radius=105.f;
+     const float m=std::sqrt(x*x+y*y);
+     if (m<=dead) return {};
+-    const float gain=(radius/m)*std::min(1.f,(m-dead)/(1.f-dead));
++    const float gain=(radius/m)*std::min(1.f,(m-dead)/(outer_radius(outer)-dead));
+     return {int(std::lround(x*gain)),int(std::lround(-y*gain))};
+ }
++enum Direction : uint32_t { West=1,East=2,North=4,South=8 };
++inline uint32_t directions(int64_t x,int64_t y,int64_t half,float outer=1.f) {
++    const int64_t t=int64_t(half*outer_radius(outer)/2);
++    if(t<=0 || x*x+y*y<t*t)return 0;
++    const int64_t ax=std::abs(x),ay=std::abs(y);
++    uint32_t b=0;
++    if(ax*100>=ay*41)b|=x<0?West:East;
++    if(ay*100>=ax*41)b|=y<0?North:South;
++    return b;
++}
++inline uint32_t stick_directions(int x,int xlo,int xhi,int y,int ylo,int yhi,float outer=1.f) {
++    constexpr int half=32768;
++    return directions(std::lround(normalize(x,xlo,xhi)*half),
++                      std::lround(normalize(y,ylo,yhi)*half),half,outer);
++}
+ inline uint32_t enc8(int x) { return static_cast<uint8_t>(x); }
+ inline uint32_t enc16(int x) { return static_cast<uint16_t>(x); }
+ 
+--- a/bananads/src/frontend_kms.cpp
++++ b/bananads/src/frontend_kms.cpp
+@@ -1456,7 +1456,7 @@
+     bool touch = false, pointer = false;
+     int panel = 1;          // a touchscreen's panel: 1 the bottom one (kms.touch), 0 the top one (the RG DS has one)
+     bool internal_cpad = false;
+-    int stick = 0;          // the left stick's half range (ABS_X/ABS_Y on a pad, not a touchscreen): 0 none
++    int stick = 0;          // normalized half range for a pad (ABS_X/ABS_Y): 0 none
+     int minx = 0, maxx = 0, miny = 0, maxy = 0, x = 0, y = 0;
+     bool down = false, was = false;
+ };
+@@ -1520,16 +1520,14 @@
+ // the left stick as the d-pad: past half its throw radially, split into eight 45-degree octants (tan 22.5 deg ~
+ // 41/100), so a circular gate's diagonals (cos 45 deg ~ 71%, or a stick whose left reach is shorter than its right)
+ // never fall short of a per-axis threshold and turn into Up or Down alone
+-static uint32_t stick_dpad(int64_t x, int64_t y, int64_t half) {
+-    const int64_t t = half / 2;
+-    if (x * x + y * y < t * t) return 0;
+-    const int64_t ax = std::abs(x), ay = std::abs(y);
+-    uint32_t b = 0;
+-    if (ax * 100 >= ay * 41) b |= x < 0 ? KeyLeft : KeyRight;
+-    if (ay * 100 >= ax * 41) b |= y < 0 ? KeyUp : KeyDown;
++static uint32_t stick_dpad(uint32_t dirs) {
++    uint32_t b=0;
++    if(dirs&azcpad::West)b|=KeyLeft;
++    if(dirs&azcpad::East)b|=KeyRight;
++    if(dirs&azcpad::North)b|=KeyUp;
++    if(dirs&azcpad::South)b|=KeyDown;
+     return b;
+ }
+-
+ static std::vector<InputDev> open_inputs(const std::string& touch_name) {
+     std::vector<InputDev> devs;
+     DIR* d = opendir("/dev/input");
+@@ -1574,16 +1572,18 @@
+             bool any = bit(abs, ABS_HAT0X) || bit(keys, KEY_VOLUMEUP) || bit(sw, SW_LID) || bit(keys, BTN_Z);
+             if (bit(abs, ABS_X) && bit(abs, ABS_Y)) {
+                 input_absinfo ax{}, ay{};
+-                ioctl(fd, EVIOCGABS(ABS_X), &ax);
+-                ioctl(fd, EVIOCGABS(ABS_Y), &ay);
+-                dv.minx = (ax.minimum + ax.maximum) / 2;
+-                dv.miny = (ay.minimum + ay.maximum) / 2;
+-                dv.x = ax.value - dv.minx;
+-                dv.y = ay.value - dv.miny;
+-                dv.stick = (ax.maximum - ax.minimum) / 2;
+-                any = any || dv.stick > 0;
++                if(ioctl(fd, EVIOCGABS(ABS_X), &ax)==0 &&
++                   ioctl(fd, EVIOCGABS(ABS_Y), &ay)==0 &&
++                   ax.maximum>ax.minimum && ay.maximum>ay.minimum) {
++                    dv.minx=ax.minimum;dv.maxx=ax.maximum;
++                    dv.miny=ay.minimum;dv.maxy=ay.maximum;
++                    dv.x=ax.value;dv.y=ay.value;
++                    dv.stick=32768;
++                    any=true;
++                }
+                 char name[128]{};
+-                dv.internal_cpad=ioctl(fd, EVIOCGNAME(sizeof(name)-1),name)>=0 && !strcmp(name,"retrogame_joypad");
++                dv.internal_cpad=ioctl(fd, EVIOCGNAME(sizeof(name)-1),name)>=0 &&
++                    (!strcmp(name,"retrogame_joypad") || !strcmp(name,"rocknix-singleadc-joypad"));
+             }
+             for (int c = KEY_ESC; c < KEY_MAX && !any; c++)
+                 if (bit(keys, c) && (pad_bit(c) || is_hotkey(c))) any = true;
+@@ -1776,8 +1776,8 @@
+                         continue;
+                     }
+                     if (x.type == EV_ABS && d.stick > 0 && (x.code == ABS_X || x.code == ABS_Y)) {
+-                        if (x.code == ABS_X) d.x = x.value - d.minx;
+-                        else d.y = x.value - d.miny;
++                        if (x.code == ABS_X) d.x = x.value;
++                        else d.y = x.value;
+                         continue;
+                     }
+                     if (x.type == EV_ABS && (x.code == ABS_HAT0X || x.code == ABS_HAT0Y)) {
+@@ -2168,8 +2168,10 @@
+     start_mark("display open");
+     std::vector<InputDev> devs = open_inputs(touch);
+     int cpad_fd=-1;
++    bool cpad_internal=false;
++    const float left_outer=azcpad::outer_radius(float(cfg.real("input.cpad_left_outer",azcpad::internal_left_outer)));
+     for (const auto& d:devs) if(!d.touch && d.stick>0) {
+-        if(cpad_fd<0 || d.internal_cpad) cpad_fd=d.fd;
++        if(cpad_fd<0 || d.internal_cpad) {cpad_fd=d.fd;cpad_internal=d.internal_cpad;}
+         if(d.internal_cpad) break;
+     }
+     // The right stick option only changes the source for an enabled CPAD patch.
+@@ -2506,7 +2508,8 @@
+                 if(ioctl(fd, EVIOCGABS(x), &ax)<0 || ioctl(fd, EVIOCGABS(y), &ay)<0)
+                     return {};
+                 return azcpad::axes(azcpad::normalize(ax.value,ax.minimum,ax.maximum),
+-                                    azcpad::normalize(ay.value,ay.minimum,ay.maximum));
++                                    azcpad::normalize(ay.value,ay.minimum,ay.maximum),
++                                    !right && cpad_internal?left_outer:1.f);
+             };
+             if(analog) {
+                 const auto sticks=azcpad::sample(analog_mode,cpad_swap,[&](bool right) {
+@@ -2970,9 +2973,13 @@
+                         }
+                     }
+                     if (x.type == EV_ABS && d.stick > 0 && (x.code == ABS_X || x.code == ABS_Y)) {
+-                        if (x.code == ABS_X) d.x = x.value - d.minx;
+-                        else d.y = x.value - d.miny;
+-                        stick_keys = stick_dpad(d.x, d.y, d.stick);
++                        if (x.code == ABS_X) d.x = x.value;
++                        else d.y = x.value;
++                        // The device can advertise different X and Y ranges.
++                        // Normalize each independently, never borrow X's scale for Y.
++                        stick_keys = stick_dpad(azcpad::stick_directions(
++                            d.x,d.minx,d.maxx,d.y,d.miny,d.maxy,
++                            d.internal_cpad?left_outer:1.f));
+                         continue;
+                     }
+                     if (x.type == EV_ABS && x.code == ABS_HAT0X) {
+--- a/bananads/docs/SETTINGS.md
++++ b/bananads/docs/SETTINGS.md
+@@ -154,6 +154,7 @@
+ | `kms.touch` | `$BANANADS_TOUCH`, else `fe5e0000.i2c` | the bottom panel's touchscreen: the input device whose sysfs path contains this |
+ | `kms.menu` | `on` | the in-game menu (src/menu.c: SuperDrastic's, in BananaOS's colours): F or HOME (and a button set to `menu`, `input.<button>`) pauses the game and opens it on both panels. Resume, Save and Load (8 slots with pictures; a load can be undone), Quick settings (volume, brightness, the microphone's meter and a blow), Restart game, Quit game. `kms.menu_test=<n>` opens it 3 s in, on the main page (1), Save (2), Load (3), Quick settings (4) or the quit question (5), for tests |
+ | `input.<button>` | as the pad is printed; `input.l2` `swap`, `input.r2` `ff`, `input.l3` `blow`, `input.r3` `none` (the RG DS Plus has no R3) | what a button of the pad does in a game. `<button>`: `a` `b` `x` `y` `l` `r` `start` `select` `up` `down` `left` `right` `l2` `r2` `l3` `r3`. The value: one of the DS's buttons (`a` `b` `x` `y` `l` `r` `start` `select` `up` `down` `left` `right`; two buttons can be the same DS button) or a job: `menu` (the in-game menu, on release), `swap` (the screens, as F + SELECT, remembered for the game), `save` / `load` (slot 1, as F + R / F + L), `ff` (fast-forward on and off, as F + X), `ffhold` (fast-forward while held), `screenshot`, `blow` (the game hears a blow on the mic while it's held, the menu's Blow, the mic on or off), `none`. A keyboard's keys follow the button they stand for. F + a button, HOME and the menu's own keys never change, so no setting leaves you without the menu. A value it doesn't know is logged and the button keeps its own |
++| `input.cpad_left_outer` | `0.85` | internal RG DS left-stick outer saturation radius; 85% of the reported travel reaches full analog magnitude, preserving radial direction and the existing inner deadzone. Independently normalizes X and Y. Set 1.0 for the original full-range response. External pads and right stick are unaffected. |
+ | `kms.lowlat` | `off` | **Experimental.** `on`: low latency. Each frame is aimed at a vblank: the emulator's thread starts it as late as its measured time allows (its own work and the presenter's 2D wait and shader pass, each a decaying maximum, plus `kms.lowlat_pad_us`, plus up to 16 ms more after frames that showed late; never the time a frame waited for the panels), so the buttons are read as late as possible. Frames are held to their own vblank's window (never shown a refresh early) and up to three may wait, so a game slower than a refresh starts the next frame early instead of stuttering; the next frame always aims at the refresh after the last waiting one. Measured in 0.5.0 (agent-qa/LL2.md): 15-21 ms from a frame's start to the panels instead of 48-60, 0-3 repeats a minute in a Mario Kart DS race (single frames of 20-60 ms can't be hidden without buffering). cpugov uses a tighter step-down rule (`cpugov.tail` 0.8) and its own memory (`<rom>.<scale>.lowlat`). The game runs at the panels' rate (as `kms.pace=display`). `kms.lowlat_trace=<file>` writes each frame's times at the quit (also without `kms.lowlat`). `runahead1` / `runahead2`: that and run-ahead (`runahead`). A `[lowlat]` log line every 10 s |
+ | `kms.lowlat_margin_us` | `1500` | with `kms.lowlat`: the deadline, this long before the earlier panel's vblank; +300 per commit that missed its vblank (at most 5000), back down after a clean 10 s |
+ | `kms.lowlat_pad_us` | `1000` | with `kms.lowlat`: added to the frames' measured time when a frame is started |
