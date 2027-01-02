@@ -1,0 +1,129 @@
+--- a/melonds/src/GPU.h
++++ b/melonds/src/GPU.h
+@@ -23,6 +23,7 @@
+ #include <cstdlib>
+ 
+ #include "GPU2D.h"
++#include "GPU_ExpandedBG.h"
+ #include "GPU3D.h"
+ #include "NonStupidBitfield.h"
+ 
+@@ -904,6 +905,16 @@
+         value=engine_b?ReadVRAM_BBG<T>(addr):ReadVRAM_ABG<T>(addr);
+         return true;
+     }
++    uint64_t ReadMappedExpandedBGSpan(bool engine_b,u32 addr,u16* dst,unsigned n) const noexcept
++    {
++        const unsigned pageMask=engine_b?7u:31u;
++        const auto* const* pointers=engine_b?VRAMPtr_BBG:VRAMPtr_ABG;
++        const auto* mappings=engine_b?VRAMMap_BBG:VRAMMap_ABG;
++        return expandedbg::span(addr,dst,n,
++            [&](unsigned a){return pointers[(a>>14)&pageMask];},
++            [&](unsigned a){return mappings[(a>>14)&pageMask]!=0;},
++            [&](unsigned a){return engine_b?ReadVRAM_BBG<u16>(a):ReadVRAM_ABG<u16>(a);});
++    }
+     bool ExpandedBGAddressMapped(bool engine_b, u32 addr) const noexcept
+     {
+         return engine_b ? VRAMMap_BBG[(addr >> 14) & 7] != 0 :
+--- a/bananads/gpu2d/GPU_Banana.cpp
++++ b/bananads/gpu2d/GPU_Banana.cpp
+@@ -1501,12 +1501,12 @@
+             unsigned sx=bg.BGXPos[l.i], sy=(line+bg.BGYPos[l.i])&((l.bc&0x8000)?511u:255u);
+             const unsigned nx=((sx&7u)+255u)/8u+1;
+             u16 words[33]={};
+-            uint64_t mapped=0;
+-            for(unsigned tx=0;tx<nx;++tx) {
+-                const unsigned xx=((sx&~7u)+tx*8u)&((l.bc&0x4000)?511u:255u);
+-                const unsigned a=addr(l,xx,sy);
+-                if(GPU.ReadMappedExpandedBG(bg.Num!=0,a,words[tx]))mapped|=uint64_t(1)<<tx;
+-            }
++            const unsigned xmask=(l.bc&0x4000)?511u:255u;
++            const uint64_t mapped=expandedbg::textRow(sx,xmask,nx,words,
++                [&](unsigned xx){return addr(l,xx,sy);},
++                [&](unsigned a,u16* dst,unsigned n){
++                    return GPU.ReadMappedExpandedBGSpan(bg.Num!=0,a,dst,n);
++                });
+             auto& proof=evidence[bg.Num][l.i];
+             proof.update(words,mapped,nx,!(l.bc&0x80)||(dc&(1u<<30)));
+             auto& h=history[l.i];
+--- a/bananads/src/emu.cpp
++++ b/bananads/src/emu.cpp
+@@ -1792,14 +1792,19 @@
+         const unsigned sy=(unsigned)bg.BGYPos[i]&ymask;
+         const unsigned nx=((sx&7u)+255u)/8u+1u;
+         const unsigned ny=((sy&7u)+191u)/8u+1u;
+-        for(unsigned ty=0;ty<ny;++ty) for(unsigned tx=0;tx<nx;++tx) {
+-            const unsigned xx=((sx&~7u)+tx*8u)&xmask;
++        for(unsigned ty=0;ty<ny;++ty) {
+             const unsigned yy=((sy&~7u)+ty*8u)&ymask;
+-            const unsigned addr=map_address(layer,xx,yy);
+-            uint16_t t;
+-            if(!gpu.ReadMappedExpandedBG(bg.Num!=0,addr,t))continue;
+-            const unsigned key=tile_key(layer.bc,t);
+-            nativeKeys[k][key>>6]|=uint64_t(1)<<(key&63u);
++            uint16_t words[33];
++            const uint64_t mapped=melonDS::expandedbg::textRow(sx,xmask,nx,words,
++                [&](unsigned xx){return map_address(layer,xx,yy);},
++                [&](unsigned addr,uint16_t* dst,unsigned n){
++                    return gpu.ReadMappedExpandedBGSpan(bg.Num!=0,addr,dst,n);
++                });
++            for(unsigned tx=0;tx<nx;++tx) {
++                if(!(mapped&(uint64_t(1)<<tx)))continue;
++                const unsigned key=tile_key(layer.bc,words[tx]);
++                nativeKeys[k][key>>6]|=uint64_t(1)<<(key&63u);
++            }
+         }
+     }
+     // The emulator is paused at this composition point. Cache only the last
+--- /dev/null
++++ b/melonds/src/GPU_ExpandedBG.h
+@@ -0,0 +1,49 @@
++// Exact, synchronous reads from the live expanded-BG VRAM mapping.
++// A direct page has exactly the byte identity used by ReadMappedExpandedBG;
++// overlapping banks retain the original per-word OR reader.
++#pragma once
++#include <cstdint>
++#include <cstring>
++#include <algorithm>
++
++namespace melonDS::expandedbg
++{
++template<class Page, class Mapped, class Slow>
++inline uint64_t span(unsigned addr, uint16_t* dst, unsigned count,
++                     Page page, Mapped mapped, Slow slow)
++{
++    uint64_t valid=0;
++    for(unsigned done=0;done<count;){
++        const unsigned off=addr&0x3fffu;
++        const unsigned n=std::min(count-done,(0x4000u-off)/2u);
++        if(!n) return valid; // callers use aligned 16-bit tilemap addresses
++        const auto* p=page(addr);
++        if(p){
++            std::memcpy(dst+done,p+off,n*sizeof(uint16_t));
++            valid|=((uint64_t(1)<<n)-1)<<done;
++        }else if(mapped(addr)){
++            for(unsigned i=0;i<n;++i) dst[done+i]=slow(addr+i*2);
++            valid|=((uint64_t(1)<<n)-1)<<done;
++        }
++        addr+=2*n;
++        done+=n;
++    }
++    return valid;
++}
++// A text row may wrap at a 256-pixel screenblock, at the map edge,
++// or both. Group only physically contiguous tile words.
++template<class Address, class Span>
++inline uint64_t textRow(unsigned sx, unsigned xmask, unsigned count,
++                        uint16_t* dst, Address address, Span read)
++{
++    uint64_t mapped=0;
++    unsigned xx=(sx&~7u)&xmask;
++    for(unsigned j=0;j<count;){
++        const unsigned n=std::min(count-j,32u-((xx>>3)&31u));
++        mapped|=read(address(xx),dst+j,n)<<j;
++        xx=(xx+n*8u)&xmask;
++        j+=n;
++    }
++    return mapped;
++}
++}
