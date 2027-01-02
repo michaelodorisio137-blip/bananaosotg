@@ -36,7 +36,7 @@ jobs:
           ui="$PWD/ui-src/source/ui"
           python3 "$p/prepare.py" "$ui" "$PWD/launchers"
           for n in launchers/*; do sh -n "$n"; done
-          g++ -std=c++17 -O2 -I"$ui/src" "$p/test-save.cpp" -lz -ldl -lpthread -o test-save
+          g++ -std=c++17 -O2 -I"$ui/src" "$p/test-save.cpp" "$ui/src/zipdir.cpp" -lz -ldl -lpthread -o test-save
           python3 "$p/test-save.py" "$PWD/test-save" "$board/usr/share/banana/complete-test-saves" "$PWD/launchers/viewport-test-save"
           links="$PWD/board-links"
           for pair in freetype:libfreetype.so.6 drm:libdrm.so.2 z:libz.so.1 asound:libasound.so.2 gbm:libgbm.so.1 EGL:libEGL.so.1 GLESv2:libGLESv2.so.2; do
