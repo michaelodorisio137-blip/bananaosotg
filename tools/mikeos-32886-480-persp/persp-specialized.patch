@@ -1,0 +1,115 @@
+--- a/bananads/gengis/fused.c
++++ b/bananads/gengis/fused.c
+@@ -77,6 +77,7 @@
+         (((g0*iy+g1*y+32768)>>16)<<8)|((unsigned)(rb>>48)&63u)<<16;
+ }
+ #include "az-bilinear-cell.h"
++#include "az-persp8.h"
+ static inline uint32_t az_texel(const poly_t *p, uint16_t u, uint16_t v) {
+     return az_texel_index(p,texcoord(u,p->ms,p->tw)+(uint32_t)texcoord(v,p->mt,p->th)*p->tw);
+ }
+@@ -154,7 +155,16 @@
+     r=r*vrecpss_f32(r,den[j]);
+     return (int16_t)vcvts_n_s32_f32(num[j]*r,15);
+ }
+-static void line_px(poly_t *P, uint8_t *s, const uint8_t *bs, unsigned y, uint8_t *id0_out) {
++static inline int16_t az_interp_cached(unsigned i,unsigned j,uint32_t rwc,int affine,
++            const float *num,const float *den,int wide,int *ready,int16_t *st8) {
++    if(!wide)return az_interp_st(i,j,rwc,affine,num,den);
++    if(!*ready){az_persp8(st8,num,den);*ready=1;}
++    return st8[j];
++}
++// Two compiled specializations: the prior scalar loop has no new per-pixel
++// test or state; only wide perspective-textured polygons use the NEON cache.
++static inline __attribute__((always_inline)) void line_px_impl(poly_t *P,uint8_t *s,const uint8_t *bs,
++    unsigned y,uint8_t *id0_out,const int vector_persp) {
+     unsigned X = U16(s, SPO(PP, 8)), C = U16(s, SPO(PP, 9));
+     uint32_t *col_l = (uint32_t *)(P->ctx + y * P->lstride) + X;
+     uint32_t *att_l = (uint32_t *)(P->ctx + P->attr_off + y * P->lstride) + X;
+@@ -197,12 +207,17 @@
+     // scalar sampler and all non-bilinear cases retain their existing path.
+     az_cell_cache az_cell={0};
+     const int az_cell_enabled=P->lstride==640*4 && gx_texture_filter==1 && P->mode!=3;
++    const int az_wide_persp=vector_persp;
++    int az_st_ready=0;int16_t az_st8[8];
+     for (unsigned i = 0; i < C; i++) {
+         unsigned j = i & 7;
+         // Still advance the original perspective sequence at the exact
+         // eight-pixel boundaries; only calculate the reciprocal when needed.
+-        if (!affine && i && !j) for (int k = 0; k < 8; k++) { num[k] = num[k] + E0; den[k] = den[k] - E1; }
+-        int16_t st=need_st_for_depth?az_interp_st(i,j,Rwc,affine,num,den):0;
++        if (!affine && i && !j) {
++            for (int k = 0; k < 8; k++) { num[k] = num[k] + E0; den[k] = den[k] - E1; }
++            az_st_ready=0;
++        }
++        int16_t st=need_st_for_depth?az_interp_cached(i,j,Rwc,affine,num,den,az_wide_persp,&az_st_ready,az_st8):0;
+         uint32_t dep;
+         if (fl & 0x10) dep = P->K;
+         else if (fl & 8) dep = (uint32_t)W0 + (uint32_t)(((int64_t)dW * st) >> 15);
+@@ -216,7 +231,7 @@
+         }
+         uint8_t m = pass ? 0xff : 0;
+         if (!m && !(fl & 1)) continue;       /* opaque: nothing written for a failed pixel */
+-        if(!need_st_for_depth)st=az_interp_st(i,j,Rwc,affine,num,den);
++        if(!need_st_for_depth)st=az_interp_cached(i,j,Rwc,affine,num,den,az_wide_persp,&az_st_ready,az_st8);
+ 
+         uint32_t vr, vg, vb;
+         if (fl & 4) { vr = fr; vg = fg; vb = fb; }
+@@ -311,6 +326,13 @@
+     }
+ }
+ 
++static __attribute__((noinline)) void line_px(poly_t *P,uint8_t *s,const uint8_t *bs,unsigned y,uint8_t *id0_out) {
++    line_px_impl(P,s,bs,y,id0_out,0);
++}
++static __attribute__((noinline)) void line_px_persp(poly_t *P,uint8_t *s,const uint8_t *bs,unsigned y,uint8_t *id0_out) {
++    line_px_impl(P,s,bs,y,id0_out,1);
++}
++
+ /* The translucent id DraStic's stages compute for pixel index i of a line (i may be C, one past the end: the
+  * stages run whole vectors, so that lane holds the line's continuation against the next pixel's buffer state).
+  * writeback_alpha_asm_4x stores lane C's id as the last pixel's id of a batch-ending line with C % 8 == 5. */
+@@ -539,6 +561,8 @@
+             bf = asm_batch_for(&P);
+         else bf = 0;
+     }
++    const int scalar_persp=L->width==640 && (flags&2) && !(flags&0x20) &&
++        gx_texture_filter==1 && P.mode!=3;
+     /* batches: runs of lines with pixels, at most 512 pixels (DraStic's batches: the flat colour and the id quirk
+      * follow them); the hi-res pipeline, with lines of up to 768 pixels and no exactness to keep, batches longer */
+     const unsigned bmax = L->hr ? 4096 : 512;
+@@ -582,6 +606,7 @@
+             uint8_t id0[64];                    /* one per batch line (a hi-res bin has 50 lines) */
+             P.pass = 0;
+             if (bf) bf(&P, bs, k, line, id0);
++            else if(scalar_persp) for (unsigned l=0;l<k;l++) line_px_persp(&P,bs+4*l,bs,line+l,&id0[l]);
+             else for (unsigned l = 0; l < k; l++) line_px(&P, bs + 4 * l, bs, line + l, &id0[l]);
+             if (P.pass)
+                 for (unsigned l = 0; l < k; l++) {
+@@ -592,6 +617,7 @@
+                 }
+         } else {
+             if (bf) bf(&P, bs, k, line, 0);
++            else if(scalar_persp) for (unsigned l=0;l<k;l++) line_px_persp(&P,bs+4*l,bs,line+l,0);
+             else for (unsigned l = 0; l < k; l++) line_px(&P, bs + 4 * l, bs, line + l, 0);
+         }
+     }
+--- /dev/null
++++ b/bananads/gengis/az-persp8.h
+@@ -0,0 +1,16 @@
++#pragma once
++#include <stdint.h>
++#include <arm_neon.h>
++/* Same reciprocal estimate, two Newton refinements and fixed-point
++ * conversion as the scalar span, evaluated four independent lanes at once.
++ * The caller retains the original eight-pixel numerator/denominator sequence. */
++static inline void az_persp8(int16_t *out,const float* n,const float* d) {
++    const float32x4_t n0=vld1q_f32(n),n1=vld1q_f32(n+4);
++    const float32x4_t d0=vld1q_f32(d),d1=vld1q_f32(d+4);
++    float32x4_t r0=vrecpeq_f32(d0),r1=vrecpeq_f32(d1);
++    r0=vmulq_f32(r0,vrecpsq_f32(r0,d0));r1=vmulq_f32(r1,vrecpsq_f32(r1,d1));
++    r0=vmulq_f32(r0,vrecpsq_f32(r0,d0));r1=vmulq_f32(r1,vrecpsq_f32(r1,d1));
++    int32x4_t s0=vcvtq_n_s32_f32(vmulq_f32(n0,r0),15);
++    int32x4_t s1=vcvtq_n_s32_f32(vmulq_f32(n1,r1),15);
++    vst1q_s16(out,vcombine_s16(vmovn_s32(s0),vmovn_s32(s1)));
++}
