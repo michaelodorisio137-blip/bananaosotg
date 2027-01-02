@@ -1,0 +1,92 @@
+--- a/bananads/src/emu.cpp
++++ b/bananads/src/emu.cpp
+@@ -38,6 +38,7 @@
+ #include "GPU_Soft.h"
+ #if defined(__aarch64__)
+ #include <arm_neon.h>
++#include "az-opaque4.h"
+ #endif
+ #ifdef BANANADS_2D
+ #include "GPU_Banana.h"
+@@ -1965,6 +1966,10 @@
+         // layer's color, never a mirrored or clamped composite image.
+         return c[0]?c[0]:baseColor;
+     };
++#if defined(__aarch64__)
++    const bool opaque3dCandidate=scene && sc3==2 && layer_count &&
++          layers[layer_count-1].i==0 && !bg.Num && (dc&8) && !blank;
++#endif
+     auto doubleSpan=[](uint32_t* a,uint32_t* b,const uint32_t* src,int n) {
+         int i=0;
+ #if defined(__aarch64__)
+@@ -2031,15 +2036,30 @@
+                     a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=c;
+                 }
+             } else {
+-                for(int i=first;i<last;i++) {
+-                    uint32_t colors[4];
+-                    sample(i-32,y-24,colors);
+-                    if(!colors[0] || !colors[1] || !colors[2] || !colors[3]) {
+-                        const uint32_t bg=reconstruct(i*2,y*2);
+-                        for(auto& c:colors) if(!c)c=bg;
++                int i=first;
++                while(i<last) {
++                    int limit=i+1;
++#if defined(__aarch64__)
++                    // The center is copied separately. For an opaque topmost
++                    // 3D exterior block, output 16 independent subpixels
++                    // without scalar layer walks or sampling a lower layer.
++                    if(opaque3dCandidate && i+4<=last) {
++                        limit=i+4;
++                        if(azopaque::span(scene+y*2*640+i,a+i*2,b+i*2)) {
++                            i=limit;continue;
++                        }
++                    }
++#endif
++                    for(;i<limit;++i) {
++                        uint32_t colors[4];
++                        sample(i-32,y-24,colors);
++                        if(!colors[0] || !colors[1] || !colors[2] || !colors[3]) {
++                            const uint32_t bg=reconstruct(i*2,y*2);
++                            for(auto& c:colors) if(!c)c=bg;
++                        }
++                        a[i*2]=colors[0]; a[i*2+1]=colors[1];
++                        b[i*2]=colors[2]; b[i*2+1]=colors[3];
+                     }
+-                    a[i*2]=colors[0]; a[i*2+1]=colors[1];
+-                    b[i*2]=colors[2]; b[i*2+1]=colors[3];
+                 }
+             }
+         }
+--- /dev/null
++++ b/bananads/src/az-opaque4.h
+@@ -0,0 +1,29 @@
++#pragma once
++#include <cstdint>
++#if defined(__aarch64__)
++#include <arm_neon.h>
++namespace azopaque {
++// Pixel layout is the Gengis expanded raster's three 6-bit components in
++// byte lanes. Match the scalar path's 6->5->8 conversion exactly.
++inline uint32x4_t rgb5(uint32x4_t p) {
++    const auto mask=vdupq_n_u32(31);
++    const auto q=vshrq_n_u32(p,1);
++    const auto r=vshrq_n_u32(vmulq_n_u32(vandq_u32(q,mask),1053),7);
++    const auto g=vshrq_n_u32(vmulq_n_u32(vandq_u32(vshrq_n_u32(q,8),mask),1053),7);
++    const auto b=vshrq_n_u32(vmulq_n_u32(vandq_u32(vshrq_n_u32(q,16),mask),1053),7);
++    return vorrq_u32(vdupq_n_u32(0xff000000),vorrq_u32(vshlq_n_u32(r,16),vorrq_u32(vshlq_n_u32(g,8),b)));
++}
++// Only admit if every one of the 16 subpixels would exactly overwrite all
++// layers below. No output writes on rejection; scalar compositing follows.
++inline bool span(const uint32_t* src,uint32_t* a,uint32_t* b) {
++    const auto ae=vld1q_u32(src),ao=vld1q_u32(src+320);
++    const auto be=vld1q_u32(src+640),bo=vld1q_u32(src+960);
++    const auto all=vandq_u32(vandq_u32(ae,ao),vandq_u32(be,bo));
++    const auto alpha=vdupq_n_u32(0x1f000000);
++    if(vminvq_u32(vandq_u32(all,alpha))!=0x1f000000)return false;
++    uint32x4x2_t x{{rgb5(ae),rgb5(ao)}},y{{rgb5(be),rgb5(bo)}};
++    vst2q_u32(a,x);vst2q_u32(b,y);
++    return true;
++}
++}
++#endif
