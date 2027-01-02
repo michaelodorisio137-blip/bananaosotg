@@ -1,0 +1,262 @@
+--- a/bananads/gengis/gx.h
++++ b/bananads/gengis/gx.h
+@@ -50,6 +50,12 @@
+     const uint32_t *yr;                 /* per polygon ytop | ybot << 16 (the bins' overlap tests) */
+     unsigned npolys, ntranslucent;      /* the translucent ones last */
+     unsigned gen;                       /* the frame's number: the threads' per-frame state */
++    /* Immutable, exact polygon lists for the 15 expanded bins. Null keeps
++     * the original scan of every polygon (reference/diagnostics). */
++    const unsigned *az_indices[15];
++    unsigned az_count[15], az_opaque[15];
++    unsigned az_indexed;
++
+ } gx_frame;
+ 
+ extern int gx_texture_filter;
+--- a/bananads/gengis/gx.c
++++ b/bananads/gengis/gx.c
+@@ -451,6 +451,24 @@
+ void gx_render_bin(const gx_frame *f, unsigned bin, uint32_t *out)
+ #endif
+ {
++#ifdef GX_NATIVE_WIDE
++    const int indexed=f->az_indexed && bin<15 && !gx_ref;
++    const unsigned* indices=indexed?f->az_indices[bin]:NULL;
++    const unsigned total=indexed?f->az_count[bin]:f->npolys;
++    const unsigned opaque=indexed?f->az_opaque[bin]:f->npolys-f->ntranslucent;
++    // A bin with no intersecting polygons or effects is a constant clear.
++    // Preserve fog, hardware edge marking, AA, rear bitmap and reference paths.
++    if(indexed && !total && !gx_ref && !gx_az_edge_aa &&
++       !(f->d3 & ((1u<<5)|(1u<<7)|(1u<<14)))) {
++        const uint32x4_t c=vdupq_n_u32(f->clear_color&0x1f3f3f3f);
++        for(unsigned i=0;i<GX_BL*GX_W;i+=4)vst1q_u32(out+i,c);
++        return;
++    }
++#else
++    const int indexed=0;
++    const unsigned* indices=NULL;
++    const unsigned total=f->npolys, opaque=f->npolys-f->ntranslucent;
++#endif
+     gx_t *H = gx_get();
+     if (H->gen != f->gen) { f_begin_frame(); H->gen = f->gen; }     /* (the texture entries are the frame's) */
+     U64(H->ctx, GX_HDR) = (uint64_t)(uintptr_t)gx_sys; U64(H->ctx, GX_HDR + 8) = (uint64_t)(uintptr_t)gx_geom;
+@@ -482,7 +500,7 @@
+     } else gx_clear(H, f, lb);
+     U32(H->ctx, GX_HDR + 0x10) = 0xffffffffu; U32(H->ctx, GX_HDR + 0x14) = 0;
+     U64(H->ctx, GX_HDR + 0x18) = ~0ull;                             /* the shadow line mask: all lines clean */
+-    const unsigned nopa = f->npolys - f->ntranslucent;
++    const unsigned nopa = opaque;
+     const uint32_t *yr = f->yr;                                     /* ytop | ybot << 16: one cache line a 16 polygons */
+     /* the opaque polygons' trim (gx_polygon): with edge marking off, the context line above the bin always (it only
+      * feeds what is below it to the line above), the one below unless a translucent polygon reaches it (its first
+@@ -499,13 +517,16 @@
+         const unsigned below = hy0 + GX_BL;                          /* the frame line of the context line below */
+         if (bin_bot == below + 1) {
+             trim |= 2;
+-            for (unsigned i = nopa; i < f->npolys; i++)
++            for (unsigned j = nopa; j < total; j++) {
++                const unsigned i=indexed?indices[j]:j;
+                 if ((yr[i] >> 16) > below && (yr[i] & 0xffff) <= below) { trim &= ~2u; break; }
+-        }
+-    }
+-    for (unsigned i = 0; i < nopa; i++) {
++            }
++        }
++    }
++    for (unsigned j = 0; j < nopa; j++) {
++        const unsigned i=indexed?indices[j]:j;
+         const uint32_t y = yr[i];
+-        if ((y >> 16) <= bin_top || (y & 0xffff) >= bin_bot) continue;
++        if (!indexed && ((y >> 16) <= bin_top || (y & 0xffff) >= bin_bot)) continue;
+         const gx_poly *p = &f->polys[i];
+         const int d = defer && !((U32(p->rec, 4) >> 4) & 3);       /* modulate-shaded ones are deferred */
+         if (defer && !d) defer_flush(&layout_gx, H->ctx);
+@@ -515,9 +536,10 @@
+     if (f->ntranslucent) {
+         if (gx_lazy_on) { memset(gx_lzid, 0, sizeof gx_lzid); gx_lzid_on = 1; }   /* (the ids too: 64 bytes a chunk) */
+         else memset(H->ctx + GX_ID, 0xff, GX_CL * GX_W);
+-        for (unsigned i = nopa; i < f->npolys; i++) {
++        for (unsigned j = nopa; j < total; j++) {
++            const unsigned i=indexed?indices[j]:j;
+             const uint32_t y = yr[i];
+-            if ((y >> 16) <= bin_top || (y & 0xffff) >= bin_bot) continue;
++            if (!indexed && ((y >> 16) <= bin_top || (y & 0xffff) >= bin_bot)) continue;
+             gx_polygon(H, &f->polys[i], bin_top, bin_bot, lb, f->d3, 0, 0, wtop, wbot);
+         }
+         gx_lzid_on = 0;
+--- a/bananads/src/gengis_renderer.h
++++ b/bananads/src/gengis_renderer.h
+@@ -15,6 +15,7 @@
+ 
+ #include "GPU3D.h"
+ #include "az-l3-live.h"
++#include "az-bin-index.h"
+ #include "azeez-ds-gpu-live.h"
+ #include "GPU_Soft.h"
+ #ifdef BANANADS_2D
+@@ -153,6 +154,8 @@
+ 
+     std::unordered_map<uint64_t, std::unique_ptr<Texture>> Textures;
+     std::vector<gx_poly> Polys, Trl;  // (Trl: Convert's translucent ones, kept to keep its capacity)
++    azbin::Index AzIndex;
++    bool AzIndexed=true;
+     std::vector<uint32_t> YRange;  // Frame.yr
+     gx_frame Frame{};
+     int Scale_;
+--- a/bananads/src/gengis_renderer.cpp
++++ b/bananads/src/gengis_renderer.cpp
+@@ -31,6 +31,10 @@
+ GengisRenderer3D::GengisRenderer3D(melonDS::GPU3D& gpu3D, int threads, bool defer, int scale)
+     : Renderer3D(gpu3D), Scale_(scale >= 2 && scale <= 4 ? scale : 1) {
+     Wide3D=true;
++    // Diagnostics keep the baseline exactly available in the same executable.
++    const char* index=getenv("AZEEZ_DS_BIN_INDEX");
++    AzIndexed=!(index && index[0]=='0');
++
+     gx_zva = Zva;
+     gx_stats = Stats != 0;
+     gx_trim = Trim;
+@@ -366,6 +370,17 @@
+     YRange.resize(Polys.size());
+     for (size_t i = 0; i < Polys.size(); i++) YRange[i] = Polys[i].ytop | (uint32_t)Polys[i].ybot << 16;
+     Frame.yr = YRange.data();
++    Frame.az_indexed=Wide3D && AzIndexed;
++    if(Frame.az_indexed) {
++        AzIndex.build(Frame.yr,Frame.npolys,Frame.npolys-Frame.ntranslucent,
++                      GX_BL*Scale_,240*Scale_,BinCount());
++        for(unsigned b=0;b<BinCount();++b) {
++            Frame.az_indices[b]=AzIndex.bins[b].data();
++            Frame.az_count[b]=AzIndex.bins[b].size();
++            Frame.az_opaque[b]=AzIndex.opaque[b];
++        }
++    }
++
+ 
+     Frame.d3 = d3 & DispMask;	// edge marking (bit 5), fog (bit 7): render.edge_marking, render.fog
+     Frame.aref = GPU3D.RenderAlphaRef;
+@@ -432,9 +447,12 @@
+         const unsigned hy0 = b * BL, top = hy0 ? hy0 - 1 : 0, bot = hy0 + BL + 1 < H ? hy0 + BL + 1 : H;
+         std::vector<uint8_t>& k = NewKey[b];
+         k.assign(fs, fs + nfs);
+-        for (unsigned i = 0; i < Frame.npolys; i++) {
++        const unsigned n=Frame.az_indexed?Frame.az_count[b]:Frame.npolys;
++        const unsigned* list=Frame.az_indices[b];
++        for (unsigned j = 0; j < n; j++) {
++            const unsigned i=Frame.az_indexed?list[j]:j;
+             const gx_poly& p = Polys[i];
+-            if (p.ybot <= top || p.ytop >= bot) continue;
++            if (!Frame.az_indexed && (p.ybot <= top || p.ytop >= bot)) continue;
+             uint8_t rec[32];
+             memcpy(rec, p.rec, 32);
+             const gx_texture* t;
+--- /dev/null
++++ b/bananads/src/az-bin-index.h
+@@ -0,0 +1,26 @@
++#pragma once
++#include <algorithm>
++#include <array>
++#include <vector>
++#include <cstdint>
++namespace azbin {
++constexpr unsigned MaxBins=15;
++struct Index {
++    std::array<std::vector<unsigned>,MaxBins> bins;
++    std::array<unsigned,MaxBins> opaque{};
++    void build(const uint32_t* yr,unsigned count,unsigned nopa,unsigned bl,unsigned height,unsigned nb) {
++        for(unsigned b=0;b<nb;b++){bins[b].clear();opaque[b]=0;}
++        for(unsigned i=0;i<count;i++){
++            const unsigned t=yr[i]&65535u, e=yr[i]>>16;
++            if(t>=height || !e)continue;
++            const unsigned first=t?(t-1)/bl:0, last=std::min(e/bl,nb-1);
++            for(unsigned b=first;b<=last;b++){
++                const unsigned y=b*bl,top=y?y-1:0,bot=std::min(y+bl+1,height);
++                if(e<=top || t>=bot)continue;
++                bins[b].push_back(i);
++                if(i<nopa)++opaque[b];
++            }
++        }
++    }
++};
++}
+--- /dev/null
++++ b/bananads/src/az-copy2.h
+@@ -0,0 +1,18 @@
++#pragma once
++#include <cstdint>
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
++namespace azcopy {
++inline void duplicate(const uint32_t* src,uint32_t* a,uint32_t* b,unsigned n) {
++    unsigned i=0;
++#if defined(__aarch64__)
++    for(;i+4<=n;i+=4) {
++        const uint32x4_t v=vld1q_u32(src+i);
++        const uint32x4x2_t d={{v,v}};
++        vst2q_u32(a+2*i,d); vst2q_u32(b+2*i,d);
++    }
++#endif
++    for(;i<n;++i)a[2*i]=a[2*i+1]=b[2*i]=b[2*i+1]=src[i];
++}
++}
+--- a/bananads/src/emu.cpp
++++ b/bananads/src/emu.cpp
+@@ -33,6 +33,7 @@
+ #include "Args.h"
+ #include "DSi.h"
+ #include "FreeBIOS.h"
++#include "az-copy2.h"
+ #include "fatfs/ff.h"
+ #include "GPU_Soft.h"
+ #ifdef BANANADS_2D
+@@ -1957,7 +1958,7 @@
+                 }
+             } else {
+                 const uint32_t* row=src+(y-24)*256;
+-                for(int i=0;i<256;i++) a[64+i*2]=a[65+i*2]=b[64+i*2]=b[65+i*2]=row[i];
++                azcopy::duplicate(row,a+64,b+64,256);
+             }
+         }
+         for(int span=0;span<(center?2:1);span++) {
+@@ -1968,10 +1969,7 @@
+             if(live) {
+                 // A valid live exterior row is already fully resolved to
+                 // opaque color, including hardware backdrop on misses.
+-                for(int i=first;i<last;i++) {
+-                    const uint32_t c=live[i];
+-                    a[i*2]=a[i*2+1]=b[i*2]=b[i*2+1]=c;
+-                }
++                azcopy::duplicate(live+first,a+first*2,b+first*2,last-first);
+             } else if(!(scene && sc3==2)) {
+                 for(int i=first;i<last;i++) {
+                     uint32_t c;
+--- a/bananads/gpu2d/AzScene2D.h
++++ b/bananads/gpu2d/AzScene2D.h
+@@ -98,18 +98,23 @@
+     }
+     template<class Mapped,class Read,class Palette>
+     bool row(int y,bool whole,ObjPixel* out,Mapped mapped,Read read,Palette palette) const {
++        // Cull to the current real scanline once, preserving OAM order.
++        uint8_t active[128];unsigned active_count=0;
+         for(unsigned i=0;i<count;++i){
+             const auto& o=obj[i];
+             if(y<o.y||y>=o.y+o.h)continue;
+             // Unhandled objects which could compete in this same row: do not
+             // guess their priority, shape or blend outcome.
+             if(!o.supported)return false;
++            active[active_count++]=uint8_t(i);
+         }
+-        // Caller skips clean frames without any edge objects.
++        // No object could write this row; caller uses pure BG without
++        // touching the uninitialized object scratch or its priority plane.
++        if(!active_count)return false;
++        // Preserve the entire scratch contract on rows that actually use it.
+         for(unsigned x=0;x<320;++x)out[x]={0,4};
+-        for(unsigned i=0;i<count;++i){
+-            const auto& o=obj[i];
+-            if(y<o.y||y>=o.y+o.h)continue;
++        for(unsigned j=0;j<active_count;++j){
++            const auto& o=obj[active[j]];
+             const unsigned p=(o.c>>10)&3;
+             for(int x=std::max(o.x,-32);x<std::min(o.x+o.w,288);++x){
+                 if(!whole&&x>=0&&x<256)continue;
